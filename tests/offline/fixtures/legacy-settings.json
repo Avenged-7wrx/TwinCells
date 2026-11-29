@@ -1,0 +1,22 @@
+{
+  "EnableMobsSync": false,
+  "MobsInterpolationQuality": 0.55,
+  "MobsHpMultiplier": 2.5,
+  "BossesHpMultiplier": 3.0,
+  "SyncVerticalPosition": true,
+  "ModuleMultiplayerModLangEnabled": true,
+  "ModuleCineHooksEnabled": true,
+  "ModuleMultiplayerUIEnabled": true,
+  "ModuleLevelInitEnabled": true,
+  "ModuleMobsSynchronizationEnabled": false,
+  "ModuleMinimapRevealEnabled": true,
+  "ModuleLevelExitSyncEnabled": true,
+  "ModuleInteractionSyncEnabled": true,
+  "ModuleConnectionUIEnabled": true,
+  "DebugPlayerImmortal": true,
+  "DebugUseExplorersRune": true,
+  "DebugMobsSyncTrace": true,
+  "DebugBossSyncTrace": true,
+  "ShowPerfLogs": true,
+  "DebugStartPerkId": "P_Example"
+}

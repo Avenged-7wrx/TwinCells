@@ -1,0 +1,77 @@
+# Gate G11 rule 2 (switch versus launcher; migration design section 3, G11 row and 1.6 harness note; section 10 item 14;
+# batch B2c): the names of the switch table (SwitchTable.Describe(), every kind but innerPrefix) that the pinned
+# launcher's player block (test kit Launch-Coop.ps1 5C0EFE70, lines 68-77, cut by Get-PlayerEnvironmentBlock of the pinned
+# Run-FreshCache.ps1 43738E10) clears or changes when each of them is set to "1" in a child pwsh. G11 compares the
+# measured set with these rows exactly. Every canonical TC_* name survives (G11 checks canonicalCleared=0 apart), and so
+# do the COOP_PACK_* aliases, TC_MODULES_DISABLE / COOP_PACK_DISABLE, the TC_QA_* names, TC_PATCH_COUNTERS_DISABLE and
+# COOP_TWO_PLAYER_COLORS (the block sets it to 1 itself). Measured by G11 on the B2b build (m1-b02b), 2026-11-18.
+# Why each row is cleared (Launch-Coop.ps1): line 68 removes COOP_SYNC_DISABLE_* (row 19's 43 inner names, the row 2
+# alias COOP_SYNC_DISABLE_DEAD_CAMERA, row 18's COOP_SYNC_DISABLE_STEAM_INVITE_CONNECT_STRING), COOP_PROBE*,
+# COOP_STEAM_INVITE_* (COOP_STEAM_INVITE_NONCE) and COOP_QA_* (COOP_QA_PAD_STATE, COOP_QA_PACK_FAIL_AFTER,
+# COOP_QA_OPT_T3_SYMBOLIC); line 69 nulls COOP_NETWORK_REORDER_DISABLE, COOP_REVIVE_BOUNDARY_DISABLE (the row 14 alias),
+# COOP_INVENTORY_SLOTS_DISABLE, COOP_FLINT_GUARD_DISABLE, COOP_MOB_REGISTRATION_DISABLE, COOP_SHRINE_REPLICA_DISABLE,
+# COOP_RUNE_DROP_DISABLE and COOP_SHRINE_EARLY_DEATH_DISABLE. So the harness sets every row and variant switch after the
+# block (migration design 1.6 rule for H1).
+# Columns (one TAB): name, kind, row, state (cleared = absent after the block; changed:<value> = another value).
+# B2 review round 1: G11 also unsets every name and records the ones the block sets by itself (state set:<value>): only
+# COOP_TWO_PLAYER_COLORS (Launch-Coop.ps1:71, the two-player palette; an inner name of row 19, no module switch). A
+# canonical name or alias set by the block fails G11 on its own (launcher-forced).
+COOP_SYNC_DISABLE_DEAD_CAMERA	alias	2	cleared
+COOP_FLINT_GUARD_DISABLE	inner	6	cleared
+COOP_INVENTORY_SLOTS_DISABLE	inner	8	cleared
+COOP_MOB_REGISTRATION_DISABLE	inner	11	cleared
+COOP_NETWORK_REORDER_DISABLE	inner	12	cleared
+COOP_REVIVE_BOUNDARY_DISABLE	alias	14	cleared
+COOP_RUNE_DROP_DISABLE	inner	15	cleared
+COOP_SHRINE_EARLY_DEATH_DISABLE	inner	16	cleared
+COOP_SHRINE_REPLICA_DISABLE	inner	17	cleared
+COOP_SYNC_DISABLE_STEAM_INVITE_CONNECT_STRING	inner	18	cleared
+COOP_STEAM_INVITE_NONCE	internal	18	cleared
+COOP_SYNC_DISABLE_ACTIVATION	inner	19	cleared
+COOP_SYNC_DISABLE_ATTACKALIAS	inner	19	cleared
+COOP_SYNC_DISABLE_BATCH	inner	19	cleared
+COOP_SYNC_DISABLE_BRANCHES	inner	19	cleared
+COOP_SYNC_DISABLE_CATCHUP	inner	19	cleared
+COOP_SYNC_DISABLE_CINEGATE	inner	19	cleared
+COOP_SYNC_DISABLE_CINEMATIC_BRANCH	inner	19	cleared
+COOP_SYNC_DISABLE_CINEMATIC_HEADS	inner	19	cleared
+COOP_SYNC_DISABLE_CINEMATIC_PRESENTATION	inner	19	cleared
+COOP_SYNC_DISABLE_COLORS	inner	19	cleared
+COOP_SYNC_DISABLE_CULLED	inner	19	cleared
+COOP_SYNC_DISABLE_DEATH	inner	19	cleared
+COOP_SYNC_DISABLE_DIE_BOUNDARY	inner	19	cleared
+COOP_SYNC_DISABLE_DOORS	inner	19	cleared
+COOP_SYNC_DISABLE_DUPLICATES	inner	19	cleared
+COOP_SYNC_DISABLE_ELEVATOR_DEADBAND	inner	19	cleared
+COOP_SYNC_DISABLE_ELEVATOR_RIDE	inner	19	cleared
+COOP_SYNC_DISABLE_ELEVATORS	inner	19	cleared
+COOP_SYNC_DISABLE_ELITE_DEATH	inner	19	cleared
+COOP_SYNC_DISABLE_EXACTBIRTH	inner	19	cleared
+COOP_SYNC_DISABLE_EXIT_MEMBERSHIP	inner	19	cleared
+COOP_SYNC_DISABLE_HEALTH	inner	19	cleared
+COOP_SYNC_DISABLE_HISTORY	inner	19	cleared
+COOP_SYNC_DISABLE_IDENTITY	inner	19	cleared
+COOP_SYNC_DISABLE_JOIN	inner	19	cleared
+COOP_SYNC_DISABLE_LEASE	inner	19	cleared
+COOP_SYNC_DISABLE_LIFECYCLE	inner	19	cleared
+COOP_SYNC_DISABLE_READY	inner	19	cleared
+COOP_SYNC_DISABLE_REGISTRYBATCH	inner	19	cleared
+COOP_SYNC_DISABLE_RELOAD	inner	19	cleared
+COOP_SYNC_DISABLE_REMOTE_WEAPON_SLOT	inner	19	cleared
+COOP_SYNC_DISABLE_RETENTION	inner	19	cleared
+COOP_SYNC_DISABLE_REVIVE	inner	19	cleared
+COOP_SYNC_DISABLE_ROUTE_GENERATED_GRAPH	inner	19	cleared
+COOP_SYNC_DISABLE_ROUTE_PORTAL	inner	19	cleared
+COOP_SYNC_DISABLE_SECRET_HISTORY	inner	19	cleared
+COOP_SYNC_DISABLE_SLEEPMOTION	inner	19	cleared
+COOP_SYNC_DISABLE_SNAPSHOTFENCE	inner	19	cleared
+COOP_SYNC_DISABLE_TRANSFERS	inner	19	cleared
+COOP_SYNC_DISABLE_WEAPON_IDENTITY	inner	19	cleared
+COOP_SYNC_DISABLE_WIREEPOCH	inner	19	cleared
+COOP_SYNC_DISABLE_WORLD	inner	19	cleared
+COOP_SYNC_DISABLE_ZLINKS	inner	19	cleared
+COOP_QA_PAD_STATE	inner	27	cleared
+COOP_QA_PACK_FAIL_AFTER	qa	-	cleared
+COOP_PROBE	internal	-	cleared
+COOP_QA_OPT_T3_SYMBOLIC	retired	-	cleared
+COOP_TWO_PLAYER_COLORS	inner	19	set:1

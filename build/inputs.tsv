@@ -1,0 +1,6 @@
+# Binary files packaged unchanged into <OutDir>/mod/TwinCells/. build.ps1 checks size and SHA-256 before copying.
+# res.pak: the DeadCellsMultiplayerMod 0.5.1 release file (9 entries under DeadCellsMultiplayerModLang/).
+# steam_api64.dll: Valve Steam Client API 10.51.08.25, the file the 0.5.1 release ships (decision D20 (a)).
+# columns: name<TAB>local.json key<TAB>size<TAB>sha256
+res.pak	ResPak	82508	35901F6B8E0522CB152FDCBA92F9C20182B8ABB513521802D0F1D567D891A551
+steam_api64.dll	SteamApi64	317080	EB17909A76668CF9AE0B92A618A34A50F6C73D3A6787CB4DD8CE36A8B10BFB75

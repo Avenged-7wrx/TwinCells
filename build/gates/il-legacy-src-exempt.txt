@@ -1,0 +1,56 @@
+# Gate G-IL -Scope legacy: src/ types exempted from the legacy-scope IL pin (M1 B1 review round 4, fail closed).
+# G-IL.ps1 -Scope legacy compares EVERY src/ and generated type of the build (with its nested types) against
+# il-allowlist-legacy.txt, so each src/ type needs a reviewed type-added row there (an IL pin) or a row here. A row
+# exempts one top-level TwinCells.* type of origin src (type-origin.tsv) that the build has; any other row fails the gate.
+# Exempt new M1 platform types whose code is checked elsewhere (G6, G8, G9, G10, G11, the offline tests) and changes
+# batch by batch; the M0 start-up safety code (StartupGate, LegacyGuard, EnvironmentPins, ProxyMemberCheck, the settings
+# import, ...) is never exempted. Each row is added in the batch that adds the type, with its reason.
+# Columns (one TAB): type, reason. B1: no rows (every src/ type of the build is an M0 type pinned by il-allowlist-legacy.txt).
+# M1 B2a: the game-free platform (migration design 4.1 row B2; nothing calls it before B3). Its IL is pinned by the default
+# form (il-allowlist.txt, M1 B2a block); its behaviour by tests/offline/platform; it changes batch by batch.
+TwinCells.Diagnostics.Crumb	M1 B2a: LastStep record
+TwinCells.Diagnostics.LastStep	M1 B2a: breadcrumb record and the one-shot TC_QA_STALL (src/Diagnostics/LastStep.cs)
+TwinCells.Platform.CounterReading	M1 B2a: PatchCounters snapshot row
+TwinCells.Platform.FaultGate	M1 B2a: the one fault gate (src/Platform/FaultGate.cs)
+TwinCells.Platform.FaultPolicies	M1 B2a: the five fault policies (src/Platform/FaultPolicies.cs)
+TwinCells.Platform.FaultPolicy	M1 B2a: fault policy value
+TwinCells.Platform.IlBytes	M1 B2a: IL bytes from the module file (src/Platform/IlBytes.cs, D-M1-07)
+TwinCells.Platform.ModuleSwitch	M1 B2a: resolved module switch
+TwinCells.Platform.PatchCounterKey	M1 B2a: counter key of patch-methods.tsv
+TwinCells.Platform.PatchCounterLayout	M1 B2a: counter layout (patch-methods.tsv)
+TwinCells.Platform.PatchCounters	M1 B2a: per-patch counters (src/Platform/PatchCounters.cs, D-M1-03)
+TwinCells.Platform.QaFailAfter	M1 B2a: armed TC_QA_MODULE_FAIL_AFTER
+TwinCells.Platform.QaFault	M1 B2a: armed TC_QA_FAULT
+TwinCells.Platform.QaFaultKind	M1 B2a: TC_QA_FAULT kind
+TwinCells.Platform.QaStall	M1 B2a: armed TC_QA_STALL
+TwinCells.Platform.SwitchRow	M1 B2a: module switch row
+TwinCells.Platform.SwitchSnapshot	M1 B2a: switch values read once
+TwinCells.Platform.SwitchTable	M1 B2a: the module switch table (src/Platform/SwitchTable.cs, 1.6)
+TwinCells.Platform.TranspilerExpect	M1 B2a: transpiler expected count (src/Platform/TranspilerExpect.cs, D-M1-22)
+TwinCells.Platform.TranspilerReport	M1 B2a: transpiler report outcome
+TwinCells.Platform.TranspilerRow	M1 B2a: transpilers.tsv row
+TwinCells.Platform.TranspilerSlotState	M1 B2a: per-slot transpiler reports (D-M1-22)
+# M1 B3a: HookHub and the module table (migration design 1.3, 1.4; nothing calls them before ModuleHost). Their IL is pinned by the
+# default form (il-allowlist.txt, M1 B3a block); their behaviour by tests/offline/hookhub and tests/offline/platform.
+TwinCells.Platform.HookHub	M1 B3a: the parts' install route (src/Platform/HookHub*.cs, 1.4)
+TwinCells.Platform.HookHubCommit	M1 B3a: HookHub commit counts
+TwinCells.Platform.HookHubRollback	M1 B3a: HookHub rollback result
+TwinCells.Platform.ModuleEvents	M1 B3a: module events (ModuleTable.cs)
+TwinCells.Platform.ModuleId	M1 B3a: the 30 module ids (ModuleTable.cs)
+TwinCells.Platform.ModuleRow	M1 B3a: module table row
+TwinCells.Platform.ModuleTable	M1 B3a: the module table (src/Platform/ModuleTable.cs, 1.3)
+# M1 B3b: ModuleHost and its contract (migration design 1.3). Their IL is pinned by the default form (il-allowlist.txt, M1 B3b block);
+# their behaviour by gate G10 and tests/offline/platform.
+TwinCells.Platform.GameInitReceiver	M1 B3b: ModuleHost's IOnGameInit receiver (src/Platform/Dccm/GameInitReceiver.cs)
+TwinCells.Platform.IModuleLogSink	M1 B3b: ModuleHost's line sink (src/Platform/ModuleContext.cs)
+TwinCells.Platform.IRollbackAware	M1 B3b: the AfterRollback hook of an entry (src/Platform/ModuleContext.cs)
+TwinCells.Platform.ListModuleLogSink	M1 B3b: a sink that keeps the lines (G10, tests)
+TwinCells.Platform.ModuleContext	M1 B3b: the per-module data of Create (src/Platform/ModuleContext.cs)
+TwinCells.Platform.ModuleHost	M1 B3b: the module host (src/Platform/ModuleHost.cs, src/Platform/Dccm/GameInitReceiver.cs)
+TwinCells.Platform.ModuleInstance	M1 B3b: an entry object and its typed calls (src/Platform/ModuleContext.cs)
+TwinCells.Platform.ModuleState	M1 B3b: module states (src/Platform/ModuleContext.cs)
+TwinCells.Platform.SerilogModuleLogSink	M1 B3b: ModuleHost's lines into the TwinCells logger (src/Platform/Dccm/GameInitReceiver.cs)
+TwinCells.Platform.TestOverrides	M1 B3b: the inputs of ModuleHost.InstallForTest (src/Platform/ModuleContext.cs)
+# M1 B5a: HookHub's breadcrumb patch rows. Their IL is pinned by the default form (il-allowlist.txt, M1 B5a block); their
+# behaviour by gate G10 (scenarios breadcrumb-*) and G9 bound.LastStep.
+TwinCells.Platform.BreadcrumbRow	M1 B5a: one breadcrumb patch row of HookHub (src/Platform/HookHub.Breadcrumbs.cs, migration design 2.2)

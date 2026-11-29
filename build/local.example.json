@@ -1,0 +1,13 @@
+{
+  "_comment": "Copy to build/local.json (untracked) and fill in machine paths. Parameters given on the command line win.",
+  "RefDir": "<folder with the DCCM 35.13.5 host DLLs (coremod/core/host) and GameProxy.dll>",
+  "GameProxy": "<optional: GameProxy.dll, runtime (coremod/cache) or already retargeted; default RefDir/GameProxy.dll>",
+  "ResPak": "<res.pak of the DeadCellsMultiplayerMod 0.5.1 release>",
+  "SteamApi64": "<steam_api64.dll of the DeadCellsMultiplayerMod 0.5.1 release>",
+  "OutRoot": "<folder that receives one sub-folder per build label>",
+  "ReleaseDll": "<DeadCellsMultiplayerMod.dll of the 0.5.1 release, for gate G-IL>",
+  "ParityCache": "<folder OUTSIDE the repository for build/gates/Build-ParityRef.ps1 (R-opt, R-dbg, spike S-IF1)>",
+  "ParityPackBuild": "<the Alpha2 pack build folder of CoopPack 3D0A5880 (manifest.json, source/, CoopPack.dll, CoopSteamInviteWorker.dll)>",
+  "ParityWorkerSource": "<the source folder of the worker 3D574B49 build (SteamPresenceReliability.cs, SteamInviteRuntime.cs)>",
+  "ParityBase": "<the frozen M0 TwinCells.dll 2494E048 (m0b-fixes), the base reference of R-opt>"
+}

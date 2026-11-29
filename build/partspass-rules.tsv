@@ -1,0 +1,136 @@
+# The reviewed HarmonyLib/MonoMod surface parts/ may use (M1 B1 review round 3, "fail closed"). Read by
+# build/lib/PartsPass.cs (build.ps1 passes it to the parts pass). A type whose namespace is a guarded-namespace (or a
+# sub-namespace of one) or whose assembly is a guarded-assembly may be named, bound or called in parts/ only when it is a
+# guarded-type row; a member of a type that has guarded-member rows only when it is one of them. Everything else is a
+# build error: Harmony.Patch/Unpatch/UnpatchSelf/PatchAll/CreateAndPatchAll/CreateProcessor/CreateReversePatcher,
+# PatchProcessor, PatchClassProcessor, [HarmonyPatch] attributes, HarmonyLib.Public.Patching (PatchManager,
+# MethodPatcher.DetourTo), MonoMod.RuntimeDetour (Hook, ILHook, Detour, NativeDetour, HookEndpointManager), MonoMod.Core
+# (DetourFactory, IDetourFactory, PlatformTriple), MonoMod.Utils (DynamicMethodDefinition, DetourHelper), and any
+# HarmonyLib/MonoMod type that no Alpha2 part uses. Parts install through HookHub (build/hookhub-api.tsv).
+# The guarded-type rows are the HarmonyLib types the 183 Alpha2 sources use (R-opt IL member and type references, and
+# the SRC identifiers Priority, HarmonyPatchType); SRC uses no MonoMod type. A later batch that needs another type adds a
+# reviewed row.
+# Columns (one TAB): rule, value, source. Rules: guarded-namespace, guarded-assembly, guarded-type, guarded-member,
+# (review round 4) restricted-type and (review round 6) unsafe-accessor, reflect-field-read, addevent-probe,
+# install-type-table.
+guarded-namespace	HarmonyLib	refs-manifest.tsv 0Harmony.dll (compile); round-3 finding "other public detour APIs are not rejected"
+guarded-namespace	MonoMod	refs-manifest.tsv MonoMod.*.dll (compile); round-3 finding (MonoMod.Core.DetourFactory, PlatformTriple)
+guarded-assembly	0Harmony	build/refs-manifest.tsv (compile row 0Harmony.dll)
+guarded-assembly	MonoMod.Backports	build/refs-manifest.tsv (compile row)
+guarded-assembly	MonoMod.Core	build/refs-manifest.tsv (compile row)
+guarded-assembly	MonoMod.ILHelpers	build/refs-manifest.tsv (compile row)
+guarded-assembly	MonoMod.RuntimeDetour	build/refs-manifest.tsv (compile row)
+guarded-assembly	MonoMod.Utils	build/refs-manifest.tsv (compile row)
+guarded-assembly	MonoMod.Iced	build/refs-manifest.tsv (host row)
+guarded-type	HarmonyLib.CodeInstruction	SRC CoopBranchVisibilityFix/CoopBranchVisibilityPatch.cs:285 (transpilers)
+guarded-type	HarmonyLib.CodeInstructionExtensions	SRC CoopBranchVisibilityFix/CoopBranchVisibilityPatch.cs:293 (Calls, LoadsField)
+guarded-type	HarmonyLib.ExceptionBlock	SRC CoopDeadCameraFix/DeadCameraPatch.cs:93 (CodeInstruction.blocks)
+guarded-type	HarmonyLib.Harmony	SRC CoopBossOutroFix/BossOutroPatch.cs:173 (a part's own Harmony instance, migration design:214-215)
+guarded-type	HarmonyLib.HarmonyMethod	SRC CoopBossOutroFix/BossOutroPatch.cs:174; CoopFrameFix/HotPaths.cs:110 (ReversePatch stand-in); the HookHub designators return it
+guarded-type	HarmonyLib.HarmonyPatchType	SRC CoopBossOutroFix/BossOutroPatch.cs:193
+guarded-type	HarmonyLib.Patch	SRC CoopDiag/CoopDiagHooks.cs:116 (patch owners read by the parts)
+guarded-type	HarmonyLib.Patches	SRC CoopBossOutroFix/BossOutroPatch.cs:177 (Harmony.GetPatchInfo result)
+guarded-type	HarmonyLib.Priority	SRC CoopBranchVisibilityFix/CoopBranchVisibilityPatch.cs:126
+guarded-member	HarmonyLib.Harmony::.ctor	SRC CoopBossOutroFix/BossOutroPatch.cs:173
+guarded-member	HarmonyLib.Harmony::GetPatchInfo	SRC CoopBossOutroFix/BossOutroPatch.cs:177 (read-only query, B1R-1)
+guarded-member	HarmonyLib.Harmony::GetAllPatchedMethods	SRC CoopOpt/OptHost.cs:394 (read-only query, B1R-1)
+guarded-member	HarmonyLib.Harmony::Id	SRC CoopFrameFix/HotPaths.cs:93 (read-only, B1R-1)
+# Review round 5 (D-M1-30, finding "ReversePatch onto a non-part stand-in"): the guarded-member row Harmony::ReversePatch is
+# removed; build/deny-list.tsv row reverse-patch bans it. The 3 SRC sites (CoopFrameFix/HotPaths.cs:110, CoopOpt/
+# OptHostMobs.cs:77-78) move to a HookHub route that B3 defines (deviation B1R5-6).
+# Review round 4 (finding "native hook install routes outside HarmonyLib, MonoMod and Hook_* are accepted"): a
+# restricted-type row guards one type of an otherwise open library, with the types nested in it; it may be used only as
+# a guarded-type row and only through its guarded-member rows (none = no member). These are the install routes the
+# round-4 scan of the compile references found (offline verification): ModCore's HashlinkHooks
+# (CreateHook) and NativeHooks (CreateHook/EnableHook), and HaxeProxyHelper (AddHook/RemoveHook: the body of every
+# GameProxy Hook_* add/remove accessor). SRC uses only HashlinkHooks.Instance (Opt reads its managers table) and
+# HaxeProxyHelper.GetProxy, plus typeof of both.
+restricted-type	ModCore.Modules.HashlinkHooks	offline verification (CreateHook(string, string, Delegate, bool)); round-4 finding R17
+restricted-type	ModCore.Modules.NativeHooks	offline verification (CreateHook(nint, nint, bool), EnableHook); SRC uses none of it
+restricted-type	HaxeProxy.Runtime.Internals.HaxeProxyHelper	offline verification (AddHook(int, Delegate), RemoveHook); round-4 finding R18
+guarded-type	ModCore.Modules.HashlinkHooks	SRC CoopOpt/OptHost.cs:454, 485; CoopOpt/OptMinimap.cs:417, 434 (typeof and Instance)
+guarded-member	ModCore.Modules.HashlinkHooks::Instance	SRC CoopOpt/OptHost.cs:485; CoopOpt/OptMinimap.cs:434 (the managers table read by Opt)
+guarded-type	HaxeProxy.Runtime.Internals.HaxeProxyHelper	SRC CoopOpt/OptHost.cs:262; CoopOpt/OptMinimap.cs:221, 229 (typeof); CoopPadFix/PadFixHooks.cs:180 (GetProxy)
+guarded-member	HaxeProxy.Runtime.Internals.HaxeProxyHelper::GetProxy	SRC CoopPadFix/PadFixHooks.cs:180 (HaxeProxyHelper.GetProxy<object>)
+# Review round 6 (D-M1-30; build/deny-list.tsv rows unsafe-accessor, reflect-field, pinvoke). unsafe-accessor: the reviewed
+# [UnsafeAccessor] extern methods a part may declare, "target type|UnsafeAccessorKind|member name" (the target type is the
+# first parameter's type, the return type for Constructor); any other accessor, one whose target is System.String,
+# System.Object, an array, an install-capable type or a part type, and [UnsafeAccessorType] fail the build. The rows are
+# the three SRC accessors, on fields of the legacy NetNode.
+unsafe-accessor	NetNode|Field|_sync	SRC CoopSyncFixes/CoopSyncFixes.WireEpoch.cs:246 ([UnsafeAccessor(UnsafeAccessorKind.Field,Name="_sync")] static extern ref object SyncField(NetNode))
+unsafe-accessor	NetNode|Field|_clientsLock	SRC CoopSyncFixes/CoopSyncFixes.WireEpoch.cs:247 (ClientsLockField(NetNode))
+unsafe-accessor	NetNode|Field|_useSteamTransport	SRC CoopSyncFixes/CoopSyncFixes.WireEpoch.cs:248 (SteamField(NetNode))
+# reflect-field-read: a field of an install-capable type a part may look up by its constant name (the reflect-field row
+# refuses every other field lookup on such a type; SetValue on an install-capable object stays a hit).
+reflect-field-read	ModCore.Modules.HashlinkHooks::managers	SRC CoopOpt/OptHost.cs:454, CoopOpt/OptMinimap.cs:417 (typeof(HashlinkHooks).GetField("managers", ...); the manager table is read)
+# addevent-probe: "event:Type::name>Type::Method", the probe of HookHub.AddEvent for an event whose handler is neither a
+# method group of the part (its own probe) nor a lambda that calls the probe (a DynamicMethod delegate: SRC CoopComboFix,
+# CoopBossOutroFix, CoopLobby LobbyUi, PlayerTint). No rows in B1: the batch that converts such a part adds its reviewed row.
+# install-type-table: a static readonly table field whose initializer may hold typeof(<install-capable type>) (deny-list row
+# reflect-install-type otherwise lets such a Type stand only at a HookHub argument, a comparison, a reflection lookup or a
+# name read). The row is the review of the table's uses; ReflTargets does not follow its elements.
+install-type-table	CoopTransitionGatePins::Symbolic	SRC CoopTransitionGate/CoopTransitionGatePins.cs:34-45 (Hook_PerkMaster and Hook_CollectorPanelNpc entries; migration design:150-152: the ready-line symbolic table stays; its entries are read for names, Select/OrderBy and the B8 port's IlBytes shape check)
+# M1 B5a: part 14's DynamicMethod handler (ReviveNativeAbi.MakeHandler emits ldarg.0..3; callvirt ReviveDamageBoundary::Invoke; ret, its first argument the boundary bound as the delegate target): the probe is the method every hook call runs.
+addevent-probe	event:dc.Hook_Entity::applyAttackResult>ReviveDamageBoundary::Invoke	SRC CoopReviveFix/CoopReviveFix.cs:49-51 (MakeHandler(abi.Handler, boundary), AddEventHandler), 143-147 (the emitted handler calls ReviveDamageBoundary.Invoke)
+# M1 B7a: part 21's DynamicMethod handler (BossOutroPatch.BindHook emits ldarg.1; call BeforePreventDeath; stloc; ldarg.0..3; callvirt orig.Invoke; stloc; ldarg.1; ldloc; ldloc; call AfterPreventDeath; ldloc; ret): BeforePreventDeath runs on every hook call (AfterPreventDeath only when orig returns), so it is the probe.
+addevent-probe	event:dc.en.mob.boss.Hook_Behemoth::tryToPreventDeath>BossOutroPatch::BeforePreventDeath	SRC CoopBossOutroFix/BossOutroPatch.cs:184 (AddEventHandler), 323-332 (the emitted handler calls BeforePreventDeath first, then orig and AfterPreventDeath)
+# M1 B7a: part 24's three DynamicMethod handlers (ComboFixPatch.BuildDirectHook, BuildComboHook, BuildPerksHook; SRC ComboFixPatch.cs:273-308): the probe is the part method each emitted handler calls on every hook call (SkipDirectHit before orig; ObserveComboSetValue before orig; AdjustPerks after orig, on orig's value).
+addevent-probe	event:dc.en.Hook_Mob::onDirectHitFromHero>ComboFixPatch::SkipDirectHit	SRC CoopComboFix/ComboFixPatch.cs:225 (AddHook), 273-286 (ldarg.1; call SkipDirectHit; brfalse; ret; ldarg.0..2; callvirt orig.Invoke; ret)
+addevent-probe	event:dc.ui.hud.Hook_ComboCount::setValue>ComboFixPatch::ObserveComboSetValue	SRC CoopComboFix/ComboFixPatch.cs:228 (AddHook), 299-308 (ldarg.2; ldarg.3; call ObserveComboSetValue; ldarg.0..3; callvirt orig.Invoke; ret)
+addevent-probe	event:dc.tool.atk.atkSources.Hook_HeroAttackSource::computePerksBonusMul>ComboFixPatch::AdjustPerks	SRC CoopComboFix/ComboFixPatch.cs:229 (AddHook), 288-297 (ldarg.0..3; callvirt orig.Invoke; ldarg.1; ldarg.3; call AdjustPerks; ret)
+# M1 B7b: part 27's three DynamicMethod handlers (PadFixNativeAbi.Handler, SRC PadFixNativeAbi.cs:46-57, emits ldarg.0..n; callvirt <boundary>::Invoke; ret, its first argument the boundary bound as the delegate target): the probe is the boundary's Invoke, the method every hook call runs (it forwards to orig and does the part's work behind its PadFixGate).
+addevent-probe	event:dc.Hook__Options::load>PadFixLoadBoundary::Invoke	SRC CoopPadFix/PadFixHooks.cs:258-262 (Validate, Handler(s, LoadBoundary, PadFixLoadBoundary.Invoke), Add), PadFixNativeAbi.cs:46-57 (the emitted handler calls PadFixLoadBoundary.Invoke)
+addevent-probe	event:dc.hxd.Hook_Pad::get_name>PadFixNameBoundary::Invoke	SRC CoopPadFix/PadFixHooks.cs:267-270 (Validate, Handler(s, NameBoundary, PadFixNameBoundary.Invoke), Add), PadFixNativeAbi.cs:46-57 (the emitted handler calls PadFixNameBoundary.Invoke)
+addevent-probe	event:dc.tool.Hook_Controller::onPadEnabled>PadFixPadBoundary::Invoke	SRC CoopPadFix/PadFixHooks.cs:274-277 (Validate, Handler(s, PadBoundary, PadFixPadBoundary.Invoke), Add), PadFixNativeAbi.cs:46-57 (the emitted handler calls PadFixPadBoundary.Invoke)
+# M1 B8a (gap G-B8-2 of offline verification): the DynamicMethod render adapters of part 7 (PlayerTint) and part 10 (LobbyUi,
+# LobbyColorTint), all on dc.Hook_Boot.render; each emits call <Before>; try { ldarg.0..n; callvirt orig.Invoke } finally { call
+# <After> }; ret, so the Before method runs first on every render and is the probe.
+addevent-probe	event:dc.Hook_Boot::render>PlayerTint::BeforeRender	SRC CoopFrameFix/PlayerTint.cs:90-100 (the adapter: call BeforeRender; try { orig } finally { call AfterRender }; AddEventHandler)
+addevent-probe	event:dc.Hook_Boot::render>LobbyUi::BeforeRender	SRC CoopLobby/LobbyUi.cs:288-303 (BuildRenderAdapter: call BeforeRender; ldarg.0..2; callvirt orig.Invoke; ret), 275-286 (AddEventHandler in HookRender and AddRender)
+addevent-probe	event:dc.Hook_Boot::render>LobbyColorTint::BeforeRender	SRC CoopLobby/LobbyColorTint.cs:91-112 (BindRender: call BeforeRender; try { orig } finally { call AfterRender }; AddEventHandler)
+# M1 B8b: part 30's two DynamicMethod setDoor adapters (CoopTransitionGatePatch.Subscribe; SRC CoopTransitionGatePatch.cs:109-123 emits ldarg.1;
+# ldarg.2; ldc.i4 <kind>; call <probe>; brfalse skip; ldarg.0..2; callvirt orig.Invoke; skip: ret), so the probe runs first on every call. SRC's one
+# probe BeforeSetDoor served both events; a probe counts one event (D-M1-03: one counter per target), so each adapter calls its
+# event's own probe, PerkDoor or CollectorDoor, which forwards to BeforeSetDoor unchanged (engineering review B8b).
+addevent-probe	event:dc.en.inter.npc.Hook_PerkMaster::setDoor>CoopTransitionGatePatch::PerkDoor	SRC CoopTransitionGate/CoopTransitionGatePatch.cs:94 (Subscribe Hook_PerkMaster, kind 1), 109-123 (the adapter calls the probe first, then orig unless held)
+addevent-probe	event:dc.en.inter.npc.Hook_CollectorPanelNpc::setDoor>CoopTransitionGatePatch::CollectorDoor	SRC CoopTransitionGate/CoopTransitionGatePatch.cs:95 (Subscribe Hook_CollectorPanelNpc, kind 2), 109-123 (the adapter calls the probe first, then orig unless held)
+# addevent-giveback (M1 B8a; migration design 1.4 item 7, cross-module takeover): "event:Type::name>Type::Method", the one part method
+# that may give another module's taken-over handler back with HookHub.AddEvent and no probe (the handler counts in its own
+# module's probe; the call is not extracted). PlayerTint takes CoopSyncFixes' HSprite.draw handler over (HookHub.Remove) and puts
+# it back in PutOwnerHandlerBack.
+addevent-giveback	event:dc.libs.heaps.slib.Hook_HSprite::draw>PlayerTint::PutOwnerHandlerBack	SRC CoopFrameFix/PlayerTint.cs:137-141 (RemoveEventHandler: the takeover), 158-164 (AddEventHandler of the removed handler: the give-back)
+# M1 B6a (D-M1-08; the first FileMatches conversion, part 09 ChainCache.cs:133): a filematches-file row is a file name that
+# may stand as the one constant argument of TwinCells.Startup.EnvironmentPins.FileMatches although it contains an install
+# string ("0Harmony.dll" contains 0Harmony; deny-list row reflect-install-string): the three files of EnvironmentPins.PinnedFiles.
+filematches-file	0Harmony.dll	src/Startup/EnvironmentPins.cs PinnedFiles (Harmony70E76478); SRC CoopLoadFix/ChainCache.cs:133, CoopBossOutroFix/BossOutroPatch.cs:205, CoopDeathSoundFix/DeathSoundPatch.cs:155 (G-PARITY CheckFilePin form)
+filematches-file	HashlinkSharp.dll	src/Startup/EnvironmentPins.cs PinnedFiles (HashlinkSharp207FC8DD); SRC CoopLoadFix/ChainCache.cs:130, CoopFrameFix/CallbackFinalization.cs:72, CoopOpt/OptHost.cs:210
+filematches-file	ModCore.Common.dll	src/Startup/EnvironmentPins.cs PinnedFiles (ModCoreCommon0BCB0F33); SRC CoopOpt/OptHost.cs:212
+# M1 B9a: part 17's DynamicMethod attach adapter (ShrineReplicaPatch.BuildNativeHook; SRC ShrineReplicaPatch.cs:260-263 emits ldarg.0..2; callvirt orig.Invoke; stloc;
+# ldarg.1; ldarg.2; ldloc; call ObserveAttached; ldloc; ret): ObserveAttached runs on every attach whose orig returns (as part 24's AdjustPerks after orig), so it
+# is the probe; part 16's presentation adapter (ShrineLateDeathPatch.PresentationAdapter; SRC ShrineLateDeathPatch.Native.cs:171-177 emits ldarg.1; call
+# BeforePresentation; stloc; try { ldarg.0..3; callvirt orig.Invoke; ... } finally { call AfterPresentation }; ret): BeforePresentation runs first on every call.
+addevent-probe	event:dc.pr.Hook_Level::attachMob>ShrineReplicaPatch::ObserveAttached	SRC CoopShrineFix/ShrineReplicaPatch.cs:265 (AddEventHandler), 260-263 (the adapter calls orig, then ObserveAttached)
+addevent-probe	event:dc.en.inter.Hook_EliteShrine::onCooldownEnd>ShrineLateDeathPatch::BeforePresentation	SRC CoopShrineDeathFix/ShrineLateDeathPatch.Native.cs:182 (AddEventHandler), 171-177 (the adapter calls BeforePresentation first, then orig, AfterPresentation in a finally)
+# M1 B9b: part 25's DynamicMethod observer adapter (DeathSoundPatch.ObserverAdapter; SRC DeathSoundPatch.cs:307-321 emits ldarg.1; call <probe>; ldarg.0..2;
+# callvirt orig.Invoke; ret), one per playDamageSounds event, so the probe runs first on every call. SRC's one ObserveDieSound served both events; a probe
+# counts one event (D-M1-03), so each adapter calls its event's own probe, which forwards to ObserveDieSound unchanged (as part 30's B8b form).
+addevent-probe	event:dc.en.Hook_Mob::playDamageSounds>DeathSoundPatch::ObserveMobDieSound	SRC CoopDeathSoundFix/DeathSoundPatch.cs:292-297 (the dc.en.Hook_Mob element, AddEventHandler), 307-321 (the adapter calls the probe first, then orig)
+addevent-probe	event:dc.en.mob.Hook_AxeStatue::playDamageSounds>DeathSoundPatch::ObserveAxeStatueDieSound	SRC CoopDeathSoundFix/DeathSoundPatch.cs:292-297 (the dc.en.mob.Hook_AxeStatue element, AddEventHandler), 307-321 (the adapter calls the probe first, then orig)
+# M1 B10a: part 19's DynamicMethod native adapters (SRC CoopSyncFixes; each emitted handler calls the part method named here first on every hook call, then
+# orig): the probe is that method. Route hooks (RouteHook) call the call site's before method; Hook_Level.registerEntity and unregisterEntity each call
+# their own probe (ElevatorEntityRegistered, ElevatorEntityUnregistered: one counter per event, D-M1-03, as parts 25 and 30), which forwards to
+# InvalidateElevatorScans unchanged.
+addevent-probe	event:dc.libs.heaps.slib.Hook_HSprite::draw>CoopSyncFixes::BeforePlayerDraw	SRC CoopSyncFixes/CoopSyncFixes.Colors.cs:26-33 (ldarg.1; call BeforePlayerDraw; stloc; try { orig } finally { call AfterPlayerDraw }; AddEventHandler)
+addevent-probe	event:dc.libs.heaps.slib.Hook_AnimManager::_update>CoopSyncFixes::CineVisualShouldUpdate	SRC CoopSyncFixes/CoopSyncFixes.CinematicVisualManagers.cs:66-70 (ldarg.1; call CineVisualShouldUpdate; brtrue forward; ret; forward: orig; call CineVisualUpdateCompleted; AddEventHandler)
+addevent-probe	event:dc.pr.Hook_Game::genSecretLevel>CoopSyncFixes::SecretParentMap	SRC CoopSyncFixes/CoopSyncFixes.SecretFamily.cs:69-76 (ldarg.1; ldarg.2; call SecretParentMap; stloc; orig; call ObserveNativeSecretMap; AddEventHandler)
+addevent-probe	event:dc.pr.Hook_Game::genSecretLevel>CoopSyncFixes::BeginGeneratedRouteGraph	SRC CoopSyncFixes/CoopSyncFixes.RouteGeneratedGraphs.cs:68-77 (ldarg.1; ldarg.2; call BeginGeneratedRouteGraph; stloc; try { orig; call ValidateGeneratedRouteGraph } finally { call EndGeneratedRouteGraph }; AddEventHandler)
+addevent-probe	event:dc.pr.Hook_Game::loadMainLevel>CoopSyncFixes::BeforeRouteMain	SRC CoopSyncFixes/CoopSyncFixes.Routes.cs:45, 54-63 (RouteHook: ldarg 3; call BeforeRouteMain; orig; AddEventHandler)
+addevent-probe	event:dc.pr.Hook_Game::activateSubLevel>CoopSyncFixes::BeforeRouteSub	SRC CoopSyncFixes/CoopSyncFixes.Routes.cs:46, 54-63 (RouteHook: ldarg 2, 3; call BeforeRouteSub; orig; AddEventHandler)
+addevent-probe	event:dc.cine.Hook_LevelTransition::loadNewLevel>CoopSyncFixes::BeforeRouteLoad	SRC CoopSyncFixes/CoopSyncFixes.Routes.cs:47, 54-63 (RouteHook: ldarg 1; call BeforeRouteLoad; orig; AddEventHandler)
+addevent-probe	event:dc.en.inter.Hook_Portal::onActivate>CoopSyncFixes::BeforeRoutePortal	SRC CoopSyncFixes/CoopSyncFixes.Routes.cs:48-52, 54-63 (RouteHook of each Portal type's onActivate: on the pinned GameProxy 2A1803BA only dc.en.inter.Portal; ldarg 1; call BeforeRoutePortal; orig; AddEventHandler)
+addevent-probe	event:dc.pr.Hook_Game::loadMainLevel>CoopSyncFixes::BeginGeneratedRouteLoad	SRC CoopSyncFixes/CoopSyncFixes.World.cs:410-428 (ldarg.1; ldarg.3; call BeginGeneratedRouteLoad; stloc; try { orig with JoinForcedSeed } finally { call EndGeneratedRouteLoad }; AddEventHandler)
+addevent-probe	event:dc.cine.Hook_LevelTransition::loadNewLevel>CoopSyncFixes::DeferNativeTransitionLoad	SRC CoopSyncFixes/CoopSyncFixes.JoinLease.cs:34-39 (ldarg.0; ldarg.1; call DeferNativeTransitionLoad; brfalse run; ret; run: orig; AddEventHandler)
+addevent-probe	event:dc.en.inter.Hook_Elevator::fixedUpdate>CoopSyncFixes::TryBeforeElevatorPhysics	SRC CoopSyncFixes/CoopSyncFixes.Elevators.cs:63, 140-165 (CreateElevatorNativeHook, activation false: ldarg.1; call TryBeforeElevatorPhysics; orig; ldarg.1; call TryAfterElevatorPhysics; AddEventHandler)
+addevent-probe	event:dc.en.inter.elevator.Hook_SimpleElevator::onActivate>CoopSyncFixes::TryAllowElevatorActivation	SRC CoopSyncFixes/CoopSyncFixes.Elevators.cs:64, 140-165 (CreateElevatorNativeHook, activation true: ldarg.1; ldarg.2; call TryAllowElevatorActivation; brtrue run; ret; run: orig; AddEventHandler)
+addevent-probe	event:dc.pr.Hook_Level::registerEntity>CoopSyncFixes::ElevatorEntityRegistered	SRC CoopSyncFixes/CoopSyncFixes.Elevators.cs:65-69, 168-182 (CreateElevatorMembershipHook: call InvalidateElevatorScans; try { orig } finally { call InvalidateElevatorScans }; M1 the first call is this event's own probe, which forwards to InvalidateElevatorScans)
+addevent-probe	event:dc.pr.Hook_Level::unregisterEntity>CoopSyncFixes::ElevatorEntityUnregistered	SRC CoopSyncFixes/CoopSyncFixes.Elevators.cs:65-69, 168-182 (as registerEntity; this event's own probe ElevatorEntityUnregistered)

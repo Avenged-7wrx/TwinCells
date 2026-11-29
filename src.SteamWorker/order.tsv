@@ -1,0 +1,5 @@
+# Compile order of TwinCells.SteamWorker.dll (migration design section 10 item 20): the worker's own Build.ps1 order (steam-invites
+# build-29b14, Build.ps1:11), which spike S-IF1c proved against 3D574B49. Read by build/build.ps1: every .cs file of this folder
+# is listed once, in this order, with its exact case. Columns (one TAB): seq, file.
+1	SteamPresenceReliability.cs
+2	SteamInviteRuntime.cs

@@ -1,0 +1,444 @@
+# Gate G-IL, -Scope legacy (migration design gate G-IL; M1 B1b): every difference between the legacy/ part of TwinCells.dll
+# and release 378BE6B0 must be listed here, with the SHA-256 (first 16 hex digits) of the built content it allows, and
+# every entry must occur. Same format, normalisation and kinds as il-allowlist.txt (the M0 list, kept unchanged for the
+# default -Scope all), whose header explains them.
+# Scope (G-IL.ps1 header): the built types whose outermost declared type has the origin legacy in the build's
+# type-origin.tsv (compiler-made nested types inherit it), <Module>, the assembly-level rows (assembly, module, PE,
+# assembly/module references, resources, exported types), and the members of compiler-made top-level types that both
+# sides have. parts/ and worker types are out of scope (G-PARITY covers parts/). Every src/ and generated type is in
+# scope (M1 B1 review round 4, fail closed; round 2 took only the types this list pins, so deleting a row unpinned its
+# type): the 21 M0 src/ type rows below (the start-up safety code: StartupGate, LegacyGuard, EnvironmentPins,
+# ProxyMemberCheck, the settings import, ...) keep them IL-pinned, with all their nested types; an edit to one of them
+# (B3: StartupGate, EnvironmentPins, ProxyMemberCheck) needs a reviewed re-pin. A new src/ type (the M1 platform) needs a
+# type-added row here or a reviewed exemption row in il-legacy-src-exempt.txt (its code is covered by G6, G8, G9-G11 and
+# the offline tests).
+# This list = il-allowlist.txt without its 3 compiler-made inline-array type rows (out of scope, they would fail as
+# unused), plus the M1 entries of each batch, each with its reason. Matching is case-sensitive. After an intended edit:
+# G-IL.ps1 -Scope legacy -UpdateHashes, then review the diff of this file.
+#
+# M1 legacy entries expected (migration design gate G-IL): the 2 ModEntry methods of B3 (ModuleHost.Install / Frame),
+# access-widened metadata rows of the part batches (flags only, body hash equal), and the assembly-level rows that M1
+# code adds (assembly references, InternalsVisibleTo in the assembly attributes, resources), listed per batch.
+
+# ---------------------------------------------------------------------------------------------------------------------
+# M0 (copied from il-allowlist.txt, compiler-made type rows removed)
+
+# M0a: the 2 legacy methods that use compiler-made inline-array types (Roslyn 5.0.25 vs the release's 5.3). The types
+# themselves (<>y__InlineArray3/5/7`1) are compiler-made top-level types the release lacks: out of scope.
+method-changed	DeadCellsMultiplayerMod.SteamConnect::GetSteamNativeSearchPaths|System.Collections.Generic.IEnumerable`1<String>()	A2F4631C5E3792D2
+method-changed	NetNode/<RecvLoop>d__#::MoveNext|Void()	682A8BE4DE45FF5C
+# M0a: the reference set is DCCM 35.13.5 (the release was compiled against DCCM 35.12.10 and Steamworks.NET
+# 2025.163): assembly reference versions only.
+asmref-changed	HashlinkSharp	4E73353EB2E8E9DF
+asmref-changed	HaxeProxy	4E73353EB2E8E9DF
+asmref-changed	ModCore	4E73353EB2E8E9DF
+asmref-changed	ModCore.Common	4E73353EB2E8E9DF
+asmref-changed	Steamworks.NET	D89EEC3BFC7B2647
+# M0a: own identity. Assembly name TwinCells, version 0.3.0.0, company/product/title/file version, informational
+# version (stamp ignored), InternalsVisibleTo renamed to TwinCells.ProtocolReplay.Tests (M0b); module name TwinCells.dll.
+assembly-changed	assembly	E51B2C44F6B3A5CD
+module-changed	module	B5EEAF4EF122AA31
+
+# ---------------------------------------------------------------------------------------------------------------------
+# M0b (project plan section 10, M0b). Every entry below was reviewed against the source diff; the receipt migration design lists them.
+
+# M0b new code: src/ (namespace TwinCells.*), pinned here as in il-allowlist.txt (M1 B1 review round 2; B1b had dropped
+# these rows). Members of these types are folded into the type entries (hash included).
+type-added	TwinCells.Identity.Product	E2BE08D5DCF9E0DB
+type-added	TwinCells.Compat.LegacyNames	40C0FFE49BB0A8AA
+type-added	TwinCells.Compat.PeerCompat	DEFEAC60A12D0FF4
+type-added	TwinCells.Compat.PeerKind	BA9DC03DC2D8A2A7
+type-added	TwinCells.Compat.LobbyVerdict	D39E0B41E6C26112
+type-added	TwinCells.Settings.LegacySettingsImport	CAC3D364A9756E2A
+type-added	TwinCells.Settings.LegacySettingsImport/Kind	8D11233FA9987118
+type-added	TwinCells.Settings.LegacySettingsImportResult	F65D2954626C8340
+type-added	TwinCells.Settings.MenuConfigLocation	47DD9B031119A202
+type-added	TwinCells.Startup.EnvironmentPins	20D0B0DC34F64EBC
+# Legacy guard by modinfo and references, not folder names (review R1-2, R2-3): the parsed modinfo and loaded-assembly
+# facts, and LegacyGuard's delegate cache (CompareNames method group).
+type-added	TwinCells.Startup.ModFolderFacts	ABF0168302CD28E7
+type-added	TwinCells.Startup.LoadedAssemblyFacts	DE99985263314489
+type-added	TwinCells.Startup.LegacyGuard/<>O	BFA7CD6A7F389879
+type-added	TwinCells.Startup.LegacyGuard	B3B593F5DC31A3EF
+type-added	TwinCells.Startup.ProxyMemberCheck	59FA8EED9D31BC38
+type-added	TwinCells.Startup.ProxyMemberCheck/Result	36D0038E0D0A2E44
+type-added	TwinCells.Startup.StartupGate	7B6ED08C2D5531E9
+# StartupGate's delegate cache (NoticeMainMenu hook) and its no-op notice callback lambda.
+type-added	TwinCells.Startup.StartupGate/<>O	149C0F5EBE0F5B57
+type-added	TwinCells.Startup.StartupGate/<>c	870D25FBFF931C84
+type-added	TwinCells.UI.GameLanguage	4A52D25CE8AFB5BD
+# Assembly-level effects of src/:
+# StartupGate hashes hlboot.dat and the DCCM host files (SHA256 in System.Security.Cryptography).
+asmref-added	System.Security.Cryptography	267ED15072837C2D
+# Gate G8: the GameProxy member list embedded for the start-up check.
+resource-added	TwinCells.GameProxyMembers.txt	1D28B0EBEB9D6D26
+
+# Identity: BuildInfo.Version "0.8.91" -> "TwinCells-0.3.0-alpha.0", SourceMarker, NetworkProtocolVersion 19 -> 100
+# (constants, inlined into every user): handshake lines, validator, mismatch log, launch descriptor, start-up log.
+field-changed	DeadCellsMultiplayerMod.BuildInfo::Version:String	A9E606220151230E
+field-changed	DeadCellsMultiplayerMod.BuildInfo::SourceMarker:String	4BA9C4D91DC730EB
+field-changed	DeadCellsMultiplayerMod.BuildInfo::NetworkProtocolVersion:Int32	040D097EF232C86C
+method-changed	NetNode::BuildHelloLine|String()	4A000E6132C12A0F
+method-changed	NetNode::BuildWelcomeLine|String()	D46876C6E2BA8B19
+method-changed	NetNode::TryValidateHandshakeLine|Boolean(String,String,Int32&,String&,String&)	86AA231FC2CCE588
+method-changed	NetNode::RejectIncompatiblePeer|Boolean(String,String)	D9A5D6602BA27990
+method-changed	DeadCellsMultiplayerMod.RunLaunchCoordinator::CreateOrReuseHostDescriptor|DeadCellsMultiplayerMod.PortableCore.RunLaunchDescriptor(Int32,Int32,String,String,System.Nullable`1<Double>,Int32,Int32,UInt64,Int32,Int32,Int32,Int32,String,String,UInt64,String)	46766DF87CB20538
+method-changed	DeadCellsMultiplayerMod.RunLaunchCoordinator::ValidateRemoteDescriptorLocked|String(DeadCellsMultiplayerMod.PortableCore.RunLaunchDescriptor)	7A652D497A29E93D
+# Identity: BuildInfo.SourceMarker / Version / protocol in the start-up log lines.
+method-changed	DeadCellsMultiplayerMod.ModEntry::DeadCellsMultiplayerMod.Interface.ModuleInitializing.IOnAdvancedModuleInitializing.OnAdvancedModuleInitializing|Void(DeadCellsMultiplayerMod.ModEntry)	5445657B05481366
+
+# Identity: settings config name "DeadCellsMultiplayerMod.MultiplayerSettings" -> "TwinCells.Settings" (constant and
+# static field initialiser new Config<...>(ConfigName)); one-time read-only import of the old settings before the
+# first load.
+field-changed	DeadCellsMultiplayerMod.MultiplayerSettingsStorage::ConfigName:String	3F23706EFE999BFF
+method-changed	DeadCellsMultiplayerMod.MultiplayerSettingsStorage::.cctor|Void()	0FCA5A51F3872C42
+method-changed	DeadCellsMultiplayerMod.MultiplayerSettingsStorage::EnsureDataNormalizedUnsafe|DeadCellsMultiplayerMod.MultiplayerSettingsData()	95D817E3E1FA30FE
+method-added	DeadCellsMultiplayerMod.MultiplayerSettingsStorage::EnsureLegacyImportUnsafe|Void()	6ED0D36347B78F18
+field-added	DeadCellsMultiplayerMod.MultiplayerSettingsStorage::_legacyImportChecked:Boolean	A97A28AAD36D4E18
+
+# Identity: auto-start mutex "DeadCellsMultiplayerMod.AutoStart" -> "TwinCells.AutoStart" (constant used in TickMenu).
+field-changed	DeadCellsMultiplayerMod.LobbySession::AutoStartMutexName:String	35D9C87DE4E7F805
+method-changed	DeadCellsMultiplayerMod.LobbySession::TickMenu|Void(Double)	266E3C6DDF7FEC4A
+
+# Identity: menu config (game root)/mods/DeadCellsMultiplayerMod/config.json -> mods/TwinCells/config.json, with a
+# read-only fallback to the old file until the new one exists.
+method-changed	DeadCellsMultiplayerMod.LobbySession::GetConfigPath|String()	D344CBCCE0970010
+method-changed	DeadCellsMultiplayerMod.LobbySession::LoadConfig|Void()	6F2573A26C4FBFF3
+method-added	DeadCellsMultiplayerMod.LobbySession::GetConfigReadPath|String()	D2E6A9495CFEED63
+
+# Steam lobby: marker dccm_mod "DeadCellsMultiplayerMod" -> "TwinCells" (constant; create, code search), tc_proto/tc_build
+# written, join decision through PeerCompat.DecideLobby (refuses lobbies without tc_proto).
+field-changed	DeadCellsMultiplayerMod.SteamConnect::ModMarkerLobbyValue:String	F297FBA202BD5788
+method-changed	DeadCellsMultiplayerMod.SteamConnect::ExecuteHost|DeadCellsMultiplayerMod.SteamConnect/WorkerResponse(DeadCellsMultiplayerMod.SteamConnect/WorkerRequest,String,Boolean&)	D935D80E18D36159
+method-changed	DeadCellsMultiplayerMod.SteamConnect::TryCreateLobbyForP2PHost|Boolean(Int32,String,DeadCellsMultiplayerMod.SteamConnect/SteamLobbyVisibility,DeadCellsMultiplayerMod.SteamConnect/HostLobbyResult&)	3ED24705605FF229
+method-changed	DeadCellsMultiplayerMod.SteamConnect::TryResolveLobbyIdByCode|Boolean(String,UInt64&,String&)	9EF794F91272AE09
+method-changed	DeadCellsMultiplayerMod.SteamConnect::SetCompatibilityLobbyData|Void(Steamworks.CSteamID)	034F0DE1E9DFBDD5
+method-changed	DeadCellsMultiplayerMod.SteamConnect::TryValidateLobbyCompatibility|Boolean(Steamworks.CSteamID,Boolean&,String&)	C2BF9D87C7F76B6C
+
+# Refusal text: version-mismatch popup / host notice (HELLO and WELCOME, both roles) and the Steam join popup show the
+# Twin Cells text (PeerCompat) in the game language and log the refusal. The popup lambda (b__0 of its closure)
+# captures title and body.
+method-changed	DeadCellsMultiplayerMod.LobbySession::NotifyProtocolMismatch|Void(String,Int32,String,Int32,NetRole)	B4BD6F4B4E29AA91
+method-changed	DeadCellsMultiplayerMod.LobbySession/<>c__DisplayClass#_0::<NotifyProtocolMismatch>b__0|Void()	9F0FBD8B4420ED4C
+field-added	DeadCellsMultiplayerMod.LobbySession/<>c__DisplayClass#_0::title:String	B3953A9301E8109B
+field-added	DeadCellsMultiplayerMod.LobbySession/<>c__DisplayClass#_0::body:String	B3953A9301E8109B
+method-changed	DeadCellsMultiplayerMod.LobbySession::ApplySteamJoinResult|Void(dc.pr.TitleScreen,Boolean,DeadCellsMultiplayerMod.SteamConnect/JoinLobbyResult,Boolean)	D6F6F507C14A48F0
+# ApplySteamJoinResult's refusal popup adds a third "() => ShowJoinTransportMenu(screen)" lambda (b__2), identical in
+# body to the release's b__0 and b__1 (VERIFIED in the IL dumps).
+method-added	DeadCellsMultiplayerMod.LobbySession/<>c__DisplayClass#_0::<ApplySteamJoinResult>b__2|Void()	FC77B6BF1C028A46
+
+# Legacy guard + verifier: StartupGate runs first in Initialize; the DCCM event handlers return at once when blocked.
+method-changed	DeadCellsMultiplayerMod.ModEntry::Initialize|Void()	74D10FB010D8075C
+method-changed	DeadCellsMultiplayerMod.ModEntry::OnGameEndInit|Void()	6C08E8B8BB2B31A7
+method-changed	DeadCellsMultiplayerMod.ModEntry::OnHeroInit|Void()	4757B92C1D796DDE
+method-changed	DeadCellsMultiplayerMod.ModEntry::ModCore.Events.Interfaces.Game.Hero.IOnHeroUpdate.OnHeroUpdate|Void(Double)	CDBEE88918FDAA2F
+
+# ---------------------------------------------------------------------------------------------------------------------
+# M0 review fixes (FIXES-PRODUCT.md). Entries above whose hash these fixes changed: TwinCells.Startup.LegacyGuard,
+# StartupGate, StartupGate/<>c and TwinCells.Compat.LegacyNames (R1-2, R2-3); NetNode::RejectIncompatiblePeer (R2-1:
+# records that the refusal was shown); LobbySession::NotifyProtocolMismatch (R2-2: host notice, no client HUD message);
+# SteamConnect::TryResolveLobbyIdByCode and TwinCells.Compat.PeerCompat (R2-1 IsRecordableWelcome, R2-4).
+
+# R2-1, client: the first WELCOME line is kept on the network thread (TCP read loop, Steam payload loop); the
+# disconnect path (CleanupClient's critical action) first shows a refusal for a kept incompatible WELCOME that was not
+# handled yet, through RejectIncompatiblePeer, which now records that the refusal was shown.
+field-added	NetNode::_firstWelcomeLine:String	283434A3CCADB3A8
+field-added	NetNode::_peerRefusalShown:Int32	F19296910026650D
+method-added	NetNode::NoteIncomingHandshakeLine|Void(String)	B936C461E2F3BCF8
+method-added	NetNode::ShowUnhandledWelcomeRefusal|Void()	E6E594B4EB18F686
+method-changed	NetNode/<ReadIncomingLinesLoop>d__#::MoveNext|Void()	F6773DBF468CF4DB
+method-changed	NetNode/<ProcessIncomingSteamPayloadAsync>d__#::MoveNext|Void()	0083A075CC16AB1F
+method-changed	NetNode::<CleanupClient>b__#_0|Void()	0CA9CDC88DA291F6
+# R2-1, host (TCP): a peer whose HELLO was refused is marked, its further lines are dropped, and its socket closes after
+# 1.5 s (ScheduleRefusedTcpPeerClose) instead of at once, so an Alpha2 / 0.5.1 client handles our WELCOME first.
+field-added	NetNode::RefusedTcpPeerLingerMs:Int32	FFB34D0C5C5AD8C9
+field-added	NetNode/ClientConnection::_refused:Int32	F19296910026650D
+property-added	NetNode/ClientConnection::Refused:Boolean()	D9E7346FB5455F1A
+method-added	NetNode/ClientConnection::get_Refused|Boolean()	2FB72E1323610EB0
+method-added	NetNode/ClientConnection::TryMarkRefused|Boolean()	3D7601C5E221854B
+method-added	NetNode::ScheduleRefusedTcpPeerClose|Void(System.Threading.CancellationTokenSource,System.Threading.CancellationToken)	39412C1FD7E11F41
+method-added	NetNode/<>c__DisplayClass#_0::<ScheduleRefusedTcpPeerClose>b__0|System.Threading.Tasks.Task()	4C451D4695A15577
+type-added	NetNode/<>c__DisplayClass#_0/<<ScheduleRefusedTcpPeerClose>b__0>d	EF0D68EBCC4493B7
+field-added	NetNode/<>c__DisplayClass#_0::receiveCancellation:System.Threading.CancellationTokenSource	F877F4C385895405
+field-added	NetNode/<>c__DisplayClass#_0::cancellationToken:System.Threading.CancellationToken	9301E5365E5F2AB7
+method-changed	NetNode/<ProcessIncomingLinesLoop>d__#::MoveNext|Void()	1F77D991ACCE317D
+method-changed	NetNode/<>c__DisplayClass#_1::<ProcessIncomingLinesLoop>b__0|Void()	8F2D46C33EB2891D
+# The normalised key NetNode/<>c__DisplayClass#_0 joins the first closure of every NetNode method: the new closure of
+# ScheduleRefusedTcpPeerClose and the ct now captured by ProcessIncomingLinesLoop's closure change the joined type
+# attributes, constructors and the joined "ct" field list.
+type-changed	NetNode/<>c__DisplayClass#_0	86F52C3AC8755346
+method-changed	NetNode/<>c__DisplayClass#_0::.ctor|Void()	6E4417D42014B50D
+field-changed	NetNode/<>c__DisplayClass#_0::ct:System.Threading.CancellationToken	16DC8C3656221A82
+
+# R2-2: host refusal notice. Outside a run: one info line in the host status menu (stored in _hostRefusalNotice,
+# refreshed through a coalesced ShowHostStatusMenu lambda); inside a run: HUD message at most every 30 s. Cleared in
+# NotifyRemoteConnected (host), StopNetworkFromMenu and MarkInRun. The client gets no HUD message (popup only).
+field-added	DeadCellsMultiplayerMod.LobbySession::_hostRefusalNotice:String	8310B59EE07E1925
+field-added	DeadCellsMultiplayerMod.LobbySession::_lastHostRefusalToastUtc:System.DateTime	43BD8D9FBC63496E
+method-added	DeadCellsMultiplayerMod.LobbySession::ShowHostRefusalNotice|Void(String)	B3846752A33EF95B
+method-added	DeadCellsMultiplayerMod.LobbySession/<>c::<ShowHostRefusalNotice>b__#_0|Void()	4B21D4123DEDBBB0
+# The normalised key <>9__#_0 joins the first static-lambda cache field of every LobbySession method; the new lambda's
+# cache adds one more to that joined list.
+field-changed	DeadCellsMultiplayerMod.LobbySession/<>c::<>9__#_0:System.Action	21DA2F449F0A7932
+method-changed	DeadCellsMultiplayerMod.LobbySession::ShowHostStatusMenu|Void(dc.pr.TitleScreen)	023055DE3479041A
+method-changed	DeadCellsMultiplayerMod.LobbySession::NotifyRemoteConnected|Void(NetRole)	3F72B8A5B850E061
+method-changed	DeadCellsMultiplayerMod.LobbySession::StopNetworkFromMenu|Void()	9CE1700E4151EB8A
+method-changed	DeadCellsMultiplayerMod.LobbySession::MarkInRun|Void()	63CAB72E03D18D0E
+
+# R2-4: join by lobby code. The code search is TryFindLobbyByCode (marker as a parameter); when no Twin Cells lobby has
+# the code, a second search with the base mod's marker turns "not found" into the tagged legacy refusal, which
+# ExecuteJoin returns when no lobby id is given.
+field-added	DeadCellsMultiplayerMod.SteamConnect::LobbyCodeNotFoundError:String	C3DE5BB797745484
+method-added	DeadCellsMultiplayerMod.SteamConnect::TryFindLobbyByCode|Boolean(String,String,UInt64&,String&)	651BE4E45C7C1150
+method-changed	DeadCellsMultiplayerMod.SteamConnect::ExecuteJoin|DeadCellsMultiplayerMod.SteamConnect/WorkerResponse(DeadCellsMultiplayerMod.SteamConnect/WorkerRequest)	D4B83D8BDA69D2F5
+
+# R2-5: the settings import decision is recorded in coremod/config/TwinCells.Settings.import.txt ("done" never imports
+# again, also after the player deletes TwinCells.Settings.json; "retry" after a failed read of the old file). Changes
+# EnsureLegacyImportUnsafe and LegacySettingsImport (hashes above), adds the marker writer and the Marker enum.
+method-added	DeadCellsMultiplayerMod.MultiplayerSettingsStorage::WriteLegacyImportMarker|Void(String,String)	4C117F4CE72744C8
+type-added	TwinCells.Settings.LegacySettingsImport/Marker	B715EDCD787A4CE2
+
+# ---------------------------------------------------------------------------------------------------------------------
+# M1 (one block per batch, each entry with its reason). B1: none (parts/ is empty; legacy/ and the pinned src/ types are
+# unchanged).
+
+# M1 B2a: IlBytes (src/Platform/IlBytes.cs, D-M1-07) reads method bodies with System.Reflection.Metadata and refuses a
+# DynamicMethod (System.Reflection.Emit.Lightweight). The new platform types themselves are exempted from this scope by
+# il-legacy-src-exempt.txt; the default form pins their IL (il-allowlist.txt, M1 B2a block).
+asmref-added	System.Reflection.Emit.Lightweight	267ED15072837C2D
+asmref-added	System.Reflection.Metadata	267ED15072837C2D
+
+# M1 B3a: HookHub (src/Platform/HookHub*.cs) calls Harmony: the AssemblyRef 0Harmony (the DCCM HarmonyX 2.16.1 compile reference).
+# The new platform types (HookHub, ModuleTable, ...) are exempted from this scope by il-legacy-src-exempt.txt; the default
+# form pins their IL (il-allowlist.txt, M1 B3a block).
+asmref-added	0Harmony	9D94B77B4AF3FC4B
+
+# M1 B3b: the two ModEntry calls of M1 (migration design 1.3, gate G-IL row): ModEntry::Initialize (the M0b row above, re-pinned:
+# + TwinCells.Platform.ModuleHost.Install(this) right after StartupGate.Run succeeded, D-M1-01) and ModEntry::OnFrameUpdate
+# (+ TwinCells.Platform.ModuleHost.Frame(dt) as its first statement, before the _ready test, D-M1-02). Assembly level: the
+# assembly row (above) re-pinned for the second and last InternalsVisibleTo, TwinCells.Tests.Parts (section 10 items 3 and 12;
+# build/generated/TwinCells.AssemblyInfo.cs). The new ModuleHost types are exempted from this scope by il-legacy-src-exempt.txt;
+# the default form pins their IL (il-allowlist.txt, M1 B3b block).
+method-changed	DeadCellsMultiplayerMod.ModEntry::OnFrameUpdate|Void(Double)	99357D841654FBCB
+
+# M1 B3c (gap G-ALL-1; reviewed re-pins, each row diffed against m1-b03 f2bb979): the M0 src/ types EnvironmentPins (the three
+# DCCM file pins of D-M1-08, PinnedFiles, PinOf, HashMatches; FileMatches and its memo in the new partial file
+# src/Startup/EnvironmentPins.Files.cs), ProxyMemberCheck and ProxyMemberCheck/Result (the owner column of the member list:
+# Member, CoreOwner, CoreMissing, ModuleMissing, Owned, ModuleOwned, CoreOk) and StartupGate (only core-owned missing members
+# block; module-owned ones go to ModuleProxyFailures, which ModuleHost.Install passes to its pre-pass; the verify line is the
+# M0 text while no module member is missing) and the member list resource (the owner column; every line "core" in B3) carry
+# their new hashes in the rows above; their nested StartupGate/<>O and <>c rows are unchanged. Assembly level: the
+# AssemblyRef System.Runtime.Loader (FileMatches prefers the copy in TwinCells' own AssemblyLoadContext) and the two build
+# data resources build.ps1 now embeds (handover B3b-8): TwinCells.Transpilers.tsv and TwinCells.PatchMethods.tsv.
+asmref-added	System.Runtime.Loader	267ED15072837C2D
+resource-added	TwinCells.Transpilers.tsv	0457A3DDC17F1491
+resource-added	TwinCells.PatchMethods.tsv	716714FF42E20E32
+# M1 B4a (reviewed re-pin, b04/repin-review-b04a.txt): resource TwinCells.Transpilers.tsv B263077F -> 2D456D24 (build/transpilers.tsv
+# gains part 18's 8 selfAsserted rows, slots 15-22, and four header lines; D-M1-24). Nothing else of TwinCells.dll changes:
+# TwinCells.SteamWorker.dll is now a compile reference, but no TwinCells.dll code uses it before part 18 is ported (no
+# AssemblyRef yet; the batch that ports part 18 adds that row). The row above carries the new hash; no row added or removed.
+# M1 B4b (part 18; migration design section 10 item 3): the AssemblyRef TwinCells.SteamWorker that part 18's calls of
+# SteamInviteRuntime.InitializeParent and Tick bring. The part type itself is out of this scope (G-PARITY covers parts/);
+# HookHub, HookHubCommit and ModuleTable are M1 src/ types of il-legacy-src-exempt.txt (their reviewed re-pin is in
+# il-allowlist.txt).
+asmref-added	TwinCells.SteamWorker	80CC02F1EA4FEDD9
+# M1 B5a (parts 1, 2, 14): the AssemblyRefs System.Reflection.Emit.ILGeneration and System.Reflection.Primitives (the part
+# code's ILGenerator, Label, OpCode, OpCodes, DynamicMethod; see il-allowlist.txt, M1 B5a block) and the access widenings of
+# the two legacy DeadBase targets of parts 1 and 2 (private -> internal so HookHub.Method can name them by nameof; flags
+# only, body hash equal). The resource rows above carry the B5a hashes (reviewed re-pin in il-allowlist.txt). The part types
+# are out of this scope (G-PARITY covers parts/); BreadcrumbRow is an M1 src/ type of il-legacy-src-exempt.txt.
+asmref-added	System.Reflection.Emit.ILGeneration	267ED15072837C2D
+asmref-added	System.Reflection.Primitives	267ED15072837C2D
+method-changed	DeadCellsMultiplayerMod.DeadBase::EnsureViewportTracksHero|Void(Boolean)	75E295948B50D14A
+method-changed	DeadCellsMultiplayerMod.DeadBase::PinAnchoredGroundedCorpse|Void(dc.en.HeroDeadCorpse)	1A1DBF93B729C4BA
+# M1 B5b (parts 3, 5): the access widenings of the 14 legacy targets of parts 3 and 5 (private -> internal so HookHub.Method
+# and HookHub.Ctor can name them by nameof; flags only, body hash equal; review record offline verification).
+# The resource rows above carry the B5b hashes (reviewed re-pin in il-allowlist.txt, M1 B5b block). The part types are out of
+# this scope (G-PARITY covers parts/); the <PrivateImplementationDetails> member CoopDiagRules made is a build-only member of a
+# compiler-made type (ignored in this scope).
+method-changed	DeadCellsMultiplayerMod.Ghost.GhostBase.GhostKing::EnsureRuntimeDependencies|Void()	E503E164FC388150
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::FlushHostDeathTombstoneResends|Void(NetNode)	5F046771F7C74D7A
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::FlushHostDirtyMobQueue|Void(NetNode)	633212A2E9F3CCC5
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::FlushHostMobRegistry|Void(NetNode)	B6FA3BDF90DF951A
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::FlushHostPriorityResync|Void(NetNode)	E30687D55792E221
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::FlushHostPriorityResyncPass|Void(NetNode,Boolean,Boolean,Boolean)	B0D28CC782D9248B
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::OnFrameUpdateCore|Void(Double)	812D00A41759E111
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::RunHostRemotePlayerActivationPass|Void(NetNode)	7A82734012967491
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ScanHostBossPartDespawns|Void(NetNode)	0614D039299DAD0C
+method-changed	DeadCellsMultiplayerMod.ModEntry::EnsureClientKingSlot|DeadCellsMultiplayerMod.Ghost.GhostBase.GhostKing(Int32)	E38F74F407CDEF0C
+method-changed	DeadCellsMultiplayerMod.ModEntry::IsHeroRuntimeReadyForCoop|Boolean(dc.pr.Game,dc.en.Hero)	573CAC4FA0487477
+method-changed	DeadCellsMultiplayerMod.ModEntry::RecreateClientHead|Void(Int32)	54C1BF94D56B6BAE
+method-changed	DeadCellsMultiplayerMod.ModEntry::ResolveLocalDownedAnchor|Void(dc.en.Hero,Double,Double,Double&,Double&)	3BA8006D87404C0A
+method-changed	NetNode::TryHandleFastPathLine|Boolean(String,System.Nullable`1<Int32>)	6DAE36BF03E91577
+# M1 B6a (parts 4, 6, 8, 9): the access widening of NetNode.HandleLine (part 8's typed transpiler target; private -> internal so
+# HookHub.Method can name it by nameof; flags only, body hash equal; review record offline verification). The
+# resource row TwinCells.PatchMethods.tsv above carries the B6a hash (slots 31-39; reviewed re-pin in il-allowlist.txt, M1 B6a block).
+method-changed	NetNode::HandleLine|Boolean(String,System.Nullable`1<Int32>,String&)	0E80AD97153BF66F
+# M1 B6b (parts 11, 12, 13, 15): the access widenings of three legacy targets (flags only, body hash equal; review record
+# offline verification): MobsSynchronization.AddTrackedMobLocked (part 11's transpiler target) and
+# CoopAdvancedHardening.ApplyPendingPermanentProgress (part 15's) private -> internal, and the nested class
+# NetNode.LatestValueQueue<TKey,TValue> private -> internal (part 12's closed target type, named by typeof). The resource rows
+# TwinCells.Transpilers.tsv (the notes of slots 5 and 6 only), TwinCells.PatchMethods.tsv (slots 39-43) and TwinCells.GameProxyMembers.txt (part 15's 7
+# GameProxy members, owner RuneDrop) above
+# carry the B6b hashes (reviewed re-pins in il-allowlist.txt, M1 B6b block).
+method-changed	DeadCellsMultiplayerMod.AdvancedCoop.CoopAdvancedHardening::ApplyPendingPermanentProgress|Void()	9B83D742C6A5D167
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::AddTrackedMobLocked|Int32(dc.en.Mob)	EAC714FE86BC7AD9
+type-changed	NetNode/LatestValueQueue`2	F9BFAFE7186DC0DD
+# M1 B7a (parts 21, 22, 23, 24): the access widenings of 14 legacy targets (Private -> Assembly, flags only, body hash equal; review
+# record offline verification): MobsSynchronization ShouldProcessClientVisualState, RunWithAuthoritativeClientMobDie,
+# TryQueueClientMobAttack (part 21), TryClearHostMobInvalidPlayerTargets (22), TryApplyHostBossFinishingHit, TryReplayIncomingSpecialHitReaction,
+# ReadAttackIntentDamage (24); ModEntry DisposeClientSlot, DisposeClientSlotForSubLevelTransition (22), ComputeLevelBranchToken,
+# ShouldKeepRemoteKingVisibleInRoom, ApplyRemoteDownedGhostPositions, FindNearestReviveTarget (23); Kinghead.UpdateHeadFxWithKingContext (23);
+# and the nested class ModEntry.RemoteDownedState NestedPrivate -> NestedAssembly (FindNearestReviveTarget's return type). NetNode::RejectIncompatiblePeer
+# (part 24's target; its M0b row above) and the resource rows TwinCells.PatchMethods.tsv, TwinCells.Transpilers.tsv and
+# TwinCells.GameProxyMembers.txt above carry the B7a hashes (reviewed re-pins in il-allowlist.txt, M1 B7a block).
+method-changed	DeadCellsMultiplayerMod.KingHead.Kinghead::UpdateHeadFxWithKingContext|Void(Double)	7F4C8ED7CA467722
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ReadAttackIntentDamage|Double(dc.tool.atk.AttackData)	EDBB315EA3C3A467
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::RunWithAuthoritativeClientMobDie|Void(dc.en.Mob,System.Action)	4180FAB580713F23
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ShouldProcessClientVisualState|Boolean(dc.en.Mob)	06B245CFE3BCD1AB
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryApplyHostBossFinishingHit|Void(dc.en.Mob,Int32)	C974B3742BECAAF4
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryClearHostMobInvalidPlayerTargets|Boolean(dc.en.Mob)	7C3377BF1F520A8E
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryQueueClientMobAttack|Void(dc.en.Mob,String,Boolean,System.Nullable`1<Int32>,Int32,Int32)	F5C92A3FFCAA45BB
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryReplayIncomingSpecialHitReaction|Void(dc.en.Mob,Double)	041FE2573163AEB1
+method-changed	DeadCellsMultiplayerMod.ModEntry::ApplyRemoteDownedGhostPositions|Void(NetNode)	3115FD8D2416D136
+method-changed	DeadCellsMultiplayerMod.ModEntry::ComputeLevelBranchToken|Int32(dc.pr.Level,String)	4126405C74D46C75
+method-changed	DeadCellsMultiplayerMod.ModEntry::DisposeClientSlot|Void(Int32,Boolean)	237A8F4E6CEFA52E
+method-changed	DeadCellsMultiplayerMod.ModEntry::DisposeClientSlotForSubLevelTransition|Void(Int32,Boolean)	3DF80F99B5011EDA
+method-changed	DeadCellsMultiplayerMod.ModEntry::FindNearestReviveTarget|DeadCellsMultiplayerMod.ModEntry/RemoteDownedState()	4607EC2E64D0EFE3
+method-changed	DeadCellsMultiplayerMod.ModEntry::ShouldKeepRemoteKingVisibleInRoom|Boolean(NetNode/RemoteSnapshot,String)	E68209B665E234C5
+type-changed	DeadCellsMultiplayerMod.ModEntry/RemoteDownedState	2591E1C6EFFD3B61
+# M1 B7b (parts 26, 27, 29): the access widenings of 4 legacy targets (Private -> Assembly, flags only, body hash equal; review record
+# offline verification): GhostHero.GetNicknameScale (part 26's HookHub.Method target), ModEntry ShowReviveHintFor,
+# TryConsumeOneFlask and ConsumeRemoteDownedStates (part 29's). The resource rows TwinCells.PatchMethods.tsv and
+# TwinCells.GameProxyMembers.txt above carry the B7b hashes (reviewed re-pins in il-allowlist.txt, M1 B7b block).
+method-changed	DeadCellsMultiplayerMod.GhostHero::GetNicknameScale|Double()	A03AEAC1ADAA5F96
+method-changed	DeadCellsMultiplayerMod.ModEntry::ConsumeRemoteDownedStates|Void(NetNode)	7E0D2ADF24D06449
+method-changed	DeadCellsMultiplayerMod.ModEntry::ShowReviveHintFor|Void(Int32)	39F733A38B9D5309
+method-changed	DeadCellsMultiplayerMod.ModEntry::TryConsumeOneFlask|Boolean(dc.en.Hero)	506B30AD42DF70B4
+# M1 B8a (parts 7 Frame, 10 Lobby): the access widenings of 6 legacy targets and 2 nested types (Private -> Assembly, flags only,
+# body hash equal; review record offline verification): MobsSynchronization IsBossOwnedTransientPart and
+# BuildMobAffectPresencePayload, ModEntry ResetLocalHeroPositionSendCache (part 7's HookHub.Method targets); NetNode SendLineToClientSafe,
+# TryGetOrRegisterSteamClient, CompleteHostHandshake and the nested ClientConnection, SteamClientConnection (part 10's CAP targets and
+# their parameter types). The field LobbySession._hostRefusalNotice (D-M1-14, Private -> Assembly) and the resource rows
+# TwinCells.PatchMethods.tsv and TwinCells.GameProxyMembers.txt above carry the B8a hashes (reviewed re-pins, il-allowlist.txt M1 B8a block).
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::BuildMobAffectPresencePayload|String(dc.en.Mob)	2EA23EDA6B386761
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::IsBossOwnedTransientPart|Boolean(dc.en.Mob)	E7C38BFB05D5C2F4
+method-changed	DeadCellsMultiplayerMod.ModEntry::ResetLocalHeroPositionSendCache|Void()	C2B2C5C9699E9BA3
+method-changed	NetNode::CompleteHostHandshake|Void(Int32)	A3BF725727C712ED
+method-changed	NetNode::SendLineToClientSafe|System.Threading.Tasks.Task(NetNode/ClientConnection,String)	BA2C21A4054CD02F
+method-changed	NetNode::TryGetOrRegisterSteamClient|Boolean(Steamworks.CSteamID,NetNode/SteamClientConnection&)	ADFF8B0A494BD8AD
+type-changed	NetNode/ClientConnection	E38699B7949365EC
+type-changed	NetNode/SteamClientConnection	E38699B7949365EC
+# M1 B8b (parts 28 PartyHud, 30 TransitionGate): the access widenings of 3 legacy targets and 1 nested type (Private -> Assembly, flags
+# only, body hash equal; review record offline verification): MultiplayerUI initkingLife, UpdateSlotLabel and
+# UpdateLifeBar (part 28's HookHub.Method targets) and the nested class MultiplayerUI.LifeSlot (their return and parameter type). The
+# resource rows TwinCells.PatchMethods.tsv and TwinCells.GameProxyMembers.txt above carry the B8b hashes (reviewed re-pins,
+# il-allowlist.txt M1 B8b block).
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI::initkingLife|DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI/LifeSlot(dc.ui.HUD,Int32,dc.ui.hud.LifeBar)	F4363F466ACE30DB
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI::UpdateLifeBar|Void(DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI/LifeSlot,Int32,Int32,Int32,Int32,Int32)	21CB9F64085676F3
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI::UpdateSlotLabel|Void(DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI/LifeSlot,String)	69A23CC98ABF5D35
+type-changed	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI/LifeSlot	B16F856D1BACAC18
+# M1 B9a (parts 16 ShrineDeath, 17 Shrine): the access widenings of 7 legacy targets (Private -> Assembly, flags only, body hash
+# equal; review record offline verification): MobsSynchronization ConsumeIncomingMobRegistry,
+# ResolveTrackedMobForIncomingStateLocked, TryCaptureClientTombstoneForMappedMobLocked (part 17's HookHub.Method targets),
+# FlushPendingClientAuthoritativeDeaths, RunAuthoritativeClientDeathNow, Hook_Mob_onDie (part 16's) and ResetMobTrackingStateLocked
+# (both parts'). The resource rows TwinCells.PatchMethods.tsv, TwinCells.Transpilers.tsv (the notes of slots 7 and 8 only) and
+# TwinCells.GameProxyMembers.txt above carry the B9a hashes
+# (reviewed re-pins, il-allowlist.txt M1 B9a block).
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ConsumeIncomingMobRegistry|Void(NetNode)	53EA33DFABAC116C
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::FlushPendingClientAuthoritativeDeaths|Void()	C8F8FF2113E5CB6F
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::Hook_Mob_onDie|Void(dc.en.Hook_Mob/orig_onDie,dc.en.Mob)	013B6871C4B9872D
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ResetMobTrackingStateLocked|Void()	664F349C29B39F14
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ResolveTrackedMobForIncomingStateLocked|dc.en.Mob(NetNode/MobStateSnapshot,System.Collections.Generic.HashSet`1<dc.en.Mob>)	2685CF3038C1FDDC
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::RunAuthoritativeClientDeathNow|Boolean(dc.en.Mob)	906505592DD7C137
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryCaptureClientTombstoneForMappedMobLocked|Void(dc.en.Mob,String)	601BA323C50586A1
+# M1 B10a (part 19 CoopSyncFixes): the access widenings of 56 legacy targets and 7 nested legacy types (Private -> Assembly, flags only, body
+# hash equal; the (meta) rows of the G-IL report; list offline verification): MobsSynchronization (24 methods and HostMobSyncPriority),
+# NetNode (13 methods and PendingQueue<T>), ModEntry (8), LevelExitSync (5), InteractionSync (4), GameDataSync (2 methods and LevelGraphSync
+# with its four nested node, z-link, gen-data and z-door types, whose public members name each other), the HookHub.Method/Event targets of
+# part 19's nameof (migration design 2.1 row 19, port review 3.3 Widen column; a type only where CS0051/CS0053 needs it). NetNode
+# BuildHelloLine, BuildWelcomeLine and TryValidateHandshakeLine are M0b rows above, re-pinned (their M0b bodies, now widened). The resource rows
+# TwinCells.PatchMethods.tsv, TwinCells.Transpilers.tsv (slots 9-11: helpers and notes) and TwinCells.GameProxyMembers.txt above carry the B10a
+# hashes (reviewed re-pins, il-allowlist.txt M1 B10a block).
+method-changed	DeadCellsMultiplayerMod.GameDataSync::ApplyLevelGraph|Boolean(dc.level.LevelStruct,DeadCellsMultiplayerMod.GameDataSync/LevelGraphSync,dc.level.RoomNode&,String&)	EAE84D5C7D912F86
+method-changed	DeadCellsMultiplayerMod.GameDataSync::ShouldSuppressClientLevelReload|Boolean()	8B10018B1961AFBD
+method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::ApplyRemoteDoorEvents|Void(System.Collections.Generic.List`1<DeadCellsMultiplayerMod.Interaction.InterDoorEvent>)	A4FCD60C40696316
+method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::GetAuthoritativeDoorState|String(dc.en.inter.Door)	202088B50A878994
+method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::TryApplyElevatorRemoteActivation|Void(dc.en.inter.Elevator)	8DCA16028C6830F3
+method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::TryApplyElevatorRemoteState|Void(dc.en.inter.Elevator,DeadCellsMultiplayerMod.Interaction.InterElevatorStateEvent)	F29650E1349FC117
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ApplyIncomingHostMobAttacks|Void(System.Collections.Generic.IReadOnlyList`1<NetNode/MobAttack>)	D8B921ED9FAE45FE
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ApplyIncomingHostMobMoves|Void(System.Collections.Generic.IReadOnlyList`1<NetNode/MobMoveSnapshot>)	D114A5531D290442
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ApplyIncomingHostMobStates|Void(System.Collections.Generic.IReadOnlyList`1<NetNode/MobStateSnapshot>)	189DFEBD74875083
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ApplyIncomingMobDies|Void(System.Collections.Generic.IReadOnlyList`1<NetNode/MobDie>)	2758AACC449D8792
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::AreLikelySameNativeMobProxy|Boolean(dc.en.Mob,dc.en.Mob)	014DE50DE9F21E71
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::AssignHostNetIdsForRebuildLocked|Void(System.Collections.Generic.IReadOnlyList`1<dc.en.Mob>)	FFB078C6C0D6C306
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ClearPendingClientAuthoritativeDeath|Void(dc.en.Mob)	8D1E03F50C5F3F34
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ComputeLevelIdentityToken|Int32(dc.pr.Level)	2EC8ACAFD5273F38
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ConsumeIncomingMobDies|Void(NetNode)	999B2B92B5E99FF1
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::DoesLevelMatchCurrentIdentityLocked|Boolean(dc.pr.Level)	649E8DE5EDF1918C
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::HideClientDeadGhost|Void(dc.en.Mob)	26ADB7B1BE697FAE
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::QueueHostMobRegistryAfterRebuild|Void()	D7E051CAAED32622
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::RebuildMobArray|Boolean(dc.pr.Level)	F9DF662BA5F0800A
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::RememberHostDeathTombstoneLocked|Void(dc.en.Mob,Int32,Double,Double,Int32)	4C95FB21E4BB07F5
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ResetMobTrackingLocked|Void(String)	1636E0D0D2D2BD1B
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ResolveMobFromHitLocked|dc.en.Mob(NetNode/MobHit)	23B0676AE85CB926
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::RetryPendingClientBossAttacks|Void()	B220415A3F7D576E
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::RunClientIncomingFrameConsume|Void(NetNode)	FA3396A90C457608
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryBindUnboundMobByTypeAndSpawnLocked|Boolean(Int32,String,Double,Double,System.Collections.Generic.HashSet`1<dc.en.Mob>,dc.en.Mob&,Boolean&)	F59B094885A29C25
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryBuildHostMobDeltaSnapshot|Boolean(dc.en.Mob,Int32,Boolean,Boolean&,NetNode/MobStateSnapshot&,NetNode/MobMoveSnapshot&,System.Nullable`1<DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization/HostMobSyncPriority>,String)	B1A6F88F2B1BB3CE
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryDeferCulledClientMobDeath|Boolean(dc.en.Mob)	B9615B2B3303A384
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryGetMobSyncId|Boolean(dc.en.Mob,Int32&)	EAF53F40E415E82A
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryRecoverTombstonedSyncIdLocked|Boolean(Int32,String,Double,Double,dc.en.Mob&)	307CF633A6B21943
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryRunPendingCulledMobDeath|Boolean(dc.en.Mob)	336046EFDD38BCA2
+method-changed	DeadCellsMultiplayerMod.ModEntry::ApplyRemoteWeaponUpdate|Void(Int32,String,Int32,Int32,System.Nullable`1<Int32>)	74171D73003823B0
+method-changed	DeadCellsMultiplayerMod.ModEntry::ArmJoinSpawnForCurrentLevel|Void(String)	02AE39CA7945B350
+method-changed	DeadCellsMultiplayerMod.ModEntry::Hook_AnimManager_play|dc.libs.heaps.slib.AnimManager(dc.libs.heaps.slib.Hook_AnimManager/orig_play,dc.libs.heaps.slib.AnimManager,dc.String,System.Nullable`1<Int32>,System.Nullable`1<Boolean>)	2628BB48DE853225
+method-changed	DeadCellsMultiplayerMod.ModEntry::IsReviverPositionValidForLocalCorpse|Boolean(NetNode,Int32)	4DF23976E9EEA0A1
+method-changed	DeadCellsMultiplayerMod.ModEntry::ReceiveGhostAttacks|Void()	E747B3E0E3B1D9D4
+method-changed	DeadCellsMultiplayerMod.ModEntry::ReceiveGhostCoords|Void()	6E1D3D47CB45CBF1
+method-changed	DeadCellsMultiplayerMod.ModEntry::ReceiveGhostWeapons|Void()	C2976C0FF3B0CDC6
+method-changed	DeadCellsMultiplayerMod.ModEntry::TryApplyRemoteWeaponUpdate|Boolean(Int32,String,Int32,Int32,System.Nullable`1<Int32>)	23A3372886599F19
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::ComputeExpectedPlayerCount|Int32(NetNode)	F49FEA17EFE9AF56
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::EnsureReadyStateCache|Void(NetNode)	D54696F9D13B2AD5
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::IsPlayerDownedForExit|Boolean(Int32,Int32)	6156E85834B3810B
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::RefreshActivePlayers|Boolean(NetNode)	99F51F78CE1DF1D0
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::TryBeginCoordinatedTransition|Boolean(NetNode,dc.Entity,dc.en.Hero)	297A414960238E80
+method-changed	NetNode::BroadcastLineSafe|System.Threading.Tasks.Task(String)	C169A9886332FE66
+method-changed	NetNode::CleanupHostClient|Void(NetNode/ClientConnection)	637520D5752FA8C3
+method-changed	NetNode::CleanupHostSteamClient|Void(NetNode/SteamClientConnection)	C80B6E17160CF435
+method-changed	NetNode::IsDroppableTcpRealtimeLine|Boolean(String)	FF29D8462BD0C889
+method-changed	NetNode::IsRealtimeSteamLine|Boolean(String)	7CC66322F6B4710C
+method-changed	NetNode::ResolveSteamSendType|Steamworks.EP2PSend(String)	0D447846F4E66B08
+method-changed	NetNode::SendLineSafe|System.Threading.Tasks.Task(String)	EDEF9F9514A9FB91
+method-changed	NetNode::SendLineToSteamClientSafe|System.Threading.Tasks.Task(NetNode/SteamClientConnection,String,System.Nullable`1<Steamworks.EP2PSend>)	44E7D774AA11EB2C
+method-changed	NetNode::TryHandleMobTrafficFastPath|Boolean(String,System.Nullable`1<Int32>)	4DD3D2B381A14B6F
+method-changed	NetNode::TryHandleMobTrafficLineCore|Boolean(String,System.Nullable`1<Int32>,Boolean,String&)	5B9F6622AE2D3984
+type-changed	DeadCellsMultiplayerMod.GameDataSync/LevelGraphGenDataSync	B16F856D1BACAC18
+type-changed	DeadCellsMultiplayerMod.GameDataSync/LevelGraphNodeSync	B16F856D1BACAC18
+type-changed	DeadCellsMultiplayerMod.GameDataSync/LevelGraphSync	2591E1C6EFFD3B61
+type-changed	DeadCellsMultiplayerMod.GameDataSync/LevelGraphZDoorTypeSync	2A6D261CD320CB73
+type-changed	DeadCellsMultiplayerMod.GameDataSync/LevelGraphZLinkSync	2591E1C6EFFD3B61
+type-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization/HostMobSyncPriority	8684485BDA5E718F
+type-changed	NetNode/PendingQueue`1	81FF1B29E37E051E
+# M1 B10b: the resource TwinCells.Transpilers.tsv re-pinned (build/transpilers.tsv: the notes of slots 7 and 8 only, gaps G9-B10-2 and
+# G9-B10-3; no slot, count or helper changed). No legacy body or flag changed in B10b. The row above carries the new hash.
+# M1 B11-pre (part 20 Opt): the AssemblyRef ModCore.Native (Hashlink.TypeKind, SRC OptHostMobs.cs:100: part 20 is the first part that
+# names a ModCore.Native type) and the access widenings of 9 legacy targets (Private -> Assembly, flags only, body hash equal; review
+# record offline verification): MobsSynchronization IsMobHostileToPlayers, IsSyncMob, IsMobNearAnyRemotePlayer,
+# TryActivateHostMobForRemotePlayer, IsEntityOnCurrentCombatIdentity, IsAcquirablePlayerCombatTargetForMob, Hook_Mob_preUpdate (instance),
+# ModEntry.Hook_MiniMap_track and Minimapreveal.Hook_MiniMap_postUpdate (part 20's HookHub.Method targets, migration design 2.1 row 20 "Widen 9").
+# The resource rows TwinCells.PatchMethods.tsv, TwinCells.Transpilers.tsv and TwinCells.GameProxyMembers.txt above carry the B11-pre hashes
+# (reviewed re-pins, il-allowlist.txt M1 B11-pre block).
+asmref-added	ModCore.Native	4E73353EB2E8E9DF
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::Hook_Mob_preUpdate|Void(dc.en.Hook_Mob/orig_preUpdate,dc.en.Mob)	ABF49AD4E9806554
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::IsAcquirablePlayerCombatTargetForMob|Boolean(dc.en.Mob,dc.Entity,Boolean)	5E14B274A88A93D5
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::IsEntityOnCurrentCombatIdentity|Boolean(dc.Entity)	309F88E7CB1F6BF9
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::IsMobHostileToPlayers|Boolean(dc.en.Mob)	03B32B5A1B5E94D4
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::IsMobNearAnyRemotePlayer|Boolean(dc.en.Mob,System.Collections.Generic.List`1<dc.Entity>)	E5DA653D1E768822
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::IsSyncMob|Boolean(dc.en.Mob)	D1E8A68BF534894B
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryActivateHostMobForRemotePlayer|Boolean(dc.en.Mob)	045FA24DCEBCE9D1
+method-changed	DeadCellsMultiplayerMod.ModEntry::Hook_MiniMap_track|Void(dc.ui.hud.Hook_MiniMap/orig_track,dc.ui.hud.MiniMap,dc.Entity,System.Nullable`1<Int32>,dc.String,System.Nullable`1<Int32>,System.Nullable`1<Boolean>,dc.h2d.Tile,dc.String,dc.String)	AC840D9037D34A41
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.Minimap.Minimapreveal::Hook_MiniMap_postUpdate|Void(dc.ui.hud.Hook_MiniMap/orig_postUpdate,dc.ui.hud.MiniMap)	CD6355B9260BFD62
+# M1 B11a: the three resource rows above re-pinned (reviewed -UpdateHashes on the B11a dev build: TwinCells.PatchMethods.tsv with part 20's 13
+# rows after part 19's, TwinCells.Transpilers.tsv slot 12, TwinCells.GameProxyMembers.txt 2556 lines). No legacy body or flag changed in B11a
+# beyond B11-pre's nine widenings and its AssemblyRef ModCore.Native above.

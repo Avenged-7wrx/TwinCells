@@ -1,0 +1,215 @@
+# Legacy methods that an M2-M6 rewrite touches, with the planned status of the contained patches on them (migration design
+# section 6 input 6, batch B12). Hand-kept; read by build/gen-patch-target-map.ps1, which joins these rows with the
+# install list (build/patch-targets.txt, build/worker-targets.tsv, build/not-installed.tsv, build/legacy-pins.tsv).
+# Sources: project plan section 9.1 (the preliminary map, one rewrite per row) with the corrections of migration design 2.4 (already
+# inline in PLAN 9.1 since 2026-11-17) and the inventory rows they cite (port review 9.8, port review 12.4,
+# port review 15, port review 15.2, port review, port review 5.4); plus, marked "PLAN 9 row N", the
+# direct edits and the PositionGate change that PLAN 9's table names but 9.1 has no row for. The Alpha4 (R-*) rewrites have
+# no target list in PLAN 12 yet; their effect on a patch is its retirement milestone in docs/retirement.tsv.
+# Columns (one TAB): rewrite (id), milestone (M2a|M2b|M3|M4|M5|M6), target (the key of build/patch-targets.txt:
+# Namespace.Type::Method(parameter types), event:<type>::<member> for a native hook, the key column of build/worker-targets.tsv
+# for part 18), part (NN-ModuleId or '-'), subFeature (a build/subfeatures.tsv sub-feature of that part, or '-'), status,
+# source, [note].
+#   status  must still fire   the rewrite calls the legacy method (PLAN 9 rule 1); on a transpiler the generator writes
+#                             "transpiler match (<expected>)" (PLAN 9 rule 2)
+#           transpiler match  the body may change only if the transpiler still reports its expected count (rule 2)
+#           absorbed          the rewrite re-implements the patch's rule and removes the patch
+#           deleted           the rewrite deletes the patch on purpose
+#           review on edit    a relied-on body (build/legacy-pins.tsv): its pin fails the build when the body changes
+#           re-checked        part 18's worker patches: decided again with D15 in M6
+#           no patch          a plan correction: the rewrite touches the method, but no M1 patch of the named part (or of
+#                             any part, with part '-') sits on it; the generator fails if a patch appears there
+# Matching (generator): a row without part matches every patch on its target, a row with a part only that part's, a row
+# with a sub-feature only that sub-feature's; per rewrite the most specific row wins. A rewrite overrides the
+# docs/retirement.tsv default of a patch only when its milestone is earlier than the patch's retirement milestone (a
+# later rewrite finds the patch gone; one at the same milestone is the retirement itself, so - M1 B12a - its most specific row
+# must say the retirement's own status: the generator fails a same-milestone "must still fire" or a disagreeing absorbed / deleted).
+# Every target key was checked to exist: in build/patch-targets.txt, build/worker-targets.tsv or build/legacy-pins.tsv, or
+# (status "no patch") among the methods of TwinCells.dll at m1/b10 (offline verification, 2026-11-25); since M1 B12a
+# G-PATCH resolves every "no patch" key against TwinCells.dll on each build (GPatch.cs, check rewrite-target).
+# Part 20's rows (Opt, batch B11) use the keys of B11's build/patch-targets.txt (branch m1-b11); before B11 the generator
+# reported them as pending; since the B11 merge part 20 is built and its rows are joined and checked (M1 B12a: a pending part
+# fails once all 30 are built).
+# --- FrameScheduler, one pump (M2a): the scheduler phases call the legacy methods themselves, never copies of them.
+M2a-frame-scheduler	M2a	DeadCellsMultiplayerMod.ModEntry::OnFrameUpdate(System.Double)	-	-	must still fire	PLAN 9.1; M1-DESIGN 2.4	every other postfix (parts 10, 23, 24, 28, 30) is called through; part 28's postfix added by 2.4 (port review 5.4 item 1)
+M2a-frame-scheduler	M2a	DeadCellsMultiplayerMod.ModEntry::OnFrameUpdate(System.Double)	03-Diag	-	absorbed	PLAN 9.1	core telemetry
+M2a-frame-scheduler	M2a	DeadCellsMultiplayerMod.ModEntry::OnFrameUpdate(System.Double)	04-DialogPresence	-	deleted	PLAN 9.1
+M2a-frame-scheduler	M2a	DeadCellsMultiplayerMod.ModEntry::OnFrameUpdate(System.Double)	19-SyncFixes	28-cinematic-presentation	deleted	PLAN 9.1; M1-DESIGN 2.4	CSF 28 sits on it twice (Pre First and Post, port review 15 item 2)
+M2a-frame-scheduler	M2a	DeadCellsMultiplayerMod.ModEntry::OnFrameUpdate(System.Double)	30-TransitionGate	-	must still fire	PLAN 9.1
+M2a-frame-scheduler	M2a	DeadCellsMultiplayerMod.ModEntry::ModCore.Events.Interfaces.Game.Hero.IOnHeroUpdate.OnHeroUpdate(System.Double)	19-SyncFixes	28-cinematic-presentation	deleted	M1-DESIGN 2.4	correction: CSF 28's prefix is on ModEntry's explicit IOnHeroUpdate.OnHeroUpdate, not InteractionSync's
+M2a-frame-scheduler	M2a	DeadCellsMultiplayerMod.ModEntry::IsHeroRuntimeReadyForCoop(dc.pr.Game,dc.en.Hero)	03-Diag	-	absorbed	PLAN 9.1
+M2a-frame-scheduler	M2a	DeadCellsMultiplayerMod.ModEntry::ReceiveGhostCoords()	19-SyncFixes	29-elevators	must still fire	PLAN 9.1
+M2a-frame-scheduler	M2a	DeadCellsMultiplayerMod.Interaction.InteractionSync::ModCore.Events.Interfaces.Game.Hero.IOnHeroUpdate.OnHeroUpdate(System.Double)	19-SyncFixes	29-elevators	must still fire	PLAN 9.1; M1-DESIGN 2.4	correction: InteractionSync's carries CSF 29's postfix only
+M2a-frame-scheduler	M2a	DeadCellsMultiplayerMod.ModEntry::hook_boot_update(dc.Hook_Boot/orig_update,dc.Boot,System.Double)	-	-	no patch	PLAN 9.1	touched, no M1 patch
+# --- PlayerRegistry (M2a)
+M2a-player-registry	M2a	DeadCellsMultiplayerMod.ModEntry::DisposeClientSlot(System.Int32,System.Boolean)	22-BossTarget	-	must still fire	PLAN 9.1	until M4
+M2a-player-registry	M2a	DeadCellsMultiplayerMod.ModEntry::DisposeClientSlotForSubLevelTransition(System.Int32,System.Boolean)	22-BossTarget	-	must still fire	PLAN 9.1	until M4; port review 9.8 said "no row yet": M1 B12b found its counter advanced in 8 P1 rows (five U1 rows and U9-bv-branch, -control, -downed; docs/patch-target-map.tsv counterRows), so no reason is needed; the machine-readable "no row yet" is the no-row-yet reason of build/not-installed.tsv
+M2a-player-registry	M2a	DeadCellsMultiplayerMod.GhostHero::DisposeKingRuntime(DeadCellsMultiplayerMod.Ghost.GhostBase.GhostKing)	22-BossTarget	-	must still fire	PLAN 9.1	until M4
+M2a-player-registry	M2a	DeadCellsMultiplayerMod.ModEntry::ComputeLevelBranchToken(dc.pr.Level,System.String)	23-BranchVisibility	branch-visibility	absorbed	PLAN 9.1
+M2a-player-registry	M2a	DeadCellsMultiplayerMod.ModEntry::ShouldKeepRemoteKingVisibleInRoom(NetNode/RemoteSnapshot,System.String)	23-BranchVisibility	branch-visibility	absorbed	PLAN 9.1
+M2a-player-registry	M2a	DeadCellsMultiplayerMod.ModEntry::ApplyRemoteDownedGhostPositions(NetNode)	23-BranchVisibility	branch-corpse	transpiler match	PLAN 9.1	until M4
+M2a-player-registry	M2a	DeadCellsMultiplayerMod.ModEntry::FindNearestReviveTarget()	23-BranchVisibility	branch-corpse	transpiler match	PLAN 9.1	until M4
+M2a-player-registry	M2a	DeadCellsMultiplayerMod.ModEntry::FindNearestReviveTarget()	29-ReviveCost	-	review on edit	port review 9.8	part 29 relies on this body (relied-on pin)
+# --- PositionGate (M2a; PLAN 9 row 7)
+M2a-position-gate	M2a	NetNode::TickSend(System.Double,System.Double,System.Int32,System.String)	07-Frame	posGate	absorbed	PLAN 9 row 7	PositionGate becomes change detection in TickSend
+M2a-position-gate	M2a	DeadCellsMultiplayerMod.ModEntry::ResetLocalHeroPositionSendCache()	07-Frame	posGate	absorbed	PLAN 9 row 7
+# --- MessageRegistry dispatcher (M2a): in front of HandleLine; non-TC1. lines still reach HandleLine.
+M2a-message-registry	M2a	NetNode::HandleLine(System.String,System.Nullable`1<System.Int32>,System.String&)	-	-	must still fire	PLAN 9.1	untouched; G-PATCH-LIVE on the full matrix
+M2a-message-registry	M2a	NetNode::HandleLine(System.String,System.Nullable`1<System.Int32>,System.String&)	19-SyncFixes	28-cinematic-presentation	deleted	PLAN 9.1; PLAN 9.2 row 28	M1 B12a: CSF 28's HandleLine prefixes and finalizer go with CSF 28 in M2a (same-milestone rule of the generator)
+# --- Receive-loop back-pressure (M2a): every patch found on the receive path must still fire.
+M2a-receive-backpressure	M2a	DeadCellsMultiplayerMod.MainThreadPump::EnqueueNetworkMainThreadAsync(System.Action,System.Threading.CancellationToken)	-	-	no patch	PLAN 9.1	touched, no M1 patch
+M2a-receive-backpressure	M2a	NetNode::ProcessIncomingSteamPayloadAsync(System.String,System.Int32,NetNode/SteamClientConnection,System.Threading.CancellationToken)	-	-	no patch	PLAN 9.1	touched, no M1 patch
+M2a-receive-backpressure	M2a	NetNode::RecvLoop(System.Net.Sockets.NetworkStream,System.Threading.CancellationToken,System.Nullable`1<System.Int32>,NetNode/ClientConnection)	-	-	no patch	PLAN 9.1	the TCP receive loop; touched, no M1 patch
+M2a-receive-backpressure	M2a	NetNode::SteamBridgeLoopCore(System.Threading.CancellationToken)	-	-	no patch	PLAN 9.1	the Steam receive loop [I: the loop that drains bridge.TryReadPacket]; touched, no M1 patch
+M2a-receive-backpressure	M2a	NetNode::TryHandleFastPathLine(System.String,System.Nullable`1<System.Int32>)	-	-	must still fire	M1-DESIGN 2.4	CSF #114 (port review 15 item 7) and part 3's rx stamp; #114 is the receive-age bridge that CSF 29 needs after CSF 28 is deleted in M2a (15 item 10, risk R21)
+M2a-receive-backpressure	M2a	NetNode::TryHandleFastPathLine(System.String,System.Nullable`1<System.Int32>)	03-Diag	rx-stamp	absorbed	PLAN 9 row 3	M1 B12a: part 3 is absorbed in M2a (core telemetry), so its rx stamp moves into the core with the back-pressure rewrite [I] (same-milestone rule of the generator)
+M2a-receive-backpressure	M2a	NetNode::TryHandleMobTrafficFastPath(System.String,System.Nullable`1<System.Int32>)	-	-	must still fire	M1-DESIGN 2.4	CSF #75-78 (wire epoch)
+M2a-receive-backpressure	M2a	NetNode::TryHandleMobTrafficLineCore(System.String,System.Nullable`1<System.Int32>,System.Boolean,System.String&)	-	-	must still fire	M1-DESIGN 2.4	CSF #75-78 (wire epoch)
+M2a-receive-backpressure	M2a	NetNode/LatestValueQueue`2<System.ValueTuple`2<System.Int32,System.Int32>,NetNode/MobMoveSnapshot>::Upsert(System.ValueTuple`2<System.Int32,System.Int32>,NetNode/MobMoveSnapshot)	12-Network	-	must still fire	M1-DESIGN 2.4	part 12 (port review 12.4)
+# --- Breadcrumbs (M2a): added by HookHub prefixes/postfixes or in caller code, never by a body edit under a transpiler.
+M2a-breadcrumbs	M2a	DeadCellsMultiplayerMod.DeadBase::EnsureViewportTracksHero(System.Boolean)	02-DeadCamera	-	transpiler match	PLAN 9.1
+M2a-breadcrumbs	M2a	DeadCellsMultiplayerMod.DeadBase::PinAnchoredGroundedCorpse(dc.en.HeroDeadCorpse)	01-CorpseRotation	-	must still fire	PLAN 9.1
+M2a-breadcrumbs	M2a	event:dc.Hook_Entity::applyAttackResult	14-Revive	-	must still fire	PLAN 9.1	HookHub takes the subscription in M2a
+M2a-breadcrumbs	M2a	DeadCellsMultiplayerMod.ModEntry::ModCore.Events.Interfaces.Game.Hero.IOnHeroUpdate.OnHeroUpdate(System.Double)	-	-	must still fire	PLAN 9.1	only CSF 28 sits on it (deleted in M2a)
+M2a-breadcrumbs	M2a	DeadCellsMultiplayerMod.ModEntry::ModCore.Events.Interfaces.Game.Hero.IOnHeroUpdate.OnHeroUpdate(System.Double)	19-SyncFixes	28-cinematic-presentation	deleted	PLAN 9.1	M1 B12a: CSF 28 is deleted in M2a (FrameScheduler row); a breadcrumb added there would find no CSF 28 patch (same-milestone rule of the generator)
+M2a-breadcrumbs	M2a	DeadCellsMultiplayerMod.ModEntry::hook_boot_update(dc.Hook_Boot/orig_update,dc.Boot,System.Double)	-	-	no patch	PLAN 9.1	touched, no M1 patch
+M2a-breadcrumbs	M2a	DeadCellsMultiplayerMod.ModEntry::EnterLocalFakeDeath(dc.en.Hero,NetNode)	-	-	no patch	PLAN 9.1	touched, no M1 patch
+M2a-breadcrumbs	M2a	DeadCellsMultiplayerMod.ModEntry::StartLocalDeadCine(dc.en.Hero)	-	-	no patch	PLAN 9.1	touched, no M1 patch
+M2a-breadcrumbs	M2a	DeadCellsMultiplayerMod.DeadBase::.ctor(dc.en.Hero,DeadCellsMultiplayerMod.Ghost.GhostBase.GhostKing)	-	-	no patch	PLAN 9.1	calls EnsureViewportTracksHero (part 2's transpiler target)
+M2a-breadcrumbs	M2a	DeadCellsMultiplayerMod.DeadBase::update()	-	-	no patch	PLAN 9.1	calls EnsureViewportTracksHero (part 2's transpiler target)
+M2a-breadcrumbs	M2a	DeadCellsMultiplayerMod.DeadBase::CreateCorpse()	-	-	no patch	PLAN 9.1	touched, no M1 patch
+# --- Mob hygiene edits (M2b)
+M2b-mob-hygiene	M2b	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryBuildHostMobDeltaSnapshot(dc.en.Mob,System.Int32,System.Boolean,System.Boolean&,NetNode/MobStateSnapshot&,NetNode/MobMoveSnapshot&,System.Nullable`1<DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization/HostMobSyncPriority>,System.String)	-	-	must still fire	PLAN 9.1	mobs-b D2/D22; the D2 edit gets a unit test that runs together with CSF 12's rule
+M2b-mob-hygiene	M2b	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::RunWithAuthoritativeClientMobDie(dc.en.Mob,System.Action)	-	-	must still fire	PLAN 9.1	D9; parts 21 (Fin) and 25 (Pre, Fin)
+M2b-mob-hygiene	M2b	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::RunWithAuthoritativeClientMobDie(dc.en.Mob,System.Action)	16-ShrineDeath	-	no patch	M1-DESIGN 2.4	correction: part 16 does not patch it (port review 9.7)
+M2b-mob-hygiene	M2b	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ForceNonBossAuthoritativeDeath(dc.en.Mob)	-	-	no patch	PLAN 9.1	M-A-03 (ClientApply); touched, no M1 patch
+M2b-mob-hygiene	M2b	DeadCellsMultiplayerMod.Mobs.Bosses.BossSyncHelpers::IsBossMob(dc.en.Mob)	13-Perf	-	absorbed	PLAN 9.1	M-A-09
+M2b-mob-hygiene	M2b	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ApplyIncomingHostMobStates(System.Collections.Generic.IReadOnlyList`1<NetNode/MobStateSnapshot>)	-	-	must still fire	PLAN 9.1; M1-DESIGN 2.4	correction: CSF 2 Post, 10 Pre, 11 Post, 15 Pre, 25 Pre
+# --- T13 ordinal prefixes, D08 DIED removal (M2b)
+M2b-handleline-ordinal	M2b	NetNode::HandleLine(System.String,System.Nullable`1<System.Int32>,System.String&)	-	-	must still fire	PLAN 9.1; M1-DESIGN 2.4	6 CSF prefixes and 1 CSF finalizer, prefixes of parts 10, 24, 28, 30; parts 28 and 30 match "CPHUD1|" / "CPTG1|" on the raw line (port review 5.4 item 4)
+M2b-handleline-ordinal	M2b	NetNode::HandleLine(System.String,System.Nullable`1<System.Int32>,System.String&)	08-Inventory	-	absorbed	PLAN 9.1	part 8 is absorbed in the same change (M2b direct edit)
+# --- Direct edits (M2b; PLAN 9 rows 6, 7, 8, 11, 12, 13, 15, 26): the part's rule moves into the legacy method.
+M2b-direct-edits	M2b	DeadCellsMultiplayerMod.Ghost.KingWeaponSupport::RequiresVisualOnlyRemoteReplay(System.String,dc.tool.Weapon,System.String&)	06-Flint	-	absorbed	PLAN 9 row 6	direct edit of the alias list
+M2b-direct-edits	M2b	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::IsBossOwnedTransientPart(dc.en.Mob)	07-Frame	bossPart	absorbed	PLAN 9 row 7	HotPaths
+M2b-direct-edits	M2b	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::BuildMobAffectPresencePayload(dc.en.Mob)	07-Frame	affect	absorbed	PLAN 9 row 7	HotPaths (with the COOP_FRAME_STATS reverse-patch stand-in)
+M2b-direct-edits	M2b	NetNode::TryConsumeRemoteWeaponSnapshots(System.Collections.Generic.List`1<NetNode/RemoteWeaponSnapshot>&)	08-Inventory	-	absorbed	PLAN 9 row 8	one of the 3 consumers
+M2b-direct-edits	M2b	NetNode::ClearRemoteRoomMarkers()	08-Inventory	-	absorbed	PLAN 9 row 8	one of the 3 consumers
+M2b-direct-edits	M2b	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::AddTrackedMobLocked(dc.en.Mob)	11-MobRegistration	-	absorbed	PLAN 9 row 11
+M2b-direct-edits	M2b	NetNode/LatestValueQueue`2<System.ValueTuple`2<System.Int32,System.Int32>,NetNode/MobMoveSnapshot>::Upsert(System.ValueTuple`2<System.Int32,System.Int32>,NetNode/MobMoveSnapshot)	12-Network	-	absorbed	PLAN 9 row 12
+M2b-direct-edits	M2b	DeadCellsMultiplayerMod.Mobs.Bosses.BossSyncHelpers::IsBossMob(dc.en.Mob)	13-Perf	-	absorbed	PLAN 9 row 13	IsBossMob cache
+M2b-direct-edits	M2b	DeadCellsMultiplayerMod.Mobs.Bosses.BossSyncHelpers::IsBossEncounterCombatant(dc.en.Mob)	13-Perf	-	absorbed	PLAN 9 row 13	twin of IsBossMob (build/legacy-pins.tsv twin row)
+M2b-direct-edits	M2b	DeadCellsMultiplayerMod.AdvancedCoop.CoopAdvancedHardening::ApplyPendingPermanentProgress()	15-RuneDrop	-	absorbed	PLAN 9 row 15
+M2b-direct-edits	M2b	DeadCellsMultiplayerMod.GhostHero::GetNicknameScale()	26-Nameplate	-	absorbed	PLAN 9 row 26
+M2b-direct-edits	M2b	DeadCellsMultiplayerMod.GhostHero::UpdateLabels()	26-Nameplate	-	absorbed	PLAN 9 row 26
+# --- RemoteIntentApplier (M3)
+M3-remote-intent-applier	M3	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ConsumeIncomingMobHits(NetNode)	-	-	no patch	PLAN 9.1	touched, no M1 patch
+M3-remote-intent-applier	M3	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ApplyIncomingMobHits(System.Collections.Generic.IReadOnlyList`1<NetNode/MobHit>,System.Boolean)	-	-	no patch	PLAN 9.1	touched, no M1 patch
+M3-remote-intent-applier	M3	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ApplyIncomingMobHits(System.Collections.Generic.IReadOnlyList`1<NetNode/MobHit>,System.Int32,System.Int32,System.Boolean)	-	-	no patch	PLAN 9.1	the second overload; touched, no M1 patch
+M3-remote-intent-applier	M3	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryReplayIncomingSpecialHitReaction(dc.en.Mob,System.Double)	24-Combo	combo-part-a	absorbed	PLAN 9.1
+M3-remote-intent-applier	M3	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryApplyHostBossFinishingHit(dc.en.Mob,System.Int32)	24-Combo	combo-part-a	absorbed	PLAN 9.1
+M3-remote-intent-applier	M3	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ReadAttackIntentDamage(dc.tool.atk.AttackData)	24-Combo	combo-part-b	must still fire	PLAN 9.1; port review 24.6	correction: part 24's postfix here is Part B (absorbed in M6 since M1 B12a, docs/retirement.tsv), not Part A
+M3-remote-intent-applier	M3	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ResolveMobFromHitLocked(NetNode/MobHit)	-	-	must still fire	PLAN 9.1; M1-DESIGN 2.4	CSF 10 (lifecycle fence) and, by correction, CSF 15; the applier resolves mobs through the legacy method
+M3-remote-intent-applier	M3	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ShouldProcessClientVisualState(dc.en.Mob)	21-BossOutro	-	absorbed	PLAN 9.1
+M3-remote-intent-applier	M3	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryQueueClientMobAttack(dc.en.Mob,System.String,System.Boolean,System.Nullable`1<System.Int32>,System.Int32,System.Int32)	21-BossOutro	-	absorbed	PLAN 9.1
+# --- ApplyHostDeath helper (M3): wraps the legacy RunWithAuthoritativeClientMobDie, never re-implements it.
+M3-apply-host-death	M3	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::RunWithAuthoritativeClientMobDie(dc.en.Mob,System.Action)	-	-	must still fire	PLAN 9.1
+M3-apply-host-death	M3	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::RunWithAuthoritativeClientMobDie(dc.en.Mob,System.Action)	25-DeathSound	-	absorbed	PLAN 9.1
+M3-apply-host-death	M3	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::RunWithAuthoritativeClientMobDie(dc.en.Mob,System.Action)	16-ShrineDeath	-	no patch	M1-DESIGN 2.4	correction: part 16 does not patch it
+M3-apply-host-death	M3	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::RunWithAuthoritativeClientMobDie(dc.en.Mob,System.Action)	21-BossOutro	-	absorbed	PLAN 9.1 (RemoteIntentApplier row: 21 absorbed in M3)	M1 B12a: part 21's finalizer here goes with part 21 into the DeferQueue in M3 (same-milestone rule of the generator)
+M3-apply-host-death	M3	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::Hook_Mob_onDie(dc.en.Hook_Mob/orig_onDie,dc.en.Mob)	-	-	must still fire	PLAN 9.1	CSF 10, CSF 25 (with its transpiler) and part 16's transpiler on CSF's output
+M3-apply-host-death	M3	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::Hook_Mob_onDie(dc.en.Hook_Mob/orig_onDie,dc.en.Mob)	25-DeathSound	-	absorbed	PLAN 9.1
+M3-apply-host-death	M3	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ApplyIncomingMobDies(System.Collections.Generic.IReadOnlyList`1<NetNode/MobDie>)	-	-	must still fire	PLAN 9.1	CSF 3 Pre (and CSF 10, 15); the 7 copies of the death sequence are not named by key in PLAN
+M3-apply-host-death	M3	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::RunAuthoritativeClientDeathNow(dc.en.Mob)	-	-	must still fire	PLAN 9.1 (ApplyHostDeath row: 16, CSF 3, 10, 25 must still fire)	M1 B12a (B12-pre review): the client death path; part 16's prefix BeforePendingDeath and CSF 25's EliteBeforeNativeDeath / EliteAfterNativeDeath sit on it [I: PLAN names the patches, not this key]
+M3-apply-host-death	M3	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::FlushPendingClientAuthoritativeDeaths()	-	-	must still fire	PLAN 9.1 (ApplyHostDeath row: 16, CSF 3, 10, 25 must still fire)	M1 B12a (B12-pre review): the pending-death flush; part 16's EnrollmentTick, CSF 3 RetryUnresolvedDeaths, CSF 10 KeepDeferredDeathUntilAwake and CSF 25 EliteRefreshPendingWake sit on it [I: PLAN names the patches, not this key]
+# --- Client consume peek (M3)
+M3-client-consume-peek	M3	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::RunClientIncomingFrameConsume(NetNode)	-	-	must still fire	PLAN 9.1	CSF 14 Pre (U2 cine gate); U2 rows on C
+M3-client-consume-peek	M3	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ApplyIncomingHostMobAttacks(System.Collections.Generic.IReadOnlyList`1<NetNode/MobAttack>)	-	-	must still fire	PLAN 9.1	ClientReceive consumer, CSF 15 Pre ApplyIncoming*
+M3-client-consume-peek	M3	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ApplyIncomingHostMobMoves(System.Collections.Generic.IReadOnlyList`1<NetNode/MobMoveSnapshot>)	-	-	must still fire	PLAN 9.1	ClientReceive consumer, CSF 15 Pre ApplyIncoming*
+M3-client-consume-peek	M3	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ApplyIncomingHostMobStates(System.Collections.Generic.IReadOnlyList`1<NetNode/MobStateSnapshot>)	-	-	must still fire	PLAN 9.1	ClientReceive consumer, CSF 15 Pre ApplyIncoming*
+M3-client-consume-peek	M3	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ApplyIncomingMobDies(System.Collections.Generic.IReadOnlyList`1<NetNode/MobDie>)	-	-	must still fire	PLAN 9.1	ClientReceive consumer, CSF 15 Pre ApplyIncoming*
+# --- ExitRendezvous (M4). PLAN 9.1 names the type ExitCoordinator; the methods are LevelExitSync's (legacy/UI/LevelExitSync.cs).
+M4-exit-rendezvous	M4	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::RefreshActivePlayers(NetNode)	19-SyncFixes	23-exit-membership	absorbed	PLAN 9.1	membership comes from LifeState
+M4-exit-rendezvous	M4	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::ComputeExpectedPlayerCount(NetNode)	19-SyncFixes	23-exit-membership	absorbed	PLAN 9.1
+M4-exit-rendezvous	M4	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::IsPlayerDownedForExit(System.Int32,System.Int32)	19-SyncFixes	23-exit-membership	absorbed	PLAN 9.1
+M4-exit-rendezvous	M4	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::EnsureReadyStateCache(NetNode)	19-SyncFixes	23-exit-membership	absorbed	PLAN 9.1
+M4-exit-rendezvous	M4	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::TryBeginCoordinatedTransition(NetNode,dc.Entity,dc.en.Hero)	19-SyncFixes	13-world-join	must still fire	PLAN 9.1	ExitRendezvous calls it before it commits (world-join lease)
+M4-exit-rendezvous	M4	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::TriggerExitTransition(dc.Entity,dc.en.Hero,System.Action)	-	-	no patch	PLAN 9.1	the quiesce arm is kept (M-A-02 stays until R-mob); no M1 patch
+M4-exit-rendezvous	M4	event:dc.en.inter.npc.Hook_PerkMaster::setDoor	30-TransitionGate	-	absorbed	M1-DESIGN 2.4	native-hook row of part 30 added by 2.4 (port review 5.4 item 2)
+M4-exit-rendezvous	M4	event:dc.en.inter.npc.Hook_CollectorPanelNpc::setDoor	30-TransitionGate	-	absorbed	M1-DESIGN 2.4	native-hook row of part 30 added by 2.4
+# --- Deaths held during a transition (M4)
+M4-deaths-held	M4	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ConsumeIncomingMobDies(NetNode)	19-SyncFixes	24-held-deaths	must still fire	PLAN 9.1	its predicate reads the legacy exit state, which M4 feeds through an adapter; row: a host kill during a client exit is held, then applied (M1 B12a: sub-feature 24-held-deaths, the deaths half of CSF 24)
+# --- LifeStateService (M4): all absorbed.
+M4-life-state	M4	DeadCellsMultiplayerMod.ModEntry::IsReviverPositionValidForLocalCorpse(NetNode,System.Int32)	19-SyncFixes	22-living-reviver-guard	absorbed	PLAN 9.1
+M4-life-state	M4	DeadCellsMultiplayerMod.ModEntry::ResolveLocalDownedAnchor(dc.en.Hero,System.Double,System.Double,System.Double&,System.Double&)	05-DownedAnchor	-	absorbed	PLAN 9.1
+M4-life-state	M4	DeadCellsMultiplayerMod.ModEntry::ResolvePreferredCameraTarget(dc.Entity)	-	-	no patch	PLAN 9.1	part 2's transpiler output calls it exactly once; no M1 patch on it
+M4-life-state	M4	DeadCellsMultiplayerMod.DeadBase::EnsureViewportTracksHero(System.Boolean)	02-DeadCamera	-	absorbed	PLAN 9.1	DeadBase.*
+M4-life-state	M4	DeadCellsMultiplayerMod.DeadBase::PinAnchoredGroundedCorpse(dc.en.HeroDeadCorpse)	01-CorpseRotation	-	absorbed	PLAN 9.1	DeadBase.*
+M4-life-state	M4	DeadCellsMultiplayerMod.ModEntry::ShowReviveHintFor(System.Int32)	29-ReviveCost	-	absorbed	PLAN 9.1
+M4-life-state	M4	DeadCellsMultiplayerMod.ModEntry::TryConsumeOneFlask(dc.en.Hero)	29-ReviveCost	-	absorbed	PLAN 9.1
+M4-life-state	M4	DeadCellsMultiplayerMod.ModEntry::ConsumeRemoteDownedStates(NetNode)	29-ReviveCost	-	absorbed	PLAN 9.1
+M4-life-state	M4	event:dc.Hook_Entity::applyAttackResult	14-Revive	-	absorbed	PLAN 9.1	the downed state is natively invulnerable
+M4-life-state	M4	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryClearHostMobInvalidPlayerTargets(dc.en.Mob)	22-BossTarget	-	absorbed	PLAN 9.1; port review 9.8	part 22 is among the LifeState patches of PLAN 9.1
+# --- Menu, HUD, labels, minimap (M5)
+M5-menu-hud	M5	DeadCellsMultiplayerMod.LobbySession::ShowClientWaitingMenu(dc.pr.TitleScreen)	10-Lobby	-	absorbed	PLAN 9.1	LobbyView; REFRESH keeps its own "deleted in M5"
+M5-menu-hud	M5	DeadCellsMultiplayerMod.LobbySession::ShowClientWaitingMenu(dc.pr.TitleScreen)	10-Lobby	refresh	deleted	PLAN 9 row 10	M1 B12a: REFRESH's own row (deleted in M5) beside the LobbyView row (same-milestone rule of the generator)
+M5-menu-hud	M5	DeadCellsMultiplayerMod.LobbySession::ShowConnectionMenu(dc.pr.TitleScreen,NetRole)	10-Lobby	-	absorbed	PLAN 9.1	LobbyView (pages)
+M5-menu-hud	M5	DeadCellsMultiplayerMod.LobbySession::ShowHostStatusMenu(dc.pr.TitleScreen)	10-Lobby	-	absorbed	PLAN 9.1	LobbyView; REFRESH keeps its own "deleted in M5"
+M5-menu-hud	M5	DeadCellsMultiplayerMod.LobbySession::ShowHostStatusMenu(dc.pr.TitleScreen)	10-Lobby	refresh	deleted	PLAN 9 row 10	M1 B12a: REFRESH's own row (deleted in M5) beside the LobbyView row (same-milestone rule of the generator)
+M5-menu-hud	M5	DeadCellsMultiplayerMod.LobbySession::ShowHostTransportMenu(dc.pr.TitleScreen)	10-Lobby	-	absorbed	PLAN 9.1	LobbyView (pages)
+M5-menu-hud	M5	DeadCellsMultiplayerMod.LobbySession::ShowJoinTransportMenu(dc.pr.TitleScreen)	10-Lobby	-	absorbed	PLAN 9.1	LobbyView (pages)
+M5-menu-hud	M5	DeadCellsMultiplayerMod.LobbySession::ShowMultiplayerMenu(dc.pr.TitleScreen)	10-Lobby	-	absorbed	PLAN 9.1	LobbyView (pages)
+M5-menu-hud	M5	DeadCellsMultiplayerMod.LobbySession::ShowSteamHostModeMenu(dc.pr.TitleScreen)	10-Lobby	-	absorbed	PLAN 9.1	LobbyView (pages)
+M5-menu-hud	M5	DeadCellsMultiplayerMod.LobbySession::RefreshRoomStatusMenuIfVisible()	10-Lobby	refresh	deleted	PLAN 9.1; PLAN 9 row 10	REFRESH is deleted in M5 (retained UI)
+M5-menu-hud	M5	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI::initkingLife(dc.ui.HUD,System.Int32,dc.ui.hud.LifeBar)	28-PartyHud	-	absorbed	PLAN 9.1
+M5-menu-hud	M5	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI::UpdateLifeBar(DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI/LifeSlot,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32)	28-PartyHud	-	absorbed	PLAN 9.1
+M5-menu-hud	M5	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI::UpdateSlotLabel(DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI/LifeSlot,System.String)	28-PartyHud	-	absorbed	PLAN 9.1
+M5-menu-hud	M5	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI::DrawPartyChip(DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI/LifeSlot,System.Int32,System.Int32,System.Int32)	28-PartyHud	-	review on edit	M1-DESIGN 2.4	relied on by part 28 (overlay geometry; build/legacy-pins.tsv)
+M5-menu-hud	M5	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI::KingLifeUpdate(dc.en.Hero)	28-PartyHud	-	review on edit	M1-DESIGN 2.4	relied on by part 28 (overlay geometry; build/legacy-pins.tsv)
+M5-menu-hud	M5	DeadCellsMultiplayerMod.GhostHero::UpdateLabels()	26-Nameplate	-	absorbed	PLAN 9.1	[I] PLAN 9 row 26 retires part 26 in M2b (direct edit), so the label service finds no patch here (docs/retirement.tsv)
+M5-menu-hud	M5	DeadCellsMultiplayerMod.MultiplayerModUI.Minimap.Minimapreveal::Hook_MiniMap_postUpdate(dc.ui.hud.Hook_MiniMap/orig_postUpdate,dc.ui.hud.MiniMap)	20-Opt	minimap	deleted	PLAN 9.1; M1-DESIGN 2.4	20's minimap shim is retired with the new marker code; correction: a prefix (and one on Hook_MiniMap_track), not Pre/Fin
+M5-menu-hud	M5	DeadCellsMultiplayerMod.ModEntry::Hook_MiniMap_track(dc.ui.hud.Hook_MiniMap/orig_track,dc.ui.hud.MiniMap,dc.Entity,System.Nullable`1<System.Int32>,dc.String,System.Nullable`1<System.Int32>,System.Nullable`1<System.Boolean>,dc.h2d.Tile,dc.String,dc.String)	20-Opt	minimap	deleted	M1-DESIGN 2.4	Opt's second minimap prefix (port review 15.2)
+M5-menu-hud	M5	DeadCellsMultiplayerMod.KingHead.Kinghead::UpdateHeadFxWithKingContext(System.Double)	23-BranchVisibility	branch-head	absorbed	PLAN 9.1; port review 23.5	correction: part 23's postfix here restores the head flames; the minimap marker is its OnFrameUpdate postfix (next row)
+M5-menu-hud	M5	DeadCellsMultiplayerMod.ModEntry::OnFrameUpdate(System.Double)	23-BranchVisibility	branch-marker	absorbed	PLAN 9.1; port review 23.6	the "23 marker" of PLAN 9.1
+M5-menu-hud	M5	event:dc.libs.heaps.slib.Hook_HSprite::draw	19-SyncFixes	20-player-colours	absorbed	PLAN 9.1	CSF 20 (colours): its native body-draw hook
+M5-menu-hud	M5	event:dc.Hook__Options::load	27-Pad	-	must still fire	M1-DESIGN 2.4	native-hook row of part 27 added by 2.4 (port review 5.4 item 2); part 27 stays as an input module and feeds the M5 InputAdapter
+M5-menu-hud	M5	event:dc.hxd.Hook_Pad::get_name	27-Pad	-	must still fire	M1-DESIGN 2.4	needs a physical pad (build/not-installed.tsv physical-pad)
+M5-menu-hud	M5	event:dc.tool.Hook_Controller::onPadEnabled	27-Pad	-	must still fire	M1-DESIGN 2.4	needs a physical pad (build/not-installed.tsv physical-pad)
+# --- Handshake, admission, replay, send result (M6)
+M6-handshake-admission	M6	NetNode::BuildHelloLine()	-	-	must still fire	PLAN 9.1; M1-DESIGN 2.4	CSF 28 and 29 patch it too (tokens +csfcine1, +csfelev1, +csfelev2)
+M6-handshake-admission	M6	NetNode::BuildHelloLine()	19-SyncFixes	05-late-join-capability	absorbed	PLAN 9.1	CSF 5 becomes a capability
+M6-handshake-admission	M6	NetNode::BuildWelcomeLine()	-	-	must still fire	PLAN 9.1; M1-DESIGN 2.4	CSF 28 and 29 patch it too
+M6-handshake-admission	M6	NetNode::BuildWelcomeLine()	19-SyncFixes	05-late-join-capability	absorbed	PLAN 9.1
+M6-handshake-admission	M6	NetNode::TryValidateHandshakeLine(System.String,System.String,System.Int32&,System.String&,System.String&)	-	-	must still fire	PLAN 9.1; M1-DESIGN 2.4	CSF 28 and 29 patch it too
+M6-handshake-admission	M6	NetNode::TryValidateHandshakeLine(System.String,System.String,System.Int32&,System.String&,System.String&)	19-SyncFixes	05-late-join-capability	absorbed	PLAN 9.1
+M6-handshake-admission	M6	NetNode::RejectIncompatiblePeer(System.String,System.String)	-	-	must still fire	PLAN 9.1; M1-DESIGN 2.4	parts 10 (COLOR), 24 (Part B) and CSF 28, 29
+M6-handshake-admission	M6	NetNode::RejectIncompatiblePeer(System.String,System.String)	24-Combo	combo-part-b	absorbed	PLAN 9 row 24	M1 B12a (B12-pre review): CCMB1 becomes a capability in M6, so Part B's WELCOME-epoch postfix goes with it [I] (docs/retirement.tsv combo-part-b)
+M6-handshake-admission	M6	NetNode::TryGetOrRegisterSteamClient(Steamworks.CSteamID,NetNode/SteamClientConnection&)	10-Lobby	cap	absorbed	PLAN 9.1	part 10 CAP: admission
+M6-handshake-admission	M6	NetNode::CompleteHostHandshake(System.Int32)	10-Lobby	cap	absorbed	PLAN 9 row 10	CAP admission target not named in PLAN 9.1
+M6-handshake-admission	M6	DeadCellsMultiplayerMod.LobbySession::NotifyProtocolMismatch(System.String,System.Int32,System.String,System.Int32,NetRole)	10-Lobby	cap	absorbed	PLAN 9 row 10	CAP admission target not named in PLAN 9.1 (D-M1-15: fixed in M6)
+M6-handshake-admission	M6	NetNode::SendLineToClientSafe(NetNode/ClientConnection,System.String)	-	-	must still fire	PLAN 9.1	CSF 19 (wire epoch): every line still passes the send path, so the epoch stamp stays
+M6-handshake-admission	M6	NetNode::SendLineToClientSafe(NetNode/ClientConnection,System.String)	10-Lobby	cap	absorbed	PLAN 9.1
+M6-handshake-admission	M6	NetNode::SendLineToClientSafe(NetNode/ClientConnection,System.String)	19-SyncFixes	05-late-join-capability	absorbed	PLAN 9.1
+M6-handshake-admission	M6	NetNode::SendLineToSteamClientSafe(NetNode/SteamClientConnection,System.String,System.Nullable`1<Steamworks.EP2PSend>)	-	-	must still fire	PLAN 9.1	[I] the Steam twin of SendLineToClientSafe (CSF 19, 5)
+M6-handshake-admission	M6	NetNode::SendLineToSteamClientSafe(NetNode/SteamClientConnection,System.String,System.Nullable`1<Steamworks.EP2PSend>)	19-SyncFixes	05-late-join-capability	absorbed	PLAN 9.1	[I] as SendLineToClientSafe
+M6-handshake-admission	M6	NetNode::SendLineSafe(System.String)	-	-	must still fire	PLAN 9.1	CSF 19 (wire epoch)
+M6-handshake-admission	M6	NetNode::BroadcastLineSafe(System.String)	-	-	must still fire	PLAN 9.1	CSF 19 (wire epoch)
+M6-handshake-admission	M6	NetNode::TryHandleMobTrafficFastPath(System.String,System.Nullable`1<System.Int32>)	-	-	must still fire	PLAN 9.1	CSF 19 (wire epoch)
+M6-handshake-admission	M6	NetNode::TryHandleMobTrafficLineCore(System.String,System.Nullable`1<System.Int32>,System.Boolean,System.String&)	-	-	must still fire	PLAN 9.1	CSF 19 (wire epoch)
+M6-handshake-admission	M6	NetNode::SendInitialStateToSteamClient(NetNode/SteamClientConnection,System.Boolean)	-	-	no patch	PLAN 9.1 ("the two late-join replays")	M1 B12a fixes, round 1: the Steam late-join replay (legacy/server/server.NetNode.Steam.cs:650); M6 makes the two replays one; touched, no M1 patch
+M6-handshake-admission	M6	NetNode::AcceptLoop(System.Threading.CancellationToken)	-	-	no patch	PLAN 9.1 ("the two late-join replays")	M1 B12a fixes, round 1: the TCP late-join replay runs inside the accept loop (legacy/server/server.Tcp.cs:120-260); touched, no M1 patch
+M6-handshake-admission	M6	NetNode::HandleLine(System.String,System.Nullable`1<System.Int32>,System.String&)	19-SyncFixes	13-world-join	must still fire	PLAN 9.1 (M6 row: "CSF 13: must still fire inside the single replay"); PLAN 10 M6 exit (G-PATCH-LIVE: CSF 13 and 19 on every line class)	M1 B12a fixes, round 1: CSF 13's world-join control lines (CSFJ*, ReadWorldLine prefix) still reach the legacy HandleLine during the single replay [I: PLAN names CSF 13, not this key; its other targets are not named for M6]
+M6-handshake-admission	M6	DeadCellsMultiplayerMod.SteamConnect::TryCreateLobbyForP2PHost(System.Int32,System.String,DeadCellsMultiplayerMod.SteamConnect/SteamLobbyVisibility,DeadCellsMultiplayerMod.SteamConnect/HostLobbyResult&)	18-SteamInvite	-	re-checked	PLAN 9.1	part 18's worker hooks: re-checked against PR #60 (D15); S1 and W1
+M6-handshake-admission	M6	DeadCellsMultiplayerMod.SteamConnect::SetCompatibilityLobbyData(Steamworks.CSteamID)	18-SteamInvite	-	re-checked	PLAN 9.1	S2 and W2
+M6-handshake-admission	M6	DeadCellsMultiplayerMod.SteamConnect::BuildWorkerStartInfoForRuntime()	18-SteamInvite	-	re-checked	PLAN 9.1	S3
+M6-handshake-admission	M6	DeadCellsMultiplayerMod.SteamConnect::BuildWorkerLoadAssembliesForRuntime(System.String)	18-SteamInvite	-	re-checked	PLAN 9.1	S4
+M6-handshake-admission	M6	DeadCellsMultiplayerMod.SteamP2PWorkerBridge::ReadReadyEvent(System.IO.StreamReader,System.Diagnostics.Process,System.String,System.Int32,System.String&)	18-SteamInvite	-	re-checked	PLAN 9.1	S5
+M6-handshake-admission	M6	DeadCellsMultiplayerMod.SteamP2PWorkerBridge::TryStart(NetRole,Steamworks.CSteamID,System.Int32,System.String,DeadCellsMultiplayerMod.SteamConnect/SteamLobbyVisibility,DeadCellsMultiplayerMod.SteamP2PWorkerBridge&,System.String&)	18-SteamInvite	-	re-checked	PLAN 9.1	S6
+M6-handshake-admission	M6	DeadCellsMultiplayerMod.SteamP2PWorkerBridge/<EventReaderLoop>d__33::MoveNext()	18-SteamInvite	-	re-checked	PLAN 9.1	S7 (compiler ordinal of this legacy tree)
+M6-handshake-admission	M6	NetNode::TrySetSteamHostRichPresence(System.UInt64)	18-SteamInvite	-	re-checked	PLAN 9.1	S8
+M6-handshake-admission	M6	NetNode::Dispose()	18-SteamInvite	-	re-checked	PLAN 9.1	S9
+M6-handshake-admission	M6	DeadCellsMultiplayerMod.SteamP2PWorkerBridge::Dispose()	18-SteamInvite	-	re-checked	PLAN 9.1	S10
+M6-handshake-admission	M6	DeadCellsMultiplayerMod.SteamConnect::TryOpenInviteOverlay(System.UInt64,System.String&)	18-SteamInvite	-	re-checked	PLAN 9.1	S11
+M6-handshake-admission	M6	DeadCellsMultiplayerMod.SteamConnect/<>c__DisplayClass86_0::<TryOpenInviteOverlay>b__0()	18-SteamInvite	-	re-checked	PLAN 9.1	S12 (compiler ordinal of this legacy tree)
+M6-handshake-admission	M6	DeadCellsMultiplayerMod.LobbySession::OpenSteamHostInviteOverlay(dc.pr.TitleScreen)	18-SteamInvite	-	re-checked	PLAN 9.1	S13
+M6-handshake-admission	M6	DeadCellsMultiplayerMod.SteamP2PWorker::HandleCommand(DeadCellsMultiplayerMod.WorkerCommand,System.IO.StreamWriter,System.String,System.UInt64,System.UInt64,System.Boolean&)	18-SteamInvite	-	re-checked	PLAN 9.1	W3 (Steam worker process)
+M6-handshake-admission	M6	DeadCellsMultiplayerMod.SteamP2PWorker::WriteEvent(System.IO.StreamWriter,DeadCellsMultiplayerMod.WorkerEvent)	18-SteamInvite	-	re-checked	PLAN 9.1	W4 (Steam worker process)

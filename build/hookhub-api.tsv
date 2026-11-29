@@ -1,0 +1,46 @@
+# The HookHub API surface parts/ may call (M1 B1 review round 3, "fail closed"). Reviewed; read by build/lib/PartsPass.cs
+# (build.ps1 passes it to the parts pass: a HookHub method not listed here is a build error) and by
+# build/gates/ILParity.cs (G-PARITY: only these members are HookHub plumbing; the install roles are the installs class
+# HOOK converts one to one, the designators are what TARGET and HOOK may add). One row per member name (overloads share
+# it); both tools also check that each row names a member they know for its role.
+# Not listed on purpose: Add<T>(ModuleId, string key, T handler, Action<T> add, Action<T> remove, MethodBase probe)
+# (infra.md:693): the parts pass extracts no native hook through it, so parts do not use it (round-3 finding "HookHub
+# methods other than Patch/AddEvent ... are silently ignored"); Setter (no Alpha2 part patches a property setter: SRC
+# has no GetSetMethod/SetMethod target lookup outside pack/CsfRollback.cs); Begin/Commit/Rollback/Hits/Snapshot
+# (ModuleHost only, infra.md:697-698). A later batch that needs one adds a reviewed row.
+# Columns (one TAB): member, role, source.
+#   role  install          HookHub.Patch: extracted to patch-targets.txt, counted (Harmony.Patch on R)
+#         install-native   HookHub.AddEvent: extracted, the probe counted (EventInfo.AddEventHandler on R)
+#         uninstall        HookHub.Unpatch: not extracted; ModuleId = the part (Harmony.Unpatch/UnpatchSelf on R); G-PARITY
+#                          (review round 4) pairs it only as (ModuleId, Harmony, the parameters of the Harmony.Unpatch
+#                          overload it replaces), every argument kept: B3 keeps this shape or adds a reviewed form
+#         uninstall-native HookHub.Remove: not extracted; ModuleId = the part (EventInfo.RemoveEventHandler on R); G-PARITY
+#                          pairs it only as (ModuleId, EventInfo, Delegate): the same event and handler
+#         report           HookHub.Matched: the transpiler count report (D-M1-22)
+#         reverse          HookHub.ReversePatch(ModuleId, MethodBase original, MethodBase standin): extracted to
+#                          patch-targets.txt as kind 'reverse' (target = the original, method = the stand-in, not counted);
+#                          Harmony.ReversePatch(original, new HarmonyMethod(standin)) on R (M1 B3a, gap G-B3-8); the stand-in
+#                          is a HookHub.Method designator of a static method of the part
+# M1 B3a: B3 implements the surface in src/Platform/HookHub.cs; the uninstall shapes stay the ones G-PARITY pairs (gap
+# G-B3-4): Unpatch(ModuleId, Harmony), Unpatch(ModuleId, Harmony, MethodBase, HarmonyPatchType, string),
+# Unpatch(ModuleId, Harmony, MethodBase, MethodInfo), Remove(ModuleId, EventInfo, Delegate).
+#         target           target designators (D-M1-23 arguments)
+#         event            event designator of AddEvent
+#         patch            patch-method designators (D-M1-23 arguments)
+Patch	install	migration design:214-224 (1.4 items 1-3); infra.md:689-690 (3.3.1)
+AddEvent	install-native	migration design:233-234 (1.4 item 6); infra.md:694 (3.3.1)
+Unpatch	uninstall	migration design:229-231 (1.4 item 5, journal and rollback); infra.md:691 (3.3.1)
+Remove	uninstall-native	migration design:229-231 (1.4 item 5); infra.md:695 (3.3.1)
+Matched	report	migration design:59 (D-M1-22), 354-355 (1.8 item 3)
+ReversePatch	reverse	engineering review G-B3-8 (engineering review B1R5-6: the route of SRC CoopFrameFix/HotPaths.cs:110, CoopOpt/OptHostMobs.cs:77-78); M1 B3a
+Method	target	migration design:218 (1.4 item 2); infra.md:686-687 (3.3.1)
+Ctor	target	migration design:219 (1.4 item 2)
+Getter	target	migration design:219 (1.4 item 2)
+Explicit	target	migration design:219-220 (1.4 item 2: CSF's two explicit-interface targets, G5 #119/#130)
+Dccm	target	migration design:220-221 (1.4 item 2: the 3 DCCM-internal targets)
+Nested	target	migration design:221-222 (1.4 item 2: part 18 S12, Opt's <IsSyncMobByType>b__ lambda)
+Event	event	migration design:233 (1.4 item 6: AddEvent takes the EventInfo); build/lib/PartsPass.cs platform contract (B1a-1)
+Prefix	patch	migration design:223-224 (1.4 item 3)
+Postfix	patch	migration design:223-224 (1.4 item 3)
+Finalizer	patch	migration design:223-224 (1.4 item 3)
+Transpiler	patch	migration design:223-224 (1.4 item 3); migration design:59 (D-M1-22)

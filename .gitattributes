@@ -1,4 +1,26 @@
-# Keep every file byte-for-byte as committed: no line-ending conversion.
-# src/ is a hash-verified source snapshot (see src/build-manifest.json),
-# and some of its files use CRLF line endings.
-* -text
+# Line endings are pinned so that every checkout compiles to the same bytes, whatever core.autocrlf says.
+# Text files are stored with LF and checked out with CRLF. For legacy/ this reproduces the CRLF sources that
+# the DeadCellsMultiplayerMod 0.5.1 release was compiled from (its PDB document hashes match them).
+* text=auto eol=crlf
+
+# UTF-16 source file: keep the stored bytes unchanged (the release PDB hash matches them raw).
+legacy/UI/TextInputHandler.cs -text
+
+# G9 suite files (M1 B2b): stored and checked out byte for byte. build/gates/G9.ps1 pins each by SHA-256, and the Alpha2
+# snapshots must keep the SHA-256 of their Alpha2 pins (LF line endings, one with a BOM and mixed endings).
+tests/offline/parts/** -text
+
+# Steam worker sources (M1 B4): stored and checked out byte for byte, so SteamPresenceReliability.cs keeps the SHA-256 of
+# the worker's original file (9DD783DA..., LF line endings) and SteamInviteRuntime.cs diffs line by line against its
+# original (4C6632FE...).
+src.SteamWorker/** -text
+
+# Binary files.
+*.mo binary
+*.pak binary
+*.dll binary
+*.pdb binary
+*.exe binary
+*.png binary
+*.jpg binary
+*.zip binary

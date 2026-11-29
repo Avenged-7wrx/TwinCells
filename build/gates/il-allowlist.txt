@@ -1,0 +1,1178 @@
+# Gate G-IL, mode allowlist: every difference between TwinCells.dll and release 378BE6B0 must be listed here, with the
+# SHA-256 (first 16 hex digits) of the built content it allows, and every entry must occur (review R1-3).
+# Compared: IL bodies, and the metadata that changes behaviour without changing a body (review R1-1): type flags, base
+# types, interfaces, custom attributes, method/field flags, P/Invoke maps, constants, RVA data, explicit overrides,
+# locals, properties, events, assembly and module identity and attributes, assembly references, resources, PE flags.
+# Keys and contents are normalised (review R1-4): only ordinals that depend on a method's position in its type become
+# '#' (DisplayClass12_3 -> DisplayClass#_3, <M>b__12_3 -> <M>b__#_3, <>9__12_3 -> <>9__#_3, <M>d__409 -> <M>d__#,
+# <>o__12 -> <>o__#, g__Local|12_3 -> g__Local|#_3, <>O::<7>__M -> <>O::<#>__M); which closure, lambda or cache slot
+# inside a method is meant stays visible. The build stamp after '+' in AssemblyInformationalVersion is ignored.
+# Members of an added or removed type are covered by its type entry; the hash of a type-added entry covers the type's
+# metadata and all its members (bodies included), so gutting an added type is a difference too.
+# Kinds: type-, field-, method-, property-, event-, asmref-, moduleref-, resource-, exportedtype- -added/-removed/-changed,
+# assembly-changed, module-changed, pe-changed. Matching is case-sensitive.
+# Format: kind<TAB>key<TAB>hash ('-removed' kinds have no built content and may omit the hash). After an intended edit,
+# run G-IL.ps1 -Mode allowlist -UpdateHashes, then review the diff of this file: it shows which entries changed.
+# Each entry says why it is allowed (comment line above it).
+
+# M0a: compiler-made inline-array types and the 2 methods that use them (Roslyn 5.0.25 vs the release's 5.3).
+type-added	<>y__InlineArray3`1	95FFD0154F99A069
+type-added	<>y__InlineArray5`1	B278646BF9AE5322
+type-added	<>y__InlineArray7`1	1CE35FCD1819371D
+method-changed	DeadCellsMultiplayerMod.SteamConnect::GetSteamNativeSearchPaths|System.Collections.Generic.IEnumerable`1<String>()	A2F4631C5E3792D2
+method-changed	NetNode/<RecvLoop>d__#::MoveNext|Void()	682A8BE4DE45FF5C
+# M0a: the reference set is DCCM 35.13.5 (the release was compiled against DCCM 35.12.10 and Steamworks.NET
+# 2025.163): assembly reference versions only.
+asmref-changed	HashlinkSharp	4E73353EB2E8E9DF
+asmref-changed	HaxeProxy	4E73353EB2E8E9DF
+asmref-changed	ModCore	4E73353EB2E8E9DF
+asmref-changed	ModCore.Common	4E73353EB2E8E9DF
+asmref-changed	Steamworks.NET	D89EEC3BFC7B2647
+# M0a: own identity. Assembly name TwinCells, version 0.3.0.0, company/product/title/file version, informational
+# version (stamp ignored), InternalsVisibleTo renamed to TwinCells.ProtocolReplay.Tests (M0b); module name TwinCells.dll.
+assembly-changed	assembly	E51B2C44F6B3A5CD
+module-changed	module	B5EEAF4EF122AA31
+
+# ---------------------------------------------------------------------------------------------------------------------
+# M0b (project plan section 10, M0b). Every entry below was reviewed against the source diff; the receipt migration design lists them.
+
+# M0b new code: src/ (namespace TwinCells.*). Members of these types are folded into the type entries (hash included).
+type-added	TwinCells.Identity.Product	E2BE08D5DCF9E0DB
+type-added	TwinCells.Compat.LegacyNames	40C0FFE49BB0A8AA
+type-added	TwinCells.Compat.PeerCompat	DEFEAC60A12D0FF4
+type-added	TwinCells.Compat.PeerKind	BA9DC03DC2D8A2A7
+type-added	TwinCells.Compat.LobbyVerdict	D39E0B41E6C26112
+type-added	TwinCells.Settings.LegacySettingsImport	CAC3D364A9756E2A
+type-added	TwinCells.Settings.LegacySettingsImport/Kind	8D11233FA9987118
+type-added	TwinCells.Settings.LegacySettingsImportResult	F65D2954626C8340
+type-added	TwinCells.Settings.MenuConfigLocation	47DD9B031119A202
+type-added	TwinCells.Startup.EnvironmentPins	20D0B0DC34F64EBC
+# Legacy guard by modinfo and references, not folder names (review R1-2, R2-3): the parsed modinfo and loaded-assembly
+# facts, and LegacyGuard's delegate cache (CompareNames method group).
+type-added	TwinCells.Startup.ModFolderFacts	ABF0168302CD28E7
+type-added	TwinCells.Startup.LoadedAssemblyFacts	DE99985263314489
+type-added	TwinCells.Startup.LegacyGuard/<>O	BFA7CD6A7F389879
+type-added	TwinCells.Startup.LegacyGuard	B3B593F5DC31A3EF
+type-added	TwinCells.Startup.ProxyMemberCheck	59FA8EED9D31BC38
+type-added	TwinCells.Startup.ProxyMemberCheck/Result	36D0038E0D0A2E44
+type-added	TwinCells.Startup.StartupGate	7B6ED08C2D5531E9
+# StartupGate's delegate cache (NoticeMainMenu hook) and its no-op notice callback lambda.
+type-added	TwinCells.Startup.StartupGate/<>O	149C0F5EBE0F5B57
+type-added	TwinCells.Startup.StartupGate/<>c	870D25FBFF931C84
+type-added	TwinCells.UI.GameLanguage	4A52D25CE8AFB5BD
+# StartupGate hashes hlboot.dat and the DCCM host files (SHA256 in System.Security.Cryptography).
+asmref-added	System.Security.Cryptography	267ED15072837C2D
+# Gate G8: the GameProxy member list embedded for the start-up check.
+resource-added	TwinCells.GameProxyMembers.txt	1D28B0EBEB9D6D26
+
+# Identity: BuildInfo.Version "0.8.91" -> "TwinCells-0.3.0-alpha.0", SourceMarker, NetworkProtocolVersion 19 -> 100
+# (constants, inlined into every user): handshake lines, validator, mismatch log, launch descriptor, start-up log.
+field-changed	DeadCellsMultiplayerMod.BuildInfo::Version:String	A9E606220151230E
+field-changed	DeadCellsMultiplayerMod.BuildInfo::SourceMarker:String	4BA9C4D91DC730EB
+field-changed	DeadCellsMultiplayerMod.BuildInfo::NetworkProtocolVersion:Int32	040D097EF232C86C
+method-changed	NetNode::BuildHelloLine|String()	4A000E6132C12A0F
+method-changed	NetNode::BuildWelcomeLine|String()	D46876C6E2BA8B19
+method-changed	NetNode::TryValidateHandshakeLine|Boolean(String,String,Int32&,String&,String&)	86AA231FC2CCE588
+method-changed	NetNode::RejectIncompatiblePeer|Boolean(String,String)	D9A5D6602BA27990
+method-changed	DeadCellsMultiplayerMod.RunLaunchCoordinator::CreateOrReuseHostDescriptor|DeadCellsMultiplayerMod.PortableCore.RunLaunchDescriptor(Int32,Int32,String,String,System.Nullable`1<Double>,Int32,Int32,UInt64,Int32,Int32,Int32,Int32,String,String,UInt64,String)	46766DF87CB20538
+method-changed	DeadCellsMultiplayerMod.RunLaunchCoordinator::ValidateRemoteDescriptorLocked|String(DeadCellsMultiplayerMod.PortableCore.RunLaunchDescriptor)	7A652D497A29E93D
+# Identity: BuildInfo.SourceMarker / Version / protocol in the start-up log lines.
+method-changed	DeadCellsMultiplayerMod.ModEntry::DeadCellsMultiplayerMod.Interface.ModuleInitializing.IOnAdvancedModuleInitializing.OnAdvancedModuleInitializing|Void(DeadCellsMultiplayerMod.ModEntry)	5445657B05481366
+
+# Identity: settings config name "DeadCellsMultiplayerMod.MultiplayerSettings" -> "TwinCells.Settings" (constant and
+# static field initialiser new Config<...>(ConfigName)); one-time read-only import of the old settings before the
+# first load.
+field-changed	DeadCellsMultiplayerMod.MultiplayerSettingsStorage::ConfigName:String	3F23706EFE999BFF
+method-changed	DeadCellsMultiplayerMod.MultiplayerSettingsStorage::.cctor|Void()	0FCA5A51F3872C42
+method-changed	DeadCellsMultiplayerMod.MultiplayerSettingsStorage::EnsureDataNormalizedUnsafe|DeadCellsMultiplayerMod.MultiplayerSettingsData()	95D817E3E1FA30FE
+method-added	DeadCellsMultiplayerMod.MultiplayerSettingsStorage::EnsureLegacyImportUnsafe|Void()	6ED0D36347B78F18
+field-added	DeadCellsMultiplayerMod.MultiplayerSettingsStorage::_legacyImportChecked:Boolean	A97A28AAD36D4E18
+
+# Identity: auto-start mutex "DeadCellsMultiplayerMod.AutoStart" -> "TwinCells.AutoStart" (constant used in TickMenu).
+field-changed	DeadCellsMultiplayerMod.LobbySession::AutoStartMutexName:String	35D9C87DE4E7F805
+method-changed	DeadCellsMultiplayerMod.LobbySession::TickMenu|Void(Double)	266E3C6DDF7FEC4A
+
+# Identity: menu config (game root)/mods/DeadCellsMultiplayerMod/config.json -> mods/TwinCells/config.json, with a
+# read-only fallback to the old file until the new one exists.
+method-changed	DeadCellsMultiplayerMod.LobbySession::GetConfigPath|String()	D344CBCCE0970010
+method-changed	DeadCellsMultiplayerMod.LobbySession::LoadConfig|Void()	6F2573A26C4FBFF3
+method-added	DeadCellsMultiplayerMod.LobbySession::GetConfigReadPath|String()	D2E6A9495CFEED63
+
+# Steam lobby: marker dccm_mod "DeadCellsMultiplayerMod" -> "TwinCells" (constant; create, code search), tc_proto/tc_build
+# written, join decision through PeerCompat.DecideLobby (refuses lobbies without tc_proto).
+field-changed	DeadCellsMultiplayerMod.SteamConnect::ModMarkerLobbyValue:String	F297FBA202BD5788
+method-changed	DeadCellsMultiplayerMod.SteamConnect::ExecuteHost|DeadCellsMultiplayerMod.SteamConnect/WorkerResponse(DeadCellsMultiplayerMod.SteamConnect/WorkerRequest,String,Boolean&)	D935D80E18D36159
+method-changed	DeadCellsMultiplayerMod.SteamConnect::TryCreateLobbyForP2PHost|Boolean(Int32,String,DeadCellsMultiplayerMod.SteamConnect/SteamLobbyVisibility,DeadCellsMultiplayerMod.SteamConnect/HostLobbyResult&)	3ED24705605FF229
+method-changed	DeadCellsMultiplayerMod.SteamConnect::TryResolveLobbyIdByCode|Boolean(String,UInt64&,String&)	9EF794F91272AE09
+method-changed	DeadCellsMultiplayerMod.SteamConnect::SetCompatibilityLobbyData|Void(Steamworks.CSteamID)	034F0DE1E9DFBDD5
+method-changed	DeadCellsMultiplayerMod.SteamConnect::TryValidateLobbyCompatibility|Boolean(Steamworks.CSteamID,Boolean&,String&)	C2BF9D87C7F76B6C
+
+# Refusal text: version-mismatch popup / host notice (HELLO and WELCOME, both roles) and the Steam join popup show the
+# Twin Cells text (PeerCompat) in the game language and log the refusal. The popup lambda (b__0 of its closure)
+# captures title and body.
+method-changed	DeadCellsMultiplayerMod.LobbySession::NotifyProtocolMismatch|Void(String,Int32,String,Int32,NetRole)	B4BD6F4B4E29AA91
+method-changed	DeadCellsMultiplayerMod.LobbySession/<>c__DisplayClass#_0::<NotifyProtocolMismatch>b__0|Void()	9F0FBD8B4420ED4C
+field-added	DeadCellsMultiplayerMod.LobbySession/<>c__DisplayClass#_0::title:String	B3953A9301E8109B
+field-added	DeadCellsMultiplayerMod.LobbySession/<>c__DisplayClass#_0::body:String	B3953A9301E8109B
+method-changed	DeadCellsMultiplayerMod.LobbySession::ApplySteamJoinResult|Void(dc.pr.TitleScreen,Boolean,DeadCellsMultiplayerMod.SteamConnect/JoinLobbyResult,Boolean)	D6F6F507C14A48F0
+# ApplySteamJoinResult's refusal popup adds a third "() => ShowJoinTransportMenu(screen)" lambda (b__2), identical in
+# body to the release's b__0 and b__1 (VERIFIED in the IL dumps).
+method-added	DeadCellsMultiplayerMod.LobbySession/<>c__DisplayClass#_0::<ApplySteamJoinResult>b__2|Void()	FC77B6BF1C028A46
+
+# Legacy guard + verifier: StartupGate runs first in Initialize; the DCCM event handlers return at once when blocked.
+method-changed	DeadCellsMultiplayerMod.ModEntry::Initialize|Void()	74D10FB010D8075C
+method-changed	DeadCellsMultiplayerMod.ModEntry::OnGameEndInit|Void()	6C08E8B8BB2B31A7
+method-changed	DeadCellsMultiplayerMod.ModEntry::OnHeroInit|Void()	4757B92C1D796DDE
+method-changed	DeadCellsMultiplayerMod.ModEntry::ModCore.Events.Interfaces.Game.Hero.IOnHeroUpdate.OnHeroUpdate|Void(Double)	CDBEE88918FDAA2F
+
+# ---------------------------------------------------------------------------------------------------------------------
+# M0 review fixes (FIXES-PRODUCT.md). Entries above whose hash these fixes changed: TwinCells.Startup.LegacyGuard,
+# StartupGate, StartupGate/<>c and TwinCells.Compat.LegacyNames (R1-2, R2-3); NetNode::RejectIncompatiblePeer (R2-1:
+# records that the refusal was shown); LobbySession::NotifyProtocolMismatch (R2-2: host notice, no client HUD message);
+# SteamConnect::TryResolveLobbyIdByCode and TwinCells.Compat.PeerCompat (R2-1 IsRecordableWelcome, R2-4).
+
+# R2-1, client: the first WELCOME line is kept on the network thread (TCP read loop, Steam payload loop); the
+# disconnect path (CleanupClient's critical action) first shows a refusal for a kept incompatible WELCOME that was not
+# handled yet, through RejectIncompatiblePeer, which now records that the refusal was shown.
+field-added	NetNode::_firstWelcomeLine:String	283434A3CCADB3A8
+field-added	NetNode::_peerRefusalShown:Int32	F19296910026650D
+method-added	NetNode::NoteIncomingHandshakeLine|Void(String)	B936C461E2F3BCF8
+method-added	NetNode::ShowUnhandledWelcomeRefusal|Void()	E6E594B4EB18F686
+method-changed	NetNode/<ReadIncomingLinesLoop>d__#::MoveNext|Void()	F6773DBF468CF4DB
+method-changed	NetNode/<ProcessIncomingSteamPayloadAsync>d__#::MoveNext|Void()	0083A075CC16AB1F
+method-changed	NetNode::<CleanupClient>b__#_0|Void()	0CA9CDC88DA291F6
+# R2-1, host (TCP): a peer whose HELLO was refused is marked, its further lines are dropped, and its socket closes after
+# 1.5 s (ScheduleRefusedTcpPeerClose) instead of at once, so an Alpha2 / 0.5.1 client handles our WELCOME first.
+field-added	NetNode::RefusedTcpPeerLingerMs:Int32	FFB34D0C5C5AD8C9
+field-added	NetNode/ClientConnection::_refused:Int32	F19296910026650D
+property-added	NetNode/ClientConnection::Refused:Boolean()	D9E7346FB5455F1A
+method-added	NetNode/ClientConnection::get_Refused|Boolean()	2FB72E1323610EB0
+method-added	NetNode/ClientConnection::TryMarkRefused|Boolean()	3D7601C5E221854B
+method-added	NetNode::ScheduleRefusedTcpPeerClose|Void(System.Threading.CancellationTokenSource,System.Threading.CancellationToken)	39412C1FD7E11F41
+method-added	NetNode/<>c__DisplayClass#_0::<ScheduleRefusedTcpPeerClose>b__0|System.Threading.Tasks.Task()	4C451D4695A15577
+type-added	NetNode/<>c__DisplayClass#_0/<<ScheduleRefusedTcpPeerClose>b__0>d	EF0D68EBCC4493B7
+field-added	NetNode/<>c__DisplayClass#_0::receiveCancellation:System.Threading.CancellationTokenSource	F877F4C385895405
+field-added	NetNode/<>c__DisplayClass#_0::cancellationToken:System.Threading.CancellationToken	9301E5365E5F2AB7
+method-changed	NetNode/<ProcessIncomingLinesLoop>d__#::MoveNext|Void()	1F77D991ACCE317D
+method-changed	NetNode/<>c__DisplayClass#_1::<ProcessIncomingLinesLoop>b__0|Void()	8F2D46C33EB2891D
+# The normalised key NetNode/<>c__DisplayClass#_0 joins the first closure of every NetNode method: the new closure of
+# ScheduleRefusedTcpPeerClose and the ct now captured by ProcessIncomingLinesLoop's closure change the joined type
+# attributes, constructors and the joined "ct" field list.
+type-changed	NetNode/<>c__DisplayClass#_0	86F52C3AC8755346
+method-changed	NetNode/<>c__DisplayClass#_0::.ctor|Void()	6E4417D42014B50D
+field-changed	NetNode/<>c__DisplayClass#_0::ct:System.Threading.CancellationToken	16DC8C3656221A82
+
+# R2-2: host refusal notice. Outside a run: one info line in the host status menu (stored in _hostRefusalNotice,
+# refreshed through a coalesced ShowHostStatusMenu lambda); inside a run: HUD message at most every 30 s. Cleared in
+# NotifyRemoteConnected (host), StopNetworkFromMenu and MarkInRun. The client gets no HUD message (popup only).
+field-added	DeadCellsMultiplayerMod.LobbySession::_hostRefusalNotice:String	8310B59EE07E1925
+field-added	DeadCellsMultiplayerMod.LobbySession::_lastHostRefusalToastUtc:System.DateTime	43BD8D9FBC63496E
+method-added	DeadCellsMultiplayerMod.LobbySession::ShowHostRefusalNotice|Void(String)	B3846752A33EF95B
+method-added	DeadCellsMultiplayerMod.LobbySession/<>c::<ShowHostRefusalNotice>b__#_0|Void()	4B21D4123DEDBBB0
+# The normalised key <>9__#_0 joins the first static-lambda cache field of every LobbySession method; the new lambda's
+# cache adds one more to that joined list.
+field-changed	DeadCellsMultiplayerMod.LobbySession/<>c::<>9__#_0:System.Action	21DA2F449F0A7932
+method-changed	DeadCellsMultiplayerMod.LobbySession::ShowHostStatusMenu|Void(dc.pr.TitleScreen)	023055DE3479041A
+method-changed	DeadCellsMultiplayerMod.LobbySession::NotifyRemoteConnected|Void(NetRole)	3F72B8A5B850E061
+method-changed	DeadCellsMultiplayerMod.LobbySession::StopNetworkFromMenu|Void()	9CE1700E4151EB8A
+method-changed	DeadCellsMultiplayerMod.LobbySession::MarkInRun|Void()	63CAB72E03D18D0E
+
+# R2-4: join by lobby code. The code search is TryFindLobbyByCode (marker as a parameter); when no Twin Cells lobby has
+# the code, a second search with the base mod's marker turns "not found" into the tagged legacy refusal, which
+# ExecuteJoin returns when no lobby id is given.
+field-added	DeadCellsMultiplayerMod.SteamConnect::LobbyCodeNotFoundError:String	C3DE5BB797745484
+method-added	DeadCellsMultiplayerMod.SteamConnect::TryFindLobbyByCode|Boolean(String,String,UInt64&,String&)	651BE4E45C7C1150
+method-changed	DeadCellsMultiplayerMod.SteamConnect::ExecuteJoin|DeadCellsMultiplayerMod.SteamConnect/WorkerResponse(DeadCellsMultiplayerMod.SteamConnect/WorkerRequest)	D4B83D8BDA69D2F5
+
+# R2-5: the settings import decision is recorded in coremod/config/TwinCells.Settings.import.txt ("done" never imports
+# again, also after the player deletes TwinCells.Settings.json; "retry" after a failed read of the old file). Changes
+# EnsureLegacyImportUnsafe and LegacySettingsImport (hashes above), adds the marker writer and the Marker enum.
+method-added	DeadCellsMultiplayerMod.MultiplayerSettingsStorage::WriteLegacyImportMarker|Void(String,String)	4C117F4CE72744C8
+type-added	TwinCells.Settings.LegacySettingsImport/Marker	B715EDCD787A4CE2
+
+# ---------------------------------------------------------------------------------------------------------------------
+# M1 (migration design 4.1; one block per batch). The default form (-Scope all) keeps comparing the whole assembly, so every M1
+# batch also pins here, by type-added rows, the src/ types it adds and lists the assembly-level rows its code adds; the M0
+# rows above are unchanged. After an intended edit: G-IL.ps1 -Mode allowlist -UpdateHashes, then review the diff.
+
+# M1 B2a: the game-free platform classes (src/Platform: SwitchTable, FaultGate, FaultPolicies, PatchCounters,
+# TranspilerExpect, IlBytes; src/Diagnostics/LastStep), with their nested and compiler-made types. Nothing calls them yet
+# (ModuleHost and HookHub arrive with B3). Their behaviour is covered by tests/offline/platform.
+type-added	TwinCells.Diagnostics.Crumb	6C1A1680E31C8A5B
+type-added	TwinCells.Diagnostics.LastStep	A6311F251A6A1EA4
+type-added	TwinCells.Platform.CounterReading	D1BFAD6FD6330581
+type-added	TwinCells.Platform.FaultGate	0739576B57681E8A
+type-added	TwinCells.Platform.FaultPolicies	8A9EB8FC8FF88549
+type-added	TwinCells.Platform.FaultPolicy	1DD836C404A8C9DA
+type-added	TwinCells.Platform.IlBytes	8DCC89A5777F5708
+type-added	TwinCells.Platform.IlBytes/Image	501EFD475D5FF7C2
+type-added	TwinCells.Platform.ModuleSwitch	D16D2D4A79186975
+type-added	TwinCells.Platform.PatchCounterKey	738140CF28620227
+type-added	TwinCells.Platform.PatchCounterLayout	D576B3BB01FAA290
+type-added	TwinCells.Platform.PatchCounterLayout/<>c__DisplayClass#_0	32A7682E0B374D1D
+type-added	TwinCells.Platform.PatchCounters	CFB74AFDF64C9DE6
+type-added	TwinCells.Platform.PatchCounters/<>c__DisplayClass#_0	051BEB6CCCA5BF30
+type-added	TwinCells.Platform.PatchCounters/<>c__DisplayClass#_1	EE9380C7A784BB24
+type-added	TwinCells.Platform.PatchCounters/State	D3AA4795A14CBEAC
+type-added	TwinCells.Platform.QaFailAfter	982AAC71071CC207
+type-added	TwinCells.Platform.QaFault	F5DAE34FFE91845D
+type-added	TwinCells.Platform.QaFaultKind	CDAD64B6659B9C99
+type-added	TwinCells.Platform.QaStall	91EFA64B5B7DA305
+type-added	TwinCells.Platform.SwitchRow	94421B4DB6BD955A
+type-added	TwinCells.Platform.SwitchSnapshot	8717D6E9FB217D82
+type-added	TwinCells.Platform.SwitchTable	B5B2A1B00BC5487A
+type-added	TwinCells.Platform.SwitchTable/<>c__DisplayClass#_0	ABFE6365AFC7309B
+type-added	TwinCells.Platform.SwitchTable/<>O	CAA758D1FBD276D4
+type-added	TwinCells.Platform.TranspilerExpect	B82D688E440671EB
+type-added	TwinCells.Platform.TranspilerReport	28F11F20A391B8DB
+type-added	TwinCells.Platform.TranspilerRow	1C8C7B08C891B948
+type-added	TwinCells.Platform.TranspilerSlotState	F110DC23E496A155
+# M1 B2a: IlBytes reads method bodies from the module file with System.Reflection.Metadata (D-M1-07) and refuses a
+# DynamicMethod (System.Reflection.Emit.Lightweight).
+asmref-added	System.Reflection.Emit.Lightweight	267ED15072837C2D
+asmref-added	System.Reflection.Metadata	267ED15072837C2D
+
+# M1 B3a: HookHub (src/Platform/HookHub.cs, HookHub.Journal.cs, HookHub.Keys.cs: the parts' install route, migration design 1.4) and
+# the module table (src/Platform/ModuleTable.cs: ModuleId, ModuleEvents, ModuleRow, ModuleTable, 1.3), with their nested and
+# compiler-made types. Nothing calls them in B3a (ModuleHost arrives in a later B3 step); their behaviour is covered by
+# tests/offline/hookhub and tests/offline/platform. PatchCounters and PatchCounterLayout were re-pinned (B3a: Find, SetInstalled,
+# IsInstalled, InstalledKeys). HookHub's HarmonyLib types add the AssemblyRef 0Harmony (the DCCM HarmonyX 2.16.1 compile reference).
+type-added	TwinCells.Platform.HookHub	8755BC77C7CD48C9
+type-added	TwinCells.Platform.HookHub/<>c	1D4DB59DADFF9B84
+type-added	TwinCells.Platform.HookHub/<>c__DisplayClass#_0	D261379BB8EFF3B4
+type-added	TwinCells.Platform.HookHub/<>c__DisplayClass#_1	9A1D09191D4D78B8
+type-added	TwinCells.Platform.HookHub/<>O	73E1841888663FD7
+type-added	TwinCells.Platform.HookHub/Journal	72622675006E8291
+type-added	TwinCells.Platform.HookHub/JournalState	42B3261CD70A1CE6
+type-added	TwinCells.Platform.HookHub/PatchCall	1B6656A7DEAC63D6
+type-added	TwinCells.Platform.HookHub/Record	23C4777B4905E215
+type-added	TwinCells.Platform.HookHub/RecordKind	0B807DD6E74C8424
+type-added	TwinCells.Platform.HookHub/RecordState	DF6221F8F66A74E3
+type-added	TwinCells.Platform.HookHub/SlotInfo	25B620B57B53F3D2
+type-added	TwinCells.Platform.HookHubCommit	F63311473DB351CB
+type-added	TwinCells.Platform.HookHubRollback	AB4664A6151931E6
+type-added	TwinCells.Platform.ModuleEvents	76EE8D0F748B0B36
+type-added	TwinCells.Platform.ModuleId	C11A38222CB71F85
+type-added	TwinCells.Platform.ModuleRow	696A1BF8BC83563D
+type-added	TwinCells.Platform.ModuleTable	2E0188AE97C4CCE6
+# M1 B3a: HookHub calls Harmony (Patch, Unpatch, UnpatchSelf, ReversePatch, GetPatchInfo, GetAllPatchedMethods).
+asmref-added	0Harmony	9D94B77B4AF3FC4B
+# M1 B3b: ModuleHost (src/Platform/ModuleHost.cs, ModuleContext.cs and src/Platform/Dccm/GameInitReceiver.cs: the module host,
+# its contract types, the IOnGameInit receiver and the Serilog sink; migration design 1.3), with their nested and compiler-made types.
+# Their behaviour is covered by gate G10 (build/gates/G10) and tests/offline/platform. Re-pinned: FaultGate (module attribution
+# of the QA gate fault, gap G2-B3-2: Module, EnterModule/ExitModule, ForModule, QaModule), SwitchTable (Read with the QA
+# events test, gap G2-B3-2), ModuleRow and ModuleTable (Create is Func<ModuleContext, ModuleInstance>; WithCreate). Legacy:
+# ModEntry::Initialize (the M0b row above, re-pinned: + ModuleHost.Install(this) right after StartupGate.Run, D-M1-01) and
+# ModEntry::OnFrameUpdate (+ ModuleHost.Frame(dt) as its first statement, D-M1-02); the assembly row (above) re-pinned for the
+# second InternalsVisibleTo, TwinCells.Tests.Parts (migration design section 10 item 12).
+method-changed	DeadCellsMultiplayerMod.ModEntry::OnFrameUpdate|Void(Double)	99357D841654FBCB
+type-added	TwinCells.Platform.GameInitReceiver	81B67D6B06C0BECF
+type-added	TwinCells.Platform.IModuleLogSink	80191F909CC8F592
+type-added	TwinCells.Platform.IRollbackAware	BC1ED1FEC5038CEE
+type-added	TwinCells.Platform.ListModuleLogSink	39197BEF4948543F
+type-added	TwinCells.Platform.ModuleContext	2E839783AFB91907
+type-added	TwinCells.Platform.ModuleHost	12C15051E8586509
+type-added	TwinCells.Platform.ModuleHost/<>c	45C89EF43D1B8EE1
+type-added	TwinCells.Platform.ModuleHost/<>c__DisplayClass#_0	A85C582F2976C9F8
+type-added	TwinCells.Platform.ModuleHost/<>O	E0E929578CCC108C
+type-added	TwinCells.Platform.ModuleHost/HostInputs	503856339F1B27D9
+type-added	TwinCells.Platform.ModuleHost/HostInputs/<>c	17009AA8F118EB2E
+type-added	TwinCells.Platform.ModuleHost/HostInputs/<>O	AE3EAFB0B9BA7EC7
+type-added	TwinCells.Platform.ModuleHost/Run	84F3C791E1B87521
+type-added	TwinCells.Platform.ModuleHost/Run/<>O	2469CFE070FE93DF
+type-added	TwinCells.Platform.ModuleHost/Slot	55DBD694A470013D
+type-added	TwinCells.Platform.ModuleInstance	19612369F5DC340A
+type-added	TwinCells.Platform.ModuleState	228FA029ABEE489C
+type-added	TwinCells.Platform.SerilogModuleLogSink	122974C7A1B602F7
+type-added	TwinCells.Platform.TestOverrides	F952B90742CF4E74
+# M1 B3c (migration design 1.7, gap G-ALL-1; reviewed re-pins, each row diffed against m1-b03 f2bb979): EnvironmentPins (the
+# three DCCM file pins HashlinkSharp207FC8DD, Harmony70E76478, ModCoreCommon0BCB0F33, PinnedFiles, PinOf, HashMatches; and
+# FileMatches with its memo in src/Startup/EnvironmentPins.Files.cs, D-M1-08), ProxyMemberCheck and ProxyMemberCheck/Result
+# (the owner column: Member, CoreOwner, CoreMissing, ModuleMissing, Owned, ModuleOwned, CoreOk), StartupGate (only core-owned
+# missing members block; module-owned ones go to ModuleProxyFailures; the M0 texts are unchanged when no module member is
+# missing), the GameProxy member list resource (every line gains its owner column; all "core" in B3), HookHub (gap G-B3-9:
+# typeof(void) as the one argument type names the parameterless overload in TypesMatch) and ModuleHost (Install(ModBase) in
+# src/Platform/Dccm/GameInitReceiver.cs passes StartupGate.ModuleProxyFailures; comment-only edit of ModuleHost.cs). The
+# rows above carry the new hashes. New: EnvironmentPins.FileMatches prefers the copy in TwinCells' own load context
+# (AssemblyLoadContext: the AssemblyRef System.Runtime.Loader); build.ps1 embeds the build data ModuleHost reads at start-up
+# (handover B3b-8): TwinCells.Transpilers.tsv (build/transpilers.tsv, LF) and TwinCells.PatchMethods.tsv (the parts pass's
+# patch-methods rows, LF; a comment line only while no part is built).
+asmref-added	System.Runtime.Loader	267ED15072837C2D
+resource-added	TwinCells.Transpilers.tsv	0457A3DDC17F1491
+resource-added	TwinCells.PatchMethods.tsv	716714FF42E20E32
+# M1 B3 fixes round 1 (reviewed re-pins, member by member against m1-b03 b9d88a9, b03/r1/repin-review-*.txt): FaultGate
+# 7748F988 -> 2CB62749 (the unattributed-gate QA note: fields s_qaNote, s_qaNoted, s_qaPart; a private constructor with the
+# module row, which the public one and ForModule call; ArmQa resets the note and keeps the part; QaNote; NoteUnattributed),
+# GameInitReceiver 184CEC35 -> 81B67D6B (Priority int.MaxValue -> -1, constant GameInitPriority: DCCM runs the lowest
+# priority first, Q14), ModuleHost 68476CBF -> B05A3230 (InstallCore sets FaultGate.QaNote, ResetForTest clears it), its
+# closure class <>c__DisplayClass#_0 0D8986E8 -> A85C582F (the new QaNote lambda; the HookHub-sink lambda moved from b__3
+# to b__4, same body) and <>c 8DBA5AD9 -> AD64D3B8 (a static lambda renumbered b__22_4 -> b__22_5, same body). The rows
+# above carry the new hashes; no row added or removed.
+# M1 B3 fixes round 2 (reviewed re-pins, member by member against m1-b03 bbcc3ce, b03/r2/repin-review-dev1.txt): FaultGate
+# 2CB62749 -> 0739576B (the QA notes move to the public constructor, so ForModule's gates are never noted; field
+# s_qaNotedOther; NoteOtherModule, the note for a gate built during another module's call; ArmQa resets both notes),
+# HookHub FB33CBA1 -> 062E2586 (Accessor selects the properties by name: two of one name are a MissingMemberException) and
+# its closure class <>c__DisplayClass#_0 073AECB8 -> 7481AD8E (Accessor's name filter), ModuleHost B05A3230 -> D7263401
+# (InstallAtGameInit rolls the module back when HookHub.Begin throws; Frame and AtExit do nothing after an all-off Install;
+# Install(ModBase) calls the new WireAfterInstall) and its <>c AD64D3B8 -> 45C89EF4 (Install's two static lambdas, the
+# EventSystem.AddReceiver call and the ProcessExit hook). The rows above carry the new hashes; no row added or removed.
+# M1 B4a (reviewed re-pin, b04/repin-review-b04a.txt): resource TwinCells.Transpilers.tsv B263077F -> 2D456D24 (build/transpilers.tsv
+# gains part 18's 8 selfAsserted rows, slots 15-22, and four header lines; D-M1-24). Nothing else of TwinCells.dll changes:
+# TwinCells.SteamWorker.dll is now a compile reference, but no TwinCells.dll code uses it before part 18 is ported (no
+# AssemblyRef yet; the batch that ports part 18 adds that row). The row above carries the new hash; no row added or removed.
+# M1 B4b (part 18; reviewed re-pin, b04/b4b/repin-review-b04b.txt: the IL of each re-pinned type diffed against the same tree
+# without the HookHub edit): HookHub 062E2586 -> 3A6E0AEC and its closures <>c F66CA2AF -> 8B9D56CA, <>c__DisplayClass#_0
+# 7481AD8E -> 2A04A8A2, <>c__DisplayClass#_1 BDD77EA0 -> BF778F64 (D-M1-24: Configure keeps the selfAsserted rows in the new
+# field s_selfAsserted, ResetForTest clears it, Commit counts the live transpiler records that IsSelfAsserted names; the
+# closure classes and lambdas of Commit, get_RerunMismatch, InstallLines and InstallPatch are renumbered by the new lambda,
+# their bodies otherwise equal), HookHubCommit 063E8E04 -> E19A783F (SelfAsserted, the optional constructor parameter, and
+# Counts prints " selfAsserted=<n>" when it is not 0), ModuleTable 1398E668 -> 214223D6 (BuildRows calls the partial method
+# Creates, implemented in src/Platform/Parts/ModuleTable.Parts.cs: Set and CreateRow18, handover G3-P-2). New rows: the
+# AssemblyRef TwinCells.SteamWorker (part 18 calls SteamInviteRuntime.InitializeParent and Tick; migration design section 10
+# item 3), the part type CoopSteamInviteFix (parts/18-SteamInvite; G-PARITY compares its body with Alpha2's) and
+# ModuleTable/<>O (the compiler's delegate cache of the CreateRow18 method group).
+asmref-added	TwinCells.SteamWorker	80CC02F1EA4FEDD9
+type-added	CoopSteamInviteFix	70197679DF28B4C0
+type-added	TwinCells.Platform.ModuleTable/<>O	AAAD2521C1CD1098
+# M1 B5a (parts 1, 2, 14; reviewed re-pin, offline verification: the IL and metadata of each re-pinned type diffed
+# member by member against core/alpha3 ad35662 built in scratch, closure ordinals normalised): HookHub 3A6E0AEC -> 2A19461D
+# (InstallPatch calls the new InstallBreadcrumbs after its journal record; BreadcrumbMethod, ProductionBreadcrumbs (the partial
+# method src/Platform/Parts/HookHub.Breadcrumbs.Parts.cs implements), BreadcrumbRows/ProductionBreadcrumbRows, the fields
+# BreadcrumbOwner, s_breadcrumbHarmony, s_breadcrumbRows, s_productionBreadcrumbRows; Commit counts the breadcrumb records
+# apart and passes them to HookHubCommit; InstallLines adds the "breadcrumb" flag; ResetForTest clears s_breadcrumbRows) and
+# its closures <>c 8B9D56CA -> 1D4DB59D (Commit's harmony-count lambda excludes breadcrumb records; ProductionBreadcrumbs'
+# resolver lambdas), <>c__DisplayClass#_0 2A04A8A2 -> D261379B and <>c__DisplayClass#_1 BF778F64 -> 9A1D0919 (Commit's
+# lambdas renumbered b__11/12 -> b__12/13, bodies equal; InstallBreadcrumbs' three lambdas), HookHub/Record B97007FF -> 23C4777B
+# (field Breadcrumb), HookHubCommit E19A783F -> F6331147 (the optional constructor parameter breadcrumbs, property
+# Breadcrumbs, Counts prints " breadcrumbs=<n>" when it is not 0), ModuleHost D7263401 -> 014E227C (InstallForTest sets
+# HookHub.BreadcrumbRows from TestOverrides.BreadcrumbRows), TestOverrides 1E284558 -> F952B907 (property BreadcrumbRows),
+# ModuleTable 214223D6 -> D528263A and ModuleTable/<>O B9945878 -> 60863BB9 (Creates sets rows 1, 2, 14 before 18:
+# CreateRow01, CreateRow02, CreateRow14 and their delegate caches), and the resources TwinCells.GameProxyMembers.txt
+# 46723063 -> 30C45113 (build/gameproxy-members.txt + dc.h2d.Object::get_rotation, part 1), TwinCells.PatchMethods.tsv
+# 42680AE5 -> 58407438 (slots 1-3 of parts 1, 2, 14) and TwinCells.Transpilers.tsv 2D456D24 -> 78E6847C (slot 1 expected
+# 5: DeadCameraPatch's loads.Length). The rows above carry the new hashes. New rows: the AssemblyRefs
+# System.Reflection.Emit.ILGeneration and System.Reflection.Primitives (DeadCameraPatch's transpiler: ILGenerator, Label,
+# OpCode, OpCodes; ReviveNativeAbi: DynamicMethod, ILGenerator, OpCodes; the reference pack puts those types there), the access
+# widenings of the two legacy DeadBase targets the parts patch by HookHub.Method (private -> internal, flags only, body hash
+# equal: PinAnchoredGroundedCorpse, part 1; EnsureViewportTracksHero, part 2), the part types of parts/01-CorpseRotation,
+# parts/02-DeadCamera and parts/14-Revive (G-PARITY compares their bodies with Alpha2's), and the src/ types BreadcrumbRow
+# and HookHub/BreadcrumbPatches (src/Platform/HookHub.Breadcrumbs.cs: HookHub's own breadcrumb patches on the DCCM-reached
+# legacy targets, migration design 2.2 rows 1 and 2).
+asmref-added	System.Reflection.Emit.ILGeneration	267ED15072837C2D
+asmref-added	System.Reflection.Primitives	267ED15072837C2D
+method-changed	DeadCellsMultiplayerMod.DeadBase::EnsureViewportTracksHero|Void(Boolean)	75E295948B50D14A
+method-changed	DeadCellsMultiplayerMod.DeadBase::PinAnchoredGroundedCorpse|Void(dc.en.HeroDeadCorpse)	1A1DBF93B729C4BA
+type-added	CoopCorpseRotationFix	44B6FE9106E39155
+type-added	CorpseRotationPatch	0FB30F29C40B6F1A
+type-added	CorpseRotationPatch/<>c	2C45FC512DEBBE4D
+type-added	CoopDeadCameraFix	0372A3B4376B40C8
+type-added	DeadCameraPatch	9A15F5A6E89319EE
+type-added	DeadCameraPatch/<>c	CE85596A67B6DB07
+type-added	DeadCameraPatch/<>c__DisplayClass#_0	678106542D6CA126
+type-added	CoopReviveFix	1CC30B4F6B8C396E
+type-added	CoopReviveFix/<>O	B610D9407F865C06
+type-added	ReviveDamageBoundary	FD1A7B1374A1F61E
+type-added	ReviveIdentity	B9ED8FA9C04170A4
+type-added	ReviveNativeAbi	9E3FD6517C20D40C
+type-added	ReviveNativeAbi/Shape	470602745972E7EB
+type-added	TwinCells.Platform.BreadcrumbRow	AD7DA3294F4B2C1F
+type-added	TwinCells.Platform.HookHub/BreadcrumbPatches	A984ED0A1C4B8687
+# M1 B5b (parts 3 CoopDiag and 5 DownedAnchor; reviewed re-pin, offline verification: the IL and metadata of each
+# re-pinned type diffed member by member against m1-b05 225d0d6 (the B5a commit) built in scratch, closure ordinals normalised):
+# ModuleTable D528263A -> 8B2952E1 and ModuleTable/<>O 60863BB9 -> 553A6DA9 (Creates sets rows 3 and 5 before 14 and 18:
+# CreateRow03, CreateRow05 and their delegate caches, the caches of rows 14 and 18 renumbered <2>/<3> -> <4>/<5>),
+# ReviveDamageBoundary 211170DA -> 60CF4643 (its probe slot is 33, was 3: build/patch-methods.tsv numbers the slots in part
+# order and parts 3 and 5 take slots 3-32; `ldc.i4.3` -> `ldc.i4.s 33`, the exception regions one byte later, nothing else),
+# and the resources TwinCells.GameProxyMembers.txt 30C45113 -> 466844F2 (build/gameproxy-members.txt + 25 member and type
+# rows of parts 3 and 5) and TwinCells.PatchMethods.tsv 58407438 -> 0630514F (slots 3-32 of parts 3 and 5, part 14 moves
+# to slot 33). The rows above carry the new hashes. New rows: the access widenings of the 14 legacy targets parts 3 and 5
+# patch by HookHub.Method/Ctor with nameof (private -> internal, flags only, body hash equal: 13 of CoopDiag, ResolveLocal-
+# DownedAnchor of part 5), the compiler's <PrivateImplementationDetails> array-initialiser field and its 20-byte type
+# (CoopDiagRules.DlcSteamAppIds, five int constants; RVA data only), and the part types of parts/03-Diag and
+# parts/05-DownedAnchor (G-PARITY compares their bodies with Alpha2's).
+method-changed	DeadCellsMultiplayerMod.Ghost.GhostBase.GhostKing::EnsureRuntimeDependencies|Void()	E503E164FC388150
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::FlushHostDeathTombstoneResends|Void(NetNode)	5F046771F7C74D7A
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::FlushHostDirtyMobQueue|Void(NetNode)	633212A2E9F3CCC5
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::FlushHostMobRegistry|Void(NetNode)	B6FA3BDF90DF951A
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::FlushHostPriorityResync|Void(NetNode)	E30687D55792E221
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::FlushHostPriorityResyncPass|Void(NetNode,Boolean,Boolean,Boolean)	B0D28CC782D9248B
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::OnFrameUpdateCore|Void(Double)	812D00A41759E111
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::RunHostRemotePlayerActivationPass|Void(NetNode)	7A82734012967491
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ScanHostBossPartDespawns|Void(NetNode)	0614D039299DAD0C
+method-changed	DeadCellsMultiplayerMod.ModEntry::EnsureClientKingSlot|DeadCellsMultiplayerMod.Ghost.GhostBase.GhostKing(Int32)	E38F74F407CDEF0C
+method-changed	DeadCellsMultiplayerMod.ModEntry::IsHeroRuntimeReadyForCoop|Boolean(dc.pr.Game,dc.en.Hero)	573CAC4FA0487477
+method-changed	DeadCellsMultiplayerMod.ModEntry::RecreateClientHead|Void(Int32)	54C1BF94D56B6BAE
+method-changed	DeadCellsMultiplayerMod.ModEntry::ResolveLocalDownedAnchor|Void(dc.en.Hero,Double,Double,Double&,Double&)	3BA8006D87404C0A
+method-changed	NetNode::TryHandleFastPathLine|Boolean(String,System.Nullable`1<Int32>)	6DAE36BF03E91577
+field-added	<PrivateImplementationDetails>::2BF9B6F4E587ED63F701613C589FBC2162CB083B729009619A6BA3B233D3BF47:<PrivateImplementationDetails>/__StaticArrayInitTypeSize=20	61109476D6DDB5D1
+type-added	<PrivateImplementationDetails>/__StaticArrayInitTypeSize=20	C59A133855EAD194
+type-added	CoopDiag	CF8D2CEF387C2A8D
+type-added	CoopDiagBeat	41453216A57B1F2B
+type-added	CoopDiagFaultGate	8356B11EE07ABA33
+type-added	CoopDiagHooks	5697D2CDE1E9BCEC
+type-added	CoopDiagHooks/<>c	785872554EA42429
+type-added	CoopDiagLimiter	49FE2FACC523BAF4
+type-added	CoopDiagLog	8D543BCCE4BCB312
+type-added	CoopDiagPins	8BDBF3AEC326B2A2
+type-added	CoopDiagPins/<>c__DisplayClass#_0	BB5B0CAD51EACE6D
+type-added	CoopDiagRules	2E90D89BB6AACBA8
+type-added	CoopDiagSnapshot	99DC7B21B4D439CC
+type-added	CoopDiagSnapshot/<>c	B7481FA8FA6E277F
+type-added	CoopDiagSnapshot/<>c__DisplayClass#_0`1	52251AF9668CAEE1
+type-added	CoopDiagStallTracker	A499049D28DAA61E
+type-added	CoopDiagStat	6F2CAE60E72D12DC
+type-added	CoopDiagTimers	DB1C62967F5780F9
+type-added	CoopDiagTimers/<>c	0CF2ECBC23C656A9
+type-added	CoopDiagWatchdog	F85E60B25F5810B2
+type-added	CoopDiagWatchdog/<>c	DCB17F6874070612
+type-added	CoopDiagWatchdog/<>O	F03B3FA43144C9E4
+type-added	CoopDownedAnchorFix	9A9D21BB8F65E087
+type-added	DownedAnchorPatch	46F8C46C993F00EB
+type-added	DownedAnchorPatch/<>c	EA4A7C476879E6EC
+type-added	DownedAnchorPatch/Grid	7D0206D67DD290E2
+type-added	DownedAnchorRules	AA42C66DB88FB548
+type-added	DownedAnchorRules/<>c__DisplayClass#_0	46F805E7067073CA
+type-added	DownedAnchorRules/Action	6239530C3AD2A54C
+type-added	DownedAnchorRules/CellReader	3EEF935CC649E029
+type-added	DownedAnchorRules/Decision	6AA5DE3B236C17AF
+type-added	DownedAnchorRules/Sample	3C2A2963E574D610
+type-added	DownedAnchorRules/Support	24C1105B6A456FB1
+# M1 B6a (parts 4 DialogPresence, 6 Flint, 8 Inventory, 9 Load; reviewed re-pin, offline verification: the IL and metadata
+# of each re-pinned type diffed member by member against core/alpha3 8457213 (tag m1/b05) built in scratch, closure ordinals
+# normalised): ModuleTable and ModuleTable/<>O (Creates sets rows 4, 6, 8 and 9 in table order: CreateRow04, 06, 08, 09 and
+# their delegate caches, the caches of rows 5, 14 and 18 renumbered), DownedAnchorPatch (its two counter slots 31, 32 -> 32,
+# 33: part 4 takes slot 31; `ldc.i4.s` operands only), ReviveDamageBoundary (its probe slot 33 -> 39: parts 4-9 take slots
+# 31-38 in part order; the operand only) and the resource TwinCells.PatchMethods.tsv (slots 31-39). The rows above carry the
+# new hashes. New rows: the access widening of NetNode.HandleLine (part 8's typed transpiler target; private -> internal,
+# flags only, body hash equal) and the part types of parts/04-DialogPresence, 06-Flint, 08-Inventory and 09-Load (G-PARITY
+# compares their bodies with Alpha2's). TwinCells.GameProxyMembers.txt is unchanged (every GameProxy member the four parts
+# read was listed already).
+method-changed	NetNode::HandleLine|Boolean(String,System.Nullable`1<Int32>,String&)	0E80AD97153BF66F
+type-added	ChainCache	87D22DDC294C490A
+type-added	ChainCache/<>c	F5C65AD78367913C
+type-added	ChainCache/<>c__DisplayClass#_0	98EF5AF9DD163A5C
+type-added	ChainCache/<>O	198CD993E6BC60BB
+type-added	ChainCache/Chain	04454FB506C45A28
+type-added	ChainRules	48B2022E2EBD0F1D
+type-added	CoopDialogPresenceFix	180286E036569831
+type-added	CoopFlintFix	9BFC8BAFBC335219
+type-added	CoopInventoryFix	BD9E86CA1C89903E
+type-added	CoopLoadFix	2AF6C63415840B46
+type-added	CoopLoadFix/<>c	969BEBDC9DFF83C5
+type-added	DialogPresencePatch	D0EB483D7FB9AAB9
+type-added	DialogPresencePatch/<>c	C488A188C99EE045
+type-added	DialogPresenceRules	B2453E07A5C0CC4A
+type-added	DialogPresenceRules/Verdict	BF45F07145DBF280
+type-added	InventorySlotPatch	26F564215B495DC8
+type-added	InventorySlotPatch/<>c	CAFADEA4B818AC68
+type-added	InventorySlotPatch/<>c__DisplayClass#_0	B113F081ECC9EE7B
+type-added	InventorySlotPatch/Pending	1095A9935D233365
+# M1 B6b (parts 11 MobRegistration, 12 Network, 13 Perf, 15 RuneDrop; reviewed re-pin, offline verification: the IL and
+# metadata of each re-pinned type diffed member by member against branch m1-b06 at b090a97 (B6a) built in scratch, closure ordinals
+# normalised): ModuleTable and ModuleTable/<>O (Creates sets rows 11, 12, 13 and 15 in table order: CreateRow11, 12, 13, 15 and their
+# delegate caches, the caches of rows 14 and 18 renumbered), ReviveDamageBoundary (its probe slot 39 -> 42: parts 11-13 take slots 39-41
+# in part order; the operand only), the resource TwinCells.PatchMethods.tsv (slots 39-43, part 13's sub-slots 0-2) and the resource
+# TwinCells.GameProxyMembers.txt (build/gameproxy-members.txt gains the 7 GameProxy members part 15 reads, owner RuneDrop: ItemDrop
+# get_icon, get_item, get_pickLocked, InventItemKind/Meta get_458752, and the types ItemDrop, InventItemKind/Meta, dc.ui.icon.Icon).
+# The resource TwinCells.Transpilers.tsv (build/transpilers.tsv as committed: the notes of slots 5 and 6 record B6b's confirmation of
+# their expected counts; no slot, part, target, count or mode changed) is re-pinned too. The rows above carry the new hashes. New
+# rows: the access widenings of three legacy targets (flags only, body hash equal):
+# MobsSynchronization.AddTrackedMobLocked (part 11's transpiler target) and CoopAdvancedHardening.ApplyPendingPermanentProgress (part
+# 15's) private -> internal, and the nested class NetNode.LatestValueQueue<TKey,TValue> private -> internal (NestedPrivate ->
+# NestedAssembly; part 12's closed target type named by typeof); and the part types of parts/11-MobRegistration, 12-Network, 13-Perf
+# and 15-RuneDrop (G-PARITY compares their bodies with Alpha2's).
+method-changed	DeadCellsMultiplayerMod.AdvancedCoop.CoopAdvancedHardening::ApplyPendingPermanentProgress|Void()	9B83D742C6A5D167
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::AddTrackedMobLocked|Int32(dc.en.Mob)	EAC714FE86BC7AD9
+type-changed	NetNode/LatestValueQueue`2	F9BFAFE7186DC0DD
+type-added	CoopMobRegistrationFix	46010F31254D60FB
+type-added	CoopNetworkFixes	E378AFD861F9FE74
+type-added	CoopPerfFix	5A9D34F82522ADB3
+type-added	CoopRuneDropFix	6BBE852A654809AC
+type-added	MobMoveQueuePatch	BB00BEBFFA9AA1D3
+type-added	MobRegistrationPatch	1FD32995C1A40BD0
+type-added	MobRegistrationPatch/<>c	E4A54BE82419D2A3
+type-added	MobRegistrationPatch/<>c__DisplayClass#_0	526241EAD86F10B4
+type-added	PerfPatches	C9FF5D49246B333E
+type-added	PerfPatches/<>c	DB838D820F70E18C
+type-added	RuneDropPatch	347B7E1C12A1D0A7
+type-added	RuneDropPatch/<>c	CE45CC15C0927A2C
+type-added	RuneDropPatch/Receipt	F53B8DEFA4ECA2E9
+# M1 B7a (parts 21 BossOutro, 22 BossTarget, 23 BranchVisibility, 24 Combo; reviewed re-pin, offline verification: the IL and
+# metadata of each re-pinned type diffed member by member against core/alpha3 at 1964508 built in scratch, closure ordinals normalised):
+# TwinCells.Platform.HookHub (+ Matched(Int32,Int32,MethodBase) and its ReportFor: the report of a transpiler with a row per target,
+# gap G3-P-4; nothing else changed), ModuleTable and ModuleTable/<>O (CreateRow21-24 added, Creates sets rows 21-24 in table order,
+# their delegate caches <14>-<17> added; no other row renumbered), DialogPresencePatch (gap G6-B7-3: the inline breaker fields
+# ConsecutiveFaults, Faults and Tripped removed, the FaultGate Breaker with FaultPolicies.Dialog added; .cctor, AfterFrame,
+# get_Errors and get_SwitchedOffAfterFaults read it), NetNode::RejectIncompatiblePeer (the M0b body, now also Private -> Assembly:
+# part 24's HookHub.Method target; flags only), the resources TwinCells.PatchMethods.tsv (slots 44-67 of parts 21-24 added),
+# TwinCells.Transpilers.tsv (slots 13 and 14: part 23's helpers and notes) and TwinCells.GameProxyMembers.txt (the GameProxy members
+# parts 21-24 read, owners BossOutro, BossTarget, BranchVisibility, Combo). The rows above carry the new hashes. New rows: the access
+# widenings of 14 legacy targets (Private -> Assembly, flags only, body hash equal; G-IL legacy pins them too): MobsSynchronization
+# ShouldProcessClientVisualState, RunWithAuthoritativeClientMobDie, TryQueueClientMobAttack (part 21), TryClearHostMobInvalidPlayerTargets
+# (part 22), TryApplyHostBossFinishingHit, TryReplayIncomingSpecialHitReaction, ReadAttackIntentDamage (part 24); ModEntry
+# DisposeClientSlot, DisposeClientSlotForSubLevelTransition (part 22), ComputeLevelBranchToken, ShouldKeepRemoteKingVisibleInRoom,
+# ApplyRemoteDownedGhostPositions, FindNearestReviveTarget (part 23), Kinghead.UpdateHeadFxWithKingContext (part 23), the nested class
+# ModEntry.RemoteDownedState (NestedPrivate -> NestedAssembly: the return type of FindNearestReviveTarget, named by HookHub.Method's
+# lookup), and the part types of parts/21-BossOutro, 22-BossTarget, 23-BranchVisibility and 24-Combo (G-PARITY compares their bodies
+# with Alpha2's).
+method-changed	DeadCellsMultiplayerMod.KingHead.Kinghead::UpdateHeadFxWithKingContext|Void(Double)	7F4C8ED7CA467722
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ReadAttackIntentDamage|Double(dc.tool.atk.AttackData)	EDBB315EA3C3A467
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::RunWithAuthoritativeClientMobDie|Void(dc.en.Mob,System.Action)	4180FAB580713F23
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ShouldProcessClientVisualState|Boolean(dc.en.Mob)	06B245CFE3BCD1AB
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryApplyHostBossFinishingHit|Void(dc.en.Mob,Int32)	C974B3742BECAAF4
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryClearHostMobInvalidPlayerTargets|Boolean(dc.en.Mob)	7C3377BF1F520A8E
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryQueueClientMobAttack|Void(dc.en.Mob,String,Boolean,System.Nullable`1<Int32>,Int32,Int32)	F5C92A3FFCAA45BB
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryReplayIncomingSpecialHitReaction|Void(dc.en.Mob,Double)	041FE2573163AEB1
+method-changed	DeadCellsMultiplayerMod.ModEntry::ApplyRemoteDownedGhostPositions|Void(NetNode)	3115FD8D2416D136
+method-changed	DeadCellsMultiplayerMod.ModEntry::ComputeLevelBranchToken|Int32(dc.pr.Level,String)	4126405C74D46C75
+method-changed	DeadCellsMultiplayerMod.ModEntry::DisposeClientSlot|Void(Int32,Boolean)	237A8F4E6CEFA52E
+method-changed	DeadCellsMultiplayerMod.ModEntry::DisposeClientSlotForSubLevelTransition|Void(Int32,Boolean)	3DF80F99B5011EDA
+method-changed	DeadCellsMultiplayerMod.ModEntry::FindNearestReviveTarget|DeadCellsMultiplayerMod.ModEntry/RemoteDownedState()	4607EC2E64D0EFE3
+method-changed	DeadCellsMultiplayerMod.ModEntry::ShouldKeepRemoteKingVisibleInRoom|Boolean(NetNode/RemoteSnapshot,String)	E68209B665E234C5
+type-added	BossOutroCall	99663316A5FE8021
+type-added	BossOutroFaultGate	2BEAAB8206B583ED
+type-added	BossOutroHookShape	EC1BF7FDE899D7C6
+type-added	BossOutroLogBudget	65839037875525CB
+type-added	BossOutroLogBudget/Grant	6110C00B39843C3C
+type-added	BossOutroPatch	6A213D8E25FA049D
+type-added	BossOutroPatch/<>c	02424B8ACF3321C0
+type-added	BossOutroPatch/<>c__DisplayClass#_0	4A452922B2E44700
+type-added	BossOutroPatch/<>O	874EF99C98218848
+type-added	BossOutroPatch/BossOutroActive	6CF28EC4042E0E9B
+type-added	BossOutroPatch/BossOutroWatch	7386F354F967A006
+type-added	BossOutroRules	3FB80F87D1F198D6
+type-added	BossOutroRules/Release	FD689104AFF2276F
+type-added	ComboFixPatch	04C707A9DEE46E33
+type-added	ComboFixPatch/<>c	6BF26911A29037FE
+type-added	ComboFixPatch/<>c__DisplayClass#_0	942525C9A0FB6044
+type-added	ComboFixPatch/NativeHook	0DF3A5997CE58E86
+type-added	ComboFixPatch/ReplayFrame	938BDA363795E965
+type-added	ComboFixRules	A5772E98B87405AD
+type-added	ComboFixRules/ClientLink	6F65CE526EAE7AF5
+type-added	ComboFixRules/HintVerdict	F7F70A3F028912E0
+type-added	ComboFixRules/HostVerdict	000DE77896E805C2
+type-added	ComboFixRules/Kind	542D93EC73A59569
+type-added	ComboFixRules/Skip	C5FFD2F40E0F5140
+type-added	ComboFixWire	937F7B4B864D25B6
+type-added	ComboFixWire/<>c	6D261DBE5CC1E757
+type-added	ComboFixWire/<>c__DisplayClass#_0	30E3DC7DDD51B08D
+type-added	ComboFixWire/Incoming	8EEEFA5F0A4D0BDD
+type-added	ComboFixWire/Link	F53EA35D5A82AD6C
+type-added	CoopBossOutroFix	A3E5FB777FE92674
+type-added	CoopBossTargetFaultGate	093ED73E8DA450CE
+type-added	CoopBossTargetFix	012B9187D7698649
+type-added	CoopBossTargetLogLimiter	5987F65021DFA273
+type-added	CoopBossTargetPatch	9241800172B74E79
+type-added	CoopBossTargetPatch/<>c	BF651B280D2F8656
+type-added	CoopBossTargetPatch/<>c__DisplayClass#_0	107B7A4398769D84
+type-added	CoopBossTargetPatch/Record	2F7A6E1CCF055ECF
+type-added	CoopBossTargetPatch/TryResolveTarget	0BFC4C97E84661A5
+type-added	CoopBossTargetRules	77034E4C1EF23601
+type-added	CoopBossTargetRules/Act	298166E4C010559F
+type-added	CoopBossTargetRules/RecordOp	2724C47B2FB35EA4
+type-added	CoopBossTargetRules/View	C532C73EB764EE33
+type-added	CoopBranchVisibilityApi	89EEC094A5D6449C
+type-added	CoopBranchVisibilityFix	F34534DA4277387A
+type-added	CoopBranchVisibilityMarker	775038B9C1A10E07
+type-added	CoopBranchVisibilityMarker/Captured	8D88F800FAF7A264
+type-added	CoopBranchVisibilityMarker/Live	DA83DA90995F39E1
+type-added	CoopBranchVisibilityMarker/Visual	160645855B01F07A
+type-added	CoopBranchVisibilityPatch	C933271C902E51CF
+type-added	CoopBranchVisibilityPatch/<>c	8449C969B270BACA
+type-added	CoopBranchVisibilityPatch/<>c__DisplayClass#_0	E10A2326F2EAA93C
+type-added	CoopBranchVisibilityPatch/ClientIndexFn	91723077424776A6
+type-added	CoopBranchVisibilityPatch/RoomSeen	4BBB178B32390A01
+type-added	CoopBranchVisibilityPins	DFD072FBD25E56D9
+type-added	CoopBranchVisibilityPins/<>c	CAE56EFF3B912A2E
+type-added	CoopBranchVisibilityRules	702AAD997A9C772E
+type-added	CoopBranchVisibilityRules/<>c	5CC3477F945CEE50
+type-added	CoopBranchVisibilityRules/Gate	D181F1204EE99CB6
+type-added	CoopBranchVisibilityRules/LogBudget	FE7FFDF31944A120
+type-added	CoopBranchVisibilityRules/Relation	115C4D38D64E63A0
+type-added	CoopBranchVisibilityRules/Track	FF3F9B9F9B75740D
+type-added	CoopComboFix	F6CED521D4C6A817
+type-changed	DeadCellsMultiplayerMod.ModEntry/RemoteDownedState	2591E1C6EFFD3B61
+# M1 B7b (parts 26 Nameplate, 27 Pad, 29 ReviveCost; reviewed re-pin, offline verification: the IL and metadata of
+# each re-pinned type diffed member by member against m1-b07 at 2c1be76 (B7a) built in scratch from a git archive, closure ordinals
+# normalised): TwinCells.Platform.ModuleContext (D-M1-16: the constructor with the file test, PadMarkerFile, OldPadRoots and
+# PadMarkerRoot added; DataRoot is PadMarkerRoot(dataRoot) for row 27 only; its nested <>O, the compiler's delegate cache of the
+# File.Exists method group, is new), ModuleTable and ModuleTable/<>O (CreateRow26, 27 and 29 added, CreateRow27 also hands the
+# context to CoopPadFix.Context; Creates sets rows 26, 27, 29 in table order; the delegate caches <18>-<20> added, no other renumbered),
+# the resources TwinCells.PatchMethods.tsv (slots 68-76 of parts 26, 27, 29 added) and TwinCells.GameProxyMembers.txt (the GameProxy
+# members parts 26 and 27 read, owners Nameplate and Pad). The rows above carry the new hashes. New rows: the access widenings of 4
+# legacy targets (Private -> Assembly, flags only, body hash equal; G-IL legacy pins them too): GhostHero.GetNicknameScale (part 26),
+# ModEntry ShowReviveHintFor, TryConsumeOneFlask and ConsumeRemoteDownedStates (part 29); ModuleContext/<>O; and the part types of
+# parts/26-Nameplate, 27-Pad and 29-ReviveCost (G-PARITY compares their bodies with Alpha2's).
+method-changed	DeadCellsMultiplayerMod.GhostHero::GetNicknameScale|Double()	A03AEAC1ADAA5F96
+method-changed	DeadCellsMultiplayerMod.ModEntry::ConsumeRemoteDownedStates|Void(NetNode)	7E0D2ADF24D06449
+method-changed	DeadCellsMultiplayerMod.ModEntry::ShowReviveHintFor|Void(Int32)	39F733A38B9D5309
+method-changed	DeadCellsMultiplayerMod.ModEntry::TryConsumeOneFlask|Boolean(dc.en.Hero)	506B30AD42DF70B4
+type-added	CoopNameplateFix	DE0A139AA508D59F
+type-added	CoopPadFix	EC1042A136F7E41D
+type-added	CoopReviveCostCall	DA7CD7CE3FF33E59
+type-added	CoopReviveCostDecision	D2132D442C2BC073
+type-added	CoopReviveCostFix	E58B66D226C96B2B
+type-added	CoopReviveCostHint	F060164800FBAD2F
+type-added	CoopReviveCostLedger	AF8E052053925BF7
+type-added	CoopReviveCostLedger/Entry	B10634056C94FAE0
+type-added	CoopReviveCostLogGate	B7EC924F622C6A8B
+type-added	CoopReviveCostPatch	E830D12848462196
+type-added	CoopReviveCostPatch/<>c	52A47C669AEA6364
+type-added	CoopReviveCostPatch/<>c__DisplayClass#_0	D2A0DC8EC129D863
+type-added	CoopReviveCostRules	E011E661364B6504
+type-added	NameplateFaultGate	D4617C55CBB51EE8
+type-added	NameplateLogLimiter	80C6499603988405
+type-added	NameplatePatch	77A5AC043F250164
+type-added	NameplatePatch/<>c	B10712153E7BA491
+type-added	NameplatePatch/Visitor`1	1C972DC634ABD37B
+type-added	NameplateRules	2E41005F13EBB02C
+type-added	NameplateRules/Layout	394B242E03A7E484
+type-added	PadFixGame	760F092325406D29
+type-added	PadFixGate	345290AC7729F435
+type-added	PadFixHooks	ECB89E21CB2ADA62
+type-added	PadFixLoadBoundary	360ACB57C2242A60
+type-added	PadFixLog	EB6BD7C7D3872AC1
+type-added	PadFixLogBudget	00B4057E4168171B
+type-added	PadFixNameBook	F9014EC38B672147
+type-added	PadFixNameBoundary	947AAEE7FF39E2E8
+type-added	PadFixNativeAbi	A9CC5B24B7B17DF0
+type-added	PadFixNativeAbi/Shape	75B5C3F0C8754D7A
+type-added	PadFixOptionsPort	F3A2B8ACA428FADC
+type-added	PadFixPadBoundary	6512B4872FA71080
+type-added	PadFixRules	700A44AA507466A8
+type-added	PadFixRules/DpadAction	EE7127F7A9214E33
+type-added	PadFixRules/DpadDecision	473F968CD6D196CF
+type-added	PadFixRules/DpadResult	1BB8CC4232D58133
+type-added	PadFixRules/IOptionsPort	0A8054BCB508D79B
+type-added	PadFixRules/ITablePort	08F5319E226EFE8D
+type-added	PadFixRules/Marker	61091141D28A101C
+type-added	PadFixStatus	5223AF4162E99F21
+type-added	PadFixTablePort	2330AB1B77A76612
+type-added	TwinCells.Platform.ModuleContext/<>O	46131DBD58338B14
+# M1 B8a (parts 7 Frame, 10 Lobby; reviewed re-pin, offline verification: the IL and metadata of each re-pinned type diffed
+# member by member against the m1-b07-merged build of 8eabe4e): the 17 part types of the earlier parts whose counted methods carry a
+# PatchCounters slot constant (BossOutroPatch, ChainCache, ComboFixPatch, ComboFixWire, CoopBossTargetPatch, CoopBranchVisibilityPatch,
+# CoopReviveCostPatch, InventorySlotPatch, MobMoveQueuePatch, MobRegistrationPatch, NameplatePatch, PadFixLoadBoundary,
+# PadFixNameBoundary, PadFixPadBoundary, PerfPatches, ReviveDamageBoundary, RuneDropPatch) differ only in those ldc.i4 constants (84
+# lines; the slots of parts 7 and 10 come first in part order, so every later slot moves up); TwinCells.Platform.ModuleHost
+# (TypeIfPresent and TypeAnyState added, D-M1-17), ModuleTable and ModuleTable/<>O (CreateRow07 and CreateRow10 added; Creates sets
+# rows 7 and 10 in table order; the delegate caches renumbered <6>-<22>), the resources TwinCells.PatchMethods.tsv and
+# TwinCells.GameProxyMembers.txt, and LobbySession._hostRefusalNotice (D-M1-14: Private -> Assembly). The rows above carry the new hashes.
+# New rows: the 6 legacy method and 2 nested type widenings (flags only, G-IL legacy pins them too), the part types of parts/07-Frame and
+# parts/10-Lobby (G-PARITY compares their bodies with Alpha2's) and the compiler's <PrivateImplementationDetails> data of their constant
+# arrays (three __StaticArrayInitTypeSize fields and two of their types).
+field-added	<PrivateImplementationDetails>::9A8DCD3F9FF7AA3114E141F03C12989D363EA81FD74C02EEA63C5F41489CB17A:<PrivateImplementationDetails>/__StaticArrayInitTypeSize=20	94C55ED3762B6A66
+field-added	<PrivateImplementationDetails>::DF3F29C8EAB4963C28F8E11443573C502FA1FD4C20D1E7FDA0F9829A9BD7D332:<PrivateImplementationDetails>/__StaticArrayInitTypeSize=24	5AEAE699CFE2A23A
+field-added	<PrivateImplementationDetails>::E1A613AA4B331588D97B5FEEF1FAABE8E8138D8C488EE9122B8533BFDDA3C189:<PrivateImplementationDetails>/__StaticArrayInitTypeSize=28	19365A97277C4EBE
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::BuildMobAffectPresencePayload|String(dc.en.Mob)	2EA23EDA6B386761
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::IsBossOwnedTransientPart|Boolean(dc.en.Mob)	E7C38BFB05D5C2F4
+method-changed	DeadCellsMultiplayerMod.ModEntry::ResetLocalHeroPositionSendCache|Void()	C2B2C5C9699E9BA3
+method-changed	NetNode::CompleteHostHandshake|Void(Int32)	A3BF725727C712ED
+method-changed	NetNode::SendLineToClientSafe|System.Threading.Tasks.Task(NetNode/ClientConnection,String)	BA2C21A4054CD02F
+method-changed	NetNode::TryGetOrRegisterSteamClient|Boolean(Steamworks.CSteamID,NetNode/SteamClientConnection&)	ADFF8B0A494BD8AD
+type-added	<PrivateImplementationDetails>/__StaticArrayInitTypeSize=24	A4401AE52E1F32EA
+type-added	<PrivateImplementationDetails>/__StaticArrayInitTypeSize=28	92640B0EB05B6798
+type-added	CallbackFinalization	0C872FB4847B7667
+type-added	CallbackFinalization/<>c	537FA801E8EB23A9
+type-added	CallbackFinalization/<>c__DisplayClass#_0	CFEE721CA2E87F86
+type-added	CoopFrameFix	01F28DDCA5A2EDEF
+type-added	CoopFrameFix/<>c	21F74855D7F56C04
+type-added	CoopLobby	9F579A0C1A0C3697
+type-added	FrameFixRules	81E40D6D92A32E3E
+type-added	FrameFixRules/Position	9CCD18B05F7C4CD6
+type-added	HotPaths	55A11CD72D0086FC
+type-added	HotPaths/<>c__DisplayClass#_0	F32ECE26040BD8AD
+type-added	HotPaths/FrameAffectRaw	7D7F6FDE269B1F41
+type-added	HotPaths/FrameAffectRaw/Reader	878E3D7196A0310C
+type-added	HotPaths/Verdict	22D84EDBFEB3FD55
+type-added	LobbyCap	9CB642A9BBA6AEA3
+type-added	LobbyCap/<>c	A23C2D7C003C783E
+type-added	LobbyCap/<>c__DisplayClass#_0	7256EF863A83CCAC
+type-added	LobbyCap/Eviction	94B39F816E55A969
+type-added	LobbyCap/NodeRefs	BEEC400AF6D3B479
+type-added	LobbyCap/Refusal	330E19B9DF56E53E
+type-added	LobbyCap/Seat	67DFA132104DAAE0
+type-added	LobbyCapRules	A8A0172095F82A6C
+type-added	LobbyCapRules/HandshakeVerdict	5AE84EFA974486C8
+type-added	LobbyCapRules/Peer	190F9B37636FBE12
+type-added	LobbyCapRules/PopupStep	EEDEE58D17B6E90D
+type-added	LobbyColor	42760E5F678B7B0B
+type-added	LobbyColor/<>c	94F9CE13D4761B53
+type-added	LobbyColor/<>c__DisplayClass#_0	BCD445421D4417D3
+type-added	LobbyColor/<>O	AC8E7007A9FA768A
+type-added	LobbyColor/Incoming	E0D10BB6AB9189DF
+type-added	LobbyColor/Seat	141D75F403C46F41
+type-added	LobbyColorConfig	5A7D23F8DE5ED7A5
+type-added	LobbyColorRules	8EC3E60F7077E235
+type-added	LobbyColorRules/Answer	7284CA62FD6926DE
+type-added	LobbyColorRules/ClientLink	DFF15DDBBB055652
+type-added	LobbyColorRules/HostPeer	3C2DD5F8627FCF0C
+type-added	LobbyColorRules/Kind	3FF2CC5DB47A7966
+type-added	LobbyColorRules/Message	D0768D8DAEDBA4DA
+type-added	LobbyColorState	3029BB474F69FA12
+type-added	LobbyColorTint	9E433E89580C829D
+type-added	LobbyColorTint/<>c	6DCB9DB7607CB9FE
+type-added	LobbyColorTint/Mode	F1D72B30C1716EC8
+type-added	LobbyColorTint/Saved	229D402681FAE991
+type-added	LobbyCore	13FF567E696A69BD
+type-added	LobbyCore/<>c	B840753D18B73905
+type-added	LobbyModel	F3996E8792640339
+type-added	LobbyModel/<>c	B19F5B41EC9660CE
+type-added	LobbyPalette	05C827C0387FD2F4
+type-added	LobbyPlayer	666C2F18B7AD96F2
+type-added	LobbyRefresh	5AFA4FD35DA5E221
+type-added	LobbyRefresh/<>c	B7B08AAF96E69DC8
+type-added	LobbyRefreshRules	98876B28B9030436
+type-added	LobbyRefreshRules/<>c	9C7586357173E807
+type-added	LobbyRefreshRules/CoopState	FCD0F842D635E8F4
+type-added	LobbyRefreshRules/Remote	F6823A001BE076FC
+type-added	LobbyRefreshRules/Verdict	EF0836DC9C83474A
+type-added	LobbyShared	019AC8F185DAF474
+type-added	LobbyText	193DBAE036CE47EF
+type-added	LobbyUi	CE6631009766025A
+type-added	LobbyUi/<>c	9AFB23A5D33641AC
+type-added	LobbyUi/<>c__DisplayClass#_0	8D4077B1410758DD
+type-added	LobbyUiButton	01FBC2388B06342C
+type-added	LobbyUiNative	2581C8E61F20443F
+type-added	LobbyUiPageRules	9F21EE56AB0A808A
+type-added	LobbyUiPageRules/<>c__DisplayClass#_0	D76A449E6FFBAD43
+type-added	LobbyUiPages	DE46F089EA847362
+type-added	LobbyUiPages/<>c__DisplayClass#_0	E2964778C090ECA8
+type-added	LobbyUiPageView	CCD4A6246DA1A211
+type-added	LobbyUiPageView/<>c	6FEB7F4D1ACCCC4B
+type-added	LobbyUiPageView/<>c__DisplayClass#_0	AA1F50AE6FECF5A9
+type-added	LobbyUiPageView/Btn	0DBB8153BA20C565
+type-added	LobbyUiRules	A1AAFF3A4A5ECE73
+type-added	LobbyUiRules/<>c__DisplayClass#_0	F636A0CE93065CB4
+type-added	LobbyUiView	5E493E07A0AE0E05
+type-added	LobbyUiView/<>c	CA50E2D027E06990
+type-added	LobbyUiView/<>c__DisplayClass#_0	FDD1DCE864D44DB8
+type-added	LobbyUiView/Btn	8112C6C35BDBE4DD
+type-added	LobbyUiView/Card	F2334AB9553094A3
+type-added	LobbyUiView/Seat	5F87ECA47D975917
+type-added	PlayerTint	3F71EB9B05F60C68
+type-added	PlayerTint/<>c	9CC695C4EF50CA26
+type-added	PlayerTint/Mode	7947FDCAAB17C1C1
+type-added	PlayerTint/Saved	57FD1250B9D22237
+type-added	PositionGate	7E30C39E49E6B6C0
+type-added	PositionGate/State	CB81FC19CA1AA77E
+type-added	UiButtonKind	7710DCAEC542C125
+type-added	UiItemRole	EEB78919F4205E21
+type-added	UiLayout	84FE642B491054B7
+type-added	UiPageExpect	F57C2DBAE9935934
+type-added	UiPageItem	98D98BFD9CA8D28B
+type-added	UiPageKind	9496984D467495B5
+type-added	UiPageLayout	24F71C87D2D205B6
+type-added	UiPageLayout/<All>d__#	87B973F43958480D
+type-added	UiPagePlan	8E34BE9F03199E60
+type-added	UiPagePlan/<Of>d__#	439FB484DE4319F9
+type-added	UiPageSnap	A22F5C3C591CB39B
+type-added	UiPose	8A32887B3CE24CF3
+type-added	UiReadyAnim	9270FC862AF3B908
+type-added	UiRect	B589194CFD7201B3
+type-changed	NetNode/ClientConnection	E38699B7949365EC
+type-changed	NetNode/SteamClientConnection	E38699B7949365EC
+# M1 B8b (parts 28 PartyHud, 30 TransitionGate; reviewed re-pin, offline verification: the IL and metadata of each re-pinned
+# type diffed member by member against an unstamped build of B8a 49e8235): CoopReviveCostPatch differs only in the ldc.i4 counter-slot
+# constants of its four counted methods (part 28's five slots come before part 29's in part order); TwinCells.Platform.ModuleTable and
+# ModuleTable/<>O (CreateRow28 and CreateRow30 added; Creates sets rows 28 and 30 after row 29, as the earlier batches append; the
+# delegate caches <23> and <24> added) and the resources TwinCells.PatchMethods.tsv (the nine slots of parts 28 and 30, part 29's moved)
+# and TwinCells.GameProxyMembers.txt (the 13 GameProxy lines parts 28 and 30 add or share). The rows above carry the new hashes.
+# New rows: the access widenings of MultiplayerUI.initkingLife, UpdateSlotLabel, UpdateLifeBar and the nested class MultiplayerUI.LifeSlot
+# (Private -> Assembly, flags only, G-IL legacy pins them too; part 28's HookHub.Method targets and their parameter type), the part
+# types of parts/28-PartyHud and parts/30-TransitionGate (G-PARITY compares their bodies with Alpha2's) and the compiler's
+# <PrivateImplementationDetails> data of part 28's two {-1,-1,-1} int arrays (one __StaticArrayInitTypeSize=12 field; the type exists).
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI::initkingLife|DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI/LifeSlot(dc.ui.HUD,Int32,dc.ui.hud.LifeBar)	F4363F466ACE30DB
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI::UpdateLifeBar|Void(DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI/LifeSlot,Int32,Int32,Int32,Int32,Int32)	21CB9F64085676F3
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI::UpdateSlotLabel|Void(DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI/LifeSlot,String)	69A23CC98ABF5D35
+type-changed	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI/LifeSlot	B16F856D1BACAC18
+field-added	<PrivateImplementationDetails>::8688D249E9D047B4FC2FB89CE05AFE9EC89252FFCCDD969DE6EEF260DD7FFB21:<PrivateImplementationDetails>/__StaticArrayInitTypeSize=12	41920D63C609B4E5
+type-added	CoopPartyHud	CCB5C494A5381C2E
+type-added	CoopPartyHudPatch	BF9D9A127BDCEE4B
+type-added	CoopPartyHudPatch/<>c	AC01EEA7E65854EE
+type-added	CoopPartyHudPatch/<>c__DisplayClass#_0	16658EEDB90D183C
+type-added	CoopPartyHudPatch/ClientIndexFn	289982BF3B463DE8
+type-added	CoopPartyHudPatch/Panel	BE9B8C2B4B8883C6
+type-added	CoopPartyHudPatch/Peer	202336B42A9BB799
+type-added	CoopPartyHudPins	FB47DFE4E1ADA92A
+type-added	CoopPartyHudPins/<>c	4159D9212549AB26
+type-added	CoopPartyHudRules	76E9B9A42A3ED438
+type-added	CoopPartyHudRules/Fit	77AE3B29C096A39C
+type-added	CoopPartyHudRules/Gate	A512D5576B731FD2
+type-added	CoopPartyHudRules/Message	50A2C79FAE84DE22
+type-added	CoopPartyHudRules/Stats	12772396EDE9903D
+type-added	CoopPartyHudWire	6DCE13FD24CF87EE
+type-added	CoopPartyHudWire/<>c	E3ADD48A8C18E3E5
+type-added	CoopPartyHudWire/<>c__DisplayClass#_0	092F4A7DA7F51B41
+type-added	CoopTransitionGate	6C549FB68F39A2D4
+type-added	CoopTransitionGatePatch	11733566033A6788
+type-added	CoopTransitionGatePatch/<>c	42D40FB58568ECD2
+type-added	CoopTransitionGatePatch/<>c__DisplayClass#_0	4913EA7D64DFF4A1
+type-added	CoopTransitionGatePatch/ClientIndexFn	DE9E041ABB5FA1EC
+type-added	CoopTransitionGatePatch/Entry	B645DB46118FBBF2
+type-added	CoopTransitionGatePins	C553AD92800C0E2D
+type-added	CoopTransitionGatePins/<>c	4E4CC3145BC74456
+type-added	CoopTransitionGateRules	3A7EB705C48472B9
+type-added	CoopTransitionGateRules/Gate	9BFA9CF441648E62
+type-added	CoopTransitionGateRules/GateKey	A19A25F621B60006
+type-added	CoopTransitionGateRules/Inputs	8B63F3F988FB188D
+type-added	CoopTransitionGateRules/Kind	9E7D7AB0F262853F
+type-added	CoopTransitionGateRules/LeftLevel	FA63A8D62DC198C7
+type-added	CoopTransitionGateRules/Message	C8F2EEF795A208DA
+type-added	CoopTransitionGateRules/Verdict	7B04FC9A240FF994
+type-added	CoopTransitionGateWire	FDFED4B948F8D117
+type-added	CoopTransitionGateWire/<>c	EEF1E68461835229
+type-added	CoopTransitionGateWire/<>c__DisplayClass#_0	4732CDA504BB9598
+# M1 B9a (parts 16 ShrineDeath, 17 Shrine; reviewed re-pin, offline verification: the IL and metadata of each re-pinned type
+# diffed member by member against the B8 merge build offline verification): BossOutroPatch, ComboFixPatch, ComboFixWire,
+# CoopBossTargetPatch, CoopBranchVisibilityPatch, CoopPartyHudPatch, CoopPartyHudWire, CoopReviveCostPatch, CoopTransitionGatePatch,
+# CoopTransitionGateWire, NameplatePatch and the three PadFix boundaries differ only in the ldc.i4 counter-slot constants of their counted
+# methods (the eleven slots of parts 16 and 17 come before theirs in part order); TwinCells.Platform.ModuleTable and ModuleTable/<>O
+# (CreateRow16 and CreateRow17 added and set after row 14; the delegate caches renumbered from <15> on) and the resources
+# TwinCells.PatchMethods.tsv (the eleven slots of parts 16 and 17, the later parts' moved) and TwinCells.GameProxyMembers.txt (the
+# GameProxy lines parts 16 and 17 add or share: modules 122 -> 157) and TwinCells.Transpilers.tsv (the notes of slots 7 and 8 only:
+# the B9a confirmation of HookHub.Matched(calls.Length)). The rows above carry the new hashes.
+# New rows: the access widenings of the seven MobsSynchronization targets (as il-allowlist-legacy.txt), the types of parts 16 and 17,
+# and the compiler-made <>y__InlineArray4`1 (part 17's string.Join of four marker fields, SRC ShrineReplicaPatch.cs:199, binds the
+# params ReadOnlySpan overload; R-opt compiles it the same way; migration design 10.1 item 3 names it for B9).
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ConsumeIncomingMobRegistry|Void(NetNode)	53EA33DFABAC116C
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::FlushPendingClientAuthoritativeDeaths|Void()	C8F8FF2113E5CB6F
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::Hook_Mob_onDie|Void(dc.en.Hook_Mob/orig_onDie,dc.en.Mob)	013B6871C4B9872D
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ResetMobTrackingStateLocked|Void()	664F349C29B39F14
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ResolveTrackedMobForIncomingStateLocked|dc.en.Mob(NetNode/MobStateSnapshot,System.Collections.Generic.HashSet`1<dc.en.Mob>)	2685CF3038C1FDDC
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::RunAuthoritativeClientDeathNow|Boolean(dc.en.Mob)	906505592DD7C137
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryCaptureClientTombstoneForMappedMobLocked|Void(dc.en.Mob,String)	601BA323C50586A1
+type-added	<>y__InlineArray4`1	C4D92374A3DE24EE
+type-added	CoopShrineDeathFix	8965FC09C2A31810
+type-added	CoopShrineFix	F6329E263CF3CEA8
+type-added	ShrineLateDeathGuard	A2BB7E3FBF421F8B
+type-added	ShrineLateDeathGuard/Evidence	8537C2316FABB9F8
+type-added	ShrineLateDeathPatch	E0B3FF3FA5E95275
+type-added	ShrineLateDeathPatch/<>c	62B70C3B340F8186
+type-added	ShrineLateDeathPatch/<>c__DisplayClass#_0	C72CE7D5F83943AD
+type-added	ShrineLateDeathPatch/Receipt	9B1557D461FCE6FE
+type-added	ShrineLateDeathPatch/RetireScope	92546F8B635159C7
+type-added	ShrinePairGuard	474670F66979A5BB
+type-added	ShrineReplicaPatch	0681B501B999DBC1
+type-added	ShrineReplicaPatch/<>c	EE91AE37B0D6913C
+type-added	ShrineReplicaPatch/<>c__DisplayClass#_0	E7C8CA9D5237D15A
+type-added	ShrineReplicaPatch/Pair	99D1E8D02DA8E036
+# M1 B9b: part 25 DeathSound (parts/25-DeathSound, migration design 4.1 row B9). Re-pinned by a reviewed -UpdateHashes (review record
+# offline verification against an unstamped build of the B9a commit c1c7f12): the nine later-part types whose counter-slot
+# ldc.i4 constants moved by the five slots of part 25 (CoopPartyHudPatch, CoopPartyHudWire, CoopReviveCostPatch, CoopTransitionGatePatch,
+# CoopTransitionGateWire, NameplatePatch, PadFixLoadBoundary, PadFixNameBoundary, PadFixPadBoundary; one try region moves by 3 bytes where a
+# slot crosses 127 -> ldc.i4), ShrineLateDeathPatch and ShrineLateDeathPatch/Receipt (Receipts and Receipt widened to internal, flags only,
+# for part 25's typed read, migration design 2.3 X1), ModuleTable and ModuleTable/<>O (CreateRow25 and its cached delegate; the later rows'
+# cache fields renumbered), and the resources TwinCells.PatchMethods.tsv (part 25's five slots) and TwinCells.GameProxyMembers.txt (the
+# GameProxy lines part 25 adds or shares: modules 157 -> 162). New rows: the types of part 25.
+type-added	CoopDeathSoundFix	699206E9B8C7929C
+type-added	DeathSoundPatch	0D5B1ABCACABF7F2
+type-added	DeathSoundPatch/<>c	264568512A2C7783
+type-added	DeathSoundPatch/<>O	577B10D87B54BE1C
+type-added	DeathSoundPatch/LiveFacts	8544382EDE510DD8
+type-added	DeathSoundPatch/SyncIdReader	FDAD3D1998A1267D
+type-added	DeathSoundPatch/TokenReader	5020BB3C4F742A59
+type-added	DeathSoundRules	A8353E25321CACC3
+type-added	DeathSoundRules/FaultGate	FFCD55C8CF6E4C6A
+type-added	DeathSoundRules/IFacts	A6AD7F7E53139C99
+type-added	DeathSoundRules/LogLimiter	79848AB2209C3C97
+type-added	DeathSoundRules/RecentSounds	99BB3A8C21EC5205
+type-added	DeathSoundRules/RecentSounds/<>c__DisplayClass#_0	062297247DBAB4C0
+type-added	DeathSoundRules/RecentSounds/Entry	9C573701BBD5C3BC
+type-added	DeathSoundRules/ScopeStack	91595555394FC585
+type-added	DeathSoundRules/Verdict	2B5872E96F846334
+# M1 B10a (part 19 CoopSyncFixes, parts/19-SyncFixes; reviewed re-pin, review record offline verification: the IL of each re-pinned
+# type compared method by method with the B9 merge build offline verification, counter-slot constants and offsets normalised): BossOutroPatch,
+# ComboFixPatch, ComboFixWire, CoopBossTargetPatch, CoopBranchVisibilityPatch, CoopPartyHudPatch, CoopPartyHudWire, CoopReviveCostPatch,
+# CoopTransitionGatePatch, CoopTransitionGateWire, DeathSoundPatch, NameplatePatch and the three PadFix boundaries differ only in the ldc.i4
+# counter-slot constants of their counted methods (part 19's slots come before theirs in part order); TwinCells.Platform.ModuleTable and
+# ModuleTable/<>O (CreateRow19 added and set after row 18; its cached delegate); NetNode BuildHelloLine, BuildWelcomeLine and
+# TryValidateHandshakeLine (M0b's changed bodies, now also widened private -> internal: flags only); and the resources TwinCells.PatchMethods.tsv
+# (part 19's slots and sub-slots, the later parts' moved), TwinCells.Transpilers.tsv (the helpers and notes of slots 9-11) and
+# TwinCells.GameProxyMembers.txt (the GameProxy lines part 19 adds or shares: 2509 -> 2549 lines, modules 162 -> 202). The rows above carry the
+# new hashes. New rows: the 122 types of part 19, the access widenings of its 56 legacy targets and the 7 nested legacy types their signatures
+# need (as il-allowlist-legacy.txt), and the compiler's <PrivateImplementationDetails> array-initializer field of part 19 (a static array of
+# 24 bytes; R-opt compiles the same field from SRC).
+field-added	<PrivateImplementationDetails>::D7C6AE122F27445E913F891BA5D3308D723A653F73B586E13BCE66BDF83EF0B7:<PrivateImplementationDetails>/__StaticArrayInitTypeSize=24	14752BB1D81B7A06
+method-changed	DeadCellsMultiplayerMod.GameDataSync::ApplyLevelGraph|Boolean(dc.level.LevelStruct,DeadCellsMultiplayerMod.GameDataSync/LevelGraphSync,dc.level.RoomNode&,String&)	EAE84D5C7D912F86
+method-changed	DeadCellsMultiplayerMod.GameDataSync::ShouldSuppressClientLevelReload|Boolean()	8B10018B1961AFBD
+method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::ApplyRemoteDoorEvents|Void(System.Collections.Generic.List`1<DeadCellsMultiplayerMod.Interaction.InterDoorEvent>)	A4FCD60C40696316
+method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::GetAuthoritativeDoorState|String(dc.en.inter.Door)	202088B50A878994
+method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::TryApplyElevatorRemoteActivation|Void(dc.en.inter.Elevator)	8DCA16028C6830F3
+method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::TryApplyElevatorRemoteState|Void(dc.en.inter.Elevator,DeadCellsMultiplayerMod.Interaction.InterElevatorStateEvent)	F29650E1349FC117
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ApplyIncomingHostMobAttacks|Void(System.Collections.Generic.IReadOnlyList`1<NetNode/MobAttack>)	D8B921ED9FAE45FE
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ApplyIncomingHostMobMoves|Void(System.Collections.Generic.IReadOnlyList`1<NetNode/MobMoveSnapshot>)	D114A5531D290442
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ApplyIncomingHostMobStates|Void(System.Collections.Generic.IReadOnlyList`1<NetNode/MobStateSnapshot>)	189DFEBD74875083
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ApplyIncomingMobDies|Void(System.Collections.Generic.IReadOnlyList`1<NetNode/MobDie>)	2758AACC449D8792
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::AreLikelySameNativeMobProxy|Boolean(dc.en.Mob,dc.en.Mob)	014DE50DE9F21E71
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::AssignHostNetIdsForRebuildLocked|Void(System.Collections.Generic.IReadOnlyList`1<dc.en.Mob>)	FFB078C6C0D6C306
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ClearPendingClientAuthoritativeDeath|Void(dc.en.Mob)	8D1E03F50C5F3F34
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ComputeLevelIdentityToken|Int32(dc.pr.Level)	2EC8ACAFD5273F38
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ConsumeIncomingMobDies|Void(NetNode)	999B2B92B5E99FF1
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::DoesLevelMatchCurrentIdentityLocked|Boolean(dc.pr.Level)	649E8DE5EDF1918C
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::HideClientDeadGhost|Void(dc.en.Mob)	26ADB7B1BE697FAE
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::QueueHostMobRegistryAfterRebuild|Void()	D7E051CAAED32622
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::RebuildMobArray|Boolean(dc.pr.Level)	F9DF662BA5F0800A
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::RememberHostDeathTombstoneLocked|Void(dc.en.Mob,Int32,Double,Double,Int32)	4C95FB21E4BB07F5
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ResetMobTrackingLocked|Void(String)	1636E0D0D2D2BD1B
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ResolveMobFromHitLocked|dc.en.Mob(NetNode/MobHit)	23B0676AE85CB926
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::RetryPendingClientBossAttacks|Void()	B220415A3F7D576E
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::RunClientIncomingFrameConsume|Void(NetNode)	FA3396A90C457608
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryBindUnboundMobByTypeAndSpawnLocked|Boolean(Int32,String,Double,Double,System.Collections.Generic.HashSet`1<dc.en.Mob>,dc.en.Mob&,Boolean&)	F59B094885A29C25
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryBuildHostMobDeltaSnapshot|Boolean(dc.en.Mob,Int32,Boolean,Boolean&,NetNode/MobStateSnapshot&,NetNode/MobMoveSnapshot&,System.Nullable`1<DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization/HostMobSyncPriority>,String)	B1A6F88F2B1BB3CE
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryDeferCulledClientMobDeath|Boolean(dc.en.Mob)	B9615B2B3303A384
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryGetMobSyncId|Boolean(dc.en.Mob,Int32&)	EAF53F40E415E82A
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryRecoverTombstonedSyncIdLocked|Boolean(Int32,String,Double,Double,dc.en.Mob&)	307CF633A6B21943
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryRunPendingCulledMobDeath|Boolean(dc.en.Mob)	336046EFDD38BCA2
+method-changed	DeadCellsMultiplayerMod.ModEntry::ApplyRemoteWeaponUpdate|Void(Int32,String,Int32,Int32,System.Nullable`1<Int32>)	74171D73003823B0
+method-changed	DeadCellsMultiplayerMod.ModEntry::ArmJoinSpawnForCurrentLevel|Void(String)	02AE39CA7945B350
+method-changed	DeadCellsMultiplayerMod.ModEntry::Hook_AnimManager_play|dc.libs.heaps.slib.AnimManager(dc.libs.heaps.slib.Hook_AnimManager/orig_play,dc.libs.heaps.slib.AnimManager,dc.String,System.Nullable`1<Int32>,System.Nullable`1<Boolean>)	2628BB48DE853225
+method-changed	DeadCellsMultiplayerMod.ModEntry::IsReviverPositionValidForLocalCorpse|Boolean(NetNode,Int32)	4DF23976E9EEA0A1
+method-changed	DeadCellsMultiplayerMod.ModEntry::ReceiveGhostAttacks|Void()	E747B3E0E3B1D9D4
+method-changed	DeadCellsMultiplayerMod.ModEntry::ReceiveGhostCoords|Void()	6E1D3D47CB45CBF1
+method-changed	DeadCellsMultiplayerMod.ModEntry::ReceiveGhostWeapons|Void()	C2976C0FF3B0CDC6
+method-changed	DeadCellsMultiplayerMod.ModEntry::TryApplyRemoteWeaponUpdate|Boolean(Int32,String,Int32,Int32,System.Nullable`1<Int32>)	23A3372886599F19
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::ComputeExpectedPlayerCount|Int32(NetNode)	F49FEA17EFE9AF56
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::EnsureReadyStateCache|Void(NetNode)	D54696F9D13B2AD5
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::IsPlayerDownedForExit|Boolean(Int32,Int32)	6156E85834B3810B
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::RefreshActivePlayers|Boolean(NetNode)	99F51F78CE1DF1D0
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::TryBeginCoordinatedTransition|Boolean(NetNode,dc.Entity,dc.en.Hero)	297A414960238E80
+method-changed	NetNode::BroadcastLineSafe|System.Threading.Tasks.Task(String)	C169A9886332FE66
+method-changed	NetNode::CleanupHostClient|Void(NetNode/ClientConnection)	637520D5752FA8C3
+method-changed	NetNode::CleanupHostSteamClient|Void(NetNode/SteamClientConnection)	C80B6E17160CF435
+method-changed	NetNode::IsDroppableTcpRealtimeLine|Boolean(String)	FF29D8462BD0C889
+method-changed	NetNode::IsRealtimeSteamLine|Boolean(String)	7CC66322F6B4710C
+method-changed	NetNode::ResolveSteamSendType|Steamworks.EP2PSend(String)	0D447846F4E66B08
+method-changed	NetNode::SendLineSafe|System.Threading.Tasks.Task(String)	EDEF9F9514A9FB91
+method-changed	NetNode::SendLineToSteamClientSafe|System.Threading.Tasks.Task(NetNode/SteamClientConnection,String,System.Nullable`1<Steamworks.EP2PSend>)	44E7D774AA11EB2C
+method-changed	NetNode::TryHandleMobTrafficFastPath|Boolean(String,System.Nullable`1<Int32>)	4DD3D2B381A14B6F
+method-changed	NetNode::TryHandleMobTrafficLineCore|Boolean(String,System.Nullable`1<Int32>,Boolean,String&)	5B9F6622AE2D3984
+type-added	CoopSyncFixes	7E2EA2E95C68ABDC
+type-added	CoopSyncFixes/<>c	99817D8FFECFB30D
+type-added	CoopSyncFixes/<>c__DisplayClass#_0	13A4A21354170F7E
+type-added	CoopSyncFixes/<>c__DisplayClass#_1	1D099C55B6451D5C
+type-added	CoopSyncFixes/<>c__DisplayClass#_2	D9EC58E41303A180
+type-added	CoopSyncFixes/<>O	0D83FAB3F88048A5
+type-added	CoopSyncFixes/<EliteObserveOriginalDeathCallsite>d__#	83073D3F468FB7A1
+type-added	CoopSyncFixes/<NativeSecretNeighbors>d__#	328817B2BF1AFA31
+type-added	CoopSyncFixes/<QueueFrozenWorld>d__#	1C9C738F84051D83
+type-added	CoopSyncFixes/<QueueWorldControl>d__#	C9D8841FF5BC617A
+type-added	CoopSyncFixes/<RewriteRemoteDoorCalls>d__#	89A195C8BE4688FE
+type-added	CoopSyncFixes/<RewriteRemoteWeaponEquip>d__#	ED3E1F274A0D0ED1
+type-added	CoopSyncFixes/<SendWorldCore>d__#	07D83A711C5501F7
+type-added	CoopSyncFixes/ActivationRequest	1C84B68C38535695
+type-added	CoopSyncFixes/BranchSalt	27BB45DE48173C1E
+type-added	CoopSyncFixes/CatchupWindow	EA7F959FD4E9472A
+type-added	CoopSyncFixes/CineAttackAppendScope	880B7160A7151394
+type-added	CoopSyncFixes/CineAttackPreviousScope	BB368D9216D3A250
+type-added	CoopSyncFixes/CineCallbackStamp	126706B350864256
+type-added	CoopSyncFixes/CineGateMonitor	6F54FCF7FD36DEA2
+type-added	CoopSyncFixes/CineHandshake	EB17D9AA73EDDDA0
+type-added	CoopSyncFixes/CineVisualAnimation	7FC093A6224F51B9
+type-added	CoopSyncFixes/CineVisualLease	F3790CE0A553DA23
+type-added	CoopSyncFixes/ClientBirthMap	A927785DF667BBB4
+type-added	CoopSyncFixes/ClientBirthStore	5A793B7455B9A71E
+type-added	CoopSyncFixes/ClientBuildStamp	8302679C52DCD2D9
+type-added	CoopSyncFixes/CsfBoxes	F27E0CE8F7383916
+type-added	CoopSyncFixes/CsfByName	B45B8A17171F4DDD
+type-added	CoopSyncFixes/CsfCallSlot	F5347824A253DD6D
+type-added	CoopSyncFixes/CsfElevatorArgs	068D51EB43667BF9
+type-added	CoopSyncFixes/CsfElevatorBoxes	BF7252838A2EFE13
+type-added	CoopSyncFixes/CsfElevatorConnections	33CBE11CAC1C4830
+type-added	CoopSyncFixes/CsfElevatorFloor	E69BC26A0FD95ED8
+type-added	CoopSyncFixes/CsfElevatorFloors	EFF80BEA1239BA33
+type-added	CoopSyncFixes/CsfElevatorJson	C1ED84C9F229449A
+type-added	CoopSyncFixes/CsfElevatorMod	F60FB95136B992EC
+type-added	CoopSyncFixes/CsfElevatorRemote	6EDE4BFF13D84EB0
+type-added	CoopSyncFixes/CsfElevatorScratch	7AA71D472C76C054
+type-added	CoopSyncFixes/CsfElevatorTrack	F17E6CF17EC8E994
+type-added	CoopSyncFixes/CsfElevatorTracks	FD17A35C5BDA7027
+type-added	CoopSyncFixes/CsfEntityCalls	A13D6B0A8DE3C598
+type-added	CoopSyncFixes/CsfExitTables	239E07DA54FF6E38
+type-added	CoopSyncFixes/CsfFieldSlot	FAAFB03A9ECE2BB0
+type-added	CoopSyncFixes/CsfGate	0FC4BA31D8C28B3D
+type-added	CoopSyncFixes/CsfIntentRun	E2A2AB43AD35DD39
+type-added	CoopSyncFixes/CsfLeaseScratch	97EB06DA85366BF2
+type-added	CoopSyncFixes/CsfMobCalls	D74F9512C2C83767
+type-added	CoopSyncFixes/CsfMobExtras	D44A18CCD4C8661B
+type-added	CoopSyncFixes/CsfMobLive	C925A65F720EFB19
+type-added	CoopSyncFixes/CsfMobs	7A21A1C5585417F8
+type-added	CoopSyncFixes/CsfRegistrySpare	AD16BAC8D37089F2
+type-added	CoopSyncFixes/CsfRun	799B398A86BD8A7D
+type-added	CoopSyncFixes/CsfScratch	94E91556143C00BE
+type-added	CoopSyncFixes/CsfStatics	14AF53B2E742BA0F
+type-added	CoopSyncFixes/CsfStubs	A09DE8611A1BD6A7
+type-added	CoopSyncFixes/CsfSwitches	B9E6EE43A5CC4710
+type-added	CoopSyncFixes/CsfTargetRead	3EF0DC59756192FF
+type-added	CoopSyncFixes/CsfTargetWrite	AEAACFFCD31FCD88
+type-added	CoopSyncFixes/CsfWire	2F3F2F83C9ACB194
+type-added	CoopSyncFixes/CsfWireFanout	867ECB9EA34AE36C
+type-added	CoopSyncFixes/CsfWireLocal	82A467DA1775523E
+type-added	CoopSyncFixes/CsfWireParsers	C29280CE27F8C849
+type-added	CoopSyncFixes/CsfWireParsers/CsfAttackParser	DE557C761B6CF196
+type-added	CoopSyncFixes/CsfWireParsers/CsfDieParser	423273CB1A02EBFA
+type-added	CoopSyncFixes/CsfWireParsers/CsfDrawParser	8E8BA403C95EA879
+type-added	CoopSyncFixes/CsfWireParsers/CsfHitParser	6E44AD2E5F71B7B6
+type-added	CoopSyncFixes/CsfWireText	48BCC8056630981E
+type-added	CoopSyncFixes/DeathStamp	D09B5E789E5CE18D
+type-added	CoopSyncFixes/ElevatorMessage	F076501894F29F66
+type-added	CoopSyncFixes/ElevatorPeer	03E72F4D6654CD4D
+type-added	CoopSyncFixes/ElevatorRideScan	AFC523E8330F445F
+type-added	CoopSyncFixes/ElevatorScan	F7F414524AC71CF1
+type-added	CoopSyncFixes/ElevatorSession	99FD15DE7E0F70A4
+type-added	CoopSyncFixes/EliteNativeFaultPatch	CFA1FE49FD8FE294
+type-added	CoopSyncFixes/EliteNativeFaultScope	69430D91AF674E4E
+type-added	CoopSyncFixes/ExitCacheScope	30F28C96B3CEF87C
+type-added	CoopSyncFixes/ExitDownedFence	46CD2E3039FD707A
+type-added	CoopSyncFixes/ExitPeers	D74490C8820762AC
+type-added	CoopSyncFixes/GeneratedRouteGraphFrame	F866CE1B3BF1AA09
+type-added	CoopSyncFixes/GeneratedRouteGraphScope	90A0152639B4D6A0
+type-added	CoopSyncFixes/GeneratedRouteLoadScope	4233121919889FBC
+type-added	CoopSyncFixes/HostEpoch	02C7095F790DB3C3
+type-added	CoopSyncFixes/HostLeaseSet	D733B38BD2274A49
+type-added	CoopSyncFixes/HostManifestStore	2CD64CE8CB80F1AA
+type-added	CoopSyncFixes/IntentLedger	CACC8338288DAE13
+type-added	CoopSyncFixes/IssuedFinish	6B871BFBEA3832DD
+type-added	CoopSyncFixes/JoinContext	AD89895950C31FEC
+type-added	CoopSyncFixes/MapHistory	2D01E1B2A5D6A2AC
+type-added	CoopSyncFixes/MobBirth	B2895CB0C9514EA3
+type-added	CoopSyncFixes/MobManifest	84B6D310C30A9044
+type-added	CoopSyncFixes/NativeBirth	58E0FAF73DA61EE6
+type-added	CoopSyncFixes/NativeGraphArchive	0CD356DBAD77A30C
+type-added	CoopSyncFixes/NativeRouteEdge	C569EB13C31B155F
+type-added	CoopSyncFixes/NativeRouteMap	CB816A307E8D9E75
+type-added	CoopSyncFixes/NativeRouteWorld	CB857C9FB570AA32
+type-added	CoopSyncFixes/NativeSecretEdge	DAADF499632829E1
+type-added	CoopSyncFixes/NativeSecretFamily	DDF6BEEC51269FAF
+type-added	CoopSyncFixes/NativeTransitionGate	9ECAEAA3D34AA8D2
+type-added	CoopSyncFixes/PortalRouteIntent	B3EE255D5BA8501E
+type-added	CoopSyncFixes/RebuildWireScope	457E80F434A5D9FB
+type-added	CoopSyncFixes/ReceivedLineStamp	5E85E5EA16DBB61A
+type-added	CoopSyncFixes/RegistryBindScope	4B512B8CB813E111
+type-added	CoopSyncFixes/RouteBundle	1F81100DC654E586
+type-added	CoopSyncFixes/RouteGraph	2D1221524D4F6533
+type-added	CoopSyncFixes/RouteMapIdentity	4C6267E198D998C9
+type-added	CoopSyncFixes/RouteStep	1223FD4EBAF31CCF
+type-added	CoopSyncFixes/SentSleepState	B201F30712456901
+type-added	CoopSyncFixes/TintState	202472B4EF98ED3D
+type-added	CoopSyncFixes/WireAuthority	8AFB9125C90EA0D7
+type-added	CoopSyncFixes/WirePeer	173050E7C3268DF2
+type-added	CoopSyncFixes/WireReceiveScope	4E468BA04FBEE062
+type-added	CoopSyncFixes/WireState	B0580552ABF686B0
+type-added	CoopSyncFixes/WireTicket	BCB10344E45BBBE5
+type-added	CoopSyncFixes/WorldHeader	3E77E1449903BBD7
+type-added	CoopSyncFixes/WorldJoin	15D2CB8745C16198
+type-added	CoopSyncFixes/WorldTransferSlot	F30A17D7554979AF
+type-added	CoopSyncFixesElevatorRide	FBEE830130A3C68F
+type-added	RouteGeneratedGraphGuard	B74D8D613D26026D
+type-added	RouteGeneratedGraphReceipt	42AE3D0FF27CE7A7
+type-added	RouteGraphIdentity	A601EE5C20D08EA0
+type-added	RoutePortalAction	16D2B05E489178CB
+type-added	RoutePortalProgress	BE56323E47317EFA
+type-changed	DeadCellsMultiplayerMod.GameDataSync/LevelGraphGenDataSync	B16F856D1BACAC18
+type-changed	DeadCellsMultiplayerMod.GameDataSync/LevelGraphNodeSync	B16F856D1BACAC18
+type-changed	DeadCellsMultiplayerMod.GameDataSync/LevelGraphSync	2591E1C6EFFD3B61
+type-changed	DeadCellsMultiplayerMod.GameDataSync/LevelGraphZDoorTypeSync	2A6D261CD320CB73
+type-changed	DeadCellsMultiplayerMod.GameDataSync/LevelGraphZLinkSync	2591E1C6EFFD3B61
+type-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization/HostMobSyncPriority	8684485BDA5E718F
+type-changed	NetNode/PendingQueue`1	81FF1B29E37E051E
+# M1 B10b (the typed CoopSyncFixes access of parts 7, 10, 16, 17, 25, 28, 30 and the deletion of ModuleHost.TypeIfPresent/TypeAnyState,
+# D-M1-17; reviewed re-pin, review record offline verification: the IL of each re-pinned type compared method by method with
+# the B10a-cont build offline verification, counter-slot constants and offsets normalised): PlayerTint (TryTakeOver, Tint), LobbyColor
+# (LookUpCsf), LobbyColorTint (BlockReason), ShrineLateDeathPatch (Install, OriginalDead, NativeReady, PendingReady, EnrollmentTick,
+# BeforePendingDeath, RetirementReady), ShrineReplicaPatch (Install, WireTicket, DeathStarted), DeathSoundPatch (Bind) and DeathSoundPatch/<>c
+# (+ <Bind>b__#_0, the lambda ()=>CoopSyncFixes.SnapshotApplyDepth, and its cached delegate), CoopPartyHudWire and CoopTransitionGateWire
+# (Rejected): exactly the methods with a typed read of CoopSyncFixes (G-PARITY explains or MANUAL-pins each, parity-allowlist.txt B10b
+# block); TwinCells.Platform.ModuleHost: TypeIfPresent and TypeAnyState removed, and the closure ordinals of GameInit, Install,
+# InstallCore, InstallForTest and InstallOne shift by two with them (nothing else; this file's normalisation masks those ordinals, so only
+# the type row moves); the resource TwinCells.Transpilers.tsv (the notes of slots 7 and 8 only, gaps G9-B10-2, G9-B10-3). The rows above
+# carry the new hashes. No row added or removed.
+# M1 B11-pre: part 20 Opt (parts/20-Opt, migration design 4.1 row B11; on m1/b09, before CoopSyncFixes). Re-pinned by a reviewed -UpdateHashes
+# (review record offline verification against the unstamped base build of 24bda21): the later-part types whose counter-slot
+# ldc.i4 constants moved by the 13 slots of part 20 (parts 21-30, which follow it in part order), ModuleTable and ModuleTable/<>O
+# (CreateRow20 and its cached delegate; the later rows' cache fields renumbered), and the resources TwinCells.PatchMethods.tsv (part 20's
+# 13 slots: 11 patch methods and the two transpiler helpers ShellRecheck and HeroCanBeHitBy), TwinCells.Transpilers.tsv (slot 12's helpers
+# column and note) and TwinCells.GameProxyMembers.txt (the seven GameProxy lines only part 20 reads: modules 162 -> 169). New rows: the
+# AssemblyRef ModCore.Native (Hashlink.TypeKind, read by A1's ReadOffset, SRC OptHostMobs.cs:100; R-opt references it too), the access
+# widenings of the nine Harmony targets of part 20 (as il-allowlist-legacy.txt) and the types of part 20.
+asmref-added	ModCore.Native	4E73353EB2E8E9DF
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::Hook_Mob_preUpdate|Void(dc.en.Hook_Mob/orig_preUpdate,dc.en.Mob)	ABF49AD4E9806554
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::IsAcquirablePlayerCombatTargetForMob|Boolean(dc.en.Mob,dc.Entity,Boolean)	5E14B274A88A93D5
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::IsEntityOnCurrentCombatIdentity|Boolean(dc.Entity)	309F88E7CB1F6BF9
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::IsMobHostileToPlayers|Boolean(dc.en.Mob)	03B32B5A1B5E94D4
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::IsMobNearAnyRemotePlayer|Boolean(dc.en.Mob,System.Collections.Generic.List`1<dc.Entity>)	E5DA653D1E768822
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::IsSyncMob|Boolean(dc.en.Mob)	D1E8A68BF534894B
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryActivateHostMobForRemotePlayer|Boolean(dc.en.Mob)	045FA24DCEBCE9D1
+method-changed	DeadCellsMultiplayerMod.ModEntry::Hook_MiniMap_track|Void(dc.ui.hud.Hook_MiniMap/orig_track,dc.ui.hud.MiniMap,dc.Entity,System.Nullable`1<Int32>,dc.String,System.Nullable`1<Int32>,System.Nullable`1<Boolean>,dc.h2d.Tile,dc.String,dc.String)	AC840D9037D34A41
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.Minimap.Minimapreveal::Hook_MiniMap_postUpdate|Void(dc.ui.hud.Hook_MiniMap/orig_postUpdate,dc.ui.hud.MiniMap)	CD6355B9260BFD62
+type-added	CoopOpt	6BE58528CA09806C
+type-added	OptClient	A3CB8044E84E98DD
+type-added	OptClient/<>c	4541D878127347D0
+type-added	OptClient/<>c__DisplayClass#_0	57035BE175199A37
+type-added	OptClient/<>c__DisplayClass#_1	555F2112073D4741
+type-added	OptClient/Glue	134636EFC6795F25
+type-added	OptClientPath`3	C804CF1C968766EA
+type-added	OptClientPath`3/Probe	8492541CCB41C748
+type-added	OptClientPathBase`1	0E9C7FAF58E13ACD
+type-added	OptClientRules	D9DE82DC9B5B24D2
+type-added	OptClientRules/<>c__DisplayClass#_0	7F57E3F4DB2AB013
+type-added	OptClientRules/Counter	97E92E655C5E4D47
+type-added	OptClientRules/GuardTarget	5D9EC0D483AFEBAF
+type-added	OptClientRules/HitInfo	F42A6DD85E57F2C8
+type-added	OptClientRules/IEnv`2	F5A9A88499A68E7C
+type-added	OptClientRules/IView`2	3DC9EC4C60D09DD7
+type-added	OptClientRules/PatchFact	48190794BD1CB850
+type-added	OptClientRules/PatchKind	7B2B44730358BA35
+type-added	OptClientRules/Reason	E7EE4D31F6008B56
+type-added	OptClientRules/Sampler	2A8E8C9927EAB2DD
+type-added	OptClientRules/Verdict	79C2A752BD1210EF
+type-added	OptClientRules/WarmGate	C659F40CCEE765B3
+type-added	OptClientSnapshot	34996B339490CEFB
+type-added	OptClientState`1	FC60A9E18A2E93E9
+type-added	OptCore	A7537B22B6C1D185
+type-added	OptCore/<>c	7A0EA9F0581F6C42
+type-added	OptHost	19DEF5F244D87E58
+type-added	OptHost/<>c	44BE346EA4D3B804
+type-added	OptHost/<>c__DisplayClass#_0	D53AA17764BEAF87
+type-added	OptHost/<>O	C6DD408E907008AB
+type-added	OptHost/<Callees>d__#	A74C3AD6431D37BF
+type-added	OptHost/EndInit	63D2A49BEBE0F6C0
+type-added	OptHost/Guard	CBBA7B7896894CCB
+type-added	OptHost/HookGuard	1262CBB2FAE001A2
+type-added	OptHost/HostItem	C234F10203D78380
+type-added	OptHost/PatchPlan	47DCB6E2630F8ED3
+type-added	OptHostRules	E0D69B440A98D1B3
+type-added	OptHostRules/CounterSet	793BE74AE06BA8A6
+type-added	OptHostRules/SyncVerdict	6D3BE4E0ED395873
+type-added	OptMinimap	B655B78F662B6E74
+type-added	OptMinimap/<>c	2EA4014C1642D36C
+type-added	OptMinimap/<>c__DisplayClass#_0	E35C96815D9B2283
+type-added	OptMinimap/<>O	D354384DDAB899F5
+type-added	OptMinimap/C	7C1B5AD386189412
+type-added	OptMinimap/KingTrackers	7D1DBDAFA12DEA6E
+type-added	OptMinimap/MarkerAccess	F9E1A207CB8B0D04
+type-added	OptMinimap/PlanSource	B80BB91730230500
+type-added	OptMinimap/ReleaseCall	9EFBBE81887BEE37
+type-added	OptMinimapRules	66F6965B3E2879AB
+type-added	OptMinimapRules/CounterSet	CF26DBBF4B54E8AE
+type-added	OptMinimapRules/FaultAction	D2D5C531C2901F52
+type-added	OptMinimapRules/IKingTrackers	062F8A4E4C86016D
+type-added	OptMinimapRules/IMarkerAccess`1	63CF3F260017ECF4
+type-added	OptMinimapRules/IPlanSource`1	E2780EB6B279D538
+type-added	OptMinimapRules/IReleaseBody	F6DB47DABB7646CE
+type-added	OptMinimapRules/LoopResult	3828BE7AEB79E022
+type-added	OptMinimapRules/Memo	740FA45E3E63CADB
+type-added	OptMinimapRules/MinimapState`1	061A25D5CFC69608
+type-added	OptMinimapRules/PlanBuffer`1	1CF47B24DA8FD1E1
+type-added	OptMinimapRules/Rescan	C55DB6076C681F37
+type-added	OptMinimapRules/Route	4CD11CE419ED8027
+type-added	OptMinimapRules/ShadowFrame`1	72DD6B823433C236
+type-added	OptMinimapRules/ShadowSampler	9219344799E300A1
+# M1 B11a: the B11-pre rows integrated after B10 (part 20's rows follow part 19's), re-pinned by a reviewed -UpdateHashes on the B11a dev build;
+# review records offline verification (against the B10 merge build m1-b10-merged, counter-slot constants and offsets
+# masked), offline verification and diff-methods-b11a.txt (against an unstamped build of 716a1cb): the part types of
+# parts 21-30 "same after slot masking" (their slots moved by part 20's 13: 268 -> 281 slots), ModuleTable (CreateRow20 added, Creates one
+# Set call more) and ModuleTable/<>O (its cache fields renumbered); OptHost (FindOwnerModule only: the typed R11 lookup Present(SyncFixes)
+# ? typeof(CoopSyncFixes) : null in place of TypeIfPresent; BindOwner's nameof form is the same IL), OptClient (PatchName only: R13's typed
+# identity, no TypeIfPresent) and OptMinimap (slots only); the resources TwinCells.PatchMethods.tsv (13 part-20 rows, later slots shifted),
+# TwinCells.Transpilers.tsv (slot 12 with B10's notes of slots 7-11) and TwinCells.GameProxyMembers.txt (2556 lines: B10's 2549 and part 20's 7).

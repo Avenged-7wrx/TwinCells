@@ -1,0 +1,90 @@
+# DCCM-internal targets and DCCM members the parts bind by name (migration design 1.1, 1.4 item 2; port review 1.9; gate
+# G-PATCH build half, batch M1 B3c). Hand-reviewed. build/gates/G-PATCH.ps1 resolves every row against the pinned DCCM refs
+# (build/local.json RefDir: the DCCM 35.13.5 host DLLs) in HookHub.Dccm's assembly order (ModCore, ModCore.Common,
+# ModCore.Native, HaxeProxy, HashlinkSharp, HashlinkNET.Bytecode, HashlinkNET.Compiler): exactly one member, any access.
+# Every HookHub.Dccm install of a built part (build/patch-targets.txt key "dccm:...") needs the target row of its part, and a
+# target row of a built part must be used by an install.
+# Columns (one TAB): kind, part (NN-ModuleId), key, [note].
+#   kind target  key = dccm:<type>::<member>(<signature>): HookHub.Dccm(type, member, signature), the signature the
+#                comma-joined parameter type keys of HookHub.TypeKey (".ctor" = an instance constructor)
+#   kind bind    key = <type>::<member>: a DCCM field, method or property a part reads or Harmony injects by name (one
+#                declared member of that name); added by the batch that ports the part (B5 Diag, B6 LoadFix, B8 Frame, B11 Opt)
+# M1 B3c: the three DCCM-internal targets of port review 1.9 (VERIFIED with System.Reflection.Metadata on the pinned
+# refs: ModCore.dll 630FBBCE, HaxeProxy.dll 0DF96973; each type is internal). Their parts are not built yet: G-PATCH checks
+# the form and the resolution.
+target	03-Diag	dccm:HaxeProxy.Runtime.Internals.Inheritance.InheritanceManager::Check(System.Type,Hashlink.Reflection.Types.HashlinkObjectType,HaxeProxy.Runtime.Internals.Inheritance.CustomHaxeType&)	CoopDiag timing: prefix TimePre + finalizer CheckFinal (port review 1.9, row 14 of section 2); internal type, public static method
+target	07-Frame	dccm:ModCore.Hooks.HookOrigClosure::.ctor(Hashlink.Reflection.Types.HashlinkFuncType,System.Delegate)	CoopFrameFix CallbackFinalization: postfix Last (SRC CoopFrameFix/CallbackFinalization.cs:73-82); internal type, public constructor
+target	09-Load	dccm:ModCore.Hooks.HashlinkHookManager::HookEntry(System.Object[])	CoopLoadFix ChainCache: prefix Last on the hook dispatcher (SRC CoopLoadFix/ChainCache.cs:135-176); internal type, private method
+# M1 B6a (G3-P-3): the DCCM members part 09 (CoopLoadFix ChainCache) reads, binds or Harmony injects by name (SRC ChainCache.cs:143-172,
+# 206, 342; port review 5.3); a member of an overloaded name is named by its signature (UtilityDelegates.Bind has three).
+bind	09-Load	ModCore.Hooks.HashlinkHookManager::hooks	Harmony injection ___hooks of BeforeHookEntry and the field-type check (SRC ChainCache.cs:143-144, 206); private field
+bind	09-Load	ModCore.Hooks.HashlinkHookManager::origClosure	Harmony injection ___origClosure and the field-type check (SRC ChainCache.cs:143-144, 206); private field
+bind	09-Load	ModCore.Hooks.HashlinkHookManager::funcType	Harmony injection ___funcType and the field-type check (SRC ChainCache.cs:143-144, 206); public field
+bind	09-Load	ModCore.Hooks.HashlinkHookManager::function	read by name for the switch-off log text only (SRC ChainCache.cs:342, Describe); public field
+bind	09-Load	ModCore.Hooks.HookOrigClosure::.ctor	the one constructor, emitted as newobj by the DynamicMethod NewOrigClosure (SRC ChainCache.cs:159-168)
+bind	09-Load	Hashlink.Utils::GetDelegateInvoke	bound once as Func<Type,MethodInfo> (SRC ChainCache.cs:147-150); internal type, public static method
+bind	09-Load	Hashlink.UnsafeUtilities.UtilityDelegates::Bind(System.Delegate,System.Object,System.Type)	bound once as Func<Delegate,object,Type,Delegate> by its signature (SRC ChainCache.cs:151-154); one of three Bind overloads
+bind	09-Load	Hashlink.UnsafeUtilities.UtilityDelegates::GetDynamicMethodHandle	bound once as Func<DynamicMethod,RuntimeMethodHandle> (SRC ChainCache.cs:156-158)
+bind	09-Load	Hashlink.Proxy.Clousre.HashlinkClosure::callback	read by name for the sampled comparison only (SRC ChainCache.cs:170-172, 377); protected field
+# M1 B7a (G3-P-3 / G6-B7-2, reviewed by hand against parts/21-24: part 22 is the only one of them that reads a DCCM member by name;
+# part 21's Generators read four DCCM assemblies by typeof and is deleted, PROXYV): CoopBossTargetPatch.ResolveGameThread reads
+# ModCore.Core.MainThread by name (SRC CoopBossTargetPatch.cs:190-193).
+bind	22-BossTarget	ModCore.Core::MainThread	the game thread, read once by name (typeof(ModBase).Assembly.GetType("ModCore.Core"), GetProperty("MainThread", Static|Public|NonPublic); SRC CoopBossTargetPatch.cs:183-203); static property
+# M1 B8a (G3-P-3 / G6-B7-2, reviewed by hand against parts/07-Frame and parts/10-Lobby; the completeness rule is still not added, B8a-*):
+# part 07's CallbackFinalization reads, by name, three members of the pinned HashlinkSharp HlCallback and the closure callback field of
+# ModCore's HookOrigClosure base (its HlCallback.NativePointer getter is a typed HookHub.Getter target and HookOrigClosure's constructor
+# the target row above); parts 07's HotPaths and PlayerTint and part 10 read no DCCM member by name.
+bind	07-Frame	Hashlink.Wrapper.Callbacks.HlCallback::routerPtr	the IntPtr the ThunkMissing probe reads (DynamicMethod ldfld) and its shape check (SRC CallbackFinalization.cs:75-76, 89); private field
+bind	07-Frame	Hashlink.Wrapper.Callbacks.HlCallback::precode	the shape check only (SRC CallbackFinalization.cs:75-76); private field
+bind	07-Frame	Hashlink.Wrapper.Callbacks.HlCallback::Finalize	the finalizer the part makes lazy, checked to exist (SRC CallbackFinalization.cs:79)
+bind	07-Frame	Hashlink.Proxy.Clousre.HashlinkClosure::callback	the callback field the ClosureCallback probe reads (DynamicMethod ldfld), found on HookOrigClosure's base type (SRC CallbackFinalization.cs:83-86, 94-97); protected field
+# M1 B11-pre (G3-P-3 / G6-B7-2 / G9-P-9, reviewed by hand against parts/20-Opt; the completeness rule is still not added): part 20 reads,
+# by name, the hook-manager table of ModCore's HashlinkHooks and four members of the manager type (OptHost.BindHookManagers, SRC
+# OptHost.cs:454-467; OptMinimap.BindHookManagers, SRC OptMinimap.cs:417-425) and ModCore.Core.MainThread (both ResolveGameThread, SRC
+# OptHost.cs:429-430, OptMinimap.cs:493-494). Its other DCCM reads are typed (HlCallback.Target/RedirectTarget, HashlinkFunction,
+# HashlinkMarshal.Module.GetFunctionByFIndex, ObjFieldInfoCache, HashlinkHooks.Instance: the reflect-field-read row of partspass-rules.tsv).
+bind	20-Opt	ModCore.Modules.HashlinkHooks::managers	the entry-address -> hook manager table, read by name (IsInitOnly checked) by OptHost (T2/T3 guards, T3 handlers) and OptMinimap (the negative memo's guard) (SRC OptHost.cs:454, OptMinimap.cs:417); private readonly field
+bind	20-Opt	ModCore.Hooks.HashlinkHookManager::hooks	the handler list of one manager, read by name (List<Delegate>, IsInitOnly checked) (SRC OptHost.cs:459, OptMinimap.cs:422); private field
+bind	20-Opt	ModCore.Hooks.HashlinkHookManager::callback	the manager's HlCallback, read by name by OptHost's T3 (SRC OptHost.cs:460); field
+bind	20-Opt	ModCore.Hooks.HashlinkHookManager::function	the manager's HashlinkFunction, read by name (its FunctionIndex) (SRC OptHost.cs:461, OptMinimap.cs:423); public field
+bind	20-Opt	ModCore.Hooks.HashlinkHookManager::HookEntry	the dispatcher, found by name (exactly one, object HookEntry(object[])) for T3's HookEntry patch check (SRC OptHost.cs:464-467); not patched by part 20
+bind	20-Opt	ModCore.Core::MainThread	the game thread, read once by name (typeof(ModBase).Assembly.GetType("ModCore.Core"), GetProperty("MainThread", Static|Public|NonPublic); SRC OptHost.cs:429-433, OptMinimap.cs:493-497); static property
+# M1 B11b (gap G6-B7-2 of offline verification, G3-P-3 of engineering review: the completeness rule). G-PATCH (GPatch.cs, "dccm-bind")
+# now finds every by-name lookup string of a built part in TwinCells.dll's IL (an ldstr whose first following call is a System.Type
+# member lookup or a part helper that forwards an argument to one, or an ldstr compared with MemberInfo.Name) and requires, for each
+# string that names a field, method or property declared by a type of the pinned DCCM assemblies (HookHub.Dccm's order; delegate and
+# compiler-made types and the delegate method names Invoke/BeginInvoke/EndInvoke left out; a lookup on typeof(T) of a non-DCCM T
+# skipped), a bind or target row of its part naming a member of that name, or a reviewed name row for that method and string.
+# kind name   key = <Type::Method> "<string>": that method's lookup string names a DCCM member name but reads a member of another
+#             type (the note names it); a name row of a built part that matches no such lookup, or one beside a bind row of the
+#             same name, fails (stale, redundant).
+# The rule found eight DCCM members that parts 09 and 20 read by name without a bind row (the hand reviews of B6a-8 and B11-pre
+# missed them); their rows follow. Each resolves to exactly one declared member (VERIFIED with System.Reflection.Metadata on the pins).
+bind	09-Load	Hashlink.Wrapper.Callbacks.HlCallback::Target	the callback's target delegate property, found by name on HashlinkClosure.callback's field type for the sampled comparison (ChainCache.Install, SRC ChainCache.cs:171-172); property
+bind	09-Load	Hashlink.Reflection.Members.HashlinkFunction::Name	the hooked function's name, matched by MemberInfo.Name among its properties for the switch-off log text only (ChainCache.Describe, SRC ChainCache.cs:348); property
+bind	09-Load	Hashlink.Reflection.Members.HashlinkFunction::FunctionIndex	the hooked function's index, matched by MemberInfo.Name among its properties for the switch-off log text only (ChainCache.Describe, SRC ChainCache.cs:349); property
+bind	20-Opt	HaxeProxy.Runtime.Internals.HaxeProxyHelper::GetFieldById	the helper a generated object-field getter calls, compared by name with the getter IL's call target (OptHost.ProxyGetter, A1/T1/T3; SRC OptHost.cs:251-262); OptMinimap.Getter passes the same name, unused since its shape test went (PROXYV)
+bind	20-Opt	HaxeProxy.Runtime.Internals.HaxeProxyHelper::GetValueFieldById	the helper a generated value-field getter calls, compared by name with the getter IL's call target (OptHost.ProxyGetter, A1/T3; SRC OptHost.cs:251-262); OptMinimap.Getter as above
+bind	20-Opt	ModCore.Storage.Config`1::get_Value	OptClient's guard list: the settings Config<MultiplayerSettingsData>.Value getter, found by name (OptClient.Bind's Cf, SRC OptClient.cs:202-203, 280); method
+bind	20-Opt	ModCore.Storage.Config`1::set_Value	OptClient's guard list: the Value setter, found by name (OptClient.Bind's Cf, SRC OptClient.cs:202-203, 280); method
+bind	20-Opt	ModCore.Storage.Config`1::Save	OptClient's guard list: Save, found by name (OptClient.Bind's Cf, SRC OptClient.cs:202-203, 280); method
+# The reviewed name rows (each string names a DCCM member somewhere, but the site reads a member of the type the note names).
+name	10-Lobby	LobbyUiNative::Bind "Label"	LobbyCore.Field on the base mod's ConnectionUI.PendingButton (its Label field)
+name	10-Lobby	LobbyUiNative::Bind "Dispose"	LobbyCore.Method on the base mod's LobbyHeadFx.Emitter (its Dispose method)
+name	10-Lobby	LobbyCap::Bind "Clear"	System.Collections.Generic.Queue<T>.Clear of the base mod's PendingSystemMessages queue
+name	10-Lobby	LobbyColorTint::BlockReason "Current"	part 07's PlayerTint.Current (typeof(PlayerTint) held in a local after the Present check)
+name	10-Lobby	LobbyRefresh::Bind "Label"	LobbyCore.Field on the base mod's ConnectionUI.PendingButton (its Label field)
+name	10-Lobby	LobbyColorTint/<>c::<Install>b__24_0 "Label"	the base mod's GhostHero.LabelState.Label property (the _labels dictionary's value type)
+name	16-ShrineDeath	ShrineLateDeathPatch::Install "NativePointer"	one of the 14 field names of part 17's ShrineReplicaPatch pair type (the foreach of PairFields)
+name	16-ShrineDeath	ShrineLateDeathPatch::Install "Context"	part 17's ShrineReplicaPatch.Context method (Method(Source, ..); gap G10-B12-9)
+name	19-SyncFixes	CoopSyncFixes::TickClientRoute "length"	the length property of the game's HL array proxies (level.entities, triggers; GameProxy)
+name	19-SyncFixes	CoopSyncFixes/CsfStubs::TargetWrite "set_Item"	the indexer setter of the base mod's accepted-target dictionary type (targets.GetType())
+name	20-Opt	OptHost::BindOwner "Field"	CoopSyncFixes.Field of part 19 (R12, by nameof of the typed CoopSyncFixes)
+name	20-Opt	OptClient::Bind "SyncRoot"	the base mod's MultiplayerSettingsStorage.SyncRoot field
+name	20-Opt	OptClient::Bind "Config"	the base mod's MultiplayerSettingsStorage.Config field (of type Config<MultiplayerSettingsData>; its Value and Save are the bind rows above)
+name	20-Opt	OptMinimap::Bind "length"	the HL field name of the game's dc.hl.types.ArrayBase (GameProxy), the Getter's field argument
+name	23-BranchVisibility	CoopBranchVisibilityPatch::Install "OnFrameUpdate"	the base mod's ModEntry.OnFrameUpdate (typeof(ModEntry) held in a local)
+name	26-Nameplate	NameplatePatch::Bind "Label"	the base mod's GhostHero.LabelState.Label property
+name	28-PartyHud	CoopPartyHudPatch::Install "OnFrameUpdate"	the base mod's ModEntry.OnFrameUpdate (typeof(ModEntry) held in a local)
+name	28-PartyHud	CoopPartyHudPatch::LookUpLobby "Count"	part 10's LobbyPalette.Count static property
+name	30-TransitionGate	CoopTransitionGatePatch::Install "OnFrameUpdate"	the base mod's ModEntry.OnFrameUpdate (typeof(ModEntry) held in a local)

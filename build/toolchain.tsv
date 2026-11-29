@@ -1,0 +1,10 @@
+# Pinned toolchain for build/build.ps1. Any mismatch fails the build: a different compiler gives different IL
+# (VS 18 csc 5.11 changed 19 methods of the same source).
+# columns: key<TAB>value
+pwsh.version	7.6.9
+roslyn.Microsoft.CodeAnalysis.CSharp.dll.fileversion	5.0.25.56712
+roslyn.Microsoft.CodeAnalysis.CSharp.dll.sha256	5E9323E98D99F669ACD10705C40D985DBABEAF0984285ED32922F91DF223124B
+roslyn.Microsoft.CodeAnalysis.dll.fileversion	5.0.25.56712
+roslyn.Microsoft.CodeAnalysis.dll.sha256	E7A25CBDEC95390E9672659872189DA368032625D784C25569617617932C145F
+pwsh.ref.count	167
+pwsh.ref.sha256	5401009D8DD21B15B1022E7ADE7B59EB9075093B14BE42083B4C1698481CFD10

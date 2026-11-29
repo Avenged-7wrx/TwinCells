@@ -1,13 +1,6 @@
 # Third-party licence texts
 
-This folder holds the licence texts of the third-party components that the Twin Cells release installer redistributes. The installer contains the official DCCM 35.13.5 and DeadCellsMultiplayerMod 0.5.1 release archives unchanged. Which installer files each text applies to is listed in [THIRD-PARTY-NOTICES.md](../../THIRD-PARTY-NOTICES.md), section 6.
-
-How the texts were obtained (2026-11-12):
-
-- Each file is a byte-for-byte copy of the upstream file named in the last column, at the tag or commit shown. The files were fetched from raw.githubusercontent.com, or from gnu.org for the two GNU GPL texts. Nothing was retyped or edited. Only the file names were changed.
-- Where a project has no separate licence file at that version, the file is a verbatim excerpt of the licence header of the source file named, with its line numbers.
-- "Default branch" means that no file tied to the shipped version could be found, so the text was taken from the project's default branch.
-- One file is kept per distinct text. When several components use the same text, one file covers all of them.
+The detailed tables below document the upstream DCCM 35.13.5 distribution as a reference inventory. The Alpha3 kit obtains the loader from its official release. See the [third-party notices](../../THIRD-PARTY-NOTICES.md) for the Twin Cells payload.
 
 ## DCCM and DeadCellsMultiplayerMod
 
@@ -138,5 +131,5 @@ The LGPL-2.0 (OpenAL Soft), LGPL-2.1 (TinyCC, cv2pdb) and LGPL-3.0 (Goldberg) te
 ## Components without a licence text here
 
 - SQLite 3.15.1 (`sqlite.hdll`) is public domain. There is no licence text to include.
-- Microsoft Visual C++ runtime files and Valve's `steam_api64.dll`: neither Microsoft nor Valve publishes a licence text to ship with these files. The terms that apply are cited in THIRD-PARTY-NOTICES.md, section 6.4.
+- Microsoft Visual C++ runtime files and Valve's `steam_api64.dll`: neither Microsoft nor Valve publishes a licence text to ship with these files. The Steamworks terms are cited in the third-party notices, section 3.
 - `chroma.hdll` (hlchroma and the Razer Chroma SDK headers) and the hldiscord glue code in `discord.hdll` state no licence (not verified).

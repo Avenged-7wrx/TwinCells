@@ -1,0 +1,145 @@
+# Twin Cells log grammar (decision D-M1-31; batch M1 B3b). The machine-readable list of every line the src/ code of the mod
+# prints for the harness; docs/log-grammar.md describes it and lists the same ids. The code is the source of truth: a change
+# of a line text changes this file in the same commit (tests/offline/platform/LogGrammarTests.cs and gate G10 fail
+# otherwise). Columns (one TAB): id, channel, coverage, sources, template, note. Format: build/lib/LogGrammar.cs header.
+# Channels: modules = "[TwinCells.Modules] ", hookhub = "[TwinCells.HookHub] ", startup / guard / verify = the M0 lines,
+# file:<name> = a row of a file in coremod/logs (COOP_PROBE=1), gate = a FaultGate line through a part's own sink, msg = text
+# printed only inside a {msg} or {step} of another line, ignore = a string of a scanned file that is no log text, serilog =
+# a Serilog message template made only of properties (M1 B3 fixes round 1; no line is matched against it).
+# Placeholders of a Serilog template keep the code's render specifier ({Product:l} = the value without quotes).
+# Coverage: g10 = gate G10 prints it in some scenario; static = only the static check covers it.
+#
+# ---- ModuleHost (src/Platform/ModuleHost.cs; the off and all-off lines and the notes are SwitchTable's B2 texts, as they are)
+modules.start	modules	g10	src/Platform/ModuleHost.cs	start: modules={n} dll={dll} build={build}	first line of Install; dll = SHA-256 of TwinCells.dll (unknown when unreadable), build = Product.Build
+modules.all-off	modules	g10	src/Platform/SwitchTable.cs	all modules switched off by {VAR}[ (alias of TC_MODULES_DISABLE)]	TC_MODULES_DISABLE or COOP_PACK_DISABLE = 1; no module line and no summary follow (B2 text), and no counter line, QA file or game-init line later (M1 B3 fixes round 2: Frame and the exit write do nothing)
+modules.off	modules	g10	src/Platform/SwitchTable.cs	{Part} switched off by {VAR}[ (alias of {TC_X})]	the module's canonical switch or an alias = 1 (B2 text); terminal line
+modules.not-built	modules	g10	src/Platform/ModuleHost.cs	{Part} not built	ModuleRow.Create is null (the part is not ported yet); terminal line; notBuilt=30 in B3, 29 from B4b (row 18 built), 26 from B5a (rows 1, 2, 14), 24 from B5b (rows 3, 5), 20 from B6a (rows 4, 6, 8, 9), 16 from B6b (rows 11, 12, 13, 15), 12 from B7a (rows 21, 22, 23, 24), 9 from B7b (rows 26, 27, 29), 7 from B8a (rows 7, 10), 5 from B8b (rows 28, 30), 3 from B9a (rows 16, 17), 2 from B9b (row 25), 1 from B10a (row 19), 0 from B11a (row 20, pre-ported on m1/b09 by B11-pre and integrated after B10; M1 exit)
+modules.failed-proxy	modules	g10	src/Platform/ModuleHost.cs	{Part} {ver} failed: GameProxy members missing ({n})	pre-pass: module-owned GameProxy members missing (infra 3.5); terminal line
+modules.failed-build-data	modules	g10	src/Platform/ModuleHost.cs	{Part} {ver} failed: build data missing ({names})	pre-pass: a built module and the build data resources are missing; terminal line
+modules.installed	modules	g10	src/Platform/ModuleHost.cs;src/Platform/HookHub.Journal.cs	{Part} {ver} installed in {ms} ms: harmony={n} transpilers={n}[ selfAsserted={n}][ breadcrumbs={n}] hooks={n} adopted={n}	terminal line (HookHubCommit.Counts); M1 B4b: selfAsserted={n} only when not 0, i.e. part 18 (its worker-made transpilers, D-M1-24; adopted parent patches: harmony=21 transpilers=6 selfAsserted=6 hooks=0 adopted=21); M1 B5a: breadcrumbs={n} only when not 0, i.e. parts 1 (1) and 2 (2): HookHub's own breadcrumb patches (migration design 1.4 rule 4), not counted in harmony={n}
+modules.deferred	modules	g10	src/Platform/ModuleHost.cs	{Part} {ver} deferred to game init	the game-init row after its Initialize; terminal line
+modules.failed	modules	g10	src/Platform/ModuleHost.cs;src/Platform/HookHub.Journal.cs	{Part} {ver} failed: {msg}; rollback complete ({k}/{n} steps)[; AfterRollback failed: {msg2}]	terminal line; msg = the innermost exception message or a msg row
+modules.failed-incomplete	modules	g10	src/Platform/ModuleHost.cs;src/Platform/HookHub.Journal.cs	{Part} {ver} failed: {msg}; rollback incomplete ({k}/{n} steps; first failed: {step})[; AfterRollback failed: {msg2}]	terminal line; the summary then ends with "; rollback incomplete; restart recommended"
+modules.failed-host	modules	g10	src/Platform/ModuleHost.cs	{Part} {ver} failed: host error: {msg}	HookHub.Begin threw for this module; terminal line
+modules.summary	modules	g10	src/Platform/ModuleHost.cs	summary: installed={n} deferred={n} off={n} failed={n} notBuilt={n} totalMs={n} harmony={n} transpilers={n} hooks={n} adopted={n} rerunMismatch={n}[; rollback incomplete; restart recommended]	last line of Install (not after all-off)
+modules.install-again	modules	g10	src/Platform/ModuleHost.cs	install called again: ignored (modules install once per process)	a second ModuleHost.Install
+modules.host-error	modules	g10	src/Platform/ModuleHost.cs;src/Platform/Dccm/GameInitReceiver.cs	host error: {type}: {msg}	an exception outside every module's own try (the run stops; legacy start-up goes on)
+modules.gameinit	modules	g10	src/Platform/ModuleHost.cs	game init: deferred={n}	DCCM delivered IOnGameInit to GameInitReceiver (once; spike S-IF6); its priority -1 runs it before every priority-0 receiver such as LocalSaveIsolation (Q14, M1 B3 fixes round 1)
+modules.gameinit-again	modules	g10	src/Platform/ModuleHost.cs	game init again: ignored	a second delivery
+modules.gameinit-installed	modules	g10	src/Platform/ModuleHost.cs;src/Platform/HookHub.Journal.cs	{Part} installed at game init in {ms} ms: harmony={n} transpilers={n}[ selfAsserted={n}][ breadcrumbs={n}] hooks={n} adopted={n}	a deferred module after its OnGameInit (HookHubCommit.Counts; selfAsserted={n} only when not 0, M1 B4b; breadcrumbs={n} only when not 0, M1 B5a)
+modules.gameinit-failed	modules	g10	src/Platform/ModuleHost.cs;src/Platform/HookHub.Journal.cs	{Part} failed at game init: {msg}; rollback complete ({k}/{n} steps)[; AfterRollback failed: {msg2}]	a deferred module whose OnGameInit failed
+modules.gameinit-failed-incomplete	modules	static	src/Platform/ModuleHost.cs;src/Platform/HookHub.Journal.cs	{Part} failed at game init: {msg}; rollback incomplete ({k}/{n} steps; first failed: {step})[; AfterRollback failed: {msg2}]	as above, a rollback step threw
+modules.gameinit-failed-host	modules	g10	src/Platform/ModuleHost.cs;src/Platform/HookHub.Journal.cs	{Part} failed at game init: host error: {msg}; rollback complete ({k}/{n} steps)[; AfterRollback failed: {msg2}]	HookHub.Begin threw at game init; M1 B3 fixes round 2: the module's Initialize installs are rolled back as on every other failure (an incomplete rollback is modules.gameinit-failed-incomplete with msg = "host error: ...")
+modules.frame-fault	modules	g10	src/Platform/FaultGate.cs;src/Platform/ModuleHost.cs	{Part} frame fault: {msg}	the module forwarding gate's first fault (FaultGate.Fail(what, error), B2 text)
+modules.frame-off	modules	g10	src/Platform/FaultGate.cs;src/Platform/ModuleHost.cs	{Part} frame switched off for this session after {n} faults	the module gate tripped (Standard 8/64); its frame forwarding stops
+modules.part-note	modules	g10	src/Platform/ModuleContext.cs	{Part}: {text}	ModuleContext.Log of a module
+modules.qa-stall	modules	g10	src/Diagnostics/LastStep.cs	QA stall at {step}: sleeping {ms} ms (TC_QA_STALL)	the one-shot QA stall fired (COOP_PROBE=1)
+modules.qa-stall-ended	modules	g10	src/Diagnostics/LastStep.cs	QA stall at {step} ended	after the stall's sleep
+# ---- SwitchTable notes (src/Platform/SwitchTable.cs; B2 texts, unchanged, plus the two refusals of gap G2-B3-2)
+modules.note-value	modules	g10	src/Platform/SwitchTable.cs	{VAR}={v} ignored: only the value 1 switches a module off	a module switch with another value
+modules.note-value-all	modules	g10	src/Platform/SwitchTable.cs	{VAR}={v} ignored: only the value 1 switches all modules off	TC_MODULES_DISABLE / COOP_PACK_DISABLE with another value
+modules.note-value-counters	modules	g10	src/Platform/SwitchTable.cs	TC_PATCH_COUNTERS_DISABLE={v} ignored: only the value 1 switches the patch counters off	TC_PATCH_COUNTERS_DISABLE with another value
+modules.note-qa-no-probe	modules	g10	src/Platform/SwitchTable.cs	{VAR}={v} ignored: COOP_PROBE is not 1 (QA switches act only in QA runs)	a QA switch outside a QA run
+modules.note-qa-precedence	modules	g10	src/Platform/SwitchTable.cs	COOP_QA_PACK_FAIL_AFTER={v} ignored: TC_QA_MODULE_FAIL_AFTER={v2} takes precedence	both fail-after names set, different values
+modules.note-qa-no-part	modules	g10	src/Platform/SwitchTable.cs	{VAR}={v} ignored: no module part has this name	fail-after names no Alpha2 part
+modules.note-qa-armed-fail-after	modules	g10	src/Platform/SwitchTable.cs	QA armed: {VAR}={Part}[ (alias of TC_QA_MODULE_FAIL_AFTER)]	TC_QA_MODULE_FAIL_AFTER or its alias armed
+modules.note-qa-fault-bad	modules	g10	src/Platform/SwitchTable.cs	TC_QA_FAULT={v} ignored: expected <Part>@frame, <Part>@gameinit or <Part>@gate:<gate> with a module part name	malformed TC_QA_FAULT (the angle brackets are literal text)
+modules.note-qa-fault-frame	modules	g10	src/Platform/SwitchTable.cs	TC_QA_FAULT={v} ignored: {Part} has no frame forwarding	M1 B3b (gap G2-B3-2): @frame for a module without frame forwarding
+modules.note-qa-fault-gameinit	modules	g10	src/Platform/SwitchTable.cs	TC_QA_FAULT={v} ignored: {Part} has no game-init event	M1 B3b (gap G2-B3-2): @gameinit for a module without the game-init event
+modules.note-qa-armed-fault	modules	g10	src/Platform/SwitchTable.cs	QA armed: TC_QA_FAULT={v}	TC_QA_FAULT armed; a gate fault (@gate:<gate>) reaches only a gate of that owner the part builds inside a module call (Create, Initialize, OnFrameUpdate, OnGameInit, AfterRollback), see modules.note-qa-fault-unattributed and modules.note-qa-fault-other-module
+modules.note-qa-fault-unattributed	modules	g10	src/Platform/FaultGate.cs;src/Platform/SwitchTable.cs	TC_QA_FAULT={Part}@gate:{gate}: gate {gate2} was built outside every module call and is not armed	M1 B3 fixes round 1: once per arming, when a gate with the armed owner is constructed outside every module call (a static holder first touched in a patch callback or on another thread); the fault cannot fire on it. A gate built before Install is never noted (nothing is armed yet; M1 B3 fixes round 2)
+modules.note-qa-fault-other-module	modules	g10	src/Platform/FaultGate.cs;src/Platform/SwitchTable.cs	TC_QA_FAULT={Part}@gate:{gate}: gate {gate2} was built during {Part2}'s call and is not armed	M1 B3 fixes round 2: once per arming, when a gate with the armed owner is constructed during another module's call (a cross-part static holder another part touches first, or that part's own gate of the same name); the fault cannot fire on it
+modules.note-qa-stall-bad	modules	g10	src/Platform/SwitchTable.cs	TC_QA_STALL={v} ignored: expected <step>:<ms> with a breadcrumb step of LastStep and 1..{max} ms	malformed TC_QA_STALL (max = LastStep.MaxStallMilliseconds, 300000)
+modules.note-qa-armed-stall	modules	g10	src/Platform/SwitchTable.cs	QA armed: TC_QA_STALL={step}:{ms} (sleeps once, at the first mark of that step)	TC_QA_STALL armed
+modules.note-retired	modules	g10	src/Platform/SwitchTable.cs	{VAR}={v} ignored (retired)	COOP_PACK_SHARED_PROXY_DISABLE, COOP_QA_OPT_T3_SYMBOLIC
+modules.note-version	modules	g10	src/Platform/SwitchTable.cs	COOP_LOBBY_VERSION_DISABLE=1 accepted: VERSION removed (D-M1-13)	the removed VERSION sub-feature
+# ---- HookHub (src/Platform/HookHub*.cs, src/Platform/TranspilerExpect.cs, src/Platform/PatchCounters.cs). record = "<kind> <target> <owner>::<method>", for a native hook "native <event key> <method>"
+hookhub.adopted	hookhub	g10	src/Platform/HookHub.Journal.cs	{Part} adopted {record} (installed outside HookHub during its transaction)	adoption safety net (1.4 item 8)
+hookhub.late	hookhub	g10	src/Platform/HookHub.Journal.cs	{Part} late {record}	an install after the module's Commit (Opt at end-init); a late transpiler's MISMATCH or missing report only makes Patch throw: nothing rolls a late install back, the part's own catch unpatches it (HookHub.Unpatch by owner; Opt in B11)
+hookhub.transpiler-ok	hookhub	g10	src/Platform/TranspilerExpect.cs	{Part} transpiler {slot} on {target}: sites={n}/{exp} ok	the first report inside its owner's install decides (D-M1-22): ok
+hookhub.transpiler-mismatch	hookhub	g10	src/Platform/TranspilerExpect.cs	{Part} transpiler {slot} on {target}: sites={n}/{exp} MISMATCH	the deciding report differs: the owner fails closed and is rolled back after its Patch returns
+hookhub.transpiler-none	hookhub	g10	src/Platform/HookHub.Journal.cs	{Part} transpiler {slot} on {target}: sites=none/{exp} MISMATCH	the owner's install ended without a report
+hookhub.transpiler-rerun	hookhub	g10	src/Platform/TranspilerExpect.cs	{Part} transpiler {slot} on {target}: rerun sites={n}/{exp}	a later report with another count (logged only; summary field rerunMismatch)
+hookhub.transpiler-early-ok	hookhub	g10	src/Platform/TranspilerExpect.cs	{Part} transpiler {slot} on {target}: early sites={n}/{exp} ok (outside its owner's install; not a decision)	a report before the decision, outside the owner's install
+hookhub.transpiler-early-mismatch	hookhub	static	src/Platform/TranspilerExpect.cs	{Part} transpiler {slot} on {target}: early sites={n}/{exp} MISMATCH (outside its owner's install; not a decision)	as above, another count
+hookhub.takeover-unpatch	hookhub	g10	src/Platform/HookHub.Journal.cs	{Part} removed {Part2}'s {record} ({what}; takeover)	a module's Unpatch removed another module's patch (what = Unpatch or UnpatchSelf)
+hookhub.takeover	hookhub	g10	src/Platform/HookHub.Journal.cs	{Part} removed {Part2}'s {record} (takeover)	a module's Remove removed another module's native handler (1.4 item 7)
+hookhub.rollback-step-failed	hookhub	g10	src/Platform/HookHub.Journal.cs	{Part} rollback step failed: {record}: {msg}	one step of a rollback threw
+hookhub.unknown-slot	hookhub	g10	src/Platform/HookHub.Journal.cs	transpiler report for unknown slot {slot}: sites={n} (ignored)	a report with a slot no transpilers.tsv row has
+hookhub.unknown-target	hookhub	g10	src/Platform/HookHub.Journal.cs	transpiler report for unknown slot {slot} on {target}: sites={n} (ignored)	M1 B7a (gap G3-P-4): a report Matched(slot, n, original) of a transpiler with a row per target whose original is no target of a row of that transpiler (or a slot no row has)
+hookhub.no-slot	hookhub	g10	src/Platform/HookHub.cs	transpiler report without a slot: sites={n} (ignored; the build inserts the slot)	the source form Matched(n) reached run time
+hookhub.hits	hookhub	g10	src/Platform/PatchCounters.cs;src/Platform/ModuleHost.cs	hits {counts}	every 5 s from ModuleHost.Frame: changed counters "<Part>/<kind>/<target>/<method>=+n", at most 20 per line
+# ---- files written with COOP_PROBE=1 every 30 s and at process exit (coremod/logs)
+file.counters-header	file:twincells-counters.tsv	g10	src/Platform/PatchCounters.cs	# key\tslot\tsub\thits	PatchCounters.TableLines header (B2 text)
+file.counters-row	file:twincells-counters.tsv	g10	src/Platform/PatchCounters.cs	{key}\t{slot}\t{sub}\t{hits}	one counter cell; sub = -, 0 (direct), 1..n, unmatched; the last row is "unconfigured"
+file.install-header	file:twincells-hookhub-install.tsv	g10	src/Platform/HookHub.Journal.cs	# module\tpart\tkind\towner\ttarget\tmethod\tcounter\tstate\tflags	HookHub.InstallLines header (gap G2-B3-1 item 4: which keys are installed)
+file.install-row	file:twincells-hookhub-install.tsv	g10	src/Platform/HookHub.Journal.cs	{NN}\t{Part}\t{kind}\t{owner}\t{target}\t{method}\t{counter}\t{state}\t{flags}	one journal record; state installed, undone, takenOver, rolledBack, rollbackFailed; flags -, late, adopted, breadcrumb (M1 B5a: HookHub's own breadcrumb patch, owner TwinCells.HookHub.Breadcrumbs), comma-joined
+# ---- FaultGate lines through a part's own sink (the part chooses the prefix; the module gate's lines are modules.frame-*)
+gate.fault	gate	g10	src/Platform/FaultGate.cs	{Owner} fault: {msg}	Fail(error): the gate's first fault (LobbyCore / Opt copies)
+gate.fault-off	gate	g10	src/Platform/FaultGate.cs	{Owner} fault; part switched off for this session: {msg}	Fail(error): every fault once tripped
+gate.what-fault	gate	g10	src/Platform/FaultGate.cs	{Owner} {what} fault: {msg}	Fail(what, error): the first fault (PartGate form)
+gate.what-off	gate	g10	src/Platform/FaultGate.cs	{Owner} {what} switched off for this session after {n} faults	Fail(what, error): the trip
+# ---- text inside {msg} / {step} of other lines
+msg.transpiler-no-report	msg	static	src/Platform/HookHub.Journal.cs	transpiler {slot} on {target} did not report its count in its install	module failure (after "<Part>: " in the exception message)
+msg.breadcrumb-patch	msg	static	src/Platform/HookHub.Breadcrumbs.cs	breadcrumb patch on {target}: {msg}	M1 B5a: module failure (after "<Part>: " in the exception message, and the transaction's failure): HookHub's breadcrumb patch of part 1 or 2 could not be installed (migration design 1.4 rule 4)
+msg.transpiler-mismatch	msg	static	src/Platform/HookHub.Journal.cs	transpiler {slot} on {target}: sites={n}/{exp} MISMATCH	module failure
+msg.transpiler-mismatch-unknown	msg	static	src/Platform/HookHub.Journal.cs	transpiler {slot} on {target}: sites={n}/? MISMATCH	as msg.transpiler-mismatch when the slot has no row (cannot happen after Configure)
+msg.record	msg	static	src/Platform/HookHub.Journal.cs	{kind} {target} {owner}::{method}	{record} of the hookhub lines: a Harmony patch (kind prefix, postfix, transpiler, finalizer, reverse)
+msg.record-native	msg	static	src/Platform/HookHub.Journal.cs	native {event} {method}	{record} of a native hook (event = event:<type>::<name>)
+msg.transpiler-not-ok	msg	static	src/Platform/HookHub.Journal.cs	transpiler {slot} on {target} is not decided ok	module failure
+msg.transpiler-no-row	msg	static	src/Platform/HookHub.Journal.cs	transpiler {transpiler} on {target} has no reported row in build/transpilers.tsv	module failure
+msg.rollback-host	msg	static	src/Platform/ModuleHost.cs	rollback incomplete (0/0 steps; first failed: host error: {msg})	HookHub.Rollback itself threw
+msg.qa-fail-after	msg	static	src/Platform/ModuleHost.cs	QA fault injection ({VAR})	TC_QA_MODULE_FAIL_AFTER (or its alias) after Initialize
+msg.qa-frame	msg	static	src/Platform/ModuleHost.cs;src/Platform/SwitchTable.cs	QA fault injection (TC_QA_FAULT={Part}@frame)	the module forwarder's QA throw
+msg.qa-gameinit	msg	static	src/Platform/ModuleHost.cs;src/Platform/SwitchTable.cs	QA fault injection (TC_QA_FAULT={Part}@gameinit)	the game-init QA throw
+msg.qa-gate	msg	static	src/Platform/FaultGate.cs	QA fault injection: TC_QA_FAULT gate {gate}	FaultGate.Ok of the armed part's gate
+msg.create-null	msg	static	src/Platform/ModuleHost.cs	Create returned no module	ModuleRow.Create returned null
+msg.shape-frame-missing	msg	static	src/Platform/ModuleHost.cs	a frame module without OnFrameUpdate	ModuleInstance shape check
+msg.shape-frame-extra	msg	static	src/Platform/ModuleHost.cs	OnFrameUpdate given for a module without frame forwarding	ModuleInstance shape check
+msg.shape-gameinit-missing	msg	static	src/Platform/ModuleHost.cs	a game-init module without OnGameInit	ModuleInstance shape check
+msg.shape-gameinit-extra	msg	static	src/Platform/ModuleHost.cs	OnGameInit given for a module without a game-init event	ModuleInstance shape check
+msg.laststep-none	msg	static	src/Diagnostics/LastStep.cs	last step none	LastStep.Tail before the first mark (M1 B5b: CoopDiag's STALL and STALL-ended lines end with " " + LastStep.Tail(), CoopDiagHooks.AfterFrame and CoopDiagWatchdog)
+msg.laststep-open	msg	static	src/Diagnostics/LastStep.cs	last step {step} (open) seq={n} thread={n} age={ms} ms	LastStep.Tail after an enter mark
+msg.laststep-closed	msg	static	src/Diagnostics/LastStep.cs	last step {step} (closed) seq={n} thread={n} age={ms} ms	LastStep.Tail after an exit mark
+msg.transpiler-row-columns	msg	static	src/Platform/TranspilerExpect.cs	7 columns (slot, part, transpiler, target, expected, reported|selfAsserted, helpers) and an optional note expected	TranspilerRow.TryParse error (inside a host error)
+msg.transpiler-row-slot	msg	static	src/Platform/TranspilerExpect.cs	slot must be a positive integer	TranspilerRow.TryParse error
+msg.transpiler-row-required	msg	static	src/Platform/TranspilerExpect.cs	part, transpiler (Type::Method) and target are required	TranspilerRow.TryParse error
+msg.transpiler-row-count	msg	static	src/Platform/TranspilerExpect.cs	expected count '{v}' is not a positive integer (M1 counts are exact)	TranspilerRow.TryParse error
+msg.transpiler-row-mode	msg	static	src/Platform/TranspilerExpect.cs	mode must be reported or selfAsserted	TranspilerRow.TryParse error
+msg.transpiler-row-self	msg	static	src/Platform/TranspilerExpect.cs	selfAsserted is part 18's mode only (D-M1-24)	TranspilerRow.TryParse error
+msg.transpiler-row-helper	msg	static	src/Platform/TranspilerExpect.cs	helper '{v}' is not Type::Method	TranspilerRow.TryParse error
+msg.transpiler-row-none	msg	static	src/Platform/TranspilerExpect.cs	no line	TranspilerRow.TryParse error
+# ---- M0 start-up lines (src/Startup/StartupGate.cs, the problem texts of src/Startup/EnvironmentPins.cs; Serilog templates, properties written as in the code, {Name:l} = rendered without quotes, from M1 B3 fixes round 1; M1 B3c: module-owned GameProxy members)
+startup.identity	startup	static	src/Startup/StartupGate.cs	{Product:l} {Version:l} protocol={Protocol} build={Build:l}	first TwinCells line
+guard.legacy	guard	static	src/Startup/StartupGate.cs	Legacy mod installed: {Folders:l}. TwinCells installed no hooks.	legacy guard tripped
+guard.ok	guard	static	src/Startup/StartupGate.cs	ok: no legacy mod (mod folders={FolderCount}, assemblies={AssemblyCount}) in {Ms} ms	legacy guard passed
+verify.ok	verify	static	src/Startup/StartupGate.cs	ok: {Proxy:l}; {Hlboot:l}; DCCM {Dccm:l} generators={Generators} in {Ms} ms	environment verifier passed (G10-verify row)
+verify.failed	verify	static	src/Startup/StartupGate.cs	FAILED: {Problems:l}. TwinCells installed no hooks. ({Ms} ms)	environment verifier failed
+guard.notice-hook-failed	guard	static	src/Startup/StartupGate.cs	Title notice hook failed: {Message:l}	the blocked state's notice hook
+guard.notice-shown	guard	static	src/Startup/StartupGate.cs	Title notice shown: {Label:l}	the blocked state's notice
+guard.notice-failed	guard	static	src/Startup/StartupGate.cs	Title notice failed: {Message:l}	the blocked state's notice
+msg.verify-proxy	msg	static	src/Startup/StartupGate.cs	GameProxy types={n} methods={n} fields={n} missing={n}[ moduleMissing={list}]	{Proxy} of verify.ok; missing = the core members missing; M1 B3c: moduleMissing = <Module>:<n>,... of members owned only by modules (those modules fail in ModuleHost's pre-pass), only when there are any
+msg.verify-proxy-missing	msg	static	src/Startup/StartupGate.cs	GameProxy list missing	{Proxy} without the member list resource
+msg.verify-hlboot	msg	static	src/Startup/StartupGate.cs	hlboot code sha384={hash} file sha256={hash2}	{Hlboot} of verify.ok
+msg.verify-resource	msg	static	src/Startup/StartupGate.cs	GameProxy member list resource missing	a {Problems} item
+msg.verify-members	msg	static	src/Startup/StartupGate.cs	GameProxy members missing={n} malformed={n} of {n} (first: {list})	a {Problems} item
+msg.verify-error	msg	static	src/Startup/StartupGate.cs	verifier error: {type}: {msg}	a {Problems} item
+msg.guard-error	msg	static	src/Startup/StartupGate.cs	(guard error: {type})	the legacy list when the guard threw
+msg.verify-not-run	msg	static	src/Startup/StartupGate.cs	not run	{Proxy} or {Hlboot} when the verifier threw before that check
+msg.verify-owner	msg	static	src/Startup/StartupGate.cs	GameProxy member owner '{owner}' is no module ({n} missing)	a {Problems} item (M1 B3c): an owner column that names no ModuleId blocks, fail closed
+msg.verify-hlboot-none	msg	static	src/Startup/EnvironmentPins.cs	hlboot: no hash available	a {Problems} item (EnvironmentPins.CheckHlboot; M0 text, listed from B3c)
+msg.verify-hlboot-code	msg	static	src/Startup/EnvironmentPins.cs	hlboot code sha384 {hash} (expected {hash2})	a {Problems} item (CheckHlboot: DCCM's hash of the loaded code; hashes as 8 hex digits)
+msg.verify-hlboot-file	msg	static	src/Startup/EnvironmentPins.cs	hlboot.dat sha256 {hash} (expected {hash2})	a {Problems} item (CheckHlboot: the cached file)
+msg.verify-dccm-version	msg	static	src/Startup/EnvironmentPins.cs	DCCM {version} (expected {version2})	a {Problems} item (CheckDccm: the ModCore assembly version; unknown when absent)
+msg.verify-generator-missing	msg	static	src/Startup/EnvironmentPins.cs	{file} missing	a {Problems} item (CheckDccm: a GameProxy generator file is absent)
+msg.verify-generator-hash	msg	static	src/Startup/EnvironmentPins.cs	{file} sha256 {hash} (expected {hash2})	a {Problems} item (CheckDccm: a generator file with another SHA-256)
+# ---- strings of the scanned files that are no log text (template = the expression's source text, whitespace runs as one space)
+ignore.fault-policy-text	ignore	static	src/Platform/FaultPolicies.cs	Name + " " + Consecutive.ToString(CultureInfo.InvariantCulture) + "/" + (Total == long.MaxValue ? "-" : Total.ToString(CultureInfo.InvariantCulture))	FaultPolicy.ToString: a debugging text, never logged
+ignore.rollback-order-noop	ignore	static	src/Platform/HookHub.Journal.cs	"noop " + r.Describe()	HookHubRollback.Order: the per-step result list the tests and G10 read; never logged
+ignore.rollback-order-undone	ignore	static	src/Platform/HookHub.Journal.cs	"undone " + r.Describe()	HookHubRollback.Order (as above)
+ignore.rollback-order-failed	ignore	static	src/Platform/HookHub.Journal.cs	"failed " + r.Describe()	HookHubRollback.Order (as above)
+ignore.module-name-fallback	ignore	static	src/Platform/HookHub.Journal.cs	ModuleTable.IsDefined(module) ? ModuleTable.Row(module).Name : "module " + ((int)module).ToString(CultureInfo.InvariantCulture)	the {Part} of a value that is no module (cannot reach a line: HookHub refuses such a module first)
+ignore.build-data-separator	ignore	static	src/Platform/ModuleHost.cs	", "	the separator of {names} in modules.failed-build-data
+ignore.verify-first-separator	ignore	static	src/Startup/StartupGate.cs	" | "	the separator of {list} in msg.verify-members
+# ---- Serilog templates made only of properties (M1 B3 fixes round 1): the text of the line is the property
+serilog.line	serilog	static	src/Platform/Dccm/GameInitReceiver.cs	{Line:l}	SerilogModuleLogSink and Install(ModBase)'s host error: every [TwinCells.Modules] and [TwinCells.HookHub] line is one Serilog event whose template is "{Line:l}", the line rendered without quotes (an anchored harness match needs that)

@@ -1,0 +1,50 @@
+# Gate G-PARITY signature map (M1 B1b): pairs a part method of R-opt with the method of TwinCells.dll whose key M1
+# changes, beyond the two automatic rules of build/gates/ILParity.cs (COUNTER: a trailing System.Reflection.MethodBase
+# __originalMethod parameter on the multi-target methods of build/patch-methods.tsv; ENTRY: .ctor(ModInfo) -> .ctor()).
+# The map also rewrites R's call operands, and the R and C keys of HELPER rows are the helper calls class HELPER accepts
+# (D-M1-23: CSF's Patch(...) helper, CoopDiag's helper).
+# A HELPER row whose R key is a run-time Type field of R ("Type::Field:System.Type", no '|') is a type binding (M1 B1
+# review fix): its C key is the type that the typeof replacing that field at a helper call site must name; a removed
+# Type field without a binding row is not HELPER.
+# Columns (one TAB): part (NN), class, R key, C key, note. Keys as the G-PARITY report prints them. B1: no rows.
+# M1 B5b (gap G-B5-2 of offline verification): CoopDiag's helper in the pin-table form. SRC Patch(harmony, key, owner, pre,
+# post, fin, prePriority, postPriority) looked its target up by key (CoopDiagPins.Methods[key], SRC CoopDiagHooks.cs:104-107); the M1
+# helper takes the typed target as a third argument right after the key (D-M1-23 b, migration design 3 HELPER). ILParity.cs
+# HelperArguments/PinTargetArgument check each site against the helper-pinkey rows of parity-rules.tsv and R's own pin table;
+# the helper's own body is reshaped (the pin lookup and the local function M go) and is a MANUAL row of parity-allowlist.txt.
+03	HELPER	CoopDiagHooks::Patch|Void(HarmonyLib.Harmony,String,System.Type,String,String,String,Int32,Int32)	CoopDiagHooks::Patch|Void(HarmonyLib.Harmony,String,System.Reflection.MethodBase,System.Type,String,String,String,Int32,Int32)	SRC CoopDiag/CoopDiagHooks.cs:104 (the helper of the 23 sites :64-89)
+# M1 B9b (gap G-B9-1 of offline verification, review round 4 P-REFL-CACHED): REFL bindings of cached reflection fields. A row
+# '<part> REFL <R field key> <C member>' says that the R field held the reflection handle of exactly that member, so a removed load
+# of the field (with its GetValue/SetValue/Invoke) pairs with a typed access to that member (ILParity.cs CheckRefl, ReflArguments,
+# ReflDirection). Part 25's ShrineNames (SRC CoopDeathSoundFix/DeathSoundPatch.cs:410-419) reads part 16's receipt list and each
+# receipt's replica pointer through the two FieldInfo fields Bind binds by name (SRC :200-205: GetField("Receipts", S) of
+# ShrineLateDeathPatch, GetField("ReplicaPointer", I) of its nested Receipt; the checks there stay); M1 reads them typed (X1).
+25	REFL	DeathSoundPatch::ShrineReceipts:System.Reflection.FieldInfo	ShrineLateDeathPatch::Receipts	SRC CoopDeathSoundFix/DeathSoundPatch.cs:108, 201, 205 (ShrineReceipts=shrine.GetField("Receipts",S)), 415 (GetValue(null)); migration design 2.3 X1
+25	REFL	DeathSoundPatch::ShrineReplicaPointer:System.Reflection.FieldInfo	ShrineLateDeathPatch/Receipt::ReplicaPointer	SRC CoopDeathSoundFix/DeathSoundPatch.cs:108, 203, 205 (ShrineReplicaPointer=receipt.GetField("ReplicaPointer",I)), 416 (GetValue(receipt)); migration design 2.3 X1
+# M1 B10a (D-M1-23 b, migration design section 3 HELPER): CoopSyncFixes' Patch helper keeps its shape (SRC CoopSyncFixes.cs:35-41,
+# Patch(harmony, type, name, prefix, postfix)); its call sites pass typeof/nameof in place of the run-time Type fields Mobs, Lobby and
+# WorldData (SRC CoopSyncFixes.cs:19-20, CoopSyncFixes.World.cs:25: typeof(ModEntry).Assembly.GetType(<full name>, true)) and the
+# name strings (nameof compiles to the same ldstr). The helper's own body is reshaped (HookHub designators and HookHub.Patch): a MANUAL
+# row of parity-allowlist.txt.
+19	HELPER	CoopSyncFixes::Patch|Void(HarmonyLib.Harmony,System.Type,String,String,String)	CoopSyncFixes::Patch|Void(HarmonyLib.Harmony,System.Type,String,String,String)	SRC CoopSyncFixes/CoopSyncFixes.cs:35 (the helper of the 52 sites in 15 files)
+19	HELPER	CoopSyncFixes::Mobs:System.Type	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization	SRC CoopSyncFixes/CoopSyncFixes.cs:19 (Mobs = typeof(ModEntry).Assembly.GetType("DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization", true))
+19	HELPER	CoopSyncFixes::Lobby:System.Type	DeadCellsMultiplayerMod.LobbySession	SRC CoopSyncFixes/CoopSyncFixes.cs:20 (Lobby = typeof(ModEntry).Assembly.GetType("DeadCellsMultiplayerMod.LobbySession", true))
+19	HELPER	CoopSyncFixes::WorldData:System.Type	DeadCellsMultiplayerMod.GameDataSync	SRC CoopSyncFixes/CoopSyncFixes.World.cs:25 (WorldData = typeof(ModEntry).Assembly.GetType("DeadCellsMultiplayerMod.GameDataSync", true))
+# M1 B10a: TARGET type bindings (build/gates/ILParity.cs TargetConversion, BoundTargetType). CSF's direct installs look their target up
+# in a run-time Type field (SRC Mobs.GetMethod("X", Flags), DoorSync.GetMethod(..), ExitCoordinator.GetMethod(..),
+# WorldData.GetMethod(..)); the M1 designator names the type by typeof. A row '<part> TARGET <R Type field> <type>' says which type
+# that field held (its SRC initializer, quoted), so a lookup in the field pairs with a designator on exactly that type; a field without a
+# row stays a computed type (unexplained).
+19	TARGET	CoopSyncFixes::Mobs:System.Type	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization	SRC CoopSyncFixes/CoopSyncFixes.cs:19 (typeof(ModEntry).Assembly.GetType("DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization", true))
+19	TARGET	CoopSyncFixes::DoorSync:System.Type	DeadCellsMultiplayerMod.Interaction.InteractionSync	SRC CoopSyncFixes/CoopSyncFixes.DoorsAndDeaths.cs:12 (typeof(ModEntry).Assembly.GetType("DeadCellsMultiplayerMod.Interaction.InteractionSync", true))
+19	TARGET	CoopSyncFixes::ExitCoordinator:System.Type	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync	SRC CoopSyncFixes/CoopSyncFixes.ExitMembership.cs:11 (typeof(ModEntry).Assembly.GetType("DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync", true))
+19	TARGET	CoopSyncFixes::WorldData:System.Type	DeadCellsMultiplayerMod.GameDataSync	SRC CoopSyncFixes/CoopSyncFixes.World.cs:25 (typeof(ModEntry).Assembly.GetType("DeadCellsMultiplayerMod.GameDataSync", true))
+# M1 B10b (migration design 2.3 R1, R3, R4; gap G-B9-1 / G9-B10-6): REFL bindings of the cached reflection fields of parts 7, 16 and 17
+# that hold a CoopSyncFixes member. Each field is bound by name in SRC's checked lookup, which stays (fail closed on a changed member);
+# the reads and calls through it are typed now (B10b), so a removed load of the field with its GetValue/Invoke pairs with a typed
+# access to exactly that CSF member (internal, D-M1-21, widened in B10a).
+# M1 B12a (gap G10-B12-6 of offline verification): four REFL rows B10b added explained no hunk (the B10 verifier's Run-SigmapDrops:
+# without each, G-PARITY passed unchanged) and are dropped: 07 PlayerTint::OwnerDrawHook, 16 ShrineLateDeathPatch::Dead and ::AcceptedIntent,
+# 17 ShrineReplicaPatch::DeadOnClient (their methods are hash-pinned MANUAL rows of parity-allowlist.txt, B10b-5). Kept: 07 OwnerTints, 16 NativeFault.
+07	REFL	PlayerTint::OwnerTints:System.Reflection.FieldInfo	CoopSyncFixes::BodyTints	SRC CoopFrameFix/PlayerTint.cs:54, 121 (OwnerTints=OwnerType.GetField("BodyTints",Any)), 186 (GetValue(null) as Dictionary<IntPtr,int>); migration design 2.3 R4
+16	REFL	ShrineLateDeathPatch::NativeFault:System.Reflection.MethodInfo	CoopSyncFixes::EliteHasNativeFault	SRC CoopShrineDeathFix/ShrineLateDeathPatch.cs:33, 126 (NativeFault=Method(F,"EliteHasNativeFault",typeof(bool),typeof(Mob))), 224, 238, 255, 287 (Invoke(null,{mob})); migration design 2.3 R3; gap G-B9-1

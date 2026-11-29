@@ -1,0 +1,3630 @@
+{
+  "schema": 2,
+  "comment": "G9 suite map of Twin Cells repository (migration design section 3, G9 row; batch B2b). Read by build/gates/G9.ps1. Suite files (\"in\":\"suite\") are relative to this folder, SRC files (\"in\":\"src\") to the Alpha2 pack source folder (build/local.json ParityPackBuild + source), repository files (\"in\":\"repo\") to the repository root. Every file carries its SHA-256 pin; an Alpha2 snapshot also carries its Alpha2 pin (equal for \"copy\":\"exact\", the original for \"copy\":\"derived\"). Each part batch re-points its rules rows from SRC to parts/<NN-Module>/ (\"repoint\") and moves its later rows in as bound or worker suites. Expected lines were taken from the Alpha2 G9 run of CoopPack 3D0A5880 (Alpha2 verification files/*.stdout.txt) and re-checked by the first G9 run; a changed count or line fails until a reviewed re-pin.",
+  "inputs": {
+    "releaseDll": {
+      "sha256": "378BE6B0B8517A2C2F50A7A95DD240A4F9026F34AE0FDE1A40576D0E77520D28",
+      "note": "DeadCellsMultiplayerMod 0.5.1 release DLL (build/local.json ReleaseDll); rules.ReviveCost hands it to CoopReviveCostChecks.BaseDll"
+    }
+  },
+  "suites": [
+    {
+      "id": "rules.Diag",
+      "kind": "rules",
+      "part": 3,
+      "module": "Diag",
+      "alpha2Part": "CoopDiag",
+      "repoint": "B5",
+      "files": [
+        {
+          "in": "suite",
+          "path": "03-Diag/Test-PackSuite.ps1",
+          "sha256": "211D67270A0D3FA7D089BEE5C6BF5D0C5E0730AFA1273988C903289489E1AFBF",
+          "to": "Test-PackSuite.ps1",
+          "from": "CoopDiag/Test-PackSuite.ps1#suite1",
+          "alpha2Sha256": "48225911EC53E039B4792D5C9670C8238F79A024C9D319CF26B5D066FFDC67BD",
+          "copy": "derived",
+          "note": "suite 1 only (the pins suite 2 is deleted, OptGuardChecks suite 8 waits for B11); no -GameRoot"
+        },
+        {
+          "in": "suite",
+          "path": "03-Diag/CoopDiagChecks.cs",
+          "sha256": "3DB2AFBE7C36A31695A3F83A1195BED621F5B44F0480288B6057CC7332B2E02D",
+          "to": "checks/CoopDiagChecks.cs",
+          "from": "CoopDiag/CoopDiagChecks.cs",
+          "alpha2Sha256": "3DB2AFBE7C36A31695A3F83A1195BED621F5B44F0480288B6057CC7332B2E02D",
+          "copy": "exact"
+        },
+        {
+          "in": "repo",
+          "path": "parts/03-Diag/CoopDiagRules.cs",
+          "sha256": "B0B088D7777F1C46248DDF78C7099A216306CFA30AB3FAA7F5DCF6235162EAC5",
+          "to": "source/CoopDiagRules.cs",
+          "note": "M1 B5b: re-pointed from src:CoopDiag/CoopDiagRules.cs (B6293294...) to the ported part; the file is SRC's text unchanged (parts/order.tsv class unchanged), pinned in its CRLF checkout form (.gitattributes eol=crlf)"
+        }
+      ],
+      "run": {
+        "script": "Test-PackSuite.ps1",
+        "args": []
+      },
+      "expect": {
+        "exit": 0,
+        "checks": 74,
+        "lines": [
+          "CoopDiagChecks: PASS 74/74",
+          "ALL PASS"
+        ]
+      }
+    },
+    {
+      "id": "rules.DialogPresence",
+      "kind": "rules",
+      "part": 4,
+      "module": "DialogPresence",
+      "alpha2Part": "CoopDialogPresenceFix",
+      "repoint": "B6",
+      "files": [
+        {
+          "in": "suite",
+          "path": "04-DialogPresence/Test-Managed.ps1",
+          "sha256": "785E8891EEB93B7228A84A8DA98EF8B26E3F262050EBB09C11E4F3860F4CEB02",
+          "to": "Test-Managed.ps1",
+          "from": "CoopDialogPresenceFix/Test-Managed.ps1",
+          "alpha2Sha256": "785E8891EEB93B7228A84A8DA98EF8B26E3F262050EBB09C11E4F3860F4CEB02",
+          "copy": "exact"
+        },
+        {
+          "in": "suite",
+          "path": "04-DialogPresence/DialogPresenceChecks.cs",
+          "sha256": "5BF51D29C8D4B6DB641B13DF3C978D1275F33008CB2AAF5AAB74B6722C041296",
+          "to": "DialogPresenceChecks.cs",
+          "from": "CoopDialogPresenceFix/DialogPresenceChecks.cs",
+          "alpha2Sha256": "5BF51D29C8D4B6DB641B13DF3C978D1275F33008CB2AAF5AAB74B6722C041296",
+          "copy": "exact"
+        },
+        {
+          "in": "repo",
+          "path": "parts/04-DialogPresence/DialogPresenceRules.cs",
+          "sha256": "ACB799E070DFA53F797F167037429A09F4898F073ABB267A93B2E615F04D8FA4",
+          "to": "DialogPresenceRules.cs",
+          "note": "M1 B6a: re-pointed from src:CoopDialogPresenceFix/DialogPresenceRules.cs (8B97BD3D...) to the ported part; the file is SRC's text unchanged (parts/order.tsv class unchanged), pinned in its CRLF checkout form (.gitattributes eol=crlf)"
+        }
+      ],
+      "run": {
+        "script": "Test-Managed.ps1",
+        "args": []
+      },
+      "expect": {
+        "exit": 0,
+        "checks": 67,
+        "lines": [
+          "RESULT: PASS 67/67"
+        ]
+      }
+    },
+    {
+      "id": "rules.DownedAnchor",
+      "kind": "rules",
+      "part": 5,
+      "module": "DownedAnchor",
+      "alpha2Part": "CoopDownedAnchorFix",
+      "repoint": "B5",
+      "files": [
+        {
+          "in": "suite",
+          "path": "05-DownedAnchor/Test-Managed.ps1",
+          "sha256": "63F91E1FA29AF1037F8BE8E9B14BFD051729EB1F8DC2C7F959FAAF073A70847B",
+          "to": "Test-Managed.ps1",
+          "from": "CoopDownedAnchorFix/Test-Managed.ps1",
+          "alpha2Sha256": "63F91E1FA29AF1037F8BE8E9B14BFD051729EB1F8DC2C7F959FAAF073A70847B",
+          "copy": "exact"
+        },
+        {
+          "in": "suite",
+          "path": "05-DownedAnchor/DownedAnchorChecks.cs",
+          "sha256": "55515F0545B7BF0FBF3B5A8732F8C85850D612BFB2BB952F9C85535E9CEDE71A",
+          "to": "DownedAnchorChecks.cs",
+          "from": "CoopDownedAnchorFix/DownedAnchorChecks.cs",
+          "alpha2Sha256": "55515F0545B7BF0FBF3B5A8732F8C85850D612BFB2BB952F9C85535E9CEDE71A",
+          "copy": "exact"
+        },
+        {
+          "in": "repo",
+          "path": "parts/05-DownedAnchor/DownedAnchorRules.cs",
+          "sha256": "ABDDEF9F889C3C6504B84DCE37094F467383B071D353AEC4AFC35F66C9A71559",
+          "to": "DownedAnchorRules.cs",
+          "note": "M1 B5b: re-pointed from src:CoopDownedAnchorFix/DownedAnchorRules.cs (EB8EE530...) to the ported part; the file is SRC's text unchanged (parts/order.tsv class unchanged), pinned in its CRLF checkout form (.gitattributes eol=crlf)"
+        }
+      ],
+      "run": {
+        "script": "Test-Managed.ps1",
+        "args": []
+      },
+      "expect": {
+        "exit": 0,
+        "checks": 42,
+        "lines": [
+          "RESULT: PASS 42/42"
+        ]
+      }
+    },
+    {
+      "id": "rules.Frame",
+      "kind": "rules",
+      "part": 7,
+      "module": "Frame",
+      "alpha2Part": "CoopFrameFix",
+      "repoint": "B8",
+      "files": [
+        {
+          "in": "suite",
+          "path": "07-Frame/Test-Managed.ps1",
+          "sha256": "514B72AB9CD35D067249A58C32C3AD317E816E3B19E246C067814A4A69BCA4A0",
+          "to": "Test-Managed.ps1",
+          "from": "CoopFrameFix/Test-Managed.ps1",
+          "alpha2Sha256": "514B72AB9CD35D067249A58C32C3AD317E816E3B19E246C067814A4A69BCA4A0",
+          "copy": "exact"
+        },
+        {
+          "in": "suite",
+          "path": "07-Frame/FrameFixChecks.cs",
+          "sha256": "B43F1AF09B0DD4EA2957098AE8202EDE99ACBCF98E945A1B6FD207662D3EB1C7",
+          "to": "FrameFixChecks.cs",
+          "from": "CoopFrameFix/FrameFixChecks.cs",
+          "alpha2Sha256": "B43F1AF09B0DD4EA2957098AE8202EDE99ACBCF98E945A1B6FD207662D3EB1C7",
+          "copy": "exact"
+        },
+        {
+          "in": "repo",
+          "path": "parts/07-Frame/FrameFixRules.cs",
+          "sha256": "2632309D0A6DB8DEE7166C0AB677A17130DBF3BA7EC51C80DAE9A742DDE71977",
+          "to": "FrameFixRules.cs",
+          "note": "M1 B8a: re-pointed from src:CoopFrameFix/FrameFixRules.cs (18A64027...) to the ported part; the file is SRC's text unchanged (parts/order.tsv class unchanged), pinned in its CRLF checkout form (.gitattributes eol=crlf; SRC's bytes are LF)"
+        }
+      ],
+      "run": {
+        "script": "Test-Managed.ps1",
+        "args": [
+          "-Rules",
+          "{stage}/FrameFixRules.cs"
+        ]
+      },
+      "expect": {
+        "exit": 0,
+        "checks": 53,
+        "lines": [
+          "RESULT: PASS 53/53"
+        ]
+      }
+    },
+    {
+      "id": "rules.Load",
+      "kind": "rules",
+      "part": 9,
+      "module": "Load",
+      "alpha2Part": "CoopLoadFix",
+      "repoint": "B6",
+      "files": [
+        {
+          "in": "suite",
+          "path": "09-Load/Test-Managed.ps1",
+          "sha256": "CBC5C04C6A2ACBDE357F8D71E220D28D6C7466544B10136FD8C0CCB3FB1781B3",
+          "to": "Test-Managed.ps1",
+          "from": "CoopLoadFix/Test-Managed.ps1",
+          "alpha2Sha256": "CBC5C04C6A2ACBDE357F8D71E220D28D6C7466544B10136FD8C0CCB3FB1781B3",
+          "copy": "exact"
+        },
+        {
+          "in": "suite",
+          "path": "09-Load/ChainChecks.cs",
+          "sha256": "3AE3161FD8A0DFA9A4F98CDE4D66362A3B89AD58ECCAC980D0F4C349C210CBF3",
+          "to": "ChainChecks.cs",
+          "from": "CoopLoadFix/ChainChecks.cs",
+          "alpha2Sha256": "3AE3161FD8A0DFA9A4F98CDE4D66362A3B89AD58ECCAC980D0F4C349C210CBF3",
+          "copy": "exact"
+        },
+        {
+          "in": "repo",
+          "path": "parts/09-Load/ChainRules.cs",
+          "sha256": "B0B48D37590396ED712974F6DC9287226584B8A2FB4275D437051897410C9C64",
+          "to": "ChainRules.cs",
+          "note": "M1 B6a: re-pointed from src:CoopLoadFix/ChainRules.cs (4EED1A46...) to the ported part; the file is SRC's text unchanged (parts/order.tsv class unchanged), pinned in its CRLF checkout form (.gitattributes eol=crlf)"
+        }
+      ],
+      "run": {
+        "script": "Test-Managed.ps1",
+        "args": [
+          "-Rules",
+          "{stage}/ChainRules.cs"
+        ]
+      },
+      "expect": {
+        "exit": 0,
+        "checks": 64,
+        "lines": [
+          "RESULT: PASS 64/64"
+        ]
+      }
+    },
+    {
+      "id": "rules.LobbyCap",
+      "kind": "rules",
+      "part": 10,
+      "module": "Lobby",
+      "alpha2Part": "CoopLobby",
+      "repoint": "B8",
+      "files": [
+        {
+          "in": "suite",
+          "path": "10-Lobby/Test-Managed.ps1",
+          "sha256": "6F516AA59C5A37DA9645671A79781486BF37BE4492FEA052B95EA86341A6ED7F",
+          "to": "Test-Managed.ps1",
+          "from": "CoopLobby/Test-Managed.ps1",
+          "alpha2Sha256": "6F516AA59C5A37DA9645671A79781486BF37BE4492FEA052B95EA86341A6ED7F",
+          "copy": "exact"
+        },
+        {
+          "in": "suite",
+          "path": "10-Lobby/LobbyCapChecks.cs",
+          "sha256": "BBF392ABA90158FD0914CEB499EEAE1C7630527C625229F6DC58D5789EDFED79",
+          "to": "LobbyCapChecks.cs",
+          "from": "CoopLobby/LobbyCapChecks.cs",
+          "alpha2Sha256": "BBF392ABA90158FD0914CEB499EEAE1C7630527C625229F6DC58D5789EDFED79",
+          "copy": "exact"
+        },
+        {
+          "in": "repo",
+          "path": "parts/10-Lobby/LobbyCapRules.cs",
+          "sha256": "DD04B6F9968949D8E8CDEB3BCBA07E5A54C420A7AC05EF0061822E2E120C21E8",
+          "to": "LobbyCapRules.cs",
+          "note": "M1 B8a: re-pointed from src:CoopLobby/LobbyCapRules.cs (B5F04452...) to the ported part; the file is SRC's text unchanged (parts/order.tsv class unchanged), pinned in its CRLF checkout form (.gitattributes eol=crlf; SRC's bytes are LF)"
+        }
+      ],
+      "run": {
+        "script": "Test-Managed.ps1",
+        "args": []
+      },
+      "expect": {
+        "exit": 0,
+        "checks": null,
+        "lines": [
+          "LobbyCapChecks: PASS",
+          "ALL PASS"
+        ]
+      },
+      "note": "one pair of the Alpha2 CoopLobby rules entry; the driver compiles the *Rules.cs and *Checks.cs of its staged folder"
+    },
+    {
+      "id": "rules.LobbyColor",
+      "kind": "rules",
+      "part": 10,
+      "module": "Lobby",
+      "alpha2Part": "CoopLobby",
+      "repoint": "B8",
+      "files": [
+        {
+          "in": "suite",
+          "path": "10-Lobby/Test-Managed.ps1",
+          "sha256": "6F516AA59C5A37DA9645671A79781486BF37BE4492FEA052B95EA86341A6ED7F",
+          "to": "Test-Managed.ps1",
+          "from": "CoopLobby/Test-Managed.ps1",
+          "alpha2Sha256": "6F516AA59C5A37DA9645671A79781486BF37BE4492FEA052B95EA86341A6ED7F",
+          "copy": "exact"
+        },
+        {
+          "in": "suite",
+          "path": "10-Lobby/LobbyColorChecks.cs",
+          "sha256": "27B7CBB8700405045AC1B704E5E2C4965D6E5C6F50D4B48D3AAC07DDA4170F43",
+          "to": "LobbyColorChecks.cs",
+          "from": "CoopLobby/LobbyColorChecks.cs",
+          "alpha2Sha256": "27B7CBB8700405045AC1B704E5E2C4965D6E5C6F50D4B48D3AAC07DDA4170F43",
+          "copy": "exact"
+        },
+        {
+          "in": "repo",
+          "path": "parts/10-Lobby/LobbyColorRules.cs",
+          "sha256": "EAA8448056A8B889D63E23FE641AB04E39679531D5A69A015C93E1E5B3079487",
+          "to": "LobbyColorRules.cs",
+          "note": "M1 B8a: re-pointed from src:CoopLobby/LobbyColorRules.cs (CD9FDCFA...) to the ported part; the file is SRC's text unchanged (parts/order.tsv class unchanged), pinned in its CRLF checkout form (.gitattributes eol=crlf; SRC's bytes are LF)"
+        }
+      ],
+      "run": {
+        "script": "Test-Managed.ps1",
+        "args": []
+      },
+      "expect": {
+        "exit": 0,
+        "checks": null,
+        "lines": [
+          "LobbyColorChecks: PASS",
+          "ALL PASS"
+        ]
+      },
+      "note": "one pair of the Alpha2 CoopLobby rules entry; the driver compiles the *Rules.cs and *Checks.cs of its staged folder"
+    },
+    {
+      "id": "rules.LobbyUi",
+      "kind": "rules",
+      "part": 10,
+      "module": "Lobby",
+      "alpha2Part": "CoopLobby",
+      "repoint": "B8",
+      "files": [
+        {
+          "in": "suite",
+          "path": "10-Lobby/Test-Managed.ps1",
+          "sha256": "6F516AA59C5A37DA9645671A79781486BF37BE4492FEA052B95EA86341A6ED7F",
+          "to": "Test-Managed.ps1",
+          "from": "CoopLobby/Test-Managed.ps1",
+          "alpha2Sha256": "6F516AA59C5A37DA9645671A79781486BF37BE4492FEA052B95EA86341A6ED7F",
+          "copy": "exact"
+        },
+        {
+          "in": "suite",
+          "path": "10-Lobby/LobbyUiChecks.cs",
+          "sha256": "2EB9E30DE7CDDC53C82917157AC39D427D0A51579A950FF17E9A8DE2AF610961",
+          "to": "LobbyUiChecks.cs",
+          "from": "CoopLobby/LobbyUiChecks.cs",
+          "alpha2Sha256": "562B31A7775E884988E25AE00EE256E9AFF3DC2DE7D98901D402C06566C5FD2F",
+          "copy": "derived"
+        },
+        {
+          "in": "repo",
+          "path": "parts/10-Lobby/LobbyUiRules.cs",
+          "sha256": "3369FBA7C5B7C3B81A14F01CC1F034BD424C23ACDA0ED96BBFDB073EBC38B096",
+          "to": "LobbyUiRules.cs",
+          "note": "M1 B8a: re-pointed from src:CoopLobby/LobbyUiRules.cs (89E61B7D...) to the ported part; the file is SRC's text unchanged (parts/order.tsv class unchanged), pinned in its CRLF checkout form (.gitattributes eol=crlf; SRC's bytes are LF)"
+        }
+      ],
+      "run": {
+        "script": "Test-Managed.ps1",
+        "args": []
+      },
+      "expect": {
+        "exit": 0,
+        "checks": null,
+        "lines": [
+          "LobbyUiChecks: PASS",
+          "ALL PASS"
+        ]
+      },
+      "note": "one pair of the Alpha2 CoopLobby rules entry; the driver compiles the *Rules.cs and *Checks.cs of its staged folder"
+    },
+    {
+      "id": "rules.LobbyRefresh",
+      "kind": "rules",
+      "part": 10,
+      "module": "Lobby",
+      "alpha2Part": "CoopLobby",
+      "repoint": "B8",
+      "files": [
+        {
+          "in": "suite",
+          "path": "10-Lobby/Test-LobbyRefresh.ps1",
+          "sha256": "6CCE885FE4ADED3F09D8C68A7B076AD88EA18B15A0E0CBA376428EB02710E689",
+          "to": "Test-LobbyRefresh.ps1",
+          "from": "CoopOpt/Test-U12.ps1#A",
+          "alpha2Sha256": "CF85F7842A31C3E7EF490D55D0E0BB3FD4B0EBACF5C077B1BF372854BDE95815",
+          "copy": "derived",
+          "note": "section A of the U12 driver (LobbyRefresh rules and their 26 mutants); sections B and C (T3 proxy) are deleted"
+        },
+        {
+          "in": "suite",
+          "path": "10-Lobby/LobbyRefreshChecks.cs",
+          "sha256": "B4C7FA852ACA2E89450325EE1006242FFE33EE834E93C6248EE39E4D78313AC8",
+          "to": "checks/LobbyRefreshChecks.cs",
+          "from": "CoopOpt/LobbyRefreshChecks.cs",
+          "alpha2Sha256": "B4C7FA852ACA2E89450325EE1006242FFE33EE834E93C6248EE39E4D78313AC8",
+          "copy": "exact"
+        },
+        {
+          "in": "suite",
+          "path": "10-Lobby/LobbyRefreshMutants.json",
+          "sha256": "7240F2265716B2ABE68C2D9B392DD75AE63D83D896BA18B8014331EDE496BD11",
+          "to": "checks/LobbyRefreshMutants.json",
+          "from": "CoopOpt/LobbyRefreshMutants.json",
+          "alpha2Sha256": "7240F2265716B2ABE68C2D9B392DD75AE63D83D896BA18B8014331EDE496BD11",
+          "copy": "exact"
+        },
+        {
+          "in": "repo",
+          "path": "parts/10-Lobby/LobbyRefreshRules.cs",
+          "sha256": "9D06CC80DFEC7435FEB61CE41B2A0BD85CF701302D8E08887F051E7195163658",
+          "to": "source/LobbyRefreshRules.cs",
+          "note": "M1 B8a: re-pointed from src:CoopLobby/LobbyRefreshRules.cs (1DC0B601...) to the ported part; the file is SRC's text unchanged (parts/order.tsv class unchanged), pinned in its CRLF checkout form (.gitattributes eol=crlf; SRC's bytes are LF)"
+        }
+      ],
+      "run": {
+        "script": "Test-LobbyRefresh.ps1",
+        "args": []
+      },
+      "expect": {
+        "exit": 0,
+        "checks": 221,
+        "lines": [
+          "LobbyRefreshChecks_orig: 221 checks, 0 failed",
+          "LobbyRefreshChecks: PASS",
+          "  killed   M01-run-ignores-autostart (41 check(s) failed)",
+          "  killed   M02-run-ignores-inrun (41 check(s) failed)",
+          "  killed   M03-no-flag-not-original (16 check(s) failed)",
+          "  killed   M04-no-first-pass (2 check(s) failed)",
+          "  killed   M05-change-ignored (5 check(s) failed)",
+          "  killed   M06-no-fallback (7 check(s) failed)",
+          "  killed   M07-backstop-unlimited (2 check(s) failed)",
+          "  killed   M08-negative-age-fresh (2 check(s) failed)",
+          "  killed   M09-limit-inclusive (2 check(s) failed)",
+          "  killed   M10-fallback-15s (5 check(s) failed)",
+          "  killed   M11-backstop-1s (3 check(s) failed)",
+          "  killed   M12-runs-on-lobby-skip (8 check(s) failed)",
+          "  killed   M13-allready-ignores-local (2 check(s) failed)",
+          "  killed   M14-stale-on-client-menu (1 check(s) failed)",
+          "  killed   M15-stale-on-unknown (1 check(s) failed)",
+          "  killed   M16-ambiguous-start-accepted (1 check(s) failed)",
+          "  killed   M17-launch-reads-index-0 (2 check(s) failed)",
+          "  killed   M18-remotes-unsorted (1 check(s) failed)",
+          "  killed   M19-ready-not-in-signature (1 check(s) failed)",
+          "  killed   M20-null-name-as-empty (2 check(s) failed)",
+          "  killed   M21-coop-id-not-in-signature (3 check(s) failed)",
+          "  killed   M22-steam-lobby-not-in-signature (1 check(s) failed)",
+          "  killed   M23-slot-not-in-signature (1 check(s) failed)",
+          "  killed   M24-summary-when-unchanged (1 check(s) failed)",
+          "  killed   M25-menu-kind-not-in-signature (1 check(s) failed)",
+          "  killed   M26-custom-not-in-signature (1 check(s) failed)",
+          "Mutants (lobby): killed 26/26",
+          "ALL PASS"
+        ]
+      },
+      "note": "Alpha2 ran these in its CoopOpt row (unit U12); the Rules file belongs to part 10, so the suite lives in 10-Lobby and B8 re-points it"
+    },
+    {
+      "id": "rules.OptClient",
+      "kind": "rules",
+      "part": 20,
+      "module": "Opt",
+      "alpha2Part": "CoopOpt",
+      "repoint": "B11",
+      "files": [
+        {
+          "in": "suite",
+          "path": "20-Opt/Test-Managed.ps1",
+          "sha256": "6F516AA59C5A37DA9645671A79781486BF37BE4492FEA052B95EA86341A6ED7F",
+          "to": "Test-Managed.ps1",
+          "from": "CoopOpt/Test-Managed.ps1",
+          "alpha2Sha256": "6F516AA59C5A37DA9645671A79781486BF37BE4492FEA052B95EA86341A6ED7F",
+          "copy": "exact"
+        },
+        {
+          "in": "suite",
+          "path": "20-Opt/OptClientChecks.cs",
+          "sha256": "FBD24819A277A7BBEDA75517D60F170642282288744A18D6CE429A399C18B703",
+          "to": "OptClientChecks.cs",
+          "from": "CoopOpt/OptClientChecks.cs",
+          "alpha2Sha256": "FBD24819A277A7BBEDA75517D60F170642282288744A18D6CE429A399C18B703",
+          "copy": "exact"
+        },
+        {
+          "in": "repo",
+          "path": "parts/20-Opt/OptClientRules.cs",
+          "sha256": "27DCFEFF4D0D3018E80A41AE4CEBEB6DF63A90203D4603EF5FFF44BEC6A0B74F",
+          "to": "OptClientRules.cs",
+          "note": "M1 B11-pre: re-pointed from src:CoopOpt/OptClientRules.cs (4ABC3072...) to the ported part; the file is SRC's text unchanged (parts/order.tsv class unchanged), pinned in its CRLF checkout form (.gitattributes eol=crlf; SRC's bytes are LF)"
+        }
+      ],
+      "run": {
+        "script": "Test-Managed.ps1",
+        "args": []
+      },
+      "expect": {
+        "exit": 0,
+        "checks": null,
+        "lines": [
+          "OptClientChecks: runtime 10.0.14: Dictionary overwrite bumps _version=False, Dictionary.Remove bumps=False, HashSet.Remove bumps=False (Count covers removals)",
+          "OptClientChecks: 576000 model worlds through the patched hook, hits=36, declines whose release body was also orig-only=396846, worlds with a write before orig (all seen by the shadow)=173970",
+          "OptClientChecks: reasons hit=36,notClient=0,settings=0,noMob=0,destroyed=115200,noLevel=115200,type=230400,cine=28800,skill=57600,identity=27000,tracked=1440,notLocked=180,attack=144",
+          "OptClientChecks: PASS",
+          "ALL PASS"
+        ]
+      },
+      "note": "one pair of the Alpha2 CoopOpt rules entry"
+    },
+    {
+      "id": "rules.OptHost",
+      "kind": "rules",
+      "part": 20,
+      "module": "Opt",
+      "alpha2Part": "CoopOpt",
+      "repoint": "B11",
+      "files": [
+        {
+          "in": "suite",
+          "path": "20-Opt/Test-Managed.ps1",
+          "sha256": "6F516AA59C5A37DA9645671A79781486BF37BE4492FEA052B95EA86341A6ED7F",
+          "to": "Test-Managed.ps1",
+          "from": "CoopOpt/Test-Managed.ps1",
+          "alpha2Sha256": "6F516AA59C5A37DA9645671A79781486BF37BE4492FEA052B95EA86341A6ED7F",
+          "copy": "exact"
+        },
+        {
+          "in": "suite",
+          "path": "20-Opt/OptHostChecks.cs",
+          "sha256": "E620630CE75FB3C59A0A7D15B6446E722F0A41ABDC7262438CC33550FEDB6CC0",
+          "to": "OptHostChecks.cs",
+          "from": "CoopOpt/OptHostChecks.cs",
+          "alpha2Sha256": "25A2CD8C928278476871444EC7CCDD7529F05A93F99D96D753D900277EE50162",
+          "copy": "derived",
+          "note": "M1 B11-pre: the 24 checks of the deleted pin tables (Pins(): ModPins, EntryPins, OwnerPins, OwnerModulePin) are one comment line; every other line is Alpha2's"
+        },
+        {
+          "in": "repo",
+          "path": "parts/20-Opt/OptHostRules.cs",
+          "sha256": "2112E537579B18D15830FB3BFAC60307A2E23E085F1B9CD330939BCDE4CD9C24",
+          "to": "OptHostRules.cs",
+          "note": "M1 B11-pre: re-pointed from src:CoopOpt/OptHostRules.cs (6E459A3A...) to the ported part (parts/order.tsv class edited: the pin tables are comment lines), pinned in its CRLF checkout form (.gitattributes eol=crlf; SRC's bytes are LF)"
+        }
+      ],
+      "run": {
+        "script": "Test-Managed.ps1",
+        "args": []
+      },
+      "expect": {
+        "exit": 0,
+        "checks": 33812,
+        "lines": [
+          "OptHostChecks: 33812 checks, 0 failed",
+          "OptHostChecks: PASS",
+          "ALL PASS"
+        ]
+      },
+      "note": "one pair of the Alpha2 CoopOpt rules entry"
+    },
+    {
+      "id": "rules.OptMinimap",
+      "kind": "rules",
+      "part": 20,
+      "module": "Opt",
+      "alpha2Part": "CoopOpt",
+      "repoint": "B11",
+      "files": [
+        {
+          "in": "suite",
+          "path": "20-Opt/Test-Managed.ps1",
+          "sha256": "6F516AA59C5A37DA9645671A79781486BF37BE4492FEA052B95EA86341A6ED7F",
+          "to": "Test-Managed.ps1",
+          "from": "CoopOpt/Test-Managed.ps1",
+          "alpha2Sha256": "6F516AA59C5A37DA9645671A79781486BF37BE4492FEA052B95EA86341A6ED7F",
+          "copy": "exact"
+        },
+        {
+          "in": "suite",
+          "path": "20-Opt/OptMinimapChecks.cs",
+          "sha256": "9DA38DB89932A591C5361ADC3A6839F11BED3B05349D26E5D6978BA1BF09F37C",
+          "to": "OptMinimapChecks.cs",
+          "from": "CoopOpt/OptMinimapChecks.cs",
+          "alpha2Sha256": "33A21DAE185AD5E9BD413EB5E334BCBB91EA9C64365C4E6E430274DC0FC70675",
+          "copy": "derived",
+          "note": "M1 B11-pre: the five checks of the deleted ModPins table and TryPin are one comment line; every other line is Alpha2's"
+        },
+        {
+          "in": "repo",
+          "path": "parts/20-Opt/OptMinimapRules.cs",
+          "sha256": "8F2FE51D0F85EDA2710EC2521B8C69873E9156C7A0C0EF684041F87D02C9C0D8",
+          "to": "OptMinimapRules.cs",
+          "note": "M1 B11-pre: re-pointed from src:CoopOpt/OptMinimapRules.cs (733412FF...) to the ported part (parts/order.tsv class edited: the ModPins table and TryPin are comment lines), pinned in its CRLF checkout form (.gitattributes eol=crlf; SRC's bytes are LF)"
+        }
+      ],
+      "run": {
+        "script": "Test-Managed.ps1",
+        "args": []
+      },
+      "expect": {
+        "exit": 0,
+        "checks": 189,
+        "lines": [
+          "OptMinimapChecks: 189 checks, 0 failed",
+          "OptMinimapChecks: PASS",
+          "ALL PASS"
+        ]
+      },
+      "note": "one pair of the Alpha2 CoopOpt rules entry"
+    },
+    {
+      "id": "rules.BossOutro",
+      "kind": "rules",
+      "part": 21,
+      "module": "BossOutro",
+      "alpha2Part": "CoopBossOutroFix",
+      "repoint": "B7",
+      "files": [
+        {
+          "in": "suite",
+          "path": "21-BossOutro/Test-Managed.ps1",
+          "sha256": "1B297870AADB5B0AF66D752FCD3D0F0D276CAA079CD14D22709507F426DF33AD",
+          "to": "Test-Managed.ps1",
+          "from": "CoopBossOutroFix/Test-Managed.ps1#part1",
+          "alpha2Sha256": "C38258BF7ECB4857EC28E7A00BA6CC37DA16A5BAA58A714BEB1C0D9DE61545E2",
+          "copy": "derived",
+          "note": "part 1 only (BossOutroChecks); part 2 (BossOutroProxyChecks) is deleted"
+        },
+        {
+          "in": "suite",
+          "path": "21-BossOutro/BossOutroChecks.cs",
+          "sha256": "A7FFFFCC4AD74566D5B50CFEE91304EB1A63660B52A5849DA1BF99C14FC48017",
+          "to": "checks/BossOutroChecks.cs",
+          "from": "CoopBossOutroFix/BossOutroChecks.cs",
+          "alpha2Sha256": "A7FFFFCC4AD74566D5B50CFEE91304EB1A63660B52A5849DA1BF99C14FC48017",
+          "copy": "exact"
+        },
+        {
+          "in": "repo",
+          "path": "parts/21-BossOutro/BossOutroRules.cs",
+          "sha256": "DC3390C50EE7240F180AFAAE79FD41213DB474AE7FE125D1D89C37B56BFF0A08",
+          "to": "source/BossOutroRules.cs",
+          "note": "M1 B7a: re-pointed from src:CoopBossOutroFix/BossOutroRules.cs (6980F7DE...) to the ported part; the file is SRC's text unchanged (parts/order.tsv class unchanged), pinned in its CRLF checkout form (.gitattributes eol=crlf; SRC's bytes are LF)"
+        }
+      ],
+      "run": {
+        "script": "Test-Managed.ps1",
+        "args": []
+      },
+      "expect": {
+        "exit": 0,
+        "checks": 87,
+        "lines": [
+          "BossOutroChecks: 87 checks, 87 passed; mutants killed 31/31",
+          "BossOutroChecks: PASS",
+          "ALL PASS"
+        ]
+      }
+    },
+    {
+      "id": "rules.BossTarget",
+      "kind": "rules",
+      "part": 22,
+      "module": "BossTarget",
+      "alpha2Part": "CoopBossTargetFix",
+      "repoint": "B7",
+      "files": [
+        {
+          "in": "suite",
+          "path": "22-BossTarget/Test-Managed.ps1",
+          "sha256": "1BB4AE6D8C029B71B7E4845A6BDA992D786F34712EE62D0EDAB1812B1BF8922B",
+          "to": "Test-Managed.ps1",
+          "from": "CoopBossTargetFix/Test-Managed.ps1#rules",
+          "alpha2Sha256": "3FDB7EEEE81CD8A6DBB3738A71E9754EC8F8201A1158AA3991DA804A3EA48184",
+          "copy": "derived",
+          "note": "the rules group only; pins is deleted, glue is the bound suite bound.BossTarget (M1 B7a)"
+        },
+        {
+          "in": "suite",
+          "path": "22-BossTarget/CoopBossTargetChecks.cs",
+          "sha256": "A39F5B3E4D021D5EA51DB7C2AB53DD3ABD59CE93C786276B484E21213A6D46E4",
+          "to": "checks/CoopBossTargetChecks.cs",
+          "from": "CoopBossTargetFix/CoopBossTargetChecks.cs",
+          "alpha2Sha256": "A8D7062B95EC660676BBD2B7A473336F7180FB0E34BE935632D7950903DF63A6",
+          "copy": "derived",
+          "note": "M1 B7a: the 12 checks that read CoopBossTargetRules.BasePin, NativePin or IlPins (base-pin-text, native-pin-text, pin-text-lowercase-refused, pin-text-short-refused and the eight il-pins-*; lines 56-59 and 62-69) are comment lines now, since M1 deletes those pins (class PIN; G-PATCH relied-on rows and G8 replace them); every other check is unchanged (112 -> 100; the driver's floor is 100)"
+        },
+        {
+          "in": "repo",
+          "path": "parts/22-BossTarget/CoopBossTargetRules.cs",
+          "sha256": "3BBA865FDB0A1DDFC9D38409203D733365D97D9851458C4D0F46149D368963D9",
+          "to": "source/CoopBossTargetRules.cs",
+          "note": "M1 B7a: re-pointed from src:CoopBossTargetFix/CoopBossTargetRules.cs (AA1BCCCB...) to the ported part, whose BasePin, NativePin and IlPins (class PIN) and the type-name consts MobsSync, Entry, Ghost and Lobby (class NAME, D-M1-05) are comment lines (parts/order.tsv); pinned in its CRLF checkout form (.gitattributes eol=crlf)"
+        }
+      ],
+      "run": {
+        "script": "Test-Managed.ps1",
+        "args": [
+          "-Group",
+          "rules"
+        ]
+      },
+      "expect": {
+        "exit": 0,
+        "checks": 100,
+        "lines": [
+          "CoopBossTargetChecks: PASS 100/100"
+        ]
+      }
+    },
+    {
+      "id": "rules.BranchVisibility",
+      "kind": "rules",
+      "part": 23,
+      "module": "BranchVisibility",
+      "alpha2Part": "CoopBranchVisibilityFix",
+      "repoint": "B7",
+      "files": [
+        {
+          "in": "suite",
+          "path": "23-BranchVisibility/Test-Managed.ps1",
+          "sha256": "88B4263B03386F1828662D8DB951B01A01EC93E902FD3841CCF0C9FF76580F0F",
+          "to": "Test-Managed.ps1",
+          "from": "CoopBranchVisibilityFix/Test-Managed.ps1",
+          "alpha2Sha256": "88B4263B03386F1828662D8DB951B01A01EC93E902FD3841CCF0C9FF76580F0F",
+          "copy": "exact"
+        },
+        {
+          "in": "suite",
+          "path": "23-BranchVisibility/CoopBranchVisibilityChecks.cs",
+          "sha256": "BCF2CC1FF76C316B02B0A5F56CDCD5703CAAAE0C146F7FC98DB59FB3A0F610AC",
+          "to": "source/CoopBranchVisibilityChecks.cs",
+          "from": "CoopBranchVisibilityFix/CoopBranchVisibilityChecks.cs",
+          "alpha2Sha256": "BCF2CC1FF76C316B02B0A5F56CDCD5703CAAAE0C146F7FC98DB59FB3A0F610AC",
+          "copy": "exact"
+        },
+        {
+          "in": "repo",
+          "path": "parts/23-BranchVisibility/CoopBranchVisibilityRules.cs",
+          "sha256": "9A33A259744D654DAA4EA09E008132177CE9AEE6BF651BF1F3416E6C8DB8915C",
+          "to": "source/CoopBranchVisibilityRules.cs",
+          "note": "M1 B7a: re-pointed from src:CoopBranchVisibilityFix/CoopBranchVisibilityRules.cs (80236FB4...) to the ported part; the file is SRC's text unchanged (parts/order.tsv class unchanged), pinned in its CRLF checkout form (.gitattributes eol=crlf; SRC's bytes are LF)"
+        }
+      ],
+      "run": {
+        "script": "Test-Managed.ps1",
+        "args": []
+      },
+      "expect": {
+        "exit": 0,
+        "checks": 75,
+        "lines": [
+          "  mutant M1-same-is-different: killed by rel-level-trimmed, rel-both-main-same, rel-both-branch-same",
+          "  mutant M2-main-vs-branch-unknown: killed by rel-main-vs-branch-different, rel-branch-vs-main-different, rel-main-vs-legacy-index-different",
+          "  mutant M3-no-hysteresis: killed by step-first-different-not-hidden, step-before-hold-not-hidden, step-at-hold-hidden",
+          "  mutant M4-never-shown-again: killed by step-same-shows-at-once, step-changes-counted, step-unknown-shows",
+          "  mutant M5-untagged-token: killed by token-fnv-vector-a, token-fnv-vector-foobar, token-tagged-positive",
+          "  mutant M6-secret-key-has-seed: killed by key-secret-has-no-seed, key-secret-seed-independent",
+          "  mutant M7-corpse-ignores-hide: killed by corpse-truth",
+          "  mutant M8-head-ignores-ghost: killed by head-restore-truth",
+          "  mutant M9-incomplete-cached: killed by incomplete-zchild-without-links",
+          "  mutant M10-no-level-check: killed by rel-remote-other-level-unknown, rel-level-case-sensitive",
+          "  mutant M11-legacy-pairs-hidden: killed by rel-legacy-vs-branch-unknown, rel-legacy-vs-legacy-unknown",
+          "  mutant M12-gate-never-trips: killed by gate-8th-consecutive-trips, gate-64-total-trips",
+          "RESULT: PASS 75/75; mutants killed 12/12"
+        ]
+      },
+      "note": "the driver plants its 12 rules mutants itself"
+    },
+    {
+      "id": "rules.Combo",
+      "kind": "rules",
+      "part": 24,
+      "module": "Combo",
+      "alpha2Part": "CoopComboFix",
+      "repoint": "B7",
+      "files": [
+        {
+          "in": "suite",
+          "path": "24-Combo/Test-Managed.ps1",
+          "sha256": "6AC4F8C675B1F2B931BD9EB2854D73F1DDF249862D5FC6B23135ACE2D0D3DEB6",
+          "to": "Test-Managed.ps1",
+          "from": "CoopComboFix/Test-Managed.ps1",
+          "alpha2Sha256": "6AC4F8C675B1F2B931BD9EB2854D73F1DDF249862D5FC6B23135ACE2D0D3DEB6",
+          "copy": "exact"
+        },
+        {
+          "in": "suite",
+          "path": "24-Combo/ComboFixChecks.cs",
+          "sha256": "34915D82D8316B22F52A06182BB41189E3BE8C4B0C439ADCE268175CA139233C",
+          "to": "checks/ComboFixChecks.cs",
+          "from": "CoopComboFix/ComboFixChecks.cs",
+          "alpha2Sha256": "34915D82D8316B22F52A06182BB41189E3BE8C4B0C439ADCE268175CA139233C",
+          "copy": "exact"
+        },
+        {
+          "in": "repo",
+          "path": "parts/24-Combo/ComboFixRules.cs",
+          "sha256": "17FBC66EECE2515E517657C3C0C3463AD47DA34D766B7CF3988A4D8C108995FC",
+          "to": "source/ComboFixRules.cs",
+          "note": "M1 B7a: re-pointed from src:CoopComboFix/ComboFixRules.cs (B4C588F0...) to the ported part; the file is SRC's text unchanged (parts/order.tsv class unchanged), pinned in its CRLF checkout form (.gitattributes eol=crlf; SRC's bytes are LF)"
+        }
+      ],
+      "run": {
+        "script": "Test-Managed.ps1",
+        "args": []
+      },
+      "expect": {
+        "exit": 0,
+        "checks": 222,
+        "lines": [
+          "  ComboFixChecks ran 222 checks",
+          "ComboFixChecks: PASS",
+          "ALL PASS"
+        ]
+      }
+    },
+    {
+      "id": "rules.DeathSound",
+      "kind": "rules",
+      "part": 25,
+      "module": "DeathSound",
+      "alpha2Part": "CoopDeathSoundFix",
+      "repoint": "B9",
+      "files": [
+        {
+          "in": "suite",
+          "path": "25-DeathSound/Test-Managed.ps1",
+          "sha256": "FEE69916AED6F7A7EA8F899219173C4621256ED489D6D44C2EA6D50C02934871",
+          "to": "Test-Managed.ps1",
+          "from": "CoopDeathSoundFix/Test-Managed.ps1",
+          "alpha2Sha256": "FEE69916AED6F7A7EA8F899219173C4621256ED489D6D44C2EA6D50C02934871",
+          "copy": "exact"
+        },
+        {
+          "in": "suite",
+          "path": "25-DeathSound/DeathSoundChecks.cs",
+          "sha256": "FD9F734DCA378249C38AE10CD37635B2272C3F7F44CBAB7CE05F730154286F68",
+          "to": "checks/DeathSoundChecks.cs",
+          "from": "CoopDeathSoundFix/DeathSoundChecks.cs",
+          "alpha2Sha256": "FD9F734DCA378249C38AE10CD37635B2272C3F7F44CBAB7CE05F730154286F68",
+          "copy": "exact"
+        },
+        {
+          "in": "suite",
+          "path": "25-DeathSound/DeathSoundMutants.json",
+          "sha256": "70B366B6CAF9F65C82E5F4067ABE09C9A86DAF27BD5133B77127706F071E3A56",
+          "to": "checks/DeathSoundMutants.json",
+          "from": "CoopDeathSoundFix/DeathSoundMutants.json",
+          "alpha2Sha256": "70B366B6CAF9F65C82E5F4067ABE09C9A86DAF27BD5133B77127706F071E3A56",
+          "copy": "exact"
+        },
+        {
+          "in": "repo",
+          "path": "parts/25-DeathSound/DeathSoundRules.cs",
+          "sha256": "A203D49DC0675D3C8FCB0E6EEA0EA35267142D6B82A95AD99ECAF7EE0F9BCC61",
+          "to": "source/DeathSoundRules.cs",
+          "note": "M1 B9b: re-pointed from src:CoopDeathSoundFix/DeathSoundRules.cs (3115566D...) to the ported part; the file is SRC's text unchanged (parts/order.tsv class unchanged), pinned in its CRLF checkout form (.gitattributes eol=crlf; SRC's bytes are LF)"
+        }
+      ],
+      "run": {
+        "script": "Test-Managed.ps1",
+        "args": []
+      },
+      "expect": {
+        "exit": 0,
+        "checks": 114,
+        "lines": [
+          "  DeathSoundChecks_orig ran 114 checks, 0 failed",
+          "DeathSoundChecks: PASS",
+          "  killed   M01-ignore-run-original (2 check(s) failed)",
+          "  killed   M02-ignore-stack-top (2 check(s) failed)",
+          "  killed   M03-ignore-role (4 check(s) failed)",
+          "  killed   M04-depth-off-by-one (26 check(s) failed)",
+          "  killed   M05-ignore-destroyed (3 check(s) failed)",
+          "  killed   M06-ignore-onDieDone (3 check(s) failed)",
+          "  killed   M07-life-boundary (1 check(s) failed)",
+          "  killed   M08-ignore-boss (5 check(s) failed)",
+          "  killed   M09-ignore-culling (3 check(s) failed)",
+          "  killed   M10-culled-or (3 check(s) failed)",
+          "  killed   M11-ignore-snapshot (5 check(s) failed)",
+          "  killed   M12-ignore-recent (4 check(s) failed)",
+          "  killed   M13-ignore-shrine (4 check(s) failed)",
+          "  killed   M14-ignore-ledger (3 check(s) failed)",
+          "  killed   M15-ledger-before-snapshot (4 check(s) failed)",
+          "  killed   M16-window-inclusive (1 check(s) failed)",
+          "  killed   M17-window-ignores-backwards-clock (1 check(s) failed)",
+          "  killed   M18-token-strict (2 check(s) failed)",
+          "  killed   M19-token-ignored (1 check(s) failed)",
+          "  killed   M20-pointer-ignored (3 check(s) failed)",
+          "  killed   M21-no-capacity (2 check(s) failed)",
+          "  killed   M22-no-dedupe-on-remember (1 check(s) failed)",
+          "  killed   M23-stack-overflow-stored-top (1 check(s) failed)",
+          "  killed   M24-stack-pop-negative (the checks threw: threw: Index was outside the bounds of the array.)",
+          "  killed   M25-stack-zero-top (1 check(s) failed)",
+          "  killed   M26-gate-consecutive-late (2 check(s) failed)",
+          "  killed   M27-gate-no-total (1 check(s) failed)",
+          "  killed   M28-gate-ok-unsticks (1 check(s) failed)",
+          "  killed   M29-switch-loose (5 check(s) failed)",
+          "  killed   M30-detail-unlimited (1 check(s) failed)",
+          "  killed   M31-summary-unchanged-repeats (2 check(s) failed)",
+          "  killed   M32-counted-routine (4 check(s) failed)",
+          "  killed   M33-window-3s (2 check(s) failed)",
+          "  killed   M34-prune-keeps-future (1 check(s) failed)",
+          "Mutants: killed 34/34",
+          "ALL PASS"
+        ]
+      },
+      "note": "the Alpha2 rules and mutants entries in one run (the mutants run includes the plain run)"
+    },
+    {
+      "id": "rules.Nameplate",
+      "kind": "rules",
+      "part": 26,
+      "module": "Nameplate",
+      "alpha2Part": "CoopNameplateFix",
+      "repoint": "B7",
+      "files": [
+        {
+          "in": "suite",
+          "path": "26-Nameplate/Test-Managed.ps1",
+          "sha256": "3366704940D1DD1E6190960A482C6DD807C5C25A6C30535E461379865619F870",
+          "to": "Test-Managed.ps1",
+          "from": "CoopNameplateFix/Test-Managed.ps1",
+          "alpha2Sha256": "3366704940D1DD1E6190960A482C6DD807C5C25A6C30535E461379865619F870",
+          "copy": "exact"
+        },
+        {
+          "in": "suite",
+          "path": "26-Nameplate/NameplateChecks.cs",
+          "sha256": "C3ACCDC91EF320E95FC49530AC0ABE4BE584BD6EA808676E8FD61B7D4CD45574",
+          "to": "checks/NameplateChecks.cs",
+          "from": "CoopNameplateFix/NameplateChecks.cs",
+          "alpha2Sha256": "C3ACCDC91EF320E95FC49530AC0ABE4BE584BD6EA808676E8FD61B7D4CD45574",
+          "copy": "exact"
+        },
+        {
+          "in": "repo",
+          "path": "parts/26-Nameplate/NameplateRules.cs",
+          "sha256": "5BA9AA37C67E240B9A97DE357A2D7036B3D8E984D31DD52191367676CF7E7379",
+          "to": "source/NameplateRules.cs",
+          "note": "M1 B7b: re-pointed from src:CoopNameplateFix/NameplateRules.cs (864846B1...) to the ported part; the file is SRC's text unchanged (parts/order.tsv class unchanged), pinned in its CRLF checkout form (.gitattributes eol=crlf; SRC's bytes are LF)"
+        },
+        {
+          "in": "repo",
+          "path": "parts/26-Nameplate/CoopNameplateFix.cs",
+          "sha256": "DA91202600CA030A3F8D8E036F6E56EC20298F02AB23096156288E87DFF2916E",
+          "to": "source/CoopNameplateFix.cs",
+          "note": "M1 B7b: re-pointed from src:CoopNameplateFix/CoopNameplateFix.cs (5F2A7378...) to the ported entry (ENTRY), a subject of NameplateSourceGuard only; pinned in its CRLF checkout form"
+        },
+        {
+          "in": "repo",
+          "path": "parts/26-Nameplate/NameplatePatch.cs",
+          "sha256": "8678F0226D3300811D286E30C2BA909EBEF7F7635A2AABF1929A3512A69ACBB7",
+          "to": "source/NameplatePatch.cs",
+          "note": "M1 B7b: re-pointed from src:CoopNameplateFix/NameplatePatch.cs (95CA006F...) to the ported part (PIN, PROXYV, TARGET, HOOK, GATE; parts/order.tsv), a subject of NameplateSourceGuard only; pinned in its CRLF checkout form. SRC's NameplateProxyFingerprint.cs (3FD88145...) is no longer staged: M1 deletes it (PROXYV)"
+        }
+      ],
+      "run": {
+        "script": "Test-Managed.ps1",
+        "args": []
+      },
+      "expect": {
+        "exit": 0,
+        "checks": 6099,
+        "lines": [
+          "NameplateChecks: PASS (6099 checks)",
+          "NameplateSourceGuard: PASS",
+          "ALL PASS"
+        ]
+      },
+      "note": "NameplateSourceGuard scans every staged source\\*.cs of the part (the four SRC files of part 26, as in Alpha2); B7 re-points it to the M1 part sources (M1 B7b: the three compiled files of parts/26-Nameplate; no textColor access in them)"
+    },
+    {
+      "id": "rules.PadAbi",
+      "kind": "rules",
+      "part": 27,
+      "module": "Pad",
+      "alpha2Part": "CoopPadFix",
+      "repoint": "B7",
+      "files": [
+        {
+          "in": "suite",
+          "path": "27-Pad/Test-Managed.ps1",
+          "sha256": "113547FFE85AC5B0D6146C346693D1253869CF1CBA420E944CE188AC95646A05",
+          "to": "Test-Managed.ps1",
+          "from": "CoopPadFix/Test-Managed.ps1",
+          "alpha2Sha256": "113547FFE85AC5B0D6146C346693D1253869CF1CBA420E944CE188AC95646A05",
+          "copy": "exact"
+        },
+        {
+          "in": "suite",
+          "path": "27-Pad/PadFixAbiChecks.cs",
+          "sha256": "B9B24A17D20970446AFB3637E39EFC3167E06DE57C855B9D0912BBC21AC7031B",
+          "to": "checks/PadFixAbiChecks.cs",
+          "from": "CoopPadFix/PadFixAbiChecks.cs",
+          "alpha2Sha256": "B9B24A17D20970446AFB3637E39EFC3167E06DE57C855B9D0912BBC21AC7031B",
+          "copy": "exact"
+        },
+        {
+          "in": "repo",
+          "path": "parts/27-Pad/PadFixRules.cs",
+          "sha256": "DDFE5A2BA82995FA3E086897F163D49D05027D8B493D30ABF5CD3EE4EB23E830",
+          "to": "source/PadFixRules.cs",
+          "note": "M1 B7b: re-pointed from src:CoopPadFix/PadFixRules.cs (40901704...) to the ported part, whose own PadFixGate class (SRC lines 269-288) is comment lines (GATE, gap G2-B7-1: the gate is the FaultGate subclass of parts/27-Pad/PadFixGate.cs); pinned in its CRLF checkout form (.gitattributes eol=crlf)"
+        },
+        {
+          "in": "repo",
+          "path": "parts/27-Pad/PadFixNativeAbi.cs",
+          "sha256": "0032C919BF727EC209E31BC53EEA459001F79006CDBD3BA50EC7CA0131F08E88",
+          "to": "source/PadFixNativeAbi.cs",
+          "note": "M1 B7b: re-pointed from src:CoopPadFix/PadFixNativeAbi.cs (931A1FE2...) to the ported part; the file is SRC's text unchanged (parts/order.tsv class unchanged), pinned in its CRLF checkout form (SRC's bytes are LF)"
+        }
+      ],
+      "run": {
+        "script": "Test-Managed.ps1",
+        "args": []
+      },
+      "expect": {
+        "exit": 0,
+        "checks": 52,
+        "lines": [
+          "  PadFixAbiChecks: 52 checks, 0 failed",
+          "PadFixAbiChecks: PASS",
+          "ALL PASS"
+        ]
+      },
+      "note": "one pair of the Alpha2 CoopPadFix rules entry; the driver compiles both product files with the staged *Checks.cs"
+    },
+    {
+      "id": "rules.PadRules",
+      "kind": "rules",
+      "part": 27,
+      "module": "Pad",
+      "alpha2Part": "CoopPadFix",
+      "repoint": "B7",
+      "files": [
+        {
+          "in": "suite",
+          "path": "27-Pad/Test-Managed.ps1",
+          "sha256": "113547FFE85AC5B0D6146C346693D1253869CF1CBA420E944CE188AC95646A05",
+          "to": "Test-Managed.ps1",
+          "from": "CoopPadFix/Test-Managed.ps1",
+          "alpha2Sha256": "113547FFE85AC5B0D6146C346693D1253869CF1CBA420E944CE188AC95646A05",
+          "copy": "exact"
+        },
+        {
+          "in": "suite",
+          "path": "27-Pad/PadFixRulesChecks.cs",
+          "sha256": "7BFAB22517A07EFBF8E4F940CF8BDA1D4CE3529CC586242C087D7993917BF67A",
+          "to": "checks/PadFixRulesChecks.cs",
+          "from": "CoopPadFix/PadFixRulesChecks.cs",
+          "alpha2Sha256": "3E2001848FA24DD185AA24BEAC40742A31022125368CC80E240B418C89B65BD8",
+          "copy": "derived",
+          "note": "M1 B7b: Gate()'s 82 checks of SRC's own PadFixGate (lines 299-307: 8 consecutive / 64 total, Fail() true once at the trip, ConsecutiveLimit, TotalLimit, Name) are comment lines, since M1's PadFixGate is the FaultGate subclass of parts/27-Pad/PadFixGate.cs (gap G2-B7-1), which this BCL-only suite does not compile; G10 install-once runs the same sequences on the product type. Every other check is unchanged (595 -> 513)"
+        },
+        {
+          "in": "repo",
+          "path": "parts/27-Pad/PadFixRules.cs",
+          "sha256": "DDFE5A2BA82995FA3E086897F163D49D05027D8B493D30ABF5CD3EE4EB23E830",
+          "to": "source/PadFixRules.cs",
+          "note": "M1 B7b: re-pointed from src:CoopPadFix/PadFixRules.cs (40901704...) to the ported part, whose own PadFixGate class (SRC lines 269-288) is comment lines (GATE, gap G2-B7-1); pinned in its CRLF checkout form (.gitattributes eol=crlf)"
+        },
+        {
+          "in": "repo",
+          "path": "parts/27-Pad/PadFixNativeAbi.cs",
+          "sha256": "0032C919BF727EC209E31BC53EEA459001F79006CDBD3BA50EC7CA0131F08E88",
+          "to": "source/PadFixNativeAbi.cs",
+          "note": "M1 B7b: re-pointed from src:CoopPadFix/PadFixNativeAbi.cs (931A1FE2...) to the ported part; SRC's text unchanged, pinned in its CRLF checkout form (SRC's bytes are LF)"
+        }
+      ],
+      "run": {
+        "script": "Test-Managed.ps1",
+        "args": []
+      },
+      "expect": {
+        "exit": 0,
+        "checks": 513,
+        "lines": [
+          "  PadFixRulesChecks: 513 checks, 0 failed",
+          "PadFixRulesChecks: PASS",
+          "ALL PASS"
+        ]
+      },
+      "note": "one pair of the Alpha2 CoopPadFix rules entry; the driver compiles both product files with the staged *Checks.cs"
+    },
+    {
+      "id": "rules.PartyHud",
+      "kind": "rules",
+      "part": 28,
+      "module": "PartyHud",
+      "alpha2Part": "CoopPartyHud",
+      "repoint": "B8",
+      "files": [
+        {
+          "in": "suite",
+          "path": "28-PartyHud/Test-Managed.ps1",
+          "sha256": "3F92FB837F239557B8D9D5552970DFD8717C674524FE2F50B7FE22352CCC9ABB",
+          "to": "Test-Managed.ps1",
+          "from": "CoopPartyHud/Test-Managed.ps1",
+          "alpha2Sha256": "3F92FB837F239557B8D9D5552970DFD8717C674524FE2F50B7FE22352CCC9ABB",
+          "copy": "exact"
+        },
+        {
+          "in": "suite",
+          "path": "28-PartyHud/CoopPartyHudChecks.cs",
+          "sha256": "D6C32423EF53C014DF50809784124861643DE42E9FEB29933DDEC84E53BF7FB6",
+          "to": "checks/CoopPartyHudChecks.cs",
+          "from": "CoopPartyHud/CoopPartyHudChecks.cs",
+          "alpha2Sha256": "D6C32423EF53C014DF50809784124861643DE42E9FEB29933DDEC84E53BF7FB6",
+          "copy": "exact"
+        },
+        {
+          "in": "repo",
+          "path": "parts/28-PartyHud/CoopPartyHudRules.cs",
+          "sha256": "0C163674EA0C8BD7349D9A8D52D6D42A4AE8E092C2C29F7DEFFC622905F1534F",
+          "to": "source/CoopPartyHudRules.cs",
+          "note": "M1 B8b: re-pointed from src:CoopPartyHud/CoopPartyHudRules.cs (1A4C0807...) to the ported part; the file is SRC's text unchanged (parts/order.tsv class unchanged), pinned in its CRLF checkout form (.gitattributes eol=crlf; SRC's bytes are LF)"
+        }
+      ],
+      "run": {
+        "script": "Test-Managed.ps1",
+        "args": []
+      },
+      "expect": {
+        "exit": 0,
+        "checks": 1494,
+        "lines": [
+          "  mutant H1-hp-percent: killed by hp:example, hp:zero, hp:full",
+          "  mutant H2-no-over-max-clamp: killed by hp:over-max-clamp, hp:negative-max, hp:percent-base-rounding",
+          "  mutant H3-no-negative-clamp: killed by hp:negative-clamp, hp:fill-width",
+          "  mutant H4-max-not-clamped: killed by hp:negative-max",
+          "  mutant H5-fill-threshold: killed by hp:fill-thresholds",
+          "  mutant N1-name-trimmed-9: killed by name:full-10, name:full-16, name:full-24",
+          "  mutant N2-control-kept: killed by name:control",
+          "  mutant N3-uitext-double-escape: killed by uitext:not-pre-escaped, uitext:entity-kept",
+          "  mutant C1-stat-colours-swapped: killed by colour:fallback-values, colour:brutality-red, colour:tactic-purple",
+          "WARNING: (133,9): warning CS0162: Unreachable code detected",
+          "        int rgb=gameColor&0xFFFFFF;",
+          "        ^",
+          "  mutant C2-game-colour-ignored: killed by colour:game-wins",
+          "  mutant C3-name-colour-ignores-lobby: killed by colour:name-lobby",
+          "  mutant C4-tier-id: killed by colour:tier-ids",
+          "  mutant W1-stats-without-token: killed by show:token-absent-hidden, show:token-expired-hidden, slotstats:never-seen",
+          "  mutant W2-capability-forever: killed by cap:after-ttl, show:token-expired-hidden, slotstats:expired",
+          "  mutant W3-loose-field-count: killed by wire:reject:5",
+          "  mutant W4-leading-zero: killed by wire:reject:13, wire:reject:18",
+          "  mutant W5-sender-zero: killed by wire:reject:10",
+          "  mutant W6-tag-prefix-only: killed by wire:reject:6",
+          "  mutant W7-encode-unclamped: killed by wire:encode-clamps-negative, wire:encode-clamps-high",
+          "  mutant W8-no-heartbeat: killed by send:heartbeat, sendnow:schedule-heartbeat",
+          "  mutant W9-no-rate-limit: killed by send:change-too-soon, sendnow:schedule-change",
+          "  mutant W10-tier-range: killed by wire:reject:16",
+          "  mutant L1-widen-before-shrink: killed by layout:no-overflow-1-32, layout:widen-only-at-floor, layout:first-fitting-scale",
+          "  mutant L2-no-max-width: killed by layout:huge-capped, layout:huge-no-stats-capped",
+          "  mutant L3-stat-order: killed by layout:stat-right, layout:stat-order, layout:name-before-stats",
+          "  mutant L4-hp-not-centred: killed by layout:hp-centred",
+          "  mutant L5-panel-smaller-than-base: killed by layout:covers-base-width",
+          "  mutant L6-no-shrink: killed by layout:scales, layout:floor-slightly-smaller, layout:no-overflow-1-32",
+          "  mutant L7-stats-room-ignored: killed by layout:drop-case-exercised, layout:32-latin-shrinks, layout:32-W-widens-keeps-stats",
+          "  mutant L8-no-stats-drop: killed by layout:no-overflow-1-32, layout:drop-when-needed, layout:drop-case-exercised",
+          "  mutant L9-drop-whenever-widened: killed by layout:drop-only-when-needed, layout:one-two-digit-stats-kept-1-32, layout:32-W-widens-keeps-stats",
+          "  mutant L10-drop-keeps-max-width: killed by layout:drop-minimal-width, layout:32-wide-3digit-drops-stats",
+          "  mutant L11-visible-ignores-drop: killed by layout:stats-visible",
+          "  mutant L12-floor-far-below: killed by layout:scales, layout:floor-slightly-smaller, layout:drop-case-exercised",
+          "  mutant M1-metrics-never-change: killed by metrics:scale-changed, metrics:width-changed, metrics:last-entry",
+          "  mutant M2-metrics-missing-unchanged: killed by metrics:null-or-length",
+          "  mutant S2-slot-stats-without-capability: killed by slotstats:never-seen, slotstats:expired",
+          "  mutant S3-slot-stats-without-remote: killed by slotstats:no-remote",
+          "  mutant W11-send-without-remote: killed by sendnow:no-remote",
+          "  mutant W12-send-while-off: killed by sendnow:send-off",
+          "  mutant W13-host-trusts-payload-sender: killed by accept:host-spoofed-sender",
+          "  mutant W14-host-accepts-incomplete: killed by accept:host-incomplete",
+          "  mutant W15-client-accepts-own-line: killed by accept:client-own-line",
+          "  mutant S1-slot-off-by-one: killed by slot:roundtrip, slot:host-client, slot:client-other",
+          "  mutant G1-gate-never-trips: killed by gate:trips-on-first-fault, gate:stays-tripped",
+          "  mutant G2-log-no-cooldown: killed by log:cooldown",
+          "RESULT: PASS 1494/1494; mutants killed 46/46"
+        ]
+      },
+      "note": "the driver plants its 46 rules mutants itself; the CS0162 warning of mutant C2 is part of the pinned output, as in Alpha2"
+    },
+    {
+      "id": "rules.ReviveCost",
+      "kind": "rules",
+      "part": 29,
+      "module": "ReviveCost",
+      "alpha2Part": "CoopReviveCostFix",
+      "repoint": "B7",
+      "files": [
+        {
+          "in": "suite",
+          "path": "29-ReviveCost/Test-Managed.ps1",
+          "sha256": "6608021D7A4A7B6634D1771ADEBC1E618493ACF63526ECAE25E20AF1EF022DC2",
+          "to": "Test-Managed.ps1",
+          "from": "CoopReviveCostFix/Test-Managed.ps1",
+          "alpha2Sha256": "2D9D0BEE6C305DFC37A429BCDCAB7160519DA324EBAE440A709DD270AB7944D0",
+          "copy": "derived",
+          "note": "the base mod comes from -BaseDll (the pinned release DLL), not from the audit host copy"
+        },
+        {
+          "in": "suite",
+          "path": "29-ReviveCost/CoopReviveCostChecks.cs",
+          "sha256": "2A7BBF8A4C3E4293F558B109A2398FDC78957709AFD7615D9DDE8E594F985B16",
+          "to": "checks/CoopReviveCostChecks.cs",
+          "from": "CoopReviveCostFix/CoopReviveCostChecks.cs",
+          "alpha2Sha256": "239BEA1A773220CBF3F7BD6A692E29AF1309048F5D30368D052FA3B7916311F7",
+          "copy": "derived",
+          "note": "M1 B7b: IlPins()'s 18 checks (lines 208-227: pins:count, pins:patched-first, pins:unique, pins:base-dll-is-378BE6B0 and the 14 pins:body:* recomputed from -BaseDll) are comment lines, since M1 deletes CoopReviveCostRules.IlPins with its run-time IL check (class PIN; the G-PATCH relied-on rows of build/legacy-pins.tsv pin the 11 bodies part 29 relies on, G-IL the 3 patched ones); every other check is unchanged (102 -> 84); BaseDll is still set and read by no check"
+        },
+        {
+          "in": "repo",
+          "path": "parts/29-ReviveCost/CoopReviveCostRules.cs",
+          "sha256": "237EC79C503CAF8AECB04C9B296531221A6A9421A94ADD343D33D11536BCE3D7",
+          "to": "source/CoopReviveCostRules.cs",
+          "note": "M1 B7b: re-pointed from src:CoopReviveCostFix/CoopReviveCostRules.cs (CD8393BA...) to the ported part, whose IlPins table and record type CoopReviveCostIlPin (class PIN) are comment lines (parts/order.tsv); pinned in its CRLF checkout form (.gitattributes eol=crlf)"
+        }
+      ],
+      "run": {
+        "script": "Test-Managed.ps1",
+        "args": [
+          "-BaseDll",
+          "{releaseDll}"
+        ]
+      },
+      "expect": {
+        "exit": 0,
+        "checks": 84,
+        "lines": [
+          "  CoopReviveCostChecks: 84 checks, 0 failed",
+          "CoopReviveCostChecks: PASS",
+          "ALL PASS",
+          "RESULT: PASS 84/84"
+        ]
+      }
+    },
+    {
+      "id": "rules.TransitionGate",
+      "kind": "rules",
+      "part": 30,
+      "module": "TransitionGate",
+      "alpha2Part": "CoopTransitionGate",
+      "repoint": "B8",
+      "files": [
+        {
+          "in": "suite",
+          "path": "30-TransitionGate/Test-Managed.ps1",
+          "sha256": "8CE7767295484D3AF7EBC3486CCA8342BF52F4EAB08AFD93D42B7CE7F68865D3",
+          "to": "Test-Managed.ps1",
+          "from": "CoopTransitionGate/Test-Managed.ps1",
+          "alpha2Sha256": "8CE7767295484D3AF7EBC3486CCA8342BF52F4EAB08AFD93D42B7CE7F68865D3",
+          "copy": "exact"
+        },
+        {
+          "in": "suite",
+          "path": "30-TransitionGate/CoopTransitionGateChecks.cs",
+          "sha256": "6E19B89B19ACFAA98E7CCEB5473EA1990722ED068A5517AE07245F5030EEACDC",
+          "to": "source/CoopTransitionGateChecks.cs",
+          "from": "CoopTransitionGate/CoopTransitionGateChecks.cs",
+          "alpha2Sha256": "6E19B89B19ACFAA98E7CCEB5473EA1990722ED068A5517AE07245F5030EEACDC",
+          "copy": "exact"
+        },
+        {
+          "in": "repo",
+          "path": "parts/30-TransitionGate/CoopTransitionGateRules.cs",
+          "sha256": "34468C03F0938A1D0056E57A572F6CF989ED78A93F3167EA64FD0190EC66BB5F",
+          "to": "source/CoopTransitionGateRules.cs",
+          "note": "M1 B8b: re-pointed from src:CoopTransitionGate/CoopTransitionGateRules.cs (DD17E648...) to the ported part; the file is SRC's text unchanged (parts/order.tsv class unchanged), pinned in its CRLF checkout form (.gitattributes eol=crlf; SRC's bytes are LF)"
+        }
+      ],
+      "run": {
+        "script": "Test-Managed.ps1",
+        "args": []
+      },
+      "expect": {
+        "exit": 0,
+        "checks": 91,
+        "lines": [
+          "  mutant G1-done-holds: killed by partner-done-releases, hold-only-when-all-hold",
+          "  mutant G2-closing-held: killed by closing-passes-unchanged, closing-passes-always, hold-only-when-all-hold",
+          "  mutant G3-latch-ignored: killed by released-passes-before-anything, never-hold-when-released",
+          "  mutant G4-old-peer-soft-lock: killed by no-capability-releases, hold-only-when-all-hold",
+          "  mutant G5-downed-ignored: killed by downed-releases, downed-before-done, hold-only-when-all-hold",
+          "  mutant G6-no-branch-wildcard: killed by same-gate-wildcard-left, same-gate-wildcard-right",
+          "  mutant G7-left-not-latched: killed by left-latched-after-return",
+          "  mutant G8-left-no-delay: killed by left-starts, left-before-3s, left-flicker-restarts",
+          "  mutant G9-capability-forever: killed by capable-stale",
+          "  mutant G10-loose-field-count: killed by parse-rejects:CPTG1|D|1|T_A|0|PerkMaster|1:2|0, parse-rejects:CPTG1|D|1|T_A|0|PerkMaster|1:2|1|x",
+          "  mutant G11-branch-always-main: killed by branch-no-part-sub-unknown, branch-no-part-secret-unknown",
+          "  mutant G12-solo-released: killed by solo-passes",
+          "  mutant G13-disconnect-holds: killed by disconnected-releases, hold-only-when-all-hold",
+          "  mutant G14-gate-never-trips: killed by gate-8-trips, gate-64-trips",
+          "  mutant G15-exact-cell: killed by same-gate-cell-jitter, same-gate-cell-jitter-2",
+          "  mutant G16-tolerance-too-wide: killed by same-gate-other-cell, same-cell",
+          "  mutant G17-tolerance-x-only: killed by same-gate-other-cell, same-cell",
+          "  mutant G18-cell-overflow: killed by same-cell",
+          "RESULT: PASS 91/91; mutants killed 18/18"
+        ]
+      },
+      "note": "the driver plants its 18 rules mutants itself"
+    },
+    {
+      "id": "platform",
+      "kind": "platform",
+      "assembly": "TwinCells.Tests.Platform",
+      "note": "the platform suite of batch B2a (FaultGate policies, SwitchTable, PatchCounters incl. the parts-pass round trip, TranspilerExpect, IlBytes, LastStep), with the module table and the 4 platform tests of gap G2-B3-4 from B3a; src/Platform holds HookHub from B3a, so 0Harmony.dll of RefDir is a reference and a load file (HookHub itself is tested by tests/offline/hookhub, not here); M1 B3b: src/Platform holds ModuleHost (its DCCM side is in src/Platform/Dccm/, which this suite does not compile), FaultGate and SwitchTable gain the QA tests of gap G2-B3-2, and the static log-grammar test (docs/log-grammar.tsv, build/lib/LogGrammar.cs, D-M1-31) is added; M1 B3c: the log-grammar test also scans src/Startup/EnvironmentPins.cs (re-pinned, still 62 tests); M1 B3 fixes round 1: the log-grammar test keeps the properties of a Serilog template as text with their render specifier (re-pinned, still 62 tests); M1 B4a: TranspilerExpectTests reads part 18's 8 selfAsserted rows of build/transpilers.tsv (slots 15-22; re-pinned, still 62 tests); M1 B4b: the module table's Create methods are in src/Platform/Parts/ (handover G3-P-2), which this suite does not compile, so ModuleTableTests checks the rows without parts (its messages say so; re-pinned, still 62 tests); M1 B7b: ModuleContextTests (part 27's data root, D-M1-16: the marker fallback to the old CoopPack / CoopPadFix folder, row 27 only; 2 tests, 64 in all); M1 B12a: SwitchesDocTests (docs/switches.md, from B12-pre; 2 tests, 66 in all); tests/offline/Run-OfflineTests.ps1 still runs it too",
+      "files": [
+        {
+          "in": "repo",
+          "path": "tests/offline/TestKit.cs",
+          "sha256": "C7DC74C9644FA1EC66A60B76DE86542B221623D9CF81E4DC3FB56959E6A9A58C"
+        },
+        {
+          "in": "repo",
+          "path": "tests/offline/platform/FaultGateTests.cs",
+          "sha256": "EB2722E690BD2CE38FBD4098924760D0C46098AA55C8871EBF4A99CB5E7CF903"
+        },
+        {
+          "in": "repo",
+          "path": "tests/offline/platform/IlBytesTests.cs",
+          "sha256": "6FB19CB9B69E3A2F3225DD3B550CE36B6E16FDFEBCD411D3548435F812803502"
+        },
+        {
+          "in": "repo",
+          "path": "tests/offline/platform/LastStepTests.cs",
+          "sha256": "79D3E645B0747209B56D3731C7E579B3122706FF64C505266D85FB4A652398F5"
+        },
+        {
+          "in": "repo",
+          "path": "tests/offline/platform/LogGrammarTests.cs",
+          "sha256": "55E0CFAE80625DEC8A88D3727E57D70143126021728D7583473FD24708BF0ED3"
+        },
+        {
+          "in": "repo",
+          "path": "tests/offline/platform/ModuleContextTests.cs",
+          "sha256": "E35AFA8B63B7E00AD35669646407A126C79AF9A803E1711917760D114942C00E",
+          "note": "new in M1 B7b: part 27's data root (D-M1-16 offline test for the marker fallback; ModuleContext.PadMarkerRoot and row 27's context); 2 tests"
+        },
+        {
+          "in": "repo",
+          "path": "tests/offline/platform/ModuleTableTests.cs",
+          "sha256": "6138079D413D304AE7348A041957CABE623AE61935320EA60C079EDC62A3C014"
+        },
+        {
+          "in": "repo",
+          "path": "tests/offline/platform/PatchCountersTests.cs",
+          "sha256": "31BAEC63A746954BF61D3B314735E55BCA0A44D43EC253C34C5D7DF3CC90BEAC"
+        },
+        {
+          "in": "repo",
+          "path": "tests/offline/platform/SwitchTableTests.cs",
+          "sha256": "EE9AC3233EA49F277E75407243724AB19A9FFA65452DE981AAC816E8178E0BC1"
+        },
+        {
+          "in": "repo",
+          "path": "tests/offline/platform/SwitchesDocTests.cs",
+          "sha256": "3E1AB207F624D63B228B614ED40FDE15D3F1608A35493FF35A408C3BC59A1444",
+          "note": "new in M1 B12-pre (cherry-picked in B12a): docs/switches.md against SwitchTable.Describe() and SwitchTable.Rows; 2 tests"
+        },
+        {
+          "in": "repo",
+          "path": "tests/offline/platform/TranspilerExpectTests.cs",
+          "sha256": "E33317B811415B3213F2847561B7AEA95BD2063214FFDE30BEBED70D7DB19368"
+        }
+      ],
+      "dirs": [
+        {
+          "in": "repo",
+          "path": "tests/offline/platform",
+          "pattern": "*.cs"
+        }
+      ],
+      "subjects": [
+        "build/lib/PartsPass.cs",
+        "build/lib/LogGrammar.cs",
+        "src/Platform/*.cs",
+        "src/Diagnostics/*.cs"
+      ],
+      "references": [
+        "pshome:Microsoft.CodeAnalysis.dll",
+        "pshome:Microsoft.CodeAnalysis.CSharp.dll",
+        "refdir:0Harmony.dll"
+      ],
+      "load": [
+        "refdir:0Harmony.dll"
+      ],
+      "entry": {
+        "type": "TwinCells.Tests.Offline.TestRunner",
+        "method": "Run"
+      },
+      "expect": {
+        "total": 66,
+        "pass": 66,
+        "fail": 0,
+        "skip": 0
+      }
+    },
+    {
+      "id": "replay",
+      "kind": "replay",
+      "assembly": "TwinCells.ProtocolReplay.Tests",
+      "note": "the release ProtocolReplay tests (build.ps1 excludes the folder), with the xUnit shim of replay/, against the built TwinCells.dll, which grants InternalsVisibleTo(TwinCells.ProtocolReplay.Tests)",
+      "files": [
+        {
+          "in": "suite",
+          "path": "replay/ImplicitUsings.cs",
+          "sha256": "685E806431AEDAAEDF7CAD0C1C8B732C74C73A4D3A20D187283A1E590AD1CF60"
+        },
+        {
+          "in": "suite",
+          "path": "replay/XunitShim.cs",
+          "sha256": "71EF8632F2CCC87BC7295C9CAAF6F229F1F2CD5194C0BA4256A95385E307FEE6"
+        },
+        {
+          "in": "suite",
+          "path": "replay/ReplayRunner.cs",
+          "sha256": "4077CCA62755E4F67C9D918C83D098B30D78A95D2BA33704D1AB73C531C572A2"
+        },
+        {
+          "in": "repo",
+          "path": "legacy/ProtocolReplay.Tests/LaunchProtocolReplayTests.cs",
+          "sha256": "8055CF141FCC72E43F9EA9177D301C3F6EE1CF0AC7027A5CBAD065E4D1740088"
+        }
+      ],
+      "dirs": [],
+      "subjects": [],
+      "references": [
+        "build"
+      ],
+      "load": [
+        "build",
+        "refdir:*"
+      ],
+      "entry": {
+        "type": "TwinCells.Tests.Replay.ReplayRunner",
+        "method": "Run"
+      },
+      "expect": {
+        "total": 7,
+        "pass": 7,
+        "fail": 0,
+        "skip": 0
+      }
+    },
+    {
+      "id": "worker.SteamInviteOffline",
+      "kind": "worker",
+      "part": 18,
+      "module": "SteamInvite",
+      "alpha2Part": "CoopSteamInviteFix",
+      "note": "M1 B4b (tests-matrix 1.2 row 18; the later row SteamInvite.worker moved in): the steam-invites offline integration checks against the build's TwinCells.dll and TwinCells.SteamWorker.dll with the fake Steamworks.NET fixture (no native SDK, no game, no account): parent (the worker's 21 parent patches installed on TwinCells.dll, lobby setup, in-process presence, invite overlay guards, the bootstrap swap of TryStart without spawning, a real two-pipe fake worker), worker (the worker-process entry, presence commands) and retire; the counts equal the original's on the base release (steam-invites check-471ed224: 34, 18, 3 with worker 3D574B49). Alpha2 never ran them (its map: notRun)",
+      "files": [
+        {
+          "in": "suite",
+          "path": "18-SteamInvite/Test-Offline.ps1",
+          "sha256": "4D5ECD42FC6AA09699240A97334E3530116487FA84B33E944FE5B7FAB2B75A80",
+          "to": "Test-Offline.ps1",
+          "from": "CoopSteamInviteFix/Test-Offline.ps1",
+          "alpha2Sha256": "0CB8F8DF941C8E50DE410F8E7C1FA7CDB0A35AF95E0B949D1E7603D7ACC009C0",
+          "copy": "derived",
+          "note": "the driver re-pointed: -ModDir (the build's mod folder) and -RefDir instead of the audit host copy and Build.ps1; one fixed stdout line per mode (its header lists the changes)"
+        },
+        {
+          "in": "suite",
+          "path": "18-SteamInvite/OfflineIntegrationChecks.cs",
+          "sha256": "26EBA9DAA1BA2D813E79E8DF781BFC938FC1AFE18771CFBA7D0F92DB6A9040EB",
+          "to": "OfflineIntegrationChecks.cs",
+          "from": "CoopSteamInviteFix/OfflineIntegrationChecks.cs",
+          "alpha2Sha256": "416457E6F357DEECBEACCB118D5833D8F61B58E3D4327EF83A79DF035BE5480C",
+          "copy": "derived",
+          "note": "one line changed (Run): the subject is TwinCells.dll next to the worker DLL (args[3]), not <game>/coremod/mods/DeadCellsMultiplayerMod/DeadCellsMultiplayerMod.dll"
+        },
+        {
+          "in": "suite",
+          "path": "18-SteamInvite/OfflineFixtureBuilder.cs",
+          "sha256": "7D8252A3036BE104E0DEF4C6F16A01961753F97CBED6A780109526321D95168B",
+          "to": "OfflineFixtureBuilder.cs",
+          "from": "CoopSteamInviteFix/OfflineFixtureBuilder.cs",
+          "alpha2Sha256": "AD36869475865547E4DEFB02DDF4AF7C0095504BBBC4AAADD9C56F29B7B60552",
+          "copy": "derived"
+        }
+      ],
+      "run": {
+        "script": "Test-Offline.ps1",
+        "args": [
+          "-ModDir",
+          "{modDir}",
+          "-RefDir",
+          "{refDir}"
+        ]
+      },
+      "expect": {
+        "exit": 0,
+        "checks": 55,
+        "lines": [
+          "Test-Offline parent: result=PASS checks=34 failures=0 exit=0",
+          "Test-Offline worker: result=PASS checks=18 failures=0 exit=0",
+          "Test-Offline retire: result=PASS checks=3 failures=0 exit=0",
+          "Test-Offline: PASS modes=3 checks=55"
+        ]
+      }
+    },
+    {
+      "id": "worker.SteamInviteHost",
+      "kind": "worker",
+      "part": 18,
+      "module": "SteamInvite",
+      "alpha2Part": "CoopSteamInviteFix",
+      "note": "M1 B4b (tests-matrix 1.2 row 18; the later row SteamInvite.worker moved in): the steam-invites host invite checks against the build's TwinCells.dll and TwinCells.SteamWorker.dll with the fake Steamworks.NET fixture, modes fixed (the connect-string invite) and disabled (COOP_SYNC_DISABLE_STEAM_INVITE_CONNECT_STRING=1 inside the runner); the counts equal the steam-invites review's passing run (host-check-334f92b3: fixed 33, disabled 32). Mode baseline is not run: its subject was the shipped Alpha1 worker 78B8FC41, which pins the base release and carries the old assembly identity (the driver header says why)",
+      "files": [
+        {
+          "in": "suite",
+          "path": "18-SteamInvite/Test-HostInvites.ps1",
+          "sha256": "11EE16D9FE14B938A25E55F70C587E5445F54DCA422D92B2D10AB6DAE0A82F6C",
+          "to": "Test-HostInvites.ps1",
+          "from": "CoopSteamInviteFix/Test-HostInvites.ps1",
+          "alpha2Sha256": "1C980185FC66733A78585DCA3135C2C5B0A6A4082063FF57655263C8BC4DCA1C",
+          "copy": "derived",
+          "note": "the driver re-pointed: -ModDir and -RefDir instead of the audit host copy, the base-release pin and the candidate manifest; modes fixed and disabled (baseline dropped); one fixed stdout line per mode (its header lists the changes)"
+        },
+        {
+          "in": "suite",
+          "path": "18-SteamInvite/HostInviteChecks.cs",
+          "sha256": "855D76C9A71BF5C0633149A6FAF70EF5F8886E62B2DAC4C02E4B5234512169ED",
+          "to": "HostInviteChecks.cs",
+          "from": "CoopSteamInviteFix/HostInviteChecks.cs",
+          "alpha2Sha256": "1ADB9214997CACE4CEEF4C800C6BDCAC64E6FC6C9B15C50010FABFE163CFF212",
+          "copy": "derived",
+          "note": "the steam-invites line's final HostInviteChecks.cs F96BA643 (Alpha2 verification files: Main's JSON report moved into RunAndReport, four InviteErrorTranspiler fail-closed checks added; the build-source copy 1ADB9214 that the Alpha2 map names never got past Main) with one line changed (Run): the subject is TwinCells.dll next to the worker DLL (args[3])"
+        },
+        {
+          "in": "suite",
+          "path": "18-SteamInvite/OfflineFixtureBuilder.cs",
+          "sha256": "7D8252A3036BE104E0DEF4C6F16A01961753F97CBED6A780109526321D95168B",
+          "to": "OfflineFixtureBuilder.cs",
+          "from": "CoopSteamInviteFix/OfflineFixtureBuilder.cs",
+          "alpha2Sha256": "AD36869475865547E4DEFB02DDF4AF7C0095504BBBC4AAADD9C56F29B7B60552",
+          "copy": "derived"
+        }
+      ],
+      "run": {
+        "script": "Test-HostInvites.ps1",
+        "args": [
+          "-ModDir",
+          "{modDir}",
+          "-RefDir",
+          "{refDir}"
+        ]
+      },
+      "expect": {
+        "exit": 0,
+        "checks": 65,
+        "lines": [
+          "Test-HostInvites fixed: result=PASS checks=33 failures=0 exit=0",
+          "Test-HostInvites disabled: result=PASS checks=32 failures=0 exit=0",
+          "Test-HostInvites: PASS modes=2 checks=65"
+        ]
+      }
+    },
+    {
+      "id": "bound.CorpseRotation",
+      "kind": "bound",
+      "assembly": "TwinCells.Tests.Parts",
+      "parts": [
+        "01-CorpseRotation"
+      ],
+      "note": "M1 B5a (tests-matrix 1.2 row 1; the later row CorpseRotation.managed moved in): the Alpha2 route-S CorpseRotationChecks on the actual legacy landing body inside TwinCells.dll, the module installed or switched off through ModuleHost.InstallForTest; modes baseline (TC_CORPSE_ROTATION_DISABLE), fixed, disabled (the alias COOP_CORPSE_ROTATION_DISABLE); plus the module line, the patches on the target and a complete rollback",
+      "files": [
+        {
+          "in": "suite",
+          "path": "bound/BoundKit.cs",
+          "sha256": "3436C48E6878F447B8AF3640D75359270D0B973697473F76DEA648EF45316BD8",
+          "note": "new in M1 B5a: the bound suites kit (InstallForTest with the build data of TwinCells.dll, result lines, cleanup)"
+        },
+        {
+          "in": "suite",
+          "path": "01-CorpseRotation/CorpseRotationChecks.cs",
+          "sha256": "B09590238132138A3CD8B249B3A94D950F5B8397C0ADA046B71DA17D784EF69F",
+          "from": "CoopCorpseRotationFix/CorpseRotationChecks.cs",
+          "alpha2Sha256": "C4DD5DEECAE988C9BA700633676B06CA9F2D37AEAEA97C52A4F090D9E540D6D0",
+          "copy": "derived",
+          "note": "Run calls the bound driver's Install hook where it called CorpseRotationPatch.Install() (after the native leaves; the driver installs through ModuleHost.InstallForTest or switches the module off), and the idempotence check asserts that a switched-off module installed nothing (both switches act at install time in M1); the 31 checks and the repair oracles are unchanged"
+        },
+        {
+          "in": "suite",
+          "path": "01-CorpseRotation/CorpseRotationBound.cs",
+          "sha256": "7EDEBC543B3432452E23EDD22C3592AE8CE9DFE24BAACCAC821F46FE6A692C13",
+          "note": "new in M1 B5a: the bound driver replacing Test-Managed.ps1 and Invoke-Managed.ps1"
+        }
+      ],
+      "dirs": [],
+      "subjects": [],
+      "references": [
+        "build",
+        "refdir:GameProxy.dll",
+        "refdir:HaxeProxy.dll",
+        "refdir:HashlinkSharp.dll",
+        "refdir:HashlinkNET.Bytecode.dll",
+        "refdir:ModCore.dll",
+        "refdir:ModCore.Common.dll",
+        "refdir:0Harmony.dll",
+        "refdir:Serilog.dll",
+        "refdir:Newtonsoft.Json.dll"
+      ],
+      "load": [
+        "build",
+        "refdir:*"
+      ],
+      "entry": {
+        "type": "TwinCells.Tests.Parts.Bound.CorpseRotationBound",
+        "method": "Run"
+      },
+      "modes": [
+        {
+          "mode": "baseline",
+          "context": "default",
+          "expect": {
+            "total": 37,
+            "pass": 33,
+            "fail": 4,
+            "skip": 0,
+            "failed": [
+              "actual-original-timeout-clears-retained-positive-fall-angle",
+              "actual-original-timeout-clears-negative-fall-angle",
+              "client-local-corpse-uses-same-narrow-path",
+              "repeated-original-pin-does-not-rewrite-zero"
+            ]
+          }
+        },
+        {
+          "mode": "fixed",
+          "context": "default",
+          "expect": {
+            "total": 37,
+            "pass": 37,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "disabled",
+          "context": "default",
+          "expect": {
+            "total": 37,
+            "pass": 33,
+            "fail": 4,
+            "skip": 0,
+            "failed": [
+              "actual-original-timeout-clears-retained-positive-fall-angle",
+              "actual-original-timeout-clears-negative-fall-angle",
+              "client-local-corpse-uses-same-narrow-path",
+              "repeated-original-pin-does-not-rewrite-zero"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "bound.DeadCamera",
+      "kind": "bound",
+      "assembly": "TwinCells.Tests.Parts",
+      "parts": [
+        "02-DeadCamera"
+      ],
+      "note": "M1 B5a (tests-matrix 1.2 row 2; the later row DeadCamera.managed moved in): the Alpha2 route-S DeadCameraChecks on the actual legacy camera body, modes baseline (TC_DEAD_CAMERA_DISABLE), fixed, disabled (the alias COOP_SYNC_DISABLE_DEAD_CAMERA); plus the module line, the transpiler decision sites=5/5, the patches on the target and a complete rollback",
+      "files": [
+        {
+          "in": "suite",
+          "path": "bound/BoundKit.cs",
+          "sha256": "3436C48E6878F447B8AF3640D75359270D0B973697473F76DEA648EF45316BD8",
+          "note": "new in M1 B5a: the bound suites kit (InstallForTest with the build data of TwinCells.dll, result lines, cleanup)"
+        },
+        {
+          "in": "suite",
+          "path": "02-DeadCamera/DeadCameraChecks.cs",
+          "sha256": "A7163A6BB61BE7F3C4A6E0241B4BE35B0397D3AED82F8E8BFD08B7F62DC7A0EA",
+          "from": "CoopDeadCameraFix/DeadCameraChecks.cs",
+          "alpha2Sha256": "5B3A1B703A82618933D8E99AE8036DD19278C94758AA6B12CDD28239A2C5942F",
+          "copy": "derived",
+          "note": "Run calls the bound driver's Install hook where it called DeadCameraPatch.Install() (after the native leaves), and the idempotence check asserts that a switched-off module installed nothing; the 39 checks and the repair oracles are unchanged"
+        },
+        {
+          "in": "suite",
+          "path": "02-DeadCamera/DeadCameraBound.cs",
+          "sha256": "B4FFBE85629AE0EE52D06D5F1A79B29CF9BAC0AEAB1F96CBB46D77CB6EC41762",
+          "note": "new in M1 B5a: the bound driver replacing Test-Managed.ps1 and Invoke-Managed.ps1"
+        }
+      ],
+      "dirs": [],
+      "subjects": [],
+      "references": [
+        "build",
+        "refdir:GameProxy.dll",
+        "refdir:HaxeProxy.dll",
+        "refdir:HashlinkSharp.dll",
+        "refdir:HashlinkNET.Bytecode.dll",
+        "refdir:ModCore.dll",
+        "refdir:ModCore.Common.dll",
+        "refdir:0Harmony.dll",
+        "refdir:Serilog.dll",
+        "refdir:Newtonsoft.Json.dll"
+      ],
+      "load": [
+        "build",
+        "refdir:*"
+      ],
+      "entry": {
+        "type": "TwinCells.Tests.Parts.Bound.DeadCameraBound",
+        "method": "Run"
+      },
+      "modes": [
+        {
+          "mode": "baseline",
+          "context": "default",
+          "expect": {
+            "total": 46,
+            "pass": 41,
+            "fail": 5,
+            "skip": 0,
+            "failed": [
+              "actual-original-camera-prefers-selected-remote",
+              "already-remote-no-local-bounce-or-second-track",
+              "immediate-flag-forwarded-to-original-native-track",
+              "client-local-death-same-target-policy",
+              "repeated-original-call-does-not-track-again"
+            ]
+          }
+        },
+        {
+          "mode": "fixed",
+          "context": "default",
+          "expect": {
+            "total": 46,
+            "pass": 46,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "disabled",
+          "context": "default",
+          "expect": {
+            "total": 46,
+            "pass": 41,
+            "fail": 5,
+            "skip": 0,
+            "failed": [
+              "actual-original-camera-prefers-selected-remote",
+              "already-remote-no-local-bounce-or-second-track",
+              "immediate-flag-forwarded-to-original-native-track",
+              "client-local-death-same-target-policy",
+              "repeated-original-call-does-not-track-again"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "bound.ReviveBoundary",
+      "kind": "bound",
+      "assembly": "TwinCells.Tests.Parts",
+      "parts": [
+        "14-Revive"
+      ],
+      "note": "M1 B5a (tests-matrix 1.2 row 14, new coverage; the later row Revive.boundary moved in): BoundaryChecks on the part 14 types inside TwinCells.dll (mode boundary), the real install failing closed offline at the native subscription (mode install), and the canonical switch and the promoted alias (modes off, alias)",
+      "files": [
+        {
+          "in": "suite",
+          "path": "bound/BoundKit.cs",
+          "sha256": "3436C48E6878F447B8AF3640D75359270D0B973697473F76DEA648EF45316BD8",
+          "note": "new in M1 B5a: the bound suites kit (InstallForTest with the build data of TwinCells.dll, result lines, cleanup)"
+        },
+        {
+          "in": "suite",
+          "path": "14-Revive/BoundaryChecks.cs",
+          "sha256": "D73A8159C5E0B2FE440D63DC7BAE1E78FBA862787ED13C777A5C6B6052549DFF",
+          "from": "CoopReviveFix/BoundaryChecks.cs",
+          "alpha2Sha256": "07A7FA5917EE4982E79BC0B7B2C900EC114CC87D58070AA9EF1431352EE4E224",
+          "copy": "derived",
+          "note": "the check of the part pin method VerifyPinnedFiles (deleted in M1, class PIN) now asserts it and the Hash helper are gone; the other 20 checks are unchanged (M1 B6a, gap G5-B12-5: 21 Check calls, this text said 19)"
+        },
+        {
+          "in": "suite",
+          "path": "14-Revive/ReviveBoundaryBound.cs",
+          "sha256": "613DC8795A86CE06D4322ADE00CC08373950C85A7BBE44898555337E81F4B9F5",
+          "note": "new in M1 B5a: the bound driver replacing Test-Managed.ps1; M1 B6a (gap G5-B6-2): mode install pins its failure to the native add accessor reached through HookHub.AddEvent (m1-failure-cause); its header counts BoundaryChecks' 21 checks (gap G5-B12-5)"
+        }
+      ],
+      "dirs": [],
+      "subjects": [],
+      "references": [
+        "build",
+        "refdir:GameProxy.dll",
+        "refdir:HaxeProxy.dll",
+        "refdir:HashlinkSharp.dll",
+        "refdir:HashlinkNET.Bytecode.dll",
+        "refdir:ModCore.dll",
+        "refdir:ModCore.Common.dll",
+        "refdir:0Harmony.dll",
+        "refdir:Serilog.dll",
+        "refdir:Newtonsoft.Json.dll"
+      ],
+      "load": [
+        "build",
+        "refdir:*"
+      ],
+      "entry": {
+        "type": "TwinCells.Tests.Parts.Bound.ReviveBoundaryBound",
+        "method": "Run"
+      },
+      "modes": [
+        {
+          "mode": "boundary",
+          "expect": {
+            "total": 22,
+            "pass": 22,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "install",
+          "expect": {
+            "total": 5,
+            "pass": 5,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "off",
+          "expect": {
+            "total": 3,
+            "pass": 3,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "alias",
+          "expect": {
+            "total": 3,
+            "pass": 3,
+            "fail": 0,
+            "skip": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "bound.LastStep",
+      "kind": "bound",
+      "assembly": "TwinCells.Tests.Parts",
+      "parts": [
+        "01-CorpseRotation",
+        "02-DeadCamera",
+        "14-Revive"
+      ],
+      "note": "M1 B5a (migration design 4.1 row B5): the breadcrumb order enter and exit of parts 1, 2 and 14 on the actual legacy bodies (the Alpha2 fixtures of parts 1 and 2 provide the native leaves), and the one-shot TC_QA_STALL only with COOP_PROBE=1",
+      "files": [
+        {
+          "in": "suite",
+          "path": "bound/BoundKit.cs",
+          "sha256": "3436C48E6878F447B8AF3640D75359270D0B973697473F76DEA648EF45316BD8",
+          "note": "new in M1 B5a: the bound suites kit (InstallForTest with the build data of TwinCells.dll, result lines, cleanup)"
+        },
+        {
+          "in": "suite",
+          "path": "01-CorpseRotation/CorpseRotationChecks.cs",
+          "sha256": "B09590238132138A3CD8B249B3A94D950F5B8397C0ADA046B71DA17D784EF69F",
+          "from": "CoopCorpseRotationFix/CorpseRotationChecks.cs",
+          "alpha2Sha256": "C4DD5DEECAE988C9BA700633676B06CA9F2D37AEAEA97C52A4F090D9E540D6D0",
+          "copy": "derived",
+          "note": "Run calls the bound driver's Install hook where it called CorpseRotationPatch.Install() (after the native leaves; the driver installs through ModuleHost.InstallForTest or switches the module off), and the idempotence check asserts that a switched-off module installed nothing (both switches act at install time in M1); the 31 checks and the repair oracles are unchanged"
+        },
+        {
+          "in": "suite",
+          "path": "02-DeadCamera/DeadCameraChecks.cs",
+          "sha256": "A7163A6BB61BE7F3C4A6E0241B4BE35B0397D3AED82F8E8BFD08B7F62DC7A0EA",
+          "from": "CoopDeadCameraFix/DeadCameraChecks.cs",
+          "alpha2Sha256": "5B3A1B703A82618933D8E99AE8036DD19278C94758AA6B12CDD28239A2C5942F",
+          "copy": "derived",
+          "note": "Run calls the bound driver's Install hook where it called DeadCameraPatch.Install() (after the native leaves), and the idempotence check asserts that a switched-off module installed nothing; the 39 checks and the repair oracles are unchanged"
+        },
+        {
+          "in": "suite",
+          "path": "laststep/LastStepBound.cs",
+          "sha256": "7A0863A8099728F3E3B3DCDE666A3E65897362F439E393FCD7C86C07D0D91B10",
+          "note": "new in M1 B5a: the LastStep suite driver"
+        }
+      ],
+      "dirs": [],
+      "subjects": [],
+      "references": [
+        "build",
+        "refdir:GameProxy.dll",
+        "refdir:HaxeProxy.dll",
+        "refdir:HashlinkSharp.dll",
+        "refdir:HashlinkNET.Bytecode.dll",
+        "refdir:ModCore.dll",
+        "refdir:ModCore.Common.dll",
+        "refdir:0Harmony.dll",
+        "refdir:Serilog.dll",
+        "refdir:Newtonsoft.Json.dll"
+      ],
+      "load": [
+        "build",
+        "refdir:*"
+      ],
+      "entry": {
+        "type": "TwinCells.Tests.Parts.Bound.LastStepBound",
+        "method": "Run"
+      },
+      "modes": [
+        {
+          "mode": "corpse",
+          "context": "default",
+          "expect": {
+            "total": 7,
+            "pass": 7,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "camera",
+          "context": "default",
+          "expect": {
+            "total": 6,
+            "pass": 6,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "revive",
+          "expect": {
+            "total": 7,
+            "pass": 7,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "stall-probe",
+          "context": "default",
+          "expect": {
+            "total": 7,
+            "pass": 7,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "stall-noprobe",
+          "context": "default",
+          "expect": {
+            "total": 5,
+            "pass": 5,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "stall-revive",
+          "expect": {
+            "total": 4,
+            "pass": 4,
+            "fail": 0,
+            "skip": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "bound.Flint",
+      "kind": "bound",
+      "assembly": "TwinCells.Tests.Parts",
+      "parts": [
+        "06-Flint"
+      ],
+      "note": "M1 B6a (tests-matrix 1.2 row 6; the later row Flint.managed moved in): the Alpha2 route-E policy checks of Invoke-Managed.ps1 (18 kinds through both overloads, before and after, and ready-mode-and-counter), ported to the bound driver, on the actual KingWeaponSupport policy inside TwinCells.dll, the module installed or switched off through ModuleHost.InstallForTest; modes baseline (TC_FLINT_DISABLE, new in M1), fixed, disabled (the inner switch COOP_FLINT_GUARD_DISABLE, call time); plus the module line, the prefix on the three-parameter overload and a complete rollback",
+      "files": [
+        {
+          "in": "suite",
+          "path": "bound/BoundKit.cs",
+          "sha256": "3436C48E6878F447B8AF3640D75359270D0B973697473F76DEA648EF45316BD8",
+          "note": "new in M1 B5a: the bound suites kit (InstallForTest with the build data of TwinCells.dll, result lines, cleanup)"
+        },
+        {
+          "in": "suite",
+          "path": "06-Flint/FlintBound.cs",
+          "sha256": "3559C4BF6E5B14C83B22DD6D8734D4F1E344E83BA0A7C315BF13FD9E5919AFE1",
+          "note": "new in M1 B6a: the bound driver replacing Test-Managed.ps1 and Invoke-Managed.ps1; its 19 checks are Invoke-Managed.ps1's (lines 13-27), ported to C# line for line"
+        }
+      ],
+      "dirs": [],
+      "subjects": [],
+      "references": [
+        "build",
+        "refdir:GameProxy.dll",
+        "refdir:HaxeProxy.dll",
+        "refdir:HashlinkSharp.dll",
+        "refdir:HashlinkNET.Bytecode.dll",
+        "refdir:ModCore.dll",
+        "refdir:ModCore.Common.dll",
+        "refdir:0Harmony.dll",
+        "refdir:Serilog.dll",
+        "refdir:Newtonsoft.Json.dll"
+      ],
+      "load": [
+        "build",
+        "refdir:*"
+      ],      "entry": {
+        "type": "TwinCells.Tests.Parts.Bound.FlintBound",
+        "method": "Run"
+      },
+      "modes": [
+        {
+          "mode": "baseline",
+          "expect": {
+            "total": 23,
+            "pass": 23,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "fixed",
+          "context": "default",
+          "expect": {
+            "total": 23,
+            "pass": 23,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "disabled",
+          "context": "default",
+          "expect": {
+            "total": 23,
+            "pass": 23,
+            "fail": 0,
+            "skip": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "bound.Inventory",
+      "kind": "bound",
+      "assembly": "TwinCells.Tests.Parts",
+      "parts": [
+        "08-Inventory"
+      ],
+      "note": "M1 B6a (tests-matrix 1.2 row 8; the later row Inventory.managed moved in, with Invoke-ResetBoundary): the Alpha2 route-E InventorySlotChecks on the actual legacy NetNode parser and consumer inside TwinCells.dll and ResetBoundaryCheck, the module installed or switched off through ModuleHost.InstallForTest; modes baseline (TC_INVENTORY_DISABLE), fixed, disabled (the inner switch COOP_INVENTORY_SLOTS_DISABLE, call time), reset (ResetBoundaryCheck); plus the module line, the three transpiler decisions sites=1/1, the transpilers on the three targets and a complete rollback",
+      "files": [
+        {
+          "in": "suite",
+          "path": "bound/BoundKit.cs",
+          "sha256": "3436C48E6878F447B8AF3640D75359270D0B973697473F76DEA648EF45316BD8",
+          "note": "new in M1 B5a: the bound suites kit (InstallForTest with the build data of TwinCells.dll, result lines, cleanup)"
+        },
+        {
+          "in": "suite",
+          "path": "08-Inventory/InventorySlotChecks.cs",
+          "sha256": "953149A6E98BEF6CD2AAF3457F47F3ECD1082E5A3CE153BE91718C120952C479",
+          "from": "CoopInventoryFix/InventorySlotChecks.cs",
+          "alpha2Sha256": "5C94C587BC94CD852254212E9B62A976BD615892997EC3A0F0D2AD973A450C38",
+          "copy": "derived",
+          "note": "Run calls the bound driver's Install hook where it called InventorySlotPatch.Install() (the driver installs through ModuleHost.InstallForTest or switches the module off in baseline, which installed nothing in Alpha2 either); the 36 checks and the 6 repair oracles are unchanged"
+        },
+        {
+          "in": "suite",
+          "path": "08-Inventory/ResetBoundaryCheck.cs",
+          "sha256": "B2A2AAE2C042A9BB09AA3215967AB46F4C1BDACB59682968AFED421273A69FA1",
+          "from": "CoopInventoryFix/ResetBoundaryCheck.cs",
+          "alpha2Sha256": "267F7D8A28D4466C2310DDB8FD583ED1CF0E9946F0488FC0CB197BAEEA2B49F7",
+          "copy": "derived",
+          "note": "Run(true) calls the bound driver's Install hook where it called InventorySlotPatch.Install(); the check is unchanged"
+        },
+        {
+          "in": "suite",
+          "path": "08-Inventory/InventoryBound.cs",
+          "sha256": "64883B7ACD07F9E11FAC7BF5E2A52BBA320602950CAED57B3CDE95FF20C9513B",
+          "note": "new in M1 B6a: the bound driver replacing Test-Managed.ps1, Invoke-Managed.ps1 and Invoke-ResetBoundary.ps1"
+        }
+      ],
+      "dirs": [],
+      "subjects": [],
+      "references": [
+        "build",
+        "refdir:GameProxy.dll",
+        "refdir:HaxeProxy.dll",
+        "refdir:HashlinkSharp.dll",
+        "refdir:HashlinkNET.Bytecode.dll",
+        "refdir:ModCore.dll",
+        "refdir:ModCore.Common.dll",
+        "refdir:0Harmony.dll",
+        "refdir:Serilog.dll",
+        "refdir:Newtonsoft.Json.dll"
+      ],
+      "load": [
+        "build",
+        "refdir:*"
+      ],      "entry": {
+        "type": "TwinCells.Tests.Parts.Bound.InventoryBound",
+        "method": "Run"
+      },
+      "modes": [
+        {
+          "mode": "baseline",
+          "expect": {
+            "total": 43,
+            "pass": 37,
+            "fail": 6,
+            "skip": 0,
+            "failed": [
+              "both-slots-before-one-frame",
+              "reverse-slot-arrival-order",
+              "latest-per-slot-preserves-last-arrival-order",
+              "position-gate-preserves-both-pending-slots",
+              "two-peer-state-isolation",
+              "same-permanent-item-arrival-order"
+            ]
+          }
+        },
+        {
+          "mode": "fixed",
+          "context": "default",
+          "expect": {
+            "total": 43,
+            "pass": 43,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "disabled",
+          "context": "default",
+          "expect": {
+            "total": 43,
+            "pass": 37,
+            "fail": 6,
+            "skip": 0,
+            "failed": [
+              "both-slots-before-one-frame",
+              "reverse-slot-arrival-order",
+              "latest-per-slot-preserves-last-arrival-order",
+              "position-gate-preserves-both-pending-slots",
+              "two-peer-state-isolation",
+              "same-permanent-item-arrival-order"
+            ]
+          }
+        },
+        {
+          "mode": "reset",
+          "context": "default",
+          "expect": {
+            "total": 7,
+            "pass": 7,
+            "fail": 0,
+            "skip": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "bound.MobRegistration",
+      "kind": "bound",
+      "assembly": "TwinCells.Tests.Parts",
+      "parts": [
+        "11-MobRegistration"
+      ],
+      "note": "M1 B6b (tests-matrix 1.2 row 11; the later row MobRegistration.managed moved in): the Alpha2 route-S MobRegistrationChecks on the actual legacy registry (TryGetMobSyncId, AddTrackedMobLocked, EnsureMobTracked, the MOBREG parser and consumer, the reset) inside TwinCells.dll with its explicit native leaves, the module installed or switched off through ModuleHost.InstallForTest; modes baseline (TC_MOB_REGISTRATION_DISABLE), fixed, disabled (the inner switch COOP_MOB_REGISTRATION_DISABLE, call time); plus the module line, the transpiler decision sites=1/1 (slot 5), the transpiler on AddTrackedMobLocked and a complete rollback",
+      "files": [
+        {
+          "in": "suite",
+          "path": "bound/BoundKit.cs",
+          "sha256": "3436C48E6878F447B8AF3640D75359270D0B973697473F76DEA648EF45316BD8",
+          "note": "new in M1 B5a: the bound suites kit (InstallForTest with the build data of TwinCells.dll, result lines, cleanup)"
+        },
+        {
+          "in": "suite",
+          "path": "11-MobRegistration/MobRegistrationChecks.cs",
+          "sha256": "6D5F3C478BF33A82BA7F81E6863086B0ACB3F5451E3E399E5FA17A4B9548CE23",
+          "from": "CoopMobRegistrationFix/MobRegistrationChecks.cs",
+          "alpha2Sha256": "0B150C03E8A3C1D10C6763745E5D846D2682B343A478A71157DAF2CF6180D0AC",
+          "copy": "derived",
+          "note": "Run calls the bound driver's Install hook where it called MobRegistrationPatch.Install() (the driver installs through ModuleHost.InstallForTest or switches the module off in baseline, which installed nothing in Alpha2 either); the 32 checks and the 8 repair oracles are unchanged"
+        },
+        {
+          "in": "suite",
+          "path": "11-MobRegistration/MobRegistrationBound.cs",
+          "sha256": "342E680944460447F5757D4A3C55C7F7719EAA7FA9957183B690079D8F07E672",
+          "note": "new in M1 B6b: the bound driver replacing Test-Managed.ps1 and Invoke-Managed.ps1"
+        }
+      ],
+      "dirs": [],
+      "subjects": [],
+      "references": [
+        "build",
+        "refdir:GameProxy.dll",
+        "refdir:HaxeProxy.dll",
+        "refdir:HashlinkSharp.dll",
+        "refdir:HashlinkNET.Bytecode.dll",
+        "refdir:ModCore.dll",
+        "refdir:ModCore.Common.dll",
+        "refdir:0Harmony.dll",
+        "refdir:Serilog.dll",
+        "refdir:Newtonsoft.Json.dll"
+      ],
+      "load": [
+        "build",
+        "refdir:*"
+      ],      "entry": {
+        "type": "TwinCells.Tests.Parts.Bound.MobRegistrationBound",
+        "method": "Run"
+      },
+      "modes": [
+        {
+          "mode": "baseline",
+          "context": "default",
+          "expect": {
+            "total": 39,
+            "pass": 31,
+            "fail": 8,
+            "skip": 0,
+            "failed": [
+              "actual-preupdate-ensure-entry-keeps-unbound-candidate",
+              "failed-lookup-never-commits-id-zero",
+              "several-failed-lookups-never-overwrite-zero-or-orphan",
+              "actual-parser-consumer-binds-natural-candidate",
+              "two-runtime-births-bind-separate-native-candidates",
+              "lookup-false-positive-out-cannot-commit",
+              "lookup-success-zero-cannot-create-new-commit",
+              "fresh-generation-does-not-reuse-old-native-candidate"
+            ]
+          }
+        },
+        {
+          "mode": "fixed",
+          "context": "default",
+          "expect": {
+            "total": 39,
+            "pass": 39,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "disabled",
+          "context": "default",
+          "expect": {
+            "total": 39,
+            "pass": 31,
+            "fail": 8,
+            "skip": 0,
+            "failed": [
+              "actual-preupdate-ensure-entry-keeps-unbound-candidate",
+              "failed-lookup-never-commits-id-zero",
+              "several-failed-lookups-never-overwrite-zero-or-orphan",
+              "actual-parser-consumer-binds-natural-candidate",
+              "two-runtime-births-bind-separate-native-candidates",
+              "lookup-false-positive-out-cannot-commit",
+              "lookup-success-zero-cannot-create-new-commit",
+              "fresh-generation-does-not-reuse-old-native-candidate"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "bound.Network",
+      "kind": "bound",
+      "assembly": "TwinCells.Tests.Parts",
+      "parts": [
+        "12-Network"
+      ],
+      "note": "M1 B6b (tests-matrix 1.2 row 12; the later row Network.offline moved in): the Alpha2 route-S QueuePatchChecks on the actual legacy LatestValueQueue<(int,int),MobMoveSnapshot> (constructor, Upsert, Clear, DroppedCount) inside TwinCells.dll, the module installed or switched off through ModuleHost.InstallForTest; modes baseline (TC_NETWORK_DISABLE), fixed, disabled (the inner switch COOP_NETWORK_REORDER_DISABLE, call time); plus the module line, the prefix on the closed Upsert and a complete rollback",
+      "files": [
+        {
+          "in": "suite",
+          "path": "bound/BoundKit.cs",
+          "sha256": "3436C48E6878F447B8AF3640D75359270D0B973697473F76DEA648EF45316BD8",
+          "note": "new in M1 B5a: the bound suites kit (InstallForTest with the build data of TwinCells.dll, result lines, cleanup)"
+        },
+        {
+          "in": "suite",
+          "path": "12-Network/QueuePatchChecks.cs",
+          "sha256": "E8C9594A827E5BDC51DDD32C321DB33DDAE59E55527431B7FA952323762E0514",
+          "from": "CoopNetworkFixes/QueuePatchChecks.cs",
+          "alpha2Sha256": "C79E6CB2F2194340563517DAE9C8ADD083F777EB55A4FCA0FDE6F51583469837",
+          "copy": "derived",
+          "note": "Run calls the bound driver's Install hook where it called MobMoveQueuePatch.Install() (the driver installs through ModuleHost.InstallForTest or switches the module off in baseline, which installed nothing in Alpha2 either); the 21 checks and the two expected baseline failures are unchanged"
+        },
+        {
+          "in": "suite",
+          "path": "12-Network/NetworkBound.cs",
+          "sha256": "882A6628A7A2F5E3679128C2BF1E8C82AF113688AD7798F1A7BBFA610F8C68DE",
+          "note": "new in M1 B6b: the bound driver replacing Test-Offline.ps1 and Invoke-QueueFixture.ps1"
+        }
+      ],
+      "dirs": [],
+      "subjects": [],
+      "references": [
+        "build",
+        "refdir:GameProxy.dll",
+        "refdir:HaxeProxy.dll",
+        "refdir:HashlinkSharp.dll",
+        "refdir:HashlinkNET.Bytecode.dll",
+        "refdir:ModCore.dll",
+        "refdir:ModCore.Common.dll",
+        "refdir:0Harmony.dll",
+        "refdir:Serilog.dll",
+        "refdir:Newtonsoft.Json.dll"
+      ],
+      "load": [
+        "build",
+        "refdir:*"
+      ],      "entry": {
+        "type": "TwinCells.Tests.Parts.Bound.NetworkBound",
+        "method": "Run"
+      },
+      "modes": [
+        {
+          "mode": "baseline",
+          "expect": {
+            "total": 27,
+            "pass": 25,
+            "fail": 2,
+            "skip": 0,
+            "failed": [
+              "newestPendingSurvivesReordering",
+              "burstKeepsNewestPending"
+            ]
+          }
+        },
+        {
+          "mode": "fixed",
+          "context": "default",
+          "expect": {
+            "total": 27,
+            "pass": 27,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "disabled",
+          "context": "default",
+          "expect": {
+            "total": 27,
+            "pass": 25,
+            "fail": 2,
+            "skip": 0,
+            "failed": [
+              "newestPendingSurvivesReordering",
+              "burstKeepsNewestPending"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "bound.RuneDrop",
+      "kind": "bound",
+      "assembly": "TwinCells.Tests.Parts",
+      "parts": [
+        "15-RuneDrop"
+      ],
+      "note": "M1 B6b (tests-matrix 1.2 row 15; the later row RuneDrop.managed moved in): the Alpha2 route-S RuneDropChecks on the actual legacy ReceiveRuneProgress and ApplyPendingPermanentProgress inside TwinCells.dll with its explicit native and UI leaves, the module installed or switched off through ModuleHost.InstallForTest; modes baseline (TC_RUNE_DROP_DISABLE), fixed, disabled (the inner switch COOP_RUNE_DROP_DISABLE, call time); plus the module line, the transpiler decision sites=1/1 (slot 6), the transpiler on ApplyPendingPermanentProgress and a complete rollback",
+      "files": [
+        {
+          "in": "suite",
+          "path": "bound/BoundKit.cs",
+          "sha256": "3436C48E6878F447B8AF3640D75359270D0B973697473F76DEA648EF45316BD8",
+          "note": "new in M1 B5a: the bound suites kit (InstallForTest with the build data of TwinCells.dll, result lines, cleanup)"
+        },
+        {
+          "in": "suite",
+          "path": "15-RuneDrop/RuneDropChecks.cs",
+          "sha256": "FC211CD6F8FEBBA179D9858445A5FF913BEA5D386017431C96F459BADF1552D3",
+          "from": "CoopRuneDropFix/RuneDropChecks.cs",
+          "alpha2Sha256": "E3EC77E830DDDF3F2C8544F4EC13075B50949AC56DC10D9BE9A5F8B7525E4EB6",
+          "copy": "derived",
+          "note": "Run calls the bound driver's Install hook where it called RuneDropPatch.Install() (the driver installs through ModuleHost.InstallForTest or switches the module off in baseline, which installed nothing in Alpha2 either); the 45 checks and the 4 repair oracles are unchanged"
+        },
+        {
+          "in": "suite",
+          "path": "15-RuneDrop/RuneDropBound.cs",
+          "sha256": "C62E3087CA9B69F6CA7160F572EAD988CAAFAD5D45264CF9FA69F597C86DAA54",
+          "note": "new in M1 B6b: the bound driver replacing Test-Managed.ps1 and Invoke-Managed.ps1"
+        }
+      ],
+      "dirs": [],
+      "subjects": [],
+      "references": [
+        "build",
+        "refdir:GameProxy.dll",
+        "refdir:HaxeProxy.dll",
+        "refdir:HashlinkSharp.dll",
+        "refdir:HashlinkNET.Bytecode.dll",
+        "refdir:ModCore.dll",
+        "refdir:ModCore.Common.dll",
+        "refdir:0Harmony.dll",
+        "refdir:Serilog.dll",
+        "refdir:Newtonsoft.Json.dll"
+      ],
+      "load": [
+        "build",
+        "refdir:*"
+      ],      "entry": {
+        "type": "TwinCells.Tests.Parts.Bound.RuneDropBound",
+        "method": "Run"
+      },
+      "modes": [
+        {
+          "mode": "baseline",
+          "context": "default",
+          "expect": {
+            "total": 52,
+            "pass": 48,
+            "fail": 4,
+            "skip": 0,
+            "failed": [
+              "actual-original-parser-award-retires-only-existing-LadderKey",
+              "duplicate-progress-never-retires-twice",
+              "original-award-retry-still-works",
+              "offscreen-native-icon-culling-does-not-block-cleanup"
+            ]
+          }
+        },
+        {
+          "mode": "fixed",
+          "context": "default",
+          "expect": {
+            "total": 52,
+            "pass": 52,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "disabled",
+          "context": "default",
+          "expect": {
+            "total": 52,
+            "pass": 48,
+            "fail": 4,
+            "skip": 0,
+            "failed": [
+              "actual-original-parser-award-retires-only-existing-LadderKey",
+              "duplicate-progress-never-retires-twice",
+              "original-award-retry-still-works",
+              "offscreen-native-icon-culling-does-not-block-cleanup"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "bound.Load",
+      "kind": "bound",
+      "assembly": "TwinCells.Tests.Parts",
+      "parts": [
+        "09-Load"
+      ],
+      "note": "M1 B6 fixes round 1 (finding: part 9's DCCM file-pin checks had offline tests only for the matching path; new in M1, no Alpha2 file, on top of rules.Load): the real row 9 of TwinCells.dll installed through ModuleHost.InstallForTest under the FileMatches test seam (TestOverrides.FileMatches); per mode the DCCM files each check site asks for and in which order, the reaction (SRC's texts; CoopLoadFix.Initialize catches, so the module line says harmony=0; nothing patched), the HookEntry prefix with Priority.Last on a match, and the rollback; modes match, hls (HashlinkSharp.dll does not match), harmony (0Harmony.dll does not match), disabled (the inner switch COOP_LOAD_CHAIN_DISABLE)",
+      "files": [
+        {
+          "in": "suite",
+          "path": "bound/BoundKit.cs",
+          "sha256": "3436C48E6878F447B8AF3640D75359270D0B973697473F76DEA648EF45316BD8",
+          "note": "new in M1 B5a: the bound suites kit (InstallForTest with the build data of TwinCells.dll, result lines, cleanup)"
+        },
+        {
+          "in": "suite",
+          "path": "09-Load/LoadBound.cs",
+          "sha256": "2E64F8A2EF9ADCCCB1D2C9609E2B43D8978FEA57E11D05105510E20F803C7DFD",
+          "note": "new in M1 B6 fixes round 1: the bound driver of part 9's DCCM file checks (from the B6 behaviour verifier's adversarial modes adv-load-match, -hls, -harmony, plus the inner switch)"
+        }
+      ],
+      "dirs": [],
+      "subjects": [],
+      "references": [
+        "build",
+        "refdir:GameProxy.dll",
+        "refdir:HaxeProxy.dll",
+        "refdir:HashlinkSharp.dll",
+        "refdir:HashlinkNET.Bytecode.dll",
+        "refdir:ModCore.dll",
+        "refdir:ModCore.Common.dll",
+        "refdir:0Harmony.dll",
+        "refdir:Serilog.dll",
+        "refdir:Newtonsoft.Json.dll"
+      ],
+      "load": [
+        "build",
+        "refdir:*"
+      ],
+      "entry": {
+        "type": "TwinCells.Tests.Parts.Bound.LoadBound",
+        "method": "Run"
+      },
+      "modes": [
+        {
+          "mode": "match",
+          "context": "default",
+          "expect": {
+            "total": 6,
+            "pass": 6,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "hls",
+          "expect": {
+            "total": 6,
+            "pass": 6,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "harmony",
+          "expect": {
+            "total": 6,
+            "pass": 6,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "disabled",
+          "expect": {
+            "total": 6,
+            "pass": 6,
+            "fail": 0,
+            "skip": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "bound.BossOutro",
+      "kind": "bound",
+      "assembly": "TwinCells.Tests.Parts",
+      "parts": [
+        "21-BossOutro"
+      ],
+      "note": "M1 B7a (tests-matrix 1.2 row 21; the later row BossOutro.bind moved in): Alpha2's Test-Bind steps without the IL-pin step, on BossOutroPatch inside TwinCells.dll (VerifyFiles, ValidateProxy gone, Bind, BindHook, the three Harmony patches under a private owner, the three patched calls with null arguments, no fault, unpatch; mode bind), and the real module through ModuleHost.InstallForTest, which fails closed offline at its native subscription with its three Harmony patches undone (mode module)",
+      "files": [
+        {
+          "in": "suite",
+          "path": "bound/BoundKit.cs",
+          "sha256": "3436C48E6878F447B8AF3640D75359270D0B973697473F76DEA648EF45316BD8",
+          "note": "new in M1 B5a: the bound suites kit (InstallForTest with the build data of TwinCells.dll, result lines, cleanup)"
+        },
+        {
+          "in": "suite",
+          "path": "21-BossOutro/BossOutroBound.cs",
+          "sha256": "8BE5C215336446F237EBC7F97E3249ED85C6DEAB31C0054AA1D6FC73AB6DB4EE",
+          "note": "new in M1 B7a: the bound driver replacing Test-Bind.ps1 (its steps ported in order, without the IL pins)"
+        }
+      ],
+      "dirs": [],
+      "subjects": [],
+      "references": [
+        "build",
+        "refdir:GameProxy.dll",
+        "refdir:HaxeProxy.dll",
+        "refdir:HashlinkSharp.dll",
+        "refdir:HashlinkNET.Bytecode.dll",
+        "refdir:ModCore.dll",
+        "refdir:ModCore.Common.dll",
+        "refdir:0Harmony.dll",
+        "refdir:Serilog.dll",
+        "refdir:Newtonsoft.Json.dll"
+      ],
+      "load": [
+        "build",
+        "refdir:*"
+      ],
+      "entry": {
+        "type": "TwinCells.Tests.Parts.Bound.BossOutroBound",
+        "method": "Run"
+      },
+      "modes": [
+        {
+          "mode": "bind",
+          "context": "default",
+          "expect": {
+            "total": 10,
+            "pass": 10,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "module",
+          "context": "default",
+          "expect": {
+            "total": 7,
+            "pass": 7,
+            "fail": 0,
+            "skip": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "bound.BossTarget",
+      "kind": "bound",
+      "assembly": "TwinCells.Tests.Parts",
+      "parts": [
+        "22-BossTarget"
+      ],
+      "note": "M1 B7a (tests-matrix 1.2 row 22; the later row BossTarget.glue moved in): the Alpha2 glue checks of CoopBossTargetGlue.cs ported in order on CoopBossTargetPatch inside TwinCells.dll, the module installed through ModuleHost.InstallForTest; modes main (four patches exactly once, idempotence, the bodies that return before any game call, per-target counting of BeforeDisposeSlot on DisposeClientSlot and DisposeClientSlotForSubLevelTransition, the rollback), killswitch (the inner switch COOP_BOSS_TARGET_DISABLE) and rollback (a foreign prefix under the part's Harmony id: the exactly-once check refuses and nothing is left)",
+      "files": [
+        {
+          "in": "suite",
+          "path": "bound/BoundKit.cs",
+          "sha256": "3436C48E6878F447B8AF3640D75359270D0B973697473F76DEA648EF45316BD8",
+          "note": "new in M1 B5a: the bound suites kit (InstallForTest with the build data of TwinCells.dll, result lines, cleanup)"
+        },
+        {
+          "in": "suite",
+          "path": "22-BossTarget/BossTargetBound.cs",
+          "sha256": "FBA37212FFDD2505DA53B94F6C4A9766EEF8D19D211E17E09571A84C44A74340",
+          "note": "new in M1 B7a: the bound driver replacing CoopBossTargetGlue.cs, Run-Glue.ps1 and the glue group of Test-Managed.ps1 (the glue's checks ported in order)"
+        }
+      ],
+      "dirs": [],
+      "subjects": [],
+      "references": [
+        "build",
+        "refdir:GameProxy.dll",
+        "refdir:HaxeProxy.dll",
+        "refdir:HashlinkSharp.dll",
+        "refdir:HashlinkNET.Bytecode.dll",
+        "refdir:ModCore.dll",
+        "refdir:ModCore.Common.dll",
+        "refdir:0Harmony.dll",
+        "refdir:Serilog.dll",
+        "refdir:Newtonsoft.Json.dll"
+      ],
+      "load": [
+        "build",
+        "refdir:*"
+      ],
+      "entry": {
+        "type": "TwinCells.Tests.Parts.Bound.BossTargetBound",
+        "method": "Run"
+      },
+      "modes": [
+        {
+          "mode": "main",
+          "context": "default",
+          "expect": {
+            "total": 26,
+            "pass": 26,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "killswitch",
+          "expect": {
+            "total": 7,
+            "pass": 7,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "rollback",
+          "context": "default",
+          "expect": {
+            "total": 10,
+            "pass": 10,
+            "fail": 0,
+            "skip": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "bound.PartyHud",
+      "kind": "bound",
+      "assembly": "TwinCells.Tests.Parts",
+      "parts": [
+        "28-PartyHud"
+      ],
+      "note": "M1 B8b (tests-matrix 1.2 row 28; the later row PartyHud.install moved in): Alpha2's Test-Install checks in its order without the binary and IL pins and without the QA probe's label fixture, on CoopPartyHudPatch inside TwinCells.dll installed as module 28 through ModuleHost.InstallForTest; modes install (five patches by owner, Ready and Running, symbolicPin core (D-M1-12), the HandleLine prefix on four lines, the patched originals on a game-free LifeSlot, the first fault trips; the gate built in row 28's call, the rollback) and disabled (COOP_PARTY_HUD_DISABLE=1: nothing patched)",
+      "files": [
+        {
+          "in": "suite",
+          "path": "bound/BoundKit.cs",
+          "sha256": "3436C48E6878F447B8AF3640D75359270D0B973697473F76DEA648EF45316BD8",
+          "note": "new in M1 B5a: the bound suites kit (InstallForTest with the build data of TwinCells.dll, result lines, cleanup)"
+        },
+        {
+          "in": "suite",
+          "path": "28-PartyHud/PartyHudBound.cs",
+          "sha256": "93BF8CD7F3EFAE1A9404290E5CEC7E5EF1821AB7351A176285BE803381F144D1",
+          "note": "new in M1 B8b: the bound driver replacing Test-Install.ps1 (its checks ported in order, without the pins and the probe fixture)"
+        }
+      ],
+      "dirs": [],
+      "subjects": [],
+      "references": [
+        "build",
+        "refdir:GameProxy.dll",
+        "refdir:HaxeProxy.dll",
+        "refdir:HashlinkSharp.dll",
+        "refdir:HashlinkNET.Bytecode.dll",
+        "refdir:ModCore.dll",
+        "refdir:ModCore.Common.dll",
+        "refdir:0Harmony.dll",
+        "refdir:Serilog.dll",
+        "refdir:Newtonsoft.Json.dll"
+      ],
+      "load": [
+        "build",
+        "refdir:*"
+      ],
+      "entry": {
+        "type": "TwinCells.Tests.Parts.Bound.PartyHudBound",
+        "method": "Run"
+      },
+      "modes": [
+        {
+          "mode": "install",
+          "context": "default",
+          "expect": {
+            "total": 26,
+            "pass": 26,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "disabled",
+          "expect": {
+            "total": 12,
+            "pass": 12,
+            "fail": 0,
+            "skip": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "bound.LobbyHandshake",
+      "kind": "bound",
+      "assembly": "TwinCells.Tests.Parts",
+      "parts": [
+        "10-Lobby"
+      ],
+      "note": "M1 B8b (tests-matrix 1.2 row 10: rewritten for the M1 chain; the later row Lobby.handshake moved in): TwinCells.dll's own handshake (protocol 100 and the exact build since M0b) with copies of CoopSyncFixes' four validators and advertisers (part 19 is B10's) under its Harmony id, priorities and order, part 10 installed as module 10 (CAP's First prefix on NotifyProtocolMismatch) and M0b's PeerCompat classification; mode chain: eleven peer lines (Twin Cells with and without CSF, another build, Alpha2, Alpha1, 0.5.1, two CAP rejects) through the real HarmonyX, the prefix order and the CAP prefix (VERSION is gone, D-M1-13), every patch undone",
+      "files": [
+        {
+          "in": "suite",
+          "path": "bound/BoundKit.cs",
+          "sha256": "3436C48E6878F447B8AF3640D75359270D0B973697473F76DEA648EF45316BD8",
+          "note": "new in M1 B5a: the bound suites kit (InstallForTest with the build data of TwinCells.dll, result lines, cleanup)"
+        },
+        {
+          "in": "suite",
+          "path": "10-Lobby/LobbyHandshakeBound.cs",
+          "sha256": "D7BD4A768DE1C2F8C39C8BC960921A0D14E724F1FE0D81B69658AABAD7EADD2A",
+          "note": "new in M1 B8b: the bound driver replacing Test-HandshakeChain.ps1 for the M1 chain (no VERSION, D-M1-13)"
+        }
+      ],
+      "dirs": [],
+      "subjects": [],
+      "references": [
+        "build",
+        "refdir:GameProxy.dll",
+        "refdir:HaxeProxy.dll",
+        "refdir:HashlinkSharp.dll",
+        "refdir:HashlinkNET.Bytecode.dll",
+        "refdir:ModCore.dll",
+        "refdir:ModCore.Common.dll",
+        "refdir:0Harmony.dll",
+        "refdir:Serilog.dll",
+        "refdir:Newtonsoft.Json.dll"
+      ],
+      "load": [
+        "build",
+        "refdir:*"
+      ],
+      "entry": {
+        "type": "TwinCells.Tests.Parts.Bound.LobbyHandshakeBound",
+        "method": "Run"
+      },
+      "modes": [
+        {
+          "mode": "chain",
+          "context": "default",
+          "expect": {
+            "total": 19,
+            "pass": 19,
+            "fail": 0,
+            "skip": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "bound.ShrineDeath",
+      "kind": "bound",
+      "assembly": "TwinCells.Tests.Parts",
+      "parts": [
+        "16-ShrineDeath",
+        "17-Shrine"
+      ],
+      "note": "M1 B9a (tests-matrix 1.2 row 16; the guards part of the later row ShrineDeath.managed moved in): Alpha2's GuardChecks (exact copy) against ShrineLateDeathGuard inside TwinCells.dll (mode guards: its 34 checks by name and its count); part 16, the game-init row, through ModuleHost.InstallForTest and ModuleHost.GameInit while CoopSyncFixes is not built (B10): deferred at Install, then failed closed at game init with SRC's texts and nothing patched, hooked or journaled (mode gameinit: no part 17, 'Exact companion required: ShrineReplicaPatch'; mode csf-absent: a stand-in installed part 17, 'Exact companion required: CoopSyncFixes', the CSF-absent failure of migration design 4.1 row B9); mode switched-off: TC_SHRINE_DEATH_DISABLE and its alias COOP_PACK_SHRINE_DEATH_DISABLE. M1 B9 fixes round 1 (verifier finding 'Companion's requireEnabled check of part 17 is never false'): modes companion-not-ready and companion-disabled, a stand-in part 17 present but not Ready, or Ready and Disabled: 'Enabled companion required: ShrineReplicaPatch' (SRC Companion's requireEnabled) before the CoopSyncFixes check. M1 B10b (gap G9-B10-4: part 16's check of part 11 with requireEnabled was unreachable while CoopSyncFixes was absent): modes companion-11-not-ready and companion-11-disabled, rows 11, 16, 17 and 19 with stand-ins for 11, 17 and 19 (part 17 Ready, CoopSyncFixes Present), part 11 present but not Ready, or Ready and Disabled: SRC's 'Enabled companion required: MobRegistrationPatch' at game init, nothing patched, hooked or journaled. No mode patches, so every mode runs collectible and unloads",
+      "files": [
+        {
+          "in": "suite",
+          "path": "bound/BoundKit.cs",
+          "sha256": "3436C48E6878F447B8AF3640D75359270D0B973697473F76DEA648EF45316BD8",
+          "note": "new in M1 B5a: the bound suites kit (InstallForTest with the build data of TwinCells.dll, result lines, cleanup)"
+        },
+        {
+          "in": "suite",
+          "path": "16-ShrineDeath/GuardChecks.cs",
+          "sha256": "96D1C06F7FC29A291F809AD82B54CE2C2232DF6B26F4FDF2288DFDED3C47009B",
+          "from": "CoopShrineDeathFix/GuardChecks.cs",
+          "alpha2Sha256": "96D1C06F7FC29A291F809AD82B54CE2C2232DF6B26F4FDF2288DFDED3C47009B",
+          "copy": "exact"
+        },
+        {
+          "in": "suite",
+          "path": "16-ShrineDeath/ShrineDeathBound.cs",
+          "sha256": "E9B24056470BFC0E2FE5DF831F247CD6B1914E9ED175BC189089C0AACB64DAA8",
+          "note": "new in M1 B9a: the bound driver replacing Test-Guards.ps1 (mode guards) and the part-16 install and game-init checks while CoopSyncFixes is not built; M1 B10b: the CSF-absent check asks ModuleHost.Present (TypeIfPresent is deleted), modes companion-11-not-ready and companion-11-disabled"
+        }
+      ],
+      "dirs": [],
+      "subjects": [],
+      "references": [
+        "build",
+        "refdir:GameProxy.dll",
+        "refdir:HaxeProxy.dll",
+        "refdir:HashlinkSharp.dll",
+        "refdir:HashlinkNET.Bytecode.dll",
+        "refdir:ModCore.dll",
+        "refdir:ModCore.Common.dll",
+        "refdir:0Harmony.dll",
+        "refdir:Serilog.dll",
+        "refdir:Newtonsoft.Json.dll"
+      ],
+      "load": [
+        "build",
+        "refdir:*"
+      ],
+      "entry": {
+        "type": "TwinCells.Tests.Parts.Bound.ShrineDeathBound",
+        "method": "Run"
+      },
+      "modes": [
+        {
+          "mode": "guards",
+          "expect": {
+            "total": 35,
+            "pass": 35,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "gameinit",
+          "expect": {
+            "total": 11,
+            "pass": 11,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "csf-absent",
+          "expect": {
+            "total": 10,
+            "pass": 10,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "companion-not-ready",
+          "expect": {
+            "total": 9,
+            "pass": 9,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "companion-disabled",
+          "expect": {
+            "total": 9,
+            "pass": 9,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "companion-11-not-ready",
+          "expect": {
+            "total": 12,
+            "pass": 12,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "companion-11-disabled",
+          "expect": {
+            "total": 12,
+            "pass": 12,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "switched-off",
+          "expect": {
+            "total": 8,
+            "pass": 8,
+            "fail": 0,
+            "skip": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "bound.Shrine",
+      "kind": "bound",
+      "assembly": "TwinCells.Tests.Parts",
+      "parts": [
+        "11-MobRegistration",
+        "17-Shrine"
+      ],
+      "note": "M1 B9a (tests-matrix 1.2 row 17): part 17 through ModuleHost.InstallForTest while CoopSyncFixes is not built (B10): mode csf-absent (SRC's 'CoopShrineFix requires reviewed CoopSyncFixes FFF00CA3', nothing patched, hooked or journaled, the failed row not Present (TypeIfPresent was deleted in M1 B10b), a second Install rethrows the remembered error), check-order (part 11 switched off: still the CoopSyncFixes text, SRC's check order) and switched-off (TC_SHRINE_DISABLE and its alias COOP_PACK_SHRINE_DISABLE). Alpha2's ShrineReplicaChecks stay in the later row Shrine.managed (B10). No mode patches, so every mode runs collectible and unloads",
+      "files": [
+        {
+          "in": "suite",
+          "path": "bound/BoundKit.cs",
+          "sha256": "3436C48E6878F447B8AF3640D75359270D0B973697473F76DEA648EF45316BD8",
+          "note": "new in M1 B5a: the bound suites kit (InstallForTest with the build data of TwinCells.dll, result lines, cleanup)"
+        },
+        {
+          "in": "suite",
+          "path": "17-Shrine/ShrineBound.cs",
+          "sha256": "A8BD06C1F02927E61A1EAC16AEC0EED886E0BD2C4CBC5C639CC421AEB3173D22",
+          "note": "new in M1 B9a: the bound driver of part 17's install checks while CoopSyncFixes is not built; M1 B10b: the CSF-absent and failed-row checks ask ModuleHost.Present (TypeIfPresent is deleted)"
+        }
+      ],
+      "dirs": [],
+      "subjects": [],
+      "references": [
+        "build",
+        "refdir:GameProxy.dll",
+        "refdir:HaxeProxy.dll",
+        "refdir:HashlinkSharp.dll",
+        "refdir:HashlinkNET.Bytecode.dll",
+        "refdir:ModCore.dll",
+        "refdir:ModCore.Common.dll",
+        "refdir:0Harmony.dll",
+        "refdir:Serilog.dll",
+        "refdir:Newtonsoft.Json.dll"
+      ],
+      "load": [
+        "build",
+        "refdir:*"
+      ],
+      "entry": {
+        "type": "TwinCells.Tests.Parts.Bound.ShrineBound",
+        "method": "Run"
+      },
+      "modes": [
+        {
+          "mode": "csf-absent",
+          "expect": {
+            "total": 7,
+            "pass": 7,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "check-order",
+          "expect": {
+            "total": 5,
+            "pass": 5,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "switched-off",
+          "expect": {
+            "total": 6,
+            "pass": 6,
+            "fail": 0,
+            "skip": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "bound.DeathSound",
+      "kind": "bound",
+      "assembly": "TwinCells.Tests.Parts",
+      "parts": [
+        "16-ShrineDeath",
+        "25-DeathSound"
+      ],
+      "note": "M1 B9 fixes round 1 (verifier finding 'part 25: the X1 Present condition, the inner kill switch and Priority.Last have no offline behaviour test', and B9b's residual 'part 25's 0Harmony check has no behaviour test under the FileMatches seam'; tests-matrix 1.2 row 25 keeps rules.DeathSound, this suite is added on top of it, as bound.Load was for part 9; no Alpha2 file: it accounts for nothing): mode x1, part 25's Bind with row 16 switched off, deferred and failed at game init (receipts bound only while row 16 is present, migration design 2.3 X1); mode killswitch, COOP_DEATH_SOUND_DISABLE=1 (installed, harmony=0, nothing bound or patched); mode fm, the FileMatches seam false for 0Harmony.dll (SRC's 'Pinned HarmonyX 2.16.1 file changed', nothing patched). No mode patches, so every mode runs collectible and unloads",
+      "files": [
+        {
+          "in": "suite",
+          "path": "bound/BoundKit.cs",
+          "sha256": "3436C48E6878F447B8AF3640D75359270D0B973697473F76DEA648EF45316BD8",
+          "note": "new in M1 B5a: the bound suites kit (InstallForTest with the build data of TwinCells.dll, result lines, cleanup)"
+        },
+        {
+          "in": "suite",
+          "path": "25-DeathSound/DeathSoundBound.cs",
+          "sha256": "178DB8CC6967157F8085E981462B9CFCC20BEE639BC2BCF28FDBDD4683C870AE",
+          "note": "new in M1 B9 fixes round 1: the bound driver of part 25's X1 companion read, its inner kill switch and its 0Harmony file check"
+        }
+      ],
+      "dirs": [],
+      "subjects": [],
+      "references": [
+        "build",
+        "refdir:GameProxy.dll",
+        "refdir:HaxeProxy.dll",
+        "refdir:HashlinkSharp.dll",
+        "refdir:HashlinkNET.Bytecode.dll",
+        "refdir:ModCore.dll",
+        "refdir:ModCore.Common.dll",
+        "refdir:0Harmony.dll",
+        "refdir:Serilog.dll",
+        "refdir:Newtonsoft.Json.dll"
+      ],
+      "load": [
+        "build",
+        "refdir:*"
+      ],
+      "entry": {
+        "type": "TwinCells.Tests.Parts.Bound.DeathSoundBound",
+        "method": "Run"
+      },
+      "modes": [
+        {
+          "mode": "x1",
+          "expect": {
+            "total": 10,
+            "pass": 10,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "killswitch",
+          "expect": {
+            "total": 5,
+            "pass": 5,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "fm",
+          "expect": {
+            "total": 5,
+            "pass": 5,
+            "fail": 0,
+            "skip": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "bound.SyncFixes",
+      "kind": "bound",
+      "assembly": "TwinCells.Tests.Parts",
+      "parts": [
+        "19-SyncFixes"
+      ],
+      "note": "M1 B10a-cont (tests-matrix 1.2 rows 19; migration design 4.1 row B10 'G9 bound PaletteChecks x2, CineGateChecks (+51 source mutants alone), ElevatorRideChecks without the pin section'; the later row SyncFixes.suites moved in): Alpha2's three CoopSyncFixes checks files as derived copies against the CoopSyncFixes inside TwinCells.dll (the shipped bytes, InternalsVisibleTo of TwinCells.Tests.Parts), one named result line per check. Modes palette and palette-pair: PaletteChecks with COOP_TWO_PLAYER_COLORS unset and set to 1 before CoopSyncFixes' type initializer (Test-Palette.ps1 and its -PairProfile); cine-gate: CineGateChecks (rule, monitor, compiled wiring) and Alpha2's report line; elevator: ElevatorRideChecks without the pin section (M1 deletes the pins, port review 6 P2) and the driver's floor of 150 checks; cine-gate-mutants: the 51 source mutants of CineGate-Test-Mutants.ps1 on the 38 parts/19-SyncFixes sources compiled alone with CineGateChecks.cs (in memory with pwsh's Roslyn, against TwinCells.dll, the worker, RefDir and the compile form of RefDir's GameProxy; CS0436 suppressed), the unmutated set passing and every mutant compiling without a new warning and killed. No mode installs, patches or hooks anything",
+      "files": [
+        {
+          "in": "suite",
+          "path": "bound/BoundKit.cs",
+          "sha256": "3436C48E6878F447B8AF3640D75359270D0B973697473F76DEA648EF45316BD8",
+          "note": "new in M1 B5a: the bound suites kit (InstallForTest with the build data of TwinCells.dll, result lines, cleanup)"
+        },
+        {
+          "in": "suite",
+          "path": "19-SyncFixes/PaletteChecks.cs",
+          "sha256": "38CD129EC008667183C2FF559004833354564A13AC92AC4DC534945FF1A86FF5",
+          "from": "CoopSyncFixes/PaletteChecks.cs",
+          "alpha2Sha256": "01EBBC21A0AA290204E908E95CB3FA1E28579D4190C47D941ACEE939332903E9",
+          "copy": "derived",
+          "note": "M1 B10a-cont: its own class against TwinCells.dll's CoopSyncFixes (using static; PlayerPaletteId, TwoPlayerColors and TintDraws are internal) instead of a main-class stand-in compiled with a copy of Colors.cs, so the stand-in members Flags and Disabled go; each check writes a named PASS/FAIL line instead of throwing at the first failure (the profile check is named after its message); the 20 checks, their order, values and names are unchanged"
+        },
+        {
+          "in": "suite",
+          "path": "19-SyncFixes/CineGateChecks.cs",
+          "sha256": "5084D5FA6061E1867261CE8D3CA0994E3731A5CB301FB38C9E23E6FE116996E7",
+          "from": "CoopSyncFixes/CineGateChecks.cs",
+          "alpha2Sha256": "5B69A1D4C8EBB2FF4F8D87B9EC3EB084EACF0BCC78F6E097CE427D44E47429FB",
+          "copy": "derived",
+          "note": "M1 B10a-cont: its own class (CoopSyncFixesCineGateChecks) with using static CoopSyncFixes instead of a partial of CoopSyncFixes, so it binds TwinCells.dll's CoopSyncFixes in this suite (mode cine-gate) and the source type when the driver compiles it with the parts/19-SyncFixes sources (mode cine-gate-mutants); CineGateCheckList writes one named result line per check into the list RunCineGateChecks now takes; the 435 checks, their order, values and names are unchanged"
+        },
+        {
+          "in": "suite",
+          "path": "19-SyncFixes/ElevatorRideChecks.cs",
+          "sha256": "A67CF837773AAB67CDCD9411E493C70FCAE7F2FABC53FAF0797CB8CD1DD66689",
+          "from": "CoopSyncFixes/ElevatorRideChecks.cs",
+          "alpha2Sha256": "C8469F7661B60EC83820917DBC6C09B6918435A6991573F4CD565592A1259EDA",
+          "copy": "derived",
+          "note": "M1 B10a-cont: without the pin section (migration design 4.1 row B10; M1 deletes CoopSyncFixesElevatorRide.Pins and PinMatches, port review 6 P2): the pins group (24 checks) and the 7 checks pin matches the loaded base assembly are comment lines, the glue checks of InitializeElevatorRide and InitializeElevatorProtocol no longer expect a PinMatches call (names unchanged); Check also writes a named PASS/FAIL line into Results; every other check is unchanged (193 -> 162)"
+        },
+        {
+          "in": "suite",
+          "path": "19-SyncFixes/SyncFixesBound.cs",
+          "sha256": "DFDCFAC8A2E803E44C22A60364E62B887EEF4CA9DD24DF3722AD877E15B63F17",
+          "note": "new in M1 B10a-cont: the bound driver replacing Test-Palette.ps1, CineGate-Test-Managed.ps1 with its G9 shim, CineGate-Test-Mutants.ps1 and Elevator-Test-Managed.ps1 (one mode per Alpha2 entry of the CoopSyncFixes row)"
+        }
+      ],
+      "dirs": [],
+      "subjects": [],
+      "references": [
+        "build",
+        "refdir:GameProxy.dll",
+        "refdir:HaxeProxy.dll",
+        "refdir:HashlinkSharp.dll",
+        "refdir:HashlinkNET.Bytecode.dll",
+        "refdir:ModCore.dll",
+        "refdir:ModCore.Common.dll",
+        "refdir:0Harmony.dll",
+        "refdir:Serilog.dll",
+        "refdir:Newtonsoft.Json.dll",
+        "pshome:Microsoft.CodeAnalysis.dll",
+        "pshome:Microsoft.CodeAnalysis.CSharp.dll"
+      ],
+      "load": [
+        "build",
+        "refdir:*"
+      ],
+      "entry": {
+        "type": "TwinCells.Tests.Parts.Bound.SyncFixesBound",
+        "method": "Run"
+      },
+      "modes": [
+        {
+          "mode": "palette",
+          "expect": {
+            "total": 20,
+            "pass": 20,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "palette-pair",
+          "expect": {
+            "total": 20,
+            "pass": 20,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "cine-gate",
+          "expect": {
+            "total": 436,
+            "pass": 436,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "elevator",
+          "expect": {
+            "total": 163,
+            "pass": 163,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "cine-gate-mutants",
+          "expect": {
+            "total": 54,
+            "pass": 54,
+            "fail": 0,
+            "skip": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "bound.OptGuard",
+      "kind": "bound",
+      "assembly": "TwinCells.Tests.Parts",
+      "parts": [
+        "20-Opt"
+      ],
+      "note": "M1 B11-pre (migration design 4.1 row B11: the OptGuardChecks bound suite on TwinCells.dll, closures <= 4096; the later row Diag.optguard moved in, its Alpha2 driver a tooling row): row 20 through ModuleHost.InstallForTest with OptClient and OptMinimap switched off by their inner switches (nothing patches, so the mode runs collectible and unloads); OptHost binds and its four guards are read: each 1..4096 methods, the union over 50, T1 failed closed while CoopSyncFixes is absent, CoopDiag's 23 patch targets not guarded (Alpha2's OptGuardChecks), and every overlap of another built part's patch target with a guard is one named check (port review risk 1), so a change of the overlaps changes the pinned count; modes fm-harmony, fm-hashlink and fm-common: the converted DCCM file checks of part 20 under the FileMatches seam (D-M1-08, checklist K4/K7, gap G9-P-8): the files asked in SRC's order and each sub-part not installed before any patch. M1 B11a (typed R11-R13): mode guard installs row 19 as a stand-in that patches nothing (CoopSyncFixes Present, as in the game when part 20 installs after it), so T1 binds and OptHost's owner members are the typed CoopSyncFixes methods; five guards (T1Guard added, it holds CSF's MatchTrackedNativeLevel and Field); the two overlaps are CSF's level-identity targets ComputeLevelIdentityToken and DoesLevelMatchCurrentIdentityLocked in T2Chain (the two patches OptHost.Foreign allows by identity); new mode csf-absent: row 20 alone, T1 fails closed with SRC's text and no owner member is bound. M1 B11b: mode guard pins the five guard sizes and the union in one check, guard-sizes-pinned (A1Guard 55, A3Guard 67, T1Guard 4, T2Chain 28, T3Proxy 30, union 109; 45 checks): the mutant m20-guarded-no-modcore (OptHost.Guarded without the ModCore assembly) passed every other check. M1 B11 fixes round 1 (verifier finding: OptClient's guarded set was never checked; plant b6 dropped EnsureLegacyImportUnsafe from it and passed): mode guard also binds OptClient (Bind by reflection; nothing patched, OptClient stays switched off) and checks the set its guard reads: sizes by kind pinned (Hook 1, LevelMatch 1, Mirrored 35, 37 methods, all distinct), risk 9's EnsureLegacyImportUnsafe and WriteLegacyImportMarker in it, CoopDiag's 23 targets not in it, and each other part's target in it one named client-overlap check (today CoopSyncFixes' DoesLevelMatchCurrentIdentityLocked as LevelMatch); 73 checks",
+      "files": [
+        {
+          "in": "suite",
+          "path": "bound/BoundKit.cs",
+          "sha256": "3436C48E6878F447B8AF3640D75359270D0B973697473F76DEA648EF45316BD8",
+          "note": "new in M1 B5a: the bound suites kit (InstallForTest with the build data of TwinCells.dll, result lines, cleanup)"
+        },
+        {
+          "in": "suite",
+          "path": "20-Opt/OptGuardBound.cs",
+          "sha256": "5143EE1DB28AE5C009F9999B5B7A967BBB5F0226DA6539F553FCAEDF9EC8FBFF",
+          "note": "new in M1 B11-pre: the bound driver replacing CoopDiag/Test-OptGuardDisjoint.ps1 (part 20's own guards on TwinCells.dll)"
+        }
+      ],
+      "dirs": [],
+      "subjects": [],
+      "references": [
+        "build",
+        "refdir:GameProxy.dll",
+        "refdir:HaxeProxy.dll",
+        "refdir:HashlinkSharp.dll",
+        "refdir:HashlinkNET.Bytecode.dll",
+        "refdir:ModCore.dll",
+        "refdir:ModCore.Common.dll",
+        "refdir:0Harmony.dll",
+        "refdir:Serilog.dll",
+        "refdir:Newtonsoft.Json.dll"
+      ],
+      "load": [
+        "build",
+        "refdir:*"
+      ],
+      "entry": {
+        "type": "TwinCells.Tests.Parts.Bound.OptGuardBound",
+        "method": "Run"
+      },
+      "modes": [
+        {
+          "mode": "guard",
+          "expect": {
+            "total": 73,
+            "pass": 73,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "csf-absent",
+          "expect": {
+            "total": 10,
+            "pass": 10,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "fm-harmony",
+          "expect": {
+            "total": 6,
+            "pass": 6,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "fm-hashlink",
+          "expect": {
+            "total": 6,
+            "pass": 6,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "fm-common",
+          "expect": {
+            "total": 4,
+            "pass": 4,
+            "fail": 0,
+            "skip": 0
+          }
+        }
+      ]
+    }
+  ],
+  "deleted": [
+    {
+      "id": "Diag.pins",
+      "alpha2": [
+        "CoopDiag/CoopDiagPinChecks.cs",
+        "CoopDiag/Test-PackSuite.ps1#suite2"
+      ],
+      "replacedBy": [
+        "G-PATCH (legacy-pins.tsv replica and relied-on rows)",
+        "G6 (no 64-hex literal outside EnvironmentPins.cs)"
+      ],
+      "reason": "CoopDiagPinTable.cs is deleted in M1 (table 1.2): its IL, field and file pins go"
+    },
+    {
+      "id": "Lobby.version",
+      "alpha2": [
+        "CoopLobby/LobbyVersionChecks.cs",
+        "CoopLobby/LobbyVersionReceiptChecks.cs"
+      ],
+      "replacedBy": [
+        "G-IL -Scope legacy (pins the M0b protocol refusal that replaces VERSION)",
+        "G-PARITY DROP rows of LobbyVersion and LobbyVersionRules (B8)"
+      ],
+      "reason": "D-M1-13: VERSION is not compiled (LobbyVersion.cs and LobbyVersionRules.cs deleted); the M0b refusal replaces it, natively proved by V-version-off, V-alpha1-host and V-alpha1-client"
+    },
+    {
+      "id": "Opt.t3proxy",
+      "alpha2": [
+        "CoopOpt/OptT3ProxyChecks.cs",
+        "CoopOpt/OptT3ProxyMutants.json",
+        "CoopOpt/Test-T3LoadedProxy.ps1",
+        "CoopOpt/Test-U12.ps1#B,C"
+      ],
+      "replacedBy": [
+        "G8 (GameProxy member list and ProxyMemberCheck against the runtime GameProxy)",
+        "G-PATCH (every target resolves to exactly one member)"
+      ],
+      "reason": "OptHostT3Proxy.cs (the T3 symbolic fingerprint) is deleted in M1 (table 1.2, 1.7)"
+    },
+    {
+      "id": "BossOutro.proxy",
+      "alpha2": [
+        "CoopBossOutroFix/BossOutroProxyChecks.cs",
+        "CoopBossOutroFix/Test-Managed.ps1#part2"
+      ],
+      "replacedBy": [
+        "G8",
+        "G6"
+      ],
+      "reason": "BossOutroProxyFingerprint.cs is deleted in M1 (one GameProxy verifier, 1.7)"
+    },
+    {
+      "id": "BossTarget.pins",
+      "alpha2": [
+        "CoopBossTargetFix/CoopBossTargetPinChecks.cs",
+        "CoopBossTargetFix/Test-Managed.ps1#pins"
+      ],
+      "replacedBy": [
+        "G-PATCH (legacy-pins.tsv relied-on rows of part 22)",
+        "G8"
+      ],
+      "reason": "CoopBossTargetProxyFingerprint.cs and the IL pins are deleted in M1"
+    },
+    {
+      "id": "BranchVisibility.pins",
+      "alpha2": [
+        "CoopBranchVisibilityFix/Test-Pins.ps1",
+        "CoopBranchVisibilityFix/Get-BaseIlPins.ps1"
+      ],
+      "replacedBy": [
+        "G-PATCH (legacy-pins.tsv)",
+        "G8"
+      ],
+      "reason": "the hashes and IL reads of CoopBranchVisibilityPins.cs go in M1 (1.2)"
+    },
+    {
+      "id": "TransitionGate.pins",
+      "alpha2": [
+        "CoopTransitionGate/Test-Pins.ps1",
+        "CoopTransitionGate/Get-BaseIlPins.ps1"
+      ],
+      "replacedBy": [
+        "G-PATCH (legacy-pins.tsv)",
+        "G8"
+      ],
+      "reason": "the hashes and IL reads of CoopTransitionGatePins.cs go in M1 (1.2)"
+    },
+    {
+      "id": "Revive.portability",
+      "alpha2": [
+        "CoopReviveFix/PortabilityChecks.cs"
+      ],
+      "replacedBy": [
+        "G8 (one GameProxy verifier, 1.7)"
+      ],
+      "reason": "ReviveProxyFingerprint.cs is deleted in M1; PortabilityChecks tested it"
+    }
+  ],
+  "later": [
+    {
+      "id": "ShrineDeath.managed",
+      "owner": "M3",
+      "kind": "bound",
+      "alpha2": [
+        "CoopShrineDeathFix/Test-Managed.ps1",
+        "CoopShrineDeathFix/Invoke-Managed.ps1",
+        "CoopShrineDeathFix/BaseShrineFixture.cs",
+        "CoopShrineDeathFix/LateDeathChecks.cs"
+      ],
+      "reason": "managed modes (row 16): LateDeathChecks and BaseShrineFixture install parts 17 and 16 on CoopSyncFixes (part 19, B10; until then both parts fail closed, bound.ShrineDeath and bound.Shrine); Test-Guards and GuardChecks moved in as bound.ShrineDeath mode guards (M1 B9a). Owner B12 since M1 B11b (gap G10-B11-4): B10b re-deferred the port (engineering review B10b-9; the work is gap G10-B12-1 of offline verification, 27-30 KB fixtures that need derived copies and a default-context Harmony mode, a step of their own). Owner M3 since M1 B12a (gap G10-B12-1 re-deferred: M3's ApplyHostDeath calls part 16's death path, docs/rewrite-targets.tsv M3-apply-host-death)"
+    },
+    {
+      "id": "Shrine.managed",
+      "owner": "M3",
+      "kind": "bound",
+      "alpha2": [
+        "CoopShrineFix/Test-Managed.ps1",
+        "CoopShrineFix/Invoke-Managed.ps1",
+        "CoopShrineFix/ShrineReplicaChecks.cs"
+      ],
+      "reason": "row 17: ShrineReplicaChecks bind CoopSyncFixes (its DeadOnClient leaf) and install part 17, which requires CoopSyncFixes (part 19, B10; until then part 17 fails closed, bound.Shrine) (owner moved from B9 to B10 in M1 B9a; from B10 to B12 in M1 B11b, gap G10-B11-4: B10b re-deferred the port, engineering review B10b-9, work = gap G10-B12-1; owner M3 since M1 B12a, with ShrineDeath.managed)"
+    },
+    {
+      "id": "ReviveCost.names",
+      "owner": "H2",
+      "kind": "lint",
+      "alpha2": [
+        "CoopReviveCostFix/Test-ScriptNames.ps1",
+        "CoopReviveCostFix/Build-UnitModule.ps1",
+        "CoopReviveCostFix/Build.ps1",
+        "CoopReviveCostFix/Inner-ReviveCost.ps1",
+        "CoopReviveCostFix/Run-ReviveCost.ps1",
+        "CoopReviveCostFix/Test-Mutants.ps1",
+        "CoopReviveCostFix/Test-Bind.ps1",
+        "CoopReviveCostFix/Test-Fingerprint.ps1",
+        "CoopReviveCostFix/Test-ProbeBind.ps1"
+      ],
+      "reason": "the QA name lint of the U6 unit scripts (row 29: kept as QA lint); its subjects are native unit scripts that only the harness lane uses, never Twin Cells repository code, so it stays with them (H2 forks the U6 runner); the other eight files were in the Alpha2 row only as lint subjects"
+    }
+  ],
+  "tooling": [
+    {
+      "alpha2": "CoopDiag/Test-OptGuardDisjoint.ps1",
+      "disposition": "replaced by the driver of the bound suite bound.OptGuard (M1 B11-pre; the later row Diag.optguard moved in): part 20's own guards on TwinCells.dll (OptHost's A1Guard, A3Guard, T2Chain and T3Proxy, built by its guard walk through IlBytes) instead of a superset rebuilt from the base mod DLL of an audit host copy; CoopDiag's patch targets from TwinCells.dll's build data, each not guarded; the sizes at most 4096. M1 B11 fixes round 1: Alpha2's script also followed OptClient's roots (Hook_Mob_preUpdate, EnsureMobTracked, UpdateClientMobAiAuthority, the settings methods); B11-pre's driver read OptHost's guards only (a narrowing B11-pre did not record), so mode guard now also reads OptClient's own guarded set (its explicit list of 37 methods, not a transitive closure: OptClient's guard checks exactly that list at run time) with CoopDiag's targets not in it and every other part's target in it a named check"
+    },
+    {
+      "alpha2": "CoopDiag/Test-PackSuite.ps1#suite8",
+      "disposition": "replaced by the bound suite bound.OptGuard (M1 B11-pre): suite 8 of the Alpha2 CoopDiag pack driver ran Test-OptGuardDisjoint.ps1"
+    },
+    {
+      "alpha2": "CoopShrineDeathFix/Test-Guards.ps1",
+      "disposition": "replaced by the driver of the bound suite bound.ShrineDeath, mode guards (M1 B9a): GuardChecks.Run against TwinCells.dll's ShrineLateDeathGuard in a G9 child, its checks by name and count"
+    },
+    {
+      "alpha2": "tests/Invoke-PartSuites.ps1",
+      "disposition": "replaced by build/gates/G9.ps1 (B2b)"
+    },
+    {
+      "alpha2": "tests/suites.json",
+      "disposition": "replaced by tests/offline/parts/suites.json schema 2 (B2b)"
+    },
+    {
+      "alpha2": "tests/Test-GateSensitivity.ps1#D2-D4",
+      "disposition": "ported to the G9 cases of build/gates/Test-GateNegatives.ps1 (B2b)"
+    },
+    {
+      "alpha2": "tests/Test-GateSensitivity.ps1#D1",
+      "disposition": "B5: a planted defect in a bound suite (CorpseRotation fixed mode)"
+    },
+    {
+      "alpha2": "tests/Test-GateSensitivity.ps1#E",
+      "disposition": "B3: a planted defect in a ModuleHost stub turns G10 red (item 13)"
+    },
+    {
+      "alpha2": "tests/Test-GateSensitivity.ps1#A,B,C,F",
+      "disposition": "replaced by the B1 cases of build/gates/Test-GateNegatives.ps1 (G1c, G6, G8, G-IL, G-PARITY, G11)"
+    },
+    {
+      "alpha2": "tests/HostLifecycle.cs",
+      "disposition": "B3: ported to ModuleHost as build/gates/G10 (tests-matrix 2.1)"
+    },
+    {
+      "alpha2": "tests/Invoke-HostHarness.ps1",
+      "disposition": "B3: build/gates/G10/Invoke-ModuleHarness.ps1"
+    },
+    {
+      "alpha2": "tests/PackGates.cs",
+      "disposition": "replaced by G1c, G6, G8, G11 and G-PARITY (B1)"
+    },
+    {
+      "alpha2": "tests/Invoke-FingerprintHarness.ps1",
+      "disposition": "deleted: the per-part fingerprints go, G8 replaces them (1.7)"
+    },
+    {
+      "alpha2": "CoopPerfFix/Run-ReviveWithNewModules.ps1",
+      "disposition": "no managed suite (tests-matrix 1.2 row 13): a native runner, harness lane only"
+    },
+    {
+      "alpha2": "CoopCorpseRotationFix/Test-Managed.ps1",
+      "disposition": "replaced by the bound driver tests/offline/parts/01-CorpseRotation/CorpseRotationBound.cs (B5a): G9 kind bound runs one child per mode"
+    },
+    {
+      "alpha2": "CoopCorpseRotationFix/Invoke-Managed.ps1",
+      "disposition": "replaced by the bound driver CorpseRotationBound.cs and build/gates/G9.ps1 kind bound (B5a): TwinCells.dll and RefDir loaded in a child process of its own per mode, no audit host copy"
+    },
+    {
+      "alpha2": "CoopDeadCameraFix/Test-Managed.ps1",
+      "disposition": "replaced by the bound driver tests/offline/parts/02-DeadCamera/DeadCameraBound.cs (B5a)"
+    },
+    {
+      "alpha2": "CoopDeadCameraFix/Invoke-Managed.ps1",
+      "disposition": "replaced by the bound driver DeadCameraBound.cs and build/gates/G9.ps1 kind bound (B5a)"
+    },
+    {
+      "alpha2": "CoopReviveFix/Test-Managed.ps1",
+      "disposition": "replaced by the bound driver tests/offline/parts/14-Revive/ReviveBoundaryBound.cs (B5a); its PortabilityChecks half is the deleted row Revive.portability"
+    },
+    {
+      "alpha2": "CoopFlintFix/Test-Managed.ps1",
+      "disposition": "replaced by the bound driver tests/offline/parts/06-Flint/FlintBound.cs (B6a): G9 kind bound runs one child per mode"
+    },
+    {
+      "alpha2": "CoopFlintFix/Invoke-Managed.ps1",
+      "disposition": "replaced by the bound driver FlintBound.cs (B6a), which holds its 19 checks ported line for line, and build/gates/G9.ps1 kind bound: TwinCells.dll and RefDir loaded in a child process of its own per mode, no audit host copy"
+    },
+    {
+      "alpha2": "CoopInventoryFix/Test-Managed.ps1",
+      "disposition": "replaced by the bound driver tests/offline/parts/08-Inventory/InventoryBound.cs (B6a)"
+    },
+    {
+      "alpha2": "CoopInventoryFix/Invoke-Managed.ps1",
+      "disposition": "replaced by the bound driver InventoryBound.cs and build/gates/G9.ps1 kind bound (B6a); its Mono.Cecil preflight of the base DLL (NetNode initializer, the INV range of HandleLine) is G-IL's legacy-equals-release check"
+    },
+    {
+      "alpha2": "CoopInventoryFix/Invoke-ResetBoundary.ps1",
+      "disposition": "replaced by mode reset of the bound driver InventoryBound.cs (B6a)"
+    },
+    {
+      "alpha2": "CoopMobRegistrationFix/Test-Managed.ps1",
+      "disposition": "replaced by the bound driver tests/offline/parts/11-MobRegistration/MobRegistrationBound.cs (B6b): G9 kind bound runs one child per mode"
+    },
+    {
+      "alpha2": "CoopMobRegistrationFix/Invoke-Managed.ps1",
+      "disposition": "replaced by the bound driver MobRegistrationBound.cs and build/gates/G9.ps1 kind bound (B6b): TwinCells.dll and RefDir loaded in a child process of its own per mode, no audit host copy; its pin checks of the base, the candidate and GameProxy are G-IL's legacy-equals-release check and G9's RefDir pins"
+    },
+    {
+      "alpha2": "CoopNetworkFixes/Test-Offline.ps1",
+      "disposition": "replaced by the bound driver tests/offline/parts/12-Network/NetworkBound.cs (B6b): G9 kind bound runs one child per mode"
+    },
+    {
+      "alpha2": "CoopNetworkFixes/Invoke-QueueFixture.ps1",
+      "disposition": "replaced by the bound driver NetworkBound.cs and build/gates/G9.ps1 kind bound (B6b); its Mono.Cecil preflight of the base DLL (the invoked queue bodies use no global or native instruction) is G-IL's legacy-equals-release check, its SDK-dependency check RefDir's pinned host files"
+    },
+    {
+      "alpha2": "CoopRuneDropFix/Test-Managed.ps1",
+      "disposition": "replaced by the bound driver tests/offline/parts/15-RuneDrop/RuneDropBound.cs (B6b): G9 kind bound runs one child per mode"
+    },
+    {
+      "alpha2": "CoopRuneDropFix/Invoke-Managed.ps1",
+      "disposition": "replaced by the bound driver RuneDropBound.cs and build/gates/G9.ps1 kind bound (B6b): TwinCells.dll and RefDir loaded in a child process of its own per mode, no audit host copy; its pin checks of the base, the candidate and GameProxy are G-IL's legacy-equals-release check and G9's RefDir pins"
+    },
+    {
+      "alpha2": "CoopBossOutroFix/Test-Bind.ps1",
+      "disposition": "replaced by the bound driver tests/offline/parts/21-BossOutro/BossOutroBound.cs (B7a; the later row BossOutro.bind moved in), its steps ported in order without the IL-pin step (the IL pins are deleted, class PIN; G-PATCH's relied-on rows of build/legacy-pins.tsv replace them), on TwinCells.dll and RefDir in a child process of its own per mode, no audit host copy"
+    },
+    {
+      "alpha2": "CoopBossTargetFix/CoopBossTargetGlue.cs",
+      "disposition": "replaced by the bound driver tests/offline/parts/22-BossTarget/BossTargetBound.cs (B7a; the later row BossTarget.glue moved in), which holds its checks ported in order (ProxyPinMode prints core, D-M1-12) plus per-target counting of BeforeDisposeSlot"
+    },
+    {
+      "alpha2": "CoopBossTargetFix/Run-Glue.ps1",
+      "disposition": "replaced by build/gates/G9.ps1 kind bound (B7a): one child per mode of bound.BossTarget with TwinCells.dll and RefDir, no audit host copy; the mode killswitch sets COOP_BOSS_TARGET_DISABLE in the driver as Run-Glue.ps1 did"
+    },
+    {
+      "alpha2": "CoopBossTargetFix/Test-Managed.ps1#glue",
+      "disposition": "replaced by bound.BossTarget (B7a): its modes main, killswitch and rollback are the glue group's"
+    },
+    {
+      "alpha2": "CoopLobby/Test-HandshakeChain.ps1",
+      "disposition": "replaced by the bound driver tests/offline/parts/10-Lobby/LobbyHandshakeBound.cs (B8b; the later row Lobby.handshake moved in): the M1 chain (TwinCells' protocol-100 handshake of M0b, CoopSyncFixes' validator copies, part 10's CAP and M0b's refusal classification) instead of the VERSION chain, which is not compiled (D-M1-13); one child of bound.LobbyHandshake with TwinCells.dll and RefDir's pinned 0Harmony, no audit host copy"
+    },
+    {
+      "alpha2": "CoopPartyHud/Test-Install.ps1",
+      "disposition": "replaced by the bound driver tests/offline/parts/28-PartyHud/PartyHudBound.cs (B8b; the later row PartyHud.install moved in), its checks ported in order without the binary and IL pins (deleted, class PIN; G-PATCH's relied-on rows of build/legacy-pins.tsv replace them) and without the QA probe's label fixture (the harness lane rebuilds the probe), on TwinCells.dll and RefDir in a child process of its own per mode, no audit host copy; mode disabled sets COOP_PARTY_HUD_DISABLE in the driver as Test-Install -Disabled did"
+    },
+    {
+      "alpha2": "CoopSyncFixes/Test-Palette.ps1",
+      "disposition": "replaced by the bound driver tests/offline/parts/19-SyncFixes/SyncFixesBound.cs (M1 B10a-cont; the later row SyncFixes.suites moved in), modes palette and palette-pair: PaletteChecks against TwinCells.dll's CoopSyncFixes in a G9 child per mode (no copy of Colors.cs, no audit host copy); palette-pair sets COOP_TWO_PLAYER_COLORS=1 before CoopSyncFixes' type initializer as -PairProfile did, palette leaves it unset"
+    },
+    {
+      "alpha2": "CoopSyncFixes/CineGate-Test-Managed.ps1",
+      "disposition": "replaced by bound.SyncFixes mode cine-gate (M1 B10a-cont): CineGateChecks against TwinCells.dll's CoopSyncFixes (the shipped bytes, not the CSF sources compiled with the checks), its report line checked as the script checked it; mode cine-gate-mutants compiles the parts/19-SyncFixes sources with the checks as this script did for each mutant"
+    },
+    {
+      "alpha2": "CoopSyncFixes/CineGate-Test-Mutants.ps1",
+      "disposition": "replaced by bound.SyncFixes mode cine-gate-mutants (M1 B10a-cont): its 51 mutants (the table generated from this script's own, same order and strings) on parts/19-SyncFixes/CoopSyncFixes.Manifest.cs, each compiled in memory with the other 37 parts/19-SyncFixes sources and CineGateChecks.cs (one find exactly once, broken = an error or a warning the unmutated set does not have, killed = a failed check or a throw), each in a collectible context of its own; the unmutated set must pass first"
+    },
+    {
+      "alpha2": "CoopSyncFixes/CineGate-G9-TestManaged-Shim.ps1",
+      "disposition": "not needed (M1 B10a-cont): it adapted Alpha2's G9 entry to Test-Mutants.ps1's relative GameRoot; bound.SyncFixes mode cine-gate-mutants compiles in process with RefDir and the build, no audit host copy"
+    },
+    {
+      "alpha2": "CoopSyncFixes/Elevator-Test-Managed.ps1",
+      "disposition": "replaced by bound.SyncFixes mode elevator (M1 B10a-cont): ElevatorRideChecks without the pin section against TwinCells.dll's CoopSyncFixes, its floor of 150 checks and failure list checked as the script did; the base-DLL and GameProxy file pins of the script are G-IL's legacy-equals-release check and G9's RefDir pins"
+    }
+  ]
+}

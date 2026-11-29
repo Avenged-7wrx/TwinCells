@@ -1,0 +1,102 @@
+# Retirement plan of the 30 contained parts, per (part, sub-feature): the default status of their patches in the
+# patch-target map (migration design section 6 input 7, revision 2; batch B12). Hand-kept; read by build/gen-patch-target-map.ps1.
+# Sources: project plan section 9 table (one row per part), section 9.2 (CSF sub-features), the sub-component rows of parts 7
+# and 10 (project plan section 9 rows 7 and 10), section 12 (the R-* milestones of the Alpha4 lane), and for the part-level
+# detail the inventory sheets of m1/design (parts-G1 ... parts-G8) as named in the source column.
+# Rule: every (part, sub-feature) pair of build/subfeatures.tsv has exactly one row; a part without sub-feature rows
+# (part 18: its patches are made by worker code and carry no counter in M1, D-M1-24) has one row with sub-feature '-'.
+# Part 20 (Opt, batch B11) is written from port review 4 and 15.2 and from B11-pre's build/subfeatures.tsv rows
+# (host-A1, host-A3, host-T1, host-T2-T3, client, minimap); the generator reports a row of a part that is not built yet as
+# pending, never as a failure.
+# Columns (one TAB): part (NN-ModuleId), subFeature (as in build/subfeatures.tsv, or '-'), status, milestone, source, [note].
+#   status    absorbed  the new component re-implements the rule (PLAN 9.1: unit test, patch removed in the same change)
+#             deleted   the part or sub-feature is deleted on purpose; its rows must pass without it
+#             kept      the patch stays contained past Alpha3; milestone = where the parts/ folder is emptied (R-final, PLAN 12)
+#   milestone M2a | M2b | M3 | M4 | M5 | M6 | M7 | R-id | R-net | R-mob | R-level | R-interaction | R-weapon | R-final
+# The generator renders "absorbed in <m>", "deleted in <m>" or "kept until <m>"; a rewrite row of docs/rewrite-targets.tsv
+# whose milestone is earlier overrides it for the patches on its target (generator header).
+# Evidence: every row is read from the named PLAN line or sheet [V, read 2026-11-25]; a choice between two plan texts is
+# marked [I] in the note and listed in offline verification (B12a's revision of B12-pre's draft).
+01-CorpseRotation	landed-corpse-rotation	absorbed	M4	PLAN 9 row 1	CorpseView landing (LifeStateService, PLAN 9.1 M4 row)
+02-DeadCamera	downed-camera-target	absorbed	M4	PLAN 9 row 2	spectate in LifeState
+03-Diag	heartbeat	absorbed	M2a	PLAN 9 row 3	core telemetry; the log grammar is kept
+03-Diag	rx-stamp	absorbed	M2a	PLAN 9 row 3	core telemetry
+03-Diag	hero-ready	absorbed	M2a	PLAN 9 row 3	core telemetry
+03-Diag	timing-start	absorbed	M2a	PLAN 9 row 3	core telemetry
+03-Diag	flush-timing	absorbed	M2a	PLAN 9 row 3	core telemetry
+03-Diag	avatar-timing	absorbed	M2a	PLAN 9 row 3	core telemetry
+04-DialogPresence	live-partner-in-dialog	deleted	M2a	PLAN 9 row 4	deleted once phase 4a (coords, heads, labels) leaves the curCine gate; N2, N5 x5 and U9-bv-head must pass without it
+05-DownedAnchor	supported-downed-anchor	absorbed	M4	PLAN 9 row 5	floor-checked anchor
+06-Flint	behemoth-hammer-visual-replay	absorbed	M2b	PLAN 9 row 6	direct edit of the alias list (v35 BehemothHammer id); remnants with R-weapon (PLAN 12)
+07-Frame	callback	kept	R-final	PLAN 9 row 7	HlCallback finalisation stays as L0 infrastructure until spike S6 re-measures it
+07-Frame	tint	absorbed	M5	PLAN 9 row 7	PlayerTint becomes the colour service; the body-draw hook moves to HookHub
+07-Frame	bossPart	absorbed	M2b	PLAN 9 row 7	HotPaths become direct edits (bossPart and affect are the two HotPaths, build/subfeatures.tsv B8a note)
+07-Frame	affect	absorbed	M2b	PLAN 9 row 7	HotPaths become direct edits (with the COOP_FRAME_STATS reverse-patch stand-in)
+07-Frame	posGate	absorbed	M2a	PLAN 9 row 7	PositionGate becomes change detection in TickSend
+08-Inventory	pending-inventory-slots	absorbed	M2b	PLAN 9 row 8	direct edit of the 3 consumers (HandleLine together with T13, PLAN 9.1)
+09-Load	hook-chain-cache	kept	R-final	PLAN 9 row 9	L0 infrastructure (DCCM HookEntry patch); re-measured by spike S6, removed if there is no gain
+10-Lobby	ui	absorbed	M5	PLAN 9 row 10	UI pages: LobbyView in M5
+10-Lobby	pages	absorbed	M5	PLAN 9 row 10	UI pages: LobbyView in M5 (pages is the optional step inside UI, build/subfeatures.tsv B8a note)
+10-Lobby	cap	absorbed	M6	PLAN 9 row 10	CAP (2 players): admission in M6
+10-Lobby	refresh	deleted	M5	PLAN 9 row 10	REFRESH: deleted in M5 (retained UI)
+10-Lobby	color	absorbed	M5	PLAN 9 row 10	COLOR: colour service M5, capability M6. VERSION is not built (D-M1-13), so it has no row
+11-MobRegistration	positive-host-identity	absorbed	M2b	PLAN 9 row 11	M2b direct edit; obsolete in R-mob
+12-Network	pending-move-ordering	absorbed	M2b	PLAN 9 row 12	M2b direct edit of LatestValueQueue.Upsert; R-net inbox
+13-Perf	boss-query-memo	absorbed	M2b	PLAN 9 row 13	M2b direct (IsBossMob cache); R-mob BossRegistry
+14-Revive	downed-damage-boundary	absorbed	M4	PLAN 9 row 14	the downed state is natively invulnerable
+15-RuneDrop	remote-ladder-cleanup	absorbed	M2b	PLAN 9 row 15	M2b direct edit; R-level
+16-ShrineDeath	late-shrine-death	deleted	R-mob	PLAN 9 row 16	contained with typed access; deleted in R-mob (host birth identity)
+17-Shrine	shrine-replica-handoff	deleted	R-mob	PLAN 9 row 17	same as 16
+18-SteamInvite	-	kept	R-final	PLAN 9 row 18	M6: PR #60 and the worker decision (D15); the connect-string invite is kept. No sub-feature rows: worker-made patches, no counter in M1 (D-M1-24)
+19-SyncFixes	01-native-mob-identity	absorbed	R-mob	PLAN 9.2 row 1-3, 6-12, 14, 15	host birth identity, one death event, epoch fence
+19-SyncFixes	02-reliable-hp-merge	absorbed	R-mob	PLAN 9.2 row 1-3, 6-12, 14, 15	host birth identity, one death event, epoch fence
+19-SyncFixes	03-retained-host-deaths	absorbed	R-mob	PLAN 9.2 row 1-3, 6-12, 14, 15	host birth identity, one death event, epoch fence
+19-SyncFixes	04-ready-identity	absorbed	R-level	PLAN 9.2 row 4	LevelPlan barrier. [I] PLAN 12 lists CSF 4 under both R-mob ("CSF 1-4") and R-level; 9.2 and the R-level row are followed
+19-SyncFixes	05-late-join-capability	absorbed	M6	PLAN 9.2 row 5	a negotiated capability; the CSFJ* line formats are unchanged; M6 also moves RejectedConnections into Session (PLAN 9 row 19)
+19-SyncFixes	06-registry-binder-twins	absorbed	R-mob	PLAN 9.2 row 1-3, 6-12, 14, 15	host birth identity, one death event, epoch fence
+19-SyncFixes	07-death-tombstone-retention	absorbed	R-mob	PLAN 9.2 row 1-3, 6-12, 14, 15	host birth identity, one death event, epoch fence
+19-SyncFixes	08-registry-batch-reservations	absorbed	R-mob	PLAN 9.2 row 1-3, 6-12, 14, 15	host birth identity, one death event, epoch fence
+19-SyncFixes	09-catchup-window	absorbed	R-mob	PLAN 9.2 row 1-3, 6-12, 14, 15	host birth identity, one death event, epoch fence
+19-SyncFixes	10-lifecycle-fence	absorbed	R-mob	PLAN 9.2 row 1-3, 6-12, 14, 15	host birth identity, one death event, epoch fence
+19-SyncFixes	11-culled-placement	absorbed	R-mob	PLAN 9.2 row 1-3, 6-12, 14, 15	host birth identity, one death event, epoch fence
+19-SyncFixes	12-sleep-motion-stop	absorbed	R-mob	PLAN 9.2 row 1-3, 6-12, 14, 15	host birth identity, one death event, epoch fence
+19-SyncFixes	13-world-join	absorbed	R-level	PLAN 9.2 row 13	LevelPlan / join through Session; M4 calls it through, M6 replays it once
+19-SyncFixes	14-mob-manifests	absorbed	R-mob	PLAN 9.2 row 1-3, 6-12, 14, 15	host birth identity, one death event, epoch fence
+19-SyncFixes	15-snapshot-fence	absorbed	R-mob	PLAN 9.2 row 1-3, 6-12, 14, 15	host birth identity, one death event, epoch fence
+19-SyncFixes	16-routes	absorbed	R-level	PLAN 9.2 row 16, 17, 21	routes
+19-SyncFixes	17-zlink-restore	absorbed	R-level	PLAN 9.2 row 16, 17, 21	z-link restore
+19-SyncFixes	18-branch-salt	absorbed	R-id	PLAN 9.2 row 18, 19	host-monotonic LevelEpoch u32 in every world message
+19-SyncFixes	19-wire-epoch	absorbed	R-id	PLAN 9.2 row 18, 19	host-monotonic LevelEpoch u32 in every world message
+19-SyncFixes	20-player-colours	absorbed	M5	PLAN 9.2 row 20	colour service. [U] whether the release (player) environment sets COOP_SYNC_DISABLE_COLORS=1 is not known: parts/10-Lobby/LobbyColor.cs says the player launcher clears every COOP_SYNC_DISABLE_*, port review 8 reads the Alpha2 installer as setting it; the test runs set it (docs/switches.md)
+19-SyncFixes	21-reload-guard	absorbed	R-level	PLAN 9.2 row 16, 17, 21	reload guard
+19-SyncFixes	22-living-reviver-guard	absorbed	M4	PLAN 9.2 row 22	LifeState
+19-SyncFixes	23-exit-membership	absorbed	M4	PLAN 9.2 row 23	ExitRendezvous membership from LifeState
+19-SyncFixes	24-doors	absorbed	R-interaction	PLAN 9.2 row 24	door arguments and state (ApplyRemoteDoorEvents transpiler, GetAuthoritativeDoorState prefix); PLAN 12 R-interaction. M1 B12a: sub-feature 24 split (B12-pre review)
+19-SyncFixes	24-held-deaths	absorbed	R-mob	PLAN 9.2 row 24	deaths held during a transition (ConsumeIncomingMobDies prefix): M4 gives its predicate an adapter (rewrite M4-deaths-held), R-mob (one death event) retires it. [I] PLAN 12 brings CSF 24 to 0 in R-interaction; with R-mob before R-interaction (PLAN 12 order) both texts hold. M1 B12a: sub-feature 24 split (B12-pre review)
+19-SyncFixes	25-elite-death-completion	absorbed	R-mob	PLAN 9.2 row 25	one death event; called through by ApplyHostDeath from M3
+19-SyncFixes	26-weapon-identity	absorbed	R-weapon	PLAN 9.2 row 26, 27	weapon identity
+19-SyncFixes	27-remote-weapon-equip	absorbed	R-weapon	PLAN 9.2 row 26, 27	equip once
+19-SyncFixes	28-cinematic-presentation	deleted	M2a	PLAN 9.2 row 28	FrameScheduler phase 4a. The receive-age bridge (#114, ObserveReceivedLineAge on TryHandleFastPathLine) is shared with 29 and must be kept for it (port review 15 item 10, risk R21): M1 B12a files it under 29-elevators in build/subfeatures.tsv, so its row reads "must still fire (M2a-receive-backpressure); then absorbed in R-interaction"
+19-SyncFixes	29-elevators	absorbed	R-interaction	PLAN 9.2 row 29	elevators; also the receive-age bridge #114 that 28 and 29 share (filed here, M1 B12a)
+20-Opt	host-A1	deleted	R-mob	PLAN 9 row 20; port review 4, 15.2	shim retired when R-mob rewrites its hot path (raw pointer reads in IsMobHostileToPlayers, IsSyncMob) [I]
+20-Opt	host-A3	deleted	R-mob	PLAN 9 row 20; port review 4, 15.2	shim retired with R-mob (near-box test in TryActivateHostMobForRemotePlayer) [I]
+20-Opt	host-T1	deleted	R-mob	PLAN 9 row 20; port review 4, 15.2	shim retired with R-mob or R-id (it decides CSF 18's MatchTrackedNativeLevel region; CSF 18 stays until R-id) [I]
+20-Opt	host-T2-T3	deleted	R-mob	PLAN 9 row 20; port review 3.1, 4, 15.2	transpiler shim on IsAcquirablePlayerCombatTargetForMob; M3 (PT4 target proxy, spike S4) may retire it first, and a change of that body must keep its 2 sites or retire it in the same change [I]
+20-Opt	client	deleted	R-mob	PLAN 9 row 20; port review 4, 15.2	client steady-state shim on Hook_Mob_preUpdate [I]
+20-Opt	minimap	deleted	M5	PLAN 9.1 M5 row; port review 4, 15.2	retired with the new marker code
+21-BossOutro	client-boss-outro	absorbed	M3	PLAN 9 row 21	the rule moves into the DeferQueue; the Behemoth.tryToPreventDeath hook moves to HookHub
+22-BossTarget	boss-nemesis-handover	absorbed	M4	PLAN 9 row 22	generic survivor nemesis rule, audited per boss
+23-BranchVisibility	branch-visibility	absorbed	M2a	PLAN 9 row 23	the branch key becomes PlayerRegistry visibility (0.4 s hysteresis); the token becomes a capability in M6
+23-BranchVisibility	branch-corpse	absorbed	M4	PLAN 9.1 PlayerRegistry row; port review 23.3-23.4	the two transpilers: transpiler match until M4 [I: M4's LifeState takes the corpse and revive filter]
+23-BranchVisibility	branch-head	absorbed	M5	port review 23.5	the head-flame postfix on Kinghead.UpdateHeadFxWithKingContext (HUD and labels row)
+23-BranchVisibility	branch-marker	absorbed	M5	PLAN 9 row 23	M5: the minimap marker (the frame postfix on ModEntry.OnFrameUpdate)
+24-Combo	combo-part-a	absorbed	M3	PLAN 9 row 24	Part A in the intent pipeline (remote intents never trigger host combo or perks)
+24-Combo	combo-part-b	absorbed	M6	PLAN 9 row 24; PLAN 9 "What is left after Alpha3"	Part B (the client's own combo) is kept through M3 (it must still fire on ReadAttackIntentDamage, M3-remote-intent-applier); M6: CCMB1 becomes a capability. [I] M1 B12a (B12-pre review): part 24 is not in PLAN 9's list of what is left after Alpha3, so Part B is absorbed by M6's capability, not kept until R-final; lead decision C3 in offline verification
+25-DeathSound	network-death-sound	absorbed	M3	PLAN 9 row 25	the ApplyHostDeath helper (which wraps the legacy death path); R-mob, one death event
+26-Nameplate	nameplate-look	absorbed	M2b	PLAN 9 row 26	M2b, direct edit of GhostHero.GetNicknameScale / UpdateLabels; M5, label service. [I] PLAN 9.1's M5 row says "26 absorbed (M5)"; PLAN 9 row 26 is followed
+27-Pad	pad-dpad-default	kept	R-final	PLAN 9 row 27	stays an input module and feeds the M5 InputAdapter; writes a player option on first start (docs/player-settings.md)
+27-Pad	pad-glyph-name	kept	R-final	PLAN 9 row 27	stays an input module and feeds the M5 InputAdapter
+27-Pad	pad-connected-log	kept	R-final	PLAN 9 row 27	stays an input module and feeds the M5 InputAdapter
+28-PartyHud	party-hud	absorbed	M5	PLAN 9 row 28	HUD view (layout B); M6: CPHUD1 becomes a capability
+29-ReviveCost	revive-cost	absorbed	M4	PLAN 9 row 29	the revive transaction (one flask, on confirmation)
+30-TransitionGate	transition-gate	absorbed	M4	PLAN 9 row 30	ExitRendezvous with the Q3 rules

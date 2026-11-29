@@ -1,0 +1,18 @@
+# Gate G-IL, mode M0a: the only differences allowed between TwinCells.dll and release 378BE6B0, and all of them must
+# occur (review R1-3). They are the differences the plain 57af5cf rebuild with Roslyn 5.0.25 shows too (fork baseline,
+# section 3): the compiler picked its own <>y__InlineArrayN types instead of the BCL InlineArrayN in 2 methods; plus,
+# since the metadata comparison (review R1-1), the DCCM 35.13.5 reference versions and the own assembly/module
+# identity of M0a. Raw keys (compiler ordinals not normalised; the build stamp after '+' is ignored).
+# Format: kind<TAB>key<TAB>hash (hash of the built content, optional in this mode, checked when present).
+type-added	<>y__InlineArray3`1	95FFD0154F99A069
+type-added	<>y__InlineArray5`1	B278646BF9AE5322
+type-added	<>y__InlineArray7`1	1CE35FCD1819371D
+method-changed	DeadCellsMultiplayerMod.SteamConnect::GetSteamNativeSearchPaths|System.Collections.Generic.IEnumerable`1<String>()	011FE65931CB07E4
+method-changed	NetNode/<RecvLoop>d__409::MoveNext|Void()	4B5E6ED6EFA78FC6
+asmref-changed	HashlinkSharp	4E73353EB2E8E9DF
+asmref-changed	HaxeProxy	4E73353EB2E8E9DF
+asmref-changed	ModCore	4E73353EB2E8E9DF
+asmref-changed	ModCore.Common	4E73353EB2E8E9DF
+asmref-changed	Steamworks.NET	D89EEC3BFC7B2647
+assembly-changed	assembly	E288B9EA13B46425
+module-changed	module	B5EEAF4EF122AA31

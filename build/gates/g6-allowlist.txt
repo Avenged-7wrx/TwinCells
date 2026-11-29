@@ -1,0 +1,45 @@
+# Gate G6: the only string literals that may contain the old mod name "DeadCellsMultiplayerMod" (project plan section 3,
+# legacy identifier allowlist). Format: <repo-relative source file><TAB><exact literal value><TAB><why>.
+# The DLL check allows exactly the literal values of this list in the #US heap.
+# Not literals and therefore not listed: the namespaces DeadCellsMultiplayerMod.* of legacy code (identifiers; kept for
+# the IL gate and the probes), comments and file headers (attribution, section 4).
+legacy/Tools/MultiplayerUILang.cs	DeadCellsMultiplayerModLang	gettext domain: DCCM finds the .mo files only under the registered name and the reused release res.pak root is DeadCellsMultiplayerModLang/ (V14, V15); until spike S12 and row L10N-ru pass with a rebuilt pak
+src/Compat/LegacyNames.cs	DeadCellsMultiplayerMod	folder / modinfo / assembly name of the base mod: legacy guard (coexistence detection, permanent) and the read-only menu config fallback (game root)/mods/DeadCellsMultiplayerMod/config.json (settings continuity, D6)
+src/Compat/LegacyNames.cs	DeadCellsMultiplayerMod.MultiplayerSettings	DCCM config name of the base mod settings: source of the one-time read-only import (D6), until M7 + one release
+src/Compat/LegacyNames.cs	DeadCellsMultiplayerMod.MultiplayerSettings.json	file name of the same config in coremod/config (import source), until M7 + one release
+# M1 B2a (guarded names, rule R8): the module switch table names every module by its Alpha2 part name (migration design 1.6,
+# D-M1-11: the log and matrix name; the <Part> of TC_QA_MODULE_FAIL_AFTER / TC_QA_FAULT, D-M1-10) in its row literal. Ten of
+# the 30 part names are guarded names (LegacyNames.GuardedMods); each is allowed at exactly this one site. No constant is
+# concatenated with them at compile time, so the #US heap holds exactly these values.
+src/Platform/SwitchTable.cs	CoopFlintFix	Alpha2 part name of a module row of the switch table (migration design 1.6, D-M1-11): the off line '<Part> switched off by <VAR>' and the QA <Part> match
+src/Platform/SwitchTable.cs	CoopInventoryFix	Alpha2 part name of a module row of the switch table (migration design 1.6, D-M1-11): the off line '<Part> switched off by <VAR>' and the QA <Part> match
+src/Platform/SwitchTable.cs	CoopMobRegistrationFix	Alpha2 part name of a module row of the switch table (migration design 1.6, D-M1-11): the off line '<Part> switched off by <VAR>' and the QA <Part> match
+src/Platform/SwitchTable.cs	CoopNetworkFixes	Alpha2 part name of a module row of the switch table (migration design 1.6, D-M1-11): the off line '<Part> switched off by <VAR>' and the QA <Part> match
+src/Platform/SwitchTable.cs	CoopReviveFix	Alpha2 part name of a module row of the switch table (migration design 1.6, D-M1-11): the off line '<Part> switched off by <VAR>' and the QA <Part> match
+src/Platform/SwitchTable.cs	CoopRuneDropFix	Alpha2 part name of a module row of the switch table (migration design 1.6, D-M1-11): the off line '<Part> switched off by <VAR>' and the QA <Part> match
+src/Platform/SwitchTable.cs	CoopShrineDeathFix	Alpha2 part name of a module row of the switch table (migration design 1.6, D-M1-11): the off line '<Part> switched off by <VAR>' and the QA <Part> match
+src/Platform/SwitchTable.cs	CoopShrineFix	Alpha2 part name of a module row of the switch table (migration design 1.6, D-M1-11): the off line '<Part> switched off by <VAR>' and the QA <Part> match
+src/Platform/SwitchTable.cs	CoopSteamInviteFix	Alpha2 part name of a module row of the switch table (migration design 1.6, D-M1-11): the off line '<Part> switched off by <VAR>' and the QA <Part> match
+src/Platform/SwitchTable.cs	CoopSyncFixes	Alpha2 part name of a module row of the switch table (migration design 1.6, D-M1-11): the off line '<Part> switched off by <VAR>' and the QA <Part> match
+# M1 B4b (rule R8, an identifier site): a ModuleTable row's Create method news the part's entry type, whose Alpha2 name may be
+# a guarded name; the Create methods live in src/Platform/Parts/ModuleTable.Parts.cs (handover G3-P-2, outside parts/), so
+# each such entry type is allowed there by name, one row per built part whose entry name is guarded.
+src/Platform/Parts/ModuleTable.Parts.cs	CoopSteamInviteFix	the entry type of part 18 (parts/18-SteamInvite/CoopSteamInviteFix.cs) named by ModuleTable.CreateRow18 (migration design 1.3, infra.md 3.1.1: one Create per row)
+# M1 B5a: part 14's entry type CoopReviveFix (a guarded name) is named by ModuleTable.CreateRow14 (the parts 1 and 2 entry names are not guarded).
+src/Platform/Parts/ModuleTable.Parts.cs	CoopReviveFix	the entry type of part 14 (parts/14-Revive/CoopReviveFix.cs) named by ModuleTable.CreateRow14 (migration design 1.3, infra.md 3.1.1: one Create per row)
+# M1 B6a: the entry types of parts 6 (CoopFlintFix) and 8 (CoopInventoryFix) are guarded names, named by ModuleTable.CreateRow06/08 (the part 4 and 9 entry names are not guarded).
+src/Platform/Parts/ModuleTable.Parts.cs	CoopFlintFix	the entry type of part 6 (parts/06-Flint/CoopFlintFix.cs) named by ModuleTable.CreateRow06 (migration design 1.3, infra.md 3.1.1: one Create per row)
+src/Platform/Parts/ModuleTable.Parts.cs	CoopInventoryFix	the entry type of part 8 (parts/08-Inventory/CoopInventoryFix.cs) named by ModuleTable.CreateRow08 (migration design 1.3, infra.md 3.1.1: one Create per row)
+# M1 B6b: the entry types of parts 11 (CoopMobRegistrationFix), 12 (CoopNetworkFixes) and 15 (CoopRuneDropFix) are guarded names, named by ModuleTable.CreateRow11/12/15 (the part 13 entry name CoopPerfFix is not guarded).
+# M1 B9a: the entry types of parts 16 (CoopShrineDeathFix) and 17 (CoopShrineFix) are guarded names, named by ModuleTable.CreateRow16/17.
+src/Platform/Parts/ModuleTable.Parts.cs	CoopMobRegistrationFix	the entry type of part 11 (parts/11-MobRegistration/CoopMobRegistrationFix.cs) named by ModuleTable.CreateRow11 (migration design 1.3, infra.md 3.1.1: one Create per row)
+src/Platform/Parts/ModuleTable.Parts.cs	CoopNetworkFixes	the entry type of part 12 (parts/12-Network/CoopNetworkFixes.cs) named by ModuleTable.CreateRow12 (migration design 1.3, infra.md 3.1.1: one Create per row)
+src/Platform/Parts/ModuleTable.Parts.cs	CoopRuneDropFix	the entry type of part 15 (parts/15-RuneDrop/CoopRuneDropFix.cs) named by ModuleTable.CreateRow15 (migration design 1.3, infra.md 3.1.1: one Create per row)
+src/Platform/Parts/ModuleTable.Parts.cs	CoopShrineDeathFix	the entry type of part 16 (parts/16-ShrineDeath/CoopShrineDeathFix.cs) named by ModuleTable.CreateRow16 (migration design 1.3, infra.md 3.1.1: one Create per row)
+src/Platform/Parts/ModuleTable.Parts.cs	CoopShrineFix	the entry type of part 17 (parts/17-Shrine/CoopShrineFix.cs) named by ModuleTable.CreateRow17 (migration design 1.3, infra.md 3.1.1: one Create per row)
+# M1 B10a: the entry type of part 19 (CoopSyncFixes) is a guarded name, named by ModuleTable.CreateRow19.
+src/Platform/Parts/ModuleTable.Parts.cs	CoopSyncFixes	the entry type of part 19 (parts/19-SyncFixes/CoopSyncFixes.cs) named by ModuleTable.CreateRow19 (migration design 1.3, infra.md 3.1.1: one Create per row)
+# M1 B7b (D-M1-16, rule R8, a literal site): ModuleContext names the Alpha2 pack's data folder coremod\data\CoopPack, where part 27's
+# D-pad marker may still lie; it is read only (PadMarkerRoot). src/Platform is compiled without src/Compat by the platform suites, so
+# LegacyNames.Pack cannot be named there; the value equals LegacyNames.Pack, so the #US heap holds no new string.
+src/Platform/ModuleContext.cs	CoopPack	the Alpha2 pack's data folder name in ModuleContext.OldPadRoots: part 27's D-pad marker coremod\data\CoopPack\CoopPadFix.state is read (never written) when TwinCells' own is absent (D-M1-16; migration design 1.3 ModuleContext)

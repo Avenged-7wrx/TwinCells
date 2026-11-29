@@ -1,0 +1,734 @@
+# Gate G-PARITY: the reviewed operand lists of the plumbing classes (M1 B1 review round 3, "fail closed"). Read by
+# build/gates/ILParity.cs together with build/hookhub-api.tsv. Every acceptance of a class is a row here: an exact member
+# ("Owner::Member" as the G-PARITY report prints operands, generic arguments of the owner dropped: List`1::get_Count), an
+# exact type (ILTool name, '/' for nesting; a listed type covers its nested types), an exact string, or a mapping. A
+# member, type or string that is not listed is no plumbing: the hunk is unexplained (a MANUAL row of
+# parity-allowlist.txt, with a reviewer note, or a reviewed row added here in the batch that needs it).
+# Roles inside a class (ILParity.cs ClassRule): an ANCHOR is the class's own material (a pin, a verifier member, a lookup,
+# an install, a gate member); a SUPPORT instruction may go with it only when it is tied to an anchor of the same hunk side
+# (an argument or a result of one; for PIN and PROXYV also the block a tied condition guards: IlClassify.TieCheck).
+# Columns (one TAB): rule, value, extra ('-' when the rule has none), source (the SRC file:line, SRC =
+# Alpha2 verification files, or the design section that justifies the row). Duplicates fail.
+# The derivation of the PIN rows from SRC is offline verification (Derive.cs, out/derive.txt; reviewed by hand: the CSF
+# world checksums CoopSyncFixes.World.cs:305/335 and the punctuation fragments are not pins and were left out).
+#
+# ---------------------------------------------------------------- PIN (infra.md:1020; migration design section 3)
+# anchors: PackPins (the pack's pin cache, SRC pack/PackPins.cs:7-12) and the part wrappers of it, the IL reads that only
+# pins use in M1 (G6 R4 forbids GetILAsByteArray), the IL-pin record types, 64-hex literals, the Alpha2 pin messages
+pin-member	CoopPackRuntime.PackPins::Sha256	-	SRC pack/PackPins.cs:15; infra.md:1020
+pin-member	BossOutroPatch::Hash	-	SRC CoopBossOutroFix/BossOutroPatch.cs:198
+pin-member	BossOutroPatch::Pin	-	SRC CoopBossOutroFix/BossOutroPatch.cs:259-264 (M1 B7a: the IL pin check of one method, GetILAsByteArray length and SHA-256 against the IlPins row; deleted with the table, port review 2.4)
+pin-member	ComboFixPatch::PinIl	-	SRC CoopComboFix/ComboFixPatch.cs:123-128 (M1 B7a: the IL pin check of one method against the IlPins row; deleted with the table)
+pin-member	ComboFixPatch::IlSha	-	SRC CoopComboFix/ComboFixPatch.cs:116 (M1 B7a: the SHA-256 of an IL body that only PinIl uses; deleted with it)
+pin-member	CoopBranchVisibilityPins::RequireExactBinaries	-	SRC CoopBranchVisibilityFix/CoopBranchVisibilityPins.cs:56-61 (M1 B7a: the base version 0.5.1.0 and SHA-256 378BE6B0 and the hlboot A37869A3 file checks; deleted, src/Startup/EnvironmentPins.cs checks hlboot once at start-up)
+pin-member	CoopPartyHudPins::RequireExactBinaries	-	SRC CoopPartyHud/CoopPartyHudPins.cs:73-78 (M1 B8b, gap G-B8-1 of offline verification: the base version 0.5.1.0 and SHA-256 378BE6B0 of its assembly parameter and the hlboot A37869A3 file check; deleted whole with its one call, as part 23's; src/Startup/EnvironmentPins.cs checks hlboot once at start-up)
+pin-member	CoopPartyHudPins::Pin	-	SRC CoopPartyHud/CoopPartyHudPins.cs:79-83 (M1 B8b: the IL body check of one member, GetILAsByteArray length and SHA-256 against its const pair; deleted with the 18 pairs, port review 3.3)
+pin-member	CoopTransitionGatePins::RequireExactBinaries	-	SRC CoopTransitionGate/CoopTransitionGatePins.cs:49-54 (M1 B8b: the base version 0.5.1.0 and SHA-256 378BE6B0 of its assembly parameter and the hlboot A37869A3 file check; deleted whole with its one call, as part 23's)
+pin-member	NameplatePatch::Pin	-	SRC CoopNameplateFix/NameplatePatch.cs:77-81 (M1 B7b: the IL body check of one member, GetILAsByteArray length and SHA-256 against its const pair ScaleIl/ScaleSha, UpdateIl/UpdateSha or LabelIl/LabelSha; deleted with the three pairs, port review 6.3)
+pin-member	CoopPadFix::VerifyPinnedFiles	-	SRC CoopPadFix/CoopPadFix.cs:35, 53-59 (M1 B7b: the part's pin check, hlboot A37869A3 and PadProxyCompatibility.ValidateLoaded; deleted with its one call, port review 2.3; src/Startup/EnvironmentPins.cs checks hlboot once at start-up)
+pin-member	CallbackFinalization::Hash	-	SRC CoopFrameFix/CallbackFinalization.cs:53
+pin-member	ComboFixPatch::Hash	-	SRC CoopComboFix/ComboFixPatch.cs:115
+pin-member	CoopBossTargetPatch::Hash	-	SRC CoopBossTargetFix/CoopBossTargetPatch.cs:75
+pin-member	CoopBranchVisibilityPins::Hash	-	SRC CoopBranchVisibilityFix/CoopBranchVisibilityPins.cs:55
+pin-member	CoopDiagPins::FileSha256	-	SRC CoopDiag/CoopDiagPins.cs:17
+pin-member	CoopPadFix::Hash	-	SRC CoopPadFix/CoopPadFix.cs:60
+pin-member	CoopPartyHudPins::Hash	-	SRC CoopPartyHud/CoopPartyHudPins.cs:72
+pin-member	CoopReviveCostPatch::Hash	-	SRC CoopReviveCostFix/CoopReviveCostPatch.cs:72
+pin-member	CoopReviveFix::Hash	-	SRC CoopReviveFix/CoopReviveFix.cs:72
+pin-member	CoopReviveFix::VerifyPinnedFiles	-	SRC CoopReviveFix/CoopReviveFix.cs:45, 64-71 (the part's pin check: version and SHA-256 of the base, hlboot, ValidateLoaded; M1 B5a deletes it with its one call)
+pin-member	CoopTransitionGatePins::Hash	-	SRC CoopTransitionGate/CoopTransitionGatePins.cs:48
+pin-member	CorpseRotationPatch::Hash	-	SRC CoopCorpseRotationFix/CorpseRotationPatch.cs:36
+pin-member	DeadCameraPatch::Hash	-	SRC CoopDeadCameraFix/DeadCameraPatch.cs:37
+pin-member	DeathSoundPatch::Hash	-	SRC CoopDeathSoundFix/DeathSoundPatch.cs:117
+pin-member	DialogPresencePatch::Hash	-	SRC CoopDialogPresenceFix/DialogPresencePatch.cs:70
+pin-member	DownedAnchorPatch::Hash	-	SRC CoopDownedAnchorFix/DownedAnchorPatch.cs:50
+pin-member	HotPaths::Hash	-	SRC CoopFrameFix/HotPaths.cs:58
+pin-member	LobbyCore::Hash	-	SRC CoopLobby/LobbyCore.cs:32
+pin-member	LobbyCore::CheckPins	-	SRC CoopLobby/LobbyCore.cs:20-31 (M1 B8a: the part's pin check, base 378BE6B0 by version and SHA-256 of typeof(ModEntry).Assembly and hlboot A37869A3, deleted with its two callers; port review 1.6, 1.12 risk 1)
+pin-member	LobbyRefresh::PinIl	-	SRC CoopLobby/LobbyRefresh.cs:149-159 (M1 B8a: the IL pin check of one patched method against IlPins, GetILAsByteArray length and SHA-256; port review 1.6)
+pin-member	NameplatePatch::Hash	-	SRC CoopNameplateFix/NameplatePatch.cs:76
+pin-member	OptCore::Hash	-	SRC CoopOpt/OptCore.cs:32
+pin-member	OptHost::Hash	-	SRC CoopOpt/OptHost.cs:232
+pin-member	OptCore::CheckPins	-	SRC CoopOpt/OptCore.cs:20-31 (M1 B11-pre: the part's pin check, base 378BE6B0 by version and SHA-256 of typeof(ModEntry).Assembly and hlboot A37869A3; deleted whole with its four calls, as LobbyCore's in B8a)
+pin-member	OptHost::Pin	-	SRC CoopOpt/OptHost.cs:238-247 (M1 B11-pre: the IL pin check of one legacy body against R.ModPins / R.EntryPins, GetILAsByteArray length and SHA-256; deleted with the tables, the bodies are replica rows of build/legacy-pins.tsv)
+pin-member	OptClient::Pin	-	SRC CoopOpt/OptClient.cs:151-155 (M1 B11-pre: the IL pin check of one legacy body, GetILAsByteArray length and SHA-256; deleted with its 20 calls, the bodies are replica rows of build/legacy-pins.tsv)
+pin-member	OptMinimapRules::TryPin	-	SRC CoopOpt/OptMinimapRules.cs:422-426 (M1 B11-pre: the lookup of the ModPins table; deleted with it, the four bodies are replica rows of build/legacy-pins.tsv)
+pin-member	PerfPatches::Hash	-	SRC CoopPerfFix/PerfPatches.cs:54
+pin-member	PlayerTint::Hash	-	SRC CoopFrameFix/PlayerTint.cs:68
+pin-member	PositionGate::Hash	-	SRC CoopFrameFix/PositionGate.cs:49
+pin-member	RuneDropPatch::Hash	-	SRC CoopRuneDropFix/RuneDropPatch.cs:49
+pin-member	ShrineLateDeathPatch::Hash	-	SRC CoopShrineDeathFix/ShrineLateDeathPatch.cs:71
+pin-member	ShrineReplicaPatch::Hash	-	SRC CoopShrineFix/ShrineReplicaPatch.cs:70
+pin-member	System.Reflection.MethodBody::GetILAsByteArray	-	infra.md:294 (39 IL-pin sites, delete); migration design:510 (G6 forbids it); SRC CoopBossOutroFix/BossOutroPatch.cs:261
+pin-member	CoopSyncFixesElevatorRide::PinMatches	-	SRC CoopSyncFixes/CoopSyncFixes.Elevators.cs:827-834 (M1 B10a: the IL pin check of one base member against the Pins row, GetILAsByteArray length and SHA-256; deleted with the table, port review 6 P2; its two call sites CoopSyncFixes.ElevatorProtocol.cs:192 and CoopSyncFixes.Elevators.cs:94-96)
+pin-member	CoopSyncFixesElevatorRide::Pins	-	SRC CoopSyncFixes/CoopSyncFixes.Elevators.cs:819-826 (M1 B10a: the IL pin table of 7 release bodies, owner, name, IL length and SHA-256; deleted, port review 6 P2)
+pin-type	CoopDiagPinTable	-	SRC CoopDiag/CoopDiagPinTable.cs (deleted in M1, migration design:120); pin table, CoopDiagPinTable.cs:14
+pin-type	CoopReviveCostIlPin	-	SRC CoopReviveCostFix/CoopReviveCostRules.cs:132 (IL-pin record, read at CoopReviveCostPatch.cs:136-139)
+pin-hex	64	-	infra.md:279-280 (355 quoted 64-hex literals); migration design:510 (G6: no 64-hex literal outside EnvironmentPins)
+pin-message	CoopBossOutroFix requires exact community0.5.1/native35.13.5	-	SRC CoopBossOutroFix/BossOutroPatch.cs:204
+pin-message	CoopBossOutroFix requires the pinned HarmonyX build	-	SRC CoopBossOutroFix/BossOutroPatch.cs:206
+pin-message	CoopBossTargetFix requires DeadCellsMultiplayerMod 0.5.1 (pinned release 378BE6B0)	-	SRC CoopBossTargetFix/CoopBossTargetPatch.cs:104
+pin-message	CoopBossTargetFix requires the pinned native game build (hlboot A37869A3)	-	SRC CoopBossTargetFix/CoopBossTargetPatch.cs:106
+pin-message	CoopBranchVisibilityFix requires exact community0.5.1/native35.13.5	-	SRC CoopBranchVisibilityFix/CoopBranchVisibilityPins.cs:60
+pin-message	CoopComboFix requires DeadCellsMultiplayerMod 0.5.1 (pinned release 378BE6B0)	-	SRC CoopComboFix/ComboFixPatch.cs:145
+pin-message	CoopComboFix requires the pinned native game build (hlboot A37869A3)	-	SRC CoopComboFix/ComboFixPatch.cs:147
+pin-message	CoopCorpseRotationFix requires exact community0.5.1/native35.13.5	-	SRC CoopCorpseRotationFix/CorpseRotationPatch.cs:56
+pin-message	CoopDeadCameraFix requires exact community0.5.1/native35.13.5	-	SRC CoopDeadCameraFix/DeadCameraPatch.cs:56
+pin-message	CoopDeathSoundFix requires the exact community 0.5.1 release (378BE6B0)	-	SRC CoopDeathSoundFix/DeathSoundPatch.cs:152
+pin-message	CoopDeathSoundFix requires the exact native 35.13.5 game (hlboot A37869A3)	-	SRC CoopDeathSoundFix/DeathSoundPatch.cs:154
+pin-message	CoopDiag requires the community 0.5.1 release DLL 378BE6B0	-	SRC CoopDiag/CoopDiagPins.cs:22
+pin-message	CoopDiag requires the native35.13.5 hlboot.dat A37869A3	-	SRC CoopDiag/CoopDiagPins.cs:24
+pin-message	CoopDialogPresenceFix requires exact community0.5.1/native35.13.5	-	SRC CoopDialogPresenceFix/DialogPresencePatch.cs:89
+pin-message	CoopDownedAnchorFix requires exact community0.5.1/native35.13.5	-	SRC CoopDownedAnchorFix/DownedAnchorPatch.cs:69
+pin-message	CoopFlintFix requires the exact community 0.5.1 DLL	-	SRC CoopFlintFix/CoopFlintFix.cs:43
+pin-message	CoopFrameFix hot paths require exact community 0.5.1	-	SRC CoopFrameFix/HotPaths.cs:63
+pin-message	CoopFrameFix player colours require exact community 0.5.1	-	SRC CoopFrameFix/PlayerTint.cs:81
+pin-message	CoopFrameFix position gate requires exact community 0.5.1	-	SRC CoopFrameFix/PositionGate.cs:61
+pin-message	CoopInventoryFix requires the exact community 0.5.1 DLL	-	SRC CoopInventoryFix/InventorySlotPatch.cs:63
+pin-message	CoopLoadFix hook chain cache requires the exact Harmony of DCCM 35.13.5	-	SRC CoopLoadFix/ChainCache.cs:133
+pin-message	CoopLobby requires DeadCellsMultiplayerMod 0.5.1 (pinned release)	-	SRC CoopLobby/LobbyCore.cs:26
+pin-message	CoopLobby requires the pinned native game build	-	SRC CoopLobby/LobbyCore.cs:28
+pin-message	CoopMobRegistrationFix requires the exact community 0.5.1 DLL	-	SRC CoopMobRegistrationFix/MobRegistrationPatch.cs:40
+pin-message	CoopNameplateFix requires exact community0.5.1/native35.13.5	-	SRC CoopNameplateFix/NameplatePatch.cs:97
+pin-message	CoopNetworkFixes requires the exact community 0.5.1 DLL (SHA256 	-	SRC CoopNetworkFixes/MobMoveQueuePatch.cs:44
+pin-message	CoopOpt requires DeadCellsMultiplayerMod 0.5.1 (pinned release)	-	SRC CoopOpt/OptCore.cs:26
+pin-message	CoopOpt requires the pinned native game build	-	SRC CoopOpt/OptCore.cs:28
+pin-message	CoopPadFix requires the pinned 35.13.5 native game (hlboot.dat A37869A3)	-	SRC CoopPadFix/CoopPadFix.cs:57
+pin-message	CoopPartyHud requires exact community0.5.1/native35.13.5	-	SRC CoopPartyHud/CoopPartyHudPins.cs:77
+pin-message	CoopPerfFix requires exact community0.5.1/native35.13.5	-	SRC CoopPerfFix/PerfPatches.cs:73
+pin-message	CoopReviveCostFix requires exact community0.5.1/native35.13.5	-	SRC CoopReviveCostFix/CoopReviveCostPatch.cs:88
+pin-message	CoopReviveFix requires the pinned original 0.5.1 multiplayer and 35.13.5 native runtime	-	SRC CoopReviveFix/CoopReviveFix.cs:69
+pin-message	CoopRuneDropFix requires exact community0.5.1/native35.13.5	-	SRC CoopRuneDropFix/RuneDropPatch.cs:67
+pin-message	CoopShrineFix requires exact community0.5.1/native35.13.5	-	SRC CoopShrineFix/ShrineReplicaPatch.cs:95
+pin-message	CoopSyncFixes requires the pinned 0.5.1 multiplayer assembly.	-	SRC CoopSyncFixes/CoopSyncFixes.cs:49
+pin-message	CoopTransitionGate requires exact community0.5.1/native35.13.5	-	SRC CoopTransitionGate/CoopTransitionGatePins.cs:53
+pin-message	Exact community0.5.1/native35.13.5 required	-	SRC CoopShrineDeathFix/ShrineLateDeathPatch.cs:102
+pin-message	Pinned HarmonyX 2.16.1 file changed	-	SRC CoopDeathSoundFix/DeathSoundPatch.cs:155
+pin-message	Pinned HaxeProxy file changed	-	SRC CoopDeathSoundFix/DeathSoundPatch.cs:156
+pin-message	Pinned body changed: 	-	SRC CoopDiag/CoopDiagPins.cs:38; CoopReviveCostFix/CoopReviveCostPatch.cs:140; CoopOpt/OptClient.cs:154
+pin-message	Pinned release IL changed: 	-	SRC CoopDeathSoundFix/DeathSoundPatch.cs:164
+pin-message	pinned IL changed: LobbySession.	-	SRC CoopLobby/LobbyRefresh.cs:155
+pin-message	pinned file changed: 	-	SRC CoopOpt/OptClient.cs:158; CoopOpt/OptHost.cs:235; CoopOpt/OptMinimap.cs:214
+pin-message	pinned IL changed: NetNode.TryValidateHandshakeLine	-	SRC CoopSyncFixes/CoopSyncFixes.ElevatorProtocol.cs:193 (M1 B10a: the throw of the deleted IL pin check)
+pin-message	pinned IL changed: 	-	SRC CoopSyncFixes/CoopSyncFixes.Elevators.cs:96 (M1 B10a: the throw of the deleted RIDE IL pin loop, + owner + "." + name)
+# support of a pin check (tied to an anchor: an argument or result of one, or in the block a tied condition guards);
+# besides these members: ret/throw/rethrow, ldtoken, ldstr, field loads (ILParity.cs PIN)
+pin-support	System.IO.File::Exists	-	SRC CoopDiag/CoopDiagPins.cs:23
+pin-support	System.IO.File::ReadAllBytes	-	SRC CoopBossOutroFix/BossOutroPatch.cs:231
+pin-support	System.String::IsNullOrEmpty	-	SRC CoopBossOutroFix/BossOutroPatch.cs:205; CoopLoadFix/ChainCache.cs:133
+pin-support	System.String::op_Inequality	-	SRC CoopBossOutroFix/BossOutroPatch.cs:202
+pin-support	System.String::op_Equality	-	SRC CoopBossTargetFix/CoopBossTargetProxyFingerprint.cs:37 (pin comparison form)
+pin-support	System.String::Equals	-	SRC CoopSyncFixes/CoopSyncFixes.Elevators.cs:832
+pin-support	System.String::Concat	-	SRC CoopBossOutroFix/BossOutroPatch.cs:262 (pin failure messages)
+pin-support	System.String::Join	-	SRC CoopBranchVisibilityFix/CoopBranchVisibilityPins.cs:52
+pin-support	System.IO.Path::Combine	-	SRC CoopBossOutroFix/BossOutroPatch.cs:203
+pin-support	System.IO.Path::GetDirectoryName	-	SRC CoopBossOutroFix/BossOutroPatch.cs:203
+pin-support	System.Reflection.Assembly::get_Location	-	SRC CoopBossOutroFix/BossOutroPatch.cs:202
+pin-support	System.Reflection.Assembly::GetName	-	SRC CoopBossOutroFix/BossOutroPatch.cs:202
+pin-support	System.Reflection.AssemblyName::get_Version	-	SRC CoopBossOutroFix/BossOutroPatch.cs:202 (base version check, infra.md:286)
+pin-support	System.Reflection.AssemblyName::get_Name	-	SRC CoopOpt/OptClient.cs:158
+pin-support	System.Version::.ctor	-	SRC CoopBossOutroFix/BossOutroPatch.cs:202 (new Version(0,5,1,0), infra.md:286)
+pin-support	System.Version::op_Inequality	-	SRC CoopBossOutroFix/BossOutroPatch.cs:202
+pin-support	System.Type::get_Assembly	-	SRC CoopBossOutroFix/BossOutroPatch.cs:201
+pin-support	System.Type::GetTypeFromHandle	-	SRC CoopBossOutroFix/BossOutroPatch.cs:201 (typeof(ModEntry).Assembly)
+pin-support	System.Type::get_FullName	-	SRC CoopReviveCostFix/CoopReviveCostPatch.cs:136 (pin failure messages)
+pin-support	System.Reflection.MemberInfo::get_Name	-	SRC CoopLobby/LobbyRefresh.cs:155 (pin failure messages)
+pin-support	System.Reflection.MemberInfo::get_DeclaringType	-	SRC CoopOpt/OptClient.cs:154 (pin failure messages)
+pin-support	System.InvalidOperationException::.ctor	-	SRC CoopDeadCameraFix/DeadCameraPatch.cs:56
+pin-support	System.Convert::ToHexString	-	SRC CoopBossOutroFix/BossOutroPatch.cs:262
+pin-support	System.Security.Cryptography.SHA256::HashData	-	SRC CoopBossOutroFix/BossOutroPatch.cs:262
+pin-support	System.Reflection.MethodBase::GetMethodBody	-	SRC CoopBossOutroFix/BossOutroPatch.cs:261
+pin-support	System.Array::get_Length	-	SRC CoopDiag/CoopDiagPins.cs:37
+pin-support	System.Text.Encoding::get_UTF8	-	SRC CoopBranchVisibilityFix/CoopBranchVisibilityPins.cs:52
+pin-support	System.Text.Encoding::GetBytes	-	SRC CoopBranchVisibilityFix/CoopBranchVisibilityPins.cs:52
+#
+# ---------------------------------------------------------------- PROXYV (infra.md:1021; migration design:327-328, 1.7)
+# the verifier types: every type of the deleted verifier files (migration design table 1.2), PackProxyImage and FrozenRoots
+proxyv-type	CorpseRotationProxyCompatibility	-	SRC CoopCorpseRotationFix/CorpseRotationProxyFingerprint.cs
+proxyv-type	CorpseRotationProxyFingerprint	-	SRC CoopCorpseRotationFix/CorpseRotationProxyFingerprint.cs
+proxyv-type	DeadCameraProxyCompatibility	-	SRC CoopDeadCameraFix/DeadCameraProxyFingerprint.cs
+proxyv-type	DeadCameraProxyFingerprint	-	SRC CoopDeadCameraFix/DeadCameraProxyFingerprint.cs
+proxyv-type	CoopDiagProxyCheck	-	SRC CoopDiag/CoopDiagProxyCheck.cs
+proxyv-type	CoopDiagProxyFingerprint	-	SRC CoopDiag/CoopDiagProxyFingerprint.cs
+proxyv-type	ReviveProxyCompatibility	-	SRC CoopReviveFix/ReviveProxyFingerprint.cs
+proxyv-type	ReviveProxyFingerprint	-	SRC CoopReviveFix/ReviveProxyFingerprint.cs
+proxyv-type	RuneDropProxyCompatibility	-	SRC CoopRuneDropFix/RuneDropProxyFingerprint.cs
+proxyv-type	RuneDropProxyFingerprint	-	SRC CoopRuneDropFix/RuneDropProxyFingerprint.cs
+proxyv-type	LateShrineProxyCompatibility	-	SRC CoopShrineDeathFix/LateShrineProxyFingerprint.cs
+proxyv-type	LateShrineProxyFingerprint	-	SRC CoopShrineDeathFix/LateShrineProxyFingerprint.cs
+proxyv-type	ShrineProxyCompatibility	-	SRC CoopShrineFix/ShrineProxyFingerprint.cs
+proxyv-type	ShrineProxyFingerprint	-	SRC CoopShrineFix/ShrineProxyFingerprint.cs
+proxyv-type	OptHostT3Proxy	-	SRC CoopOpt/OptHostT3Proxy.cs
+proxyv-type	OptHostT3ProxyFingerprint	-	SRC CoopOpt/OptHostT3Proxy.cs
+proxyv-type	BossOutroProxyCompatibility	-	SRC CoopBossOutroFix/BossOutroProxyFingerprint.cs
+proxyv-type	BossOutroProxyFingerprint	-	SRC CoopBossOutroFix/BossOutroProxyFingerprint.cs
+proxyv-type	BossOutroProxyImage	-	SRC CoopBossOutroFix/BossOutroProxyFingerprint.cs
+proxyv-type	CoopBossTargetProxyCompatibility	-	SRC CoopBossTargetFix/CoopBossTargetProxyFingerprint.cs
+proxyv-type	CoopBossTargetProxyFingerprint	-	SRC CoopBossTargetFix/CoopBossTargetProxyFingerprint.cs
+proxyv-type	ComboProxyCompatibility	-	SRC CoopComboFix/ComboProxyFingerprint.cs
+proxyv-type	ComboProxyFingerprint	-	SRC CoopComboFix/ComboProxyFingerprint.cs
+proxyv-type	DeathSoundProxyPin	-	SRC CoopDeathSoundFix/DeathSoundProxyPin.cs
+proxyv-type	NameplateProxyCompatibility	-	SRC CoopNameplateFix/NameplateProxyFingerprint.cs
+proxyv-type	NameplateProxyFingerprint	-	SRC CoopNameplateFix/NameplateProxyFingerprint.cs
+proxyv-type	PadProxyCompatibility	-	SRC CoopPadFix/PadProxyFingerprint.cs
+proxyv-type	PadProxyFingerprint	-	SRC CoopPadFix/PadProxyFingerprint.cs
+proxyv-type	CoopReviveCostProxyCompatibility	-	SRC CoopReviveCostFix/CoopReviveCostProxyFingerprint.cs
+proxyv-type	CoopReviveCostProxyFingerprint	-	SRC CoopReviveCostFix/CoopReviveCostProxyFingerprint.cs
+proxyv-type	CoopPackRuntime.PackProxyImage	-	SRC pack/PackProxyImage.cs; infra.md:264-268
+proxyv-type	CoopPackRuntime.FrozenRoots	-	SRC pack/FrozenRoots.g.cs; infra.md:270-275
+proxyv-support	System.Type::get_Assembly	-	SRC CoopBossTargetFix/CoopBossTargetPatch.cs:107 (ValidateLoaded(typeof(Hero).Assembly))
+proxyv-support	System.Type::GetTypeFromHandle	-	SRC CoopBossTargetFix/CoopBossTargetPatch.cs:107
+proxyv-support	System.InvalidOperationException::.ctor	-	SRC CoopDeadCameraFix/DeadCameraPatch.cs:56
+# proxyv-added (M1 B3a, gap G-B3-10): the status reads a port may put where it removed a verifier (infra.md:1021 "nothing, or
+# EnvironmentPins/ModuleHost status reads"). Each is the added ANCHOR of a PROXYV hunk that also removes a verifier member
+# (RequireRemovedAnchor); its constant string argument is support tied to it (ILParity.cs PROXYV, TieAdded). The DCCM
+# file-pin status of D-M1-08 / migration design 1.7 is the only one: ModuleHost fails a module with a missing GameProxy member
+# in its pre-pass (1.7), so a part reads no ModuleHost status in place of a verifier.
+proxyv-added	TwinCells.Startup.EnvironmentPins::FileMatches	-	migration design:45 (D-M1-08), 319-321 (1.7: FileMatches(fileName), memoised SHA-256); infra.md:1021
+# M1 B5b (D-M1-12, design decisions: every field that printed a GameProxy verifier verdict prints the constant core; CoopDiag
+# 'proxy raw=core symbolic=core'): the constant that takes a removed verdict's place (ILParity.cs CheckProxyCore).
+proxyv-core	core	-	design decisions D-M1-12; migration design section 0 row D-M1-12, 2.2 row 3; SRC CoopDiag/CoopDiagHooks.cs:56
+#
+# ---------------------------------------------------------------- FIND, TRANSITIONAL (infra.md:1022; migration design:54)
+find-lookup	CoopPackRuntime.PackParts::FindType	-	SRC pack/PackParts.cs:68; CoopBranchVisibilityFix/CoopBranchVisibilityApi.cs:6
+find-lookup	CoopPackRuntime.PackParts::Present	-	SRC pack/PackParts.cs:61; infra.md:1022
+find-lookup	System.AppDomain::GetAssemblies	-	SRC CoopDeathSoundFix/DeathSoundPatch.cs:249 (X1, infra.md:306)
+find-lookup	System.Reflection.Assembly::GetType	-	SRC CoopLobby/LobbyColor.cs:494 (X4, infra.md:309)
+find-lookup	System.Type::GetType	-	SRC CoopDeathSoundFix/DeathSoundProxyPin.cs:78
+find-support	System.AppDomain::get_CurrentDomain	-	SRC CoopDeathSoundFix/DeathSoundPatch.cs:249
+find-support	System.Reflection.Assembly::GetName	-	SRC CoopPartyHud/CoopPartyHudPatch.cs:357 (X2, infra.md:307)
+find-support	System.Reflection.Assembly::GetTypes	-	SRC CoopDeathSoundFix/DeathSoundPatch.cs:245-260 (X1)
+find-support	System.Reflection.Assembly::get_FullName	-	SRC CoopDeathSoundFix/DeathSoundPatch.cs:245-260 (X1)
+find-support	System.Reflection.Assembly::op_Equality	-	SRC CoopDeathSoundFix/DeathSoundPatch.cs:245-260 (X1)
+find-support	System.Reflection.Assembly::op_Inequality	-	SRC CoopDeathSoundFix/DeathSoundPatch.cs:245-260 (X1)
+find-support	System.Reflection.AssemblyName::get_Name	-	SRC CoopFrameFix/CallbackFinalization.cs:56
+find-support	System.String::op_Equality	-	SRC CoopPartyHud/CoopPartyHudPatch.cs:357 (X2)
+find-support	System.String::op_Inequality	-	SRC CoopPartyHud/CoopPartyHudPatch.cs:349-361 (X2)
+find-support	System.String::Equals	-	SRC CoopPartyHud/CoopPartyHudPatch.cs:349-361 (X2)
+find-support	System.Type::op_Equality	-	SRC CoopPartyHud/CoopPartyHudWire.cs:64-79 (X3)
+find-support	System.Type::op_Inequality	-	SRC CoopPartyHud/CoopPartyHudWire.cs:64-79 (X3)
+find-added	TwinCells.Platform.ModuleHost::Present	anchor	migration design:183-185 (1.3 Present), 54 (D-M1-17); infra.md:1022
+find-added	System.Type::op_Equality	support	infra.md:1022 (a typeof compared)
+find-added	System.Type::op_Inequality	support	infra.md:1022 (a typeof compared)
+transitional-added	TwinCells.Platform.ModuleHost::TypeIfPresent	-	migration design:54 (D-M1-17), 534 (class TRANSITIONAL)
+transitional-added	TwinCells.Platform.ModuleHost::TypeAnyState	-	migration design:54 (D-M1-17), 534 (class TRANSITIONAL)
+# review round 4 (fail closed): exact conversion pairs, value "R member>C member" (C "typeof" = an added typeof), extra
+# "R roles>C roles" over the R member's String parameters and the C member's ModuleId/String parameters (or the typeof):
+# part = an Alpha2 part name (its module NN in R-opt parts.tsv), type = a type name, module = a ModuleId constant. Each
+# removed R member pairs in order with the replacement its row names; the type names must be equal in order and each
+# ModuleId must be the module of the part name in the same position. FindType -> TypeAnyState has no row (D-M1-17 keeps
+# FindType's semantics in TypeIfPresent; TypeAnyState replaces the AppDomain scans only).
+# Review round 5 (major finding "FIND accepts PackParts.FindType(part, type) -> typeof(T), which drops the presence check"):
+# the row FindType>typeof is removed (FindType is `Present(part) ? GetType(type) : null`, SRC pack/PackParts.cs:68; a bare
+# typeof is never null). The design's "typed + Present" form (migration design 2.3: R1-R5, R11-R15, X1) is one checked
+# conversion, C member "ModuleHost::Present?typeof": the exact IL of `ModuleHost.Present(id) ? typeof(T) : null`
+# (IlClassify.GuardedTypeofs), the part role against Present's ModuleId and the type role against the typeof. The
+# guard-statement form `if (Present(id)) x = typeof(T);` has no row (fail closed; deviation B1R5-4).
+find-pair	CoopPackRuntime.PackParts::FindType>TwinCells.Platform.ModuleHost::Present?typeof	part,type>module,type	migration design 2.3 (typed + Present: R1-R5, R11-R15, X1); SRC pack/PackParts.cs:68 (FindType = Present(part) ? GetType(type) : null); round-5 finding f1/f1c
+find-pair	CoopPackRuntime.PackParts::Present>TwinCells.Platform.ModuleHost::Present	part>module	SRC pack/PackParts.cs:61; migration design:183-185 (1.3 Present); infra.md:1022
+# Assembly.GetType>typeof: only for the typed-unconditional sites X2-X4 (migration design 2.3: Alpha2 found the type whatever
+# the part's state, so typeof keeps the semantics)
+find-pair	System.Reflection.Assembly::GetType>typeof	type>type	SRC CoopLobby/LobbyColor.cs:494; CoopPartyHud/CoopPartyHudWire.cs:71 (X4, X3: AppDomain scans -> typed unconditional, migration design 2.3, B10)
+transitional-pair	CoopPackRuntime.PackParts::FindType>TwinCells.Platform.ModuleHost::TypeIfPresent	part,type>module,type	migration design:54 (D-M1-17: TypeIfPresent has the exact PackParts.FindType semantics); SRC pack/PackParts.cs:68, CoopFrameFix/PlayerTint.cs:114
+transitional-pair	System.Reflection.Assembly::GetType>TwinCells.Platform.ModuleHost::TypeAnyState	type>type	migration design:54 (D-M1-17: TypeAnyState = the old AppDomain scans); SRC CoopLobby/LobbyColor.cs:494, CoopPartyHud/CoopPartyHudWire.cs:71
+transitional-support	System.AppDomain::get_CurrentDomain	-	SRC CoopLobby/LobbyColor.cs:492 (the AppDomain scan TypeAnyState replaces)
+transitional-support	System.AppDomain::GetAssemblies	-	SRC CoopLobby/LobbyColor.cs:492
+modulehost-other	TwinCells.Platform.ModuleHost::Present	-	migration design:183-185; review round 2 (B1R2-6: the ModuleId of the module asked about)
+modulehost-other	TwinCells.Platform.ModuleHost::TypeIfPresent	-	migration design:54 (D-M1-17); B1R2-6
+modulehost-other	TwinCells.Platform.ModuleHost::TypeAnyState	-	migration design:54 (D-M1-17); B1R2-6
+#
+# ---------------------------------------------------------------- REFL (infra.md:1023: private reflection into CSF and ShrineFix -> typed)
+refl-access	System.Reflection.FieldInfo::GetValue	read	SRC CoopBossOutroFix/BossOutroPatch.cs:503
+refl-access	System.Reflection.FieldInfo::SetValue	write	SRC CoopNameplateFix/NameplatePatch.cs:159
+refl-access	System.Reflection.PropertyInfo::GetValue	read	SRC CoopPadFix/CoopPadFix.cs:65
+refl-access	System.Reflection.PropertyInfo::SetValue	write	SRC pack/CsfRollback.cs:46-47 (CSF Ready property); infra.md:1023
+refl-access	System.Reflection.MethodBase::Invoke	invoke	SRC CoopDeathSoundFix/DeathSoundPatch.cs:255
+refl-support	System.Type::GetField	-	SRC CoopBranchVisibilityFix/CoopBranchVisibilityMarker.cs:37
+refl-support	System.Type::GetProperty	-	SRC CoopBossTargetFix/CoopBossTargetPatch.cs:191
+refl-support	System.Type::GetMethod	-	SRC CoopBossOutroFix/BossOutroPatch.cs:316
+refl-support	System.Type::GetNestedType	-	SRC CoopComboFix/ComboFixPatch.cs:154
+refl-support	System.Type::GetTypeFromHandle	-	infra.md:1023 (typeof of the reflected type)
+refl-support	System.Reflection.PropertyInfo::get_GetMethod	-	SRC CoopBossOutroFix/BossOutroProxyFingerprint.cs:258
+refl-support	System.Reflection.FieldInfo::op_Equality	-	SRC CoopDeadCameraFix/DeadCameraPatch.cs:42 (field==null checks)
+refl-support	System.Reflection.FieldInfo::op_Inequality	-	SRC CoopDeadCameraFix/DeadCameraPatch.cs:42
+refl-support	System.Reflection.PropertyInfo::op_Equality	-	SRC CoopPadFix/CoopPadFix.cs:65 (?. on a PropertyInfo)
+refl-support	System.Reflection.MethodInfo::op_Equality	-	SRC CoopDeadCameraFix/DeadCameraPatch.cs:60
+refl-support	System.Reflection.MethodInfo::op_Inequality	-	SRC CoopDeadCameraFix/DeadCameraPatch.cs:60
+refl-support	System.Reflection.MethodBase::op_Equality	-	SRC CoopDeathSoundFix/DeathSoundPatch.cs:245-260
+refl-support	System.Reflection.MethodBase::op_Inequality	-	SRC CoopDeathSoundFix/DeathSoundPatch.cs:245-260
+#
+# ---------------------------------------------------------------- TARGET (infra.md:1024; migration design 1.4 item 2)
+# SRC resolves every Harmony target with System.Type lookups; it uses no AccessTools member (R-opt IL: 0 references)
+target-lookup	System.Type::GetMethod	method	SRC CoopBossOutroFix/BossOutroPatch.cs:316
+target-lookup	System.Type::GetMethods	method	SRC CoopBossOutroFix/BossOutroPatch.cs:255
+target-lookup	System.Type::GetConstructor	ctor	SRC CoopOpt/OptClient.cs:173
+target-lookup	System.Type::GetConstructors	ctor	SRC CoopBranchVisibilityFix/CoopBranchVisibilityPins.cs:86
+target-lookup	System.Type::GetProperty	property	SRC CoopBossTargetFix/CoopBossTargetPatch.cs:191
+# review round 7 (finding "G-PARITY cannot explain the native-event conversion of any SRC site"): every SRC GetEvent site under
+# parts looks the event up in its own statement (26 sites), which the port turns into HookHub.Event(typeof(T), name)
+# (build/lib/PartsPass.cs: an EventInfo is no D-M1-23 value, reflect-install-type bans GetEvent on Hook_* types); paired
+# in order with the HookHub.Event it becomes and checked like the AddEvent argument (ILParity.cs EventConversion: the same
+# declaring type, typeof or a name-string row of NAME below, and the same name)
+target-lookup	System.Type::GetEvent	event	SRC CoopLobby/LobbyUi.cs:290; CoopShrineFix/ShrineReplicaPatch.cs:252; CoopShrineDeathFix/ShrineLateDeathPatch.Native.cs:181; CoopDeathSoundFix/DeathSoundPatch.cs:294
+target-support	System.Reflection.PropertyInfo::get_GetMethod	getter	SRC CoopBossOutroFix/BossOutroProxyFingerprint.cs:258
+target-support	System.Reflection.PropertyInfo::GetGetMethod	getter	SRC CoopSyncFixes/CoopSyncFixes.CinematicPresentation.cs:230
+target-support	System.Reflection.MethodBase::op_Equality	-	SRC CoopDeathSoundFix/DeathSoundPatch.cs:245-260 (target==null checks)
+target-support	System.Reflection.MethodBase::op_Inequality	-	SRC CoopDeathSoundFix/DeathSoundPatch.cs:245-260
+target-support	System.Reflection.MethodInfo::op_Equality	-	SRC CoopDeadCameraFix/DeadCameraPatch.cs:60, 63
+target-support	System.Reflection.MethodInfo::op_Inequality	-	SRC CoopDeadCameraFix/DeadCameraPatch.cs:60, 63
+target-support	System.Reflection.ConstructorInfo::op_Equality	-	SRC CoopOpt/OptClient.cs:173
+target-support	System.Type::GetTypeFromHandle	-	infra.md:1024 (ldtoken of the target type)
+target-support	System.Type::EmptyTypes	-	SRC CoopBranchVisibilityFix/CoopBranchVisibilityPatch.cs:96
+target-support	System.Type::MakeByRefType	-	SRC CoopBossTargetFix/CoopBossTargetPatch.cs:111
+target-added	System.Type::EmptyTypes	-	SRC CoopBranchVisibilityFix/CoopBranchVisibilityPatch.cs:96 (parameter types kept)
+target-added	System.Type::MakeByRefType	-	SRC CoopBossTargetFix/CoopBossTargetPatch.cs:111 (parameter types kept)
+#
+# ---------------------------------------------------------------- HOOK (infra.md:1025; migration design 1.4)
+hook-install	HarmonyLib.Harmony::Patch	patch	SRC CoopBossOutroFix/BossOutroPatch.cs:174
+hook-install	HarmonyLib.Harmony::Unpatch	unpatch	SRC CoopBossOutroFix/BossOutroPatch.cs:193
+hook-install	HarmonyLib.Harmony::UnpatchSelf	unpatch	SRC CoopDiag/CoopDiagHooks.cs:99
+hook-install	System.Reflection.EventInfo::AddEventHandler	add	SRC CoopBossOutroFix/BossOutroPatch.cs:184
+hook-install	System.Reflection.EventInfo::RemoveEventHandler	remove	SRC CoopBossOutroFix/BossOutroPatch.cs:190
+# M1 B3a (gap G-B3-8): the reverse-patch route. Harmony.ReversePatch(original, new HarmonyMethod(standin)) -> HookHub.ReversePatch(
+# ModuleId, original, HookHub.Method(typeof(T), nameof(Stub))) (ILParity.cs ReverseArguments); Harmony.ReversePatch stays a
+# deny-list row in parts/ (build/deny-list.tsv reverse-patch)
+hook-install	HarmonyLib.Harmony::ReversePatch	reverse	SRC CoopFrameFix/HotPaths.cs:110; CoopOpt/OptHostMobs.cs:77-78
+hook-support	HarmonyLib.HarmonyMethod::.ctor	-	SRC CoopBossOutroFix/BossOutroPatch.cs:174
+hook-support	HarmonyLib.HarmonyMethod::priority	-	SRC CoopBranchVisibilityFix/CoopBranchVisibilityPatch.cs:118
+hook-support	HarmonyLib.HarmonyMethod::before	-	SRC CoopLobby/LobbyCap.cs:43 (HarmonyMethod.before)
+hook-support	HarmonyLib.HarmonyMethod::after	-	SRC CoopComboFix/ComboFixWire.cs:49
+hook-support	System.Type::GetEvent	-	SRC CoopDeathSoundFix/DeathSoundPatch.cs:294
+hook-support	System.Type::GetTypeFromHandle	-	SRC CoopBossOutroFix/BossOutroPatch.cs:174 (typeof of the patch type)
+#
+# ---------------------------------------------------------------- GATE (infra.md:1026, 202-226 table 1.5; migration design 1.5)
+# the old fault gates: the 12 gate classes of infra.md table 1.5 (the three ShouldTrip rule functions stay, no type);
+# PositionGate, CoopTransitionGate, CoopReviveCostLogGate, CoopSyncFixes/CsfGate, OptClientRules/WarmGate are behaviour
+# types of their parts, not fault gates (round-3 finding)
+gate-type	CoopPackRuntime.PartGate	-	SRC pack/PartGate.cs:8; infra.md:209
+gate-type	FaultGate	-	SRC CoopLobby/LobbyCore.cs:59; infra.md:210; migration design:433
+gate-type	OptFaultGate	-	SRC CoopOpt/OptCore.cs:59; infra.md:211
+gate-type	BossOutroFaultGate	-	SRC CoopBossOutroFix/BossOutroRules.cs:89; infra.md:212
+gate-type	CoopBossTargetFaultGate	-	SRC CoopBossTargetFix/CoopBossTargetRules.cs:143; infra.md:213
+gate-type	CoopBranchVisibilityRules/Gate	-	SRC CoopBranchVisibilityFix/CoopBranchVisibilityRules.cs:115; infra.md:214
+gate-type	DeathSoundRules/FaultGate	-	SRC CoopDeathSoundFix/DeathSoundRules.cs:129; infra.md:215
+gate-type	NameplateFaultGate	-	SRC CoopNameplateFix/NameplateRules.cs:98; infra.md:216
+gate-type	PadFixGate	-	SRC CoopPadFix/PadFixRules.cs:271; infra.md:217; migration design:259 (kept as a FaultGate subclass with its live Tripped field)
+gate-type	CoopTransitionGateRules/Gate	-	SRC CoopTransitionGate/CoopTransitionGateRules.cs:150; infra.md:218
+gate-type	CoopDiagFaultGate	-	SRC CoopDiag/CoopDiagRules.cs:165; infra.md:219
+gate-type	CoopPartyHudRules/Gate	-	SRC CoopPartyHud/CoopPartyHudRules.cs:232; infra.md:220
+# M1 B2c (gap G-B2-1 of offline verification): the reviewed GATE member map. gate-member: an old gate member, as
+# the operand ILTool prints (methods with their signature, a field as Owner::name:Type), -> the exact FaultGate member
+# (src/Platform/FaultGate.cs) that keeps its return shape; "<member> conv.i4" = the site converts the result (CoopDiag's
+# Int32 Total from FaultGate's Int64 Faults, `(int)gate.Faults`). gate-policy: the FaultPolicies member (B2a's policy form,
+# src/Platform/FaultPolicies.cs) of each old type; a converted constructor takes exactly that ldsfld and a constant owner
+# string (the old name when the old gate had one). The members are those R-opt part code uses outside the gate types
+# (offline verification) plus the public counters of each type. Semantics (SRC lines below, FaultGate.cs header):
+# Fail() returns Tripped; FaultEdge() is true once, at the trip (CoopBossTarget, PadFix, CoopDiag); FailReport() is
+# (first, trippedNow) (BossOutro); Fail(out, out) the same two flags (Nameplate); Fail(Exception) the LobbyCore/Opt form.
+# Not covered here, owned by the part batches: the ShouldTrip rule functions of ComboFix, DialogPresence and ReviveCost
+# are no gate type (B7). CoopPackRuntime.PartGate is the pack runtime's (no part code uses it; ModuleHost's module gate is
+# new src/ code, B3).
+# B2 review round 1 (fail closed until the owning batch decides):
+#   - OPEN FOR B8/B11: no row maps FaultGate::Fail(Exception) or OptFaultGate::Fail(Exception). The old copies logged
+#     through their part logger (LobbyCore.cs:70 LobbyCore.Warn, OptCore.cs:70 OptCore.Warn); FaultGate.Fail(Exception)
+#     logs only through Sink (null by default), so a converted site without a Sink lost the fault and switched-off lines
+#     and still passed. The batch that ports these gates adds the reviewed Sink form (and its rows) with the conversion.
+#   - PadFixGate stays a FaultGate subclass with a live public field Tripped (FaultGate.OnTripped; the C-side pad probe
+#     reads that field by reflection, CoopPadFixProbe.cs:135), so a site that reads gate.Tripped keeps its ldfld and no
+#     row maps PadFixGate::Tripped to FaultGate::get_Tripped: a site that does so lost the field (unexplained). The
+#     inherited members (Ok, Faults, Name -> Owner) and Fail -> FaultEdge keep their rows; the subclass body is B7's.
+gate-member	FaultGate::.ctor|Void(String)	TwinCells.Platform.FaultGate::.ctor|Void(String,TwinCells.Platform.FaultPolicy)	SRC CoopLobby/LobbyCore.cs:63; migration design 1.5
+gate-member	FaultGate::Tripped:Boolean	TwinCells.Platform.FaultGate::get_Tripped|Boolean()	SRC CoopLobby/LobbyCore.cs:62 (volatile field); infra.md:630
+gate-member	FaultGate::get_Faults|Int64()	TwinCells.Platform.FaultGate::get_Faults|Int64()	SRC CoopLobby/LobbyCore.cs:64
+gate-member	FaultGate::Ok|Void()	TwinCells.Platform.FaultGate::Ok|Void()	SRC CoopLobby/LobbyCore.cs:65
+# M1 B8a (gap G2-B8-1 of offline verification, the reviewed Sink form; the OPEN FOR B8 note above): part 10's gates logged
+# their faults through LobbyCore.Warn; the converted FaultGate carries the same lines into Fail(Exception) through its Sink, the
+# field the gate-sink row names (ILParity.cs CheckGateSinks: the constructor must set exactly that Sink, dup; ldsfld; callvirt
+# set_Sink, or the hunk is unexplained). Only then does the gate-member row of Fail(Exception) apply to LobbyCore's gates;
+# OptFaultGate::Fail(Exception) stays without a row (B11, gap G2-B11-1).
+gate-sink	FaultGate	LobbyCore::GateSink	SRC CoopLobby/LobbyCore.cs:66-72 (Fail(Exception) wrote "{Part} fault{Off}: {Error}" through LobbyCore.Warn); parts/10-Lobby/LobbyCore.cs GateSink = text => Warn("{Text}", text)
+gate-member	FaultGate::Fail|Boolean(System.Exception)	TwinCells.Platform.FaultGate::Fail|Boolean(System.Exception)	SRC CoopLobby/LobbyCore.cs:66-72 (counts, 8 consecutive or 64 in total trip it, logs the first fault and every fault once tripped, returns Tripped; src/Platform/FaultGate.cs Fail(Exception) has the same text and rule); valid with the gate-sink form only (CheckGateSinks)
+gate-member	OptFaultGate::.ctor|Void(String)	TwinCells.Platform.FaultGate::.ctor|Void(String,TwinCells.Platform.FaultPolicy)	SRC CoopOpt/OptCore.cs:63; migration design 1.5
+gate-member	OptFaultGate::Tripped:Boolean	TwinCells.Platform.FaultGate::get_Tripped|Boolean()	SRC CoopOpt/OptCore.cs:62 (volatile field); infra.md:630
+gate-member	OptFaultGate::get_Faults|Int64()	TwinCells.Platform.FaultGate::get_Faults|Int64()	SRC CoopOpt/OptCore.cs:64
+gate-member	OptFaultGate::Ok|Void()	TwinCells.Platform.FaultGate::Ok|Void()	SRC CoopOpt/OptCore.cs:65
+# M1 B11-pre (gap G2-B11-1 of offline verification, the reviewed Sink form of B8a, gap G8-P-7): part 20's seven gates logged their faults
+# through OptCore.Warn (SRC OptCore.cs:70: "{Part} fault{Off}: {Error}"); the converted FaultGate carries the same lines into Fail(Exception)
+# through its Sink OptCore.GateSink (ILParity.cs CheckGateSinks: dup; ldsfld OptCore::GateSink; callvirt set_Sink after each converted
+# constructor). Only then does the gate-member row of OptFaultGate::Fail(Exception) apply.
+gate-sink	OptFaultGate	OptCore::GateSink	SRC CoopOpt/OptCore.cs:66-72 (Fail(Exception) wrote "{Part} fault{Off}: {Error}" through OptCore.Warn); parts/20-Opt/OptCore.cs GateSink = text => Warn("{Text}", text)
+gate-member	OptFaultGate::Fail|Boolean(System.Exception)	TwinCells.Platform.FaultGate::Fail|Boolean(System.Exception)	SRC CoopOpt/OptCore.cs:66-72 (counts, 8 consecutive or 64 in total trip it, logs the first fault and every fault once tripped, returns Tripped; src/Platform/FaultGate.cs Fail(Exception) has the same text and rule); valid with the gate-sink form only (CheckGateSinks)
+gate-member	BossOutroFaultGate::.ctor|Void()	TwinCells.Platform.FaultGate::.ctor|Void(String,TwinCells.Platform.FaultPolicy)	SRC CoopBossOutroFix/BossOutroRules.cs:89; migration design 1.5
+gate-member	BossOutroFaultGate::get_Tripped|Boolean()	TwinCells.Platform.FaultGate::get_Tripped|Boolean()	SRC CoopBossOutroFix/BossOutroRules.cs:95
+gate-member	BossOutroFaultGate::get_Faults|Int64()	TwinCells.Platform.FaultGate::get_Faults|Int64()	SRC CoopBossOutroFix/BossOutroRules.cs:96
+gate-member	BossOutroFaultGate::Ok|Void()	TwinCells.Platform.FaultGate::Ok|Void()	SRC CoopBossOutroFix/BossOutroRules.cs:97
+gate-member	BossOutroFaultGate::Fail|System.ValueTuple`2<Boolean,Boolean>()	TwinCells.Platform.FaultGate::FailReport|System.ValueTuple`2<Boolean,Boolean>()	SRC CoopBossOutroFix/BossOutroRules.cs:98-105 (first, trippedNow)
+gate-member	CoopBossTargetFaultGate::.ctor|Void()	TwinCells.Platform.FaultGate::.ctor|Void(String,TwinCells.Platform.FaultPolicy)	SRC CoopBossTargetFix/CoopBossTargetRules.cs:143; migration design 1.5
+gate-member	CoopBossTargetFaultGate::Tripped:Boolean	TwinCells.Platform.FaultGate::get_Tripped|Boolean()	SRC CoopBossTargetFix/CoopBossTargetRules.cs:148 (volatile field)
+gate-member	CoopBossTargetFaultGate::get_Faults|Int64()	TwinCells.Platform.FaultGate::get_Faults|Int64()	SRC CoopBossTargetFix/CoopBossTargetRules.cs:149
+gate-member	CoopBossTargetFaultGate::Ok|Void()	TwinCells.Platform.FaultGate::Ok|Void()	SRC CoopBossTargetFix/CoopBossTargetRules.cs:150
+gate-member	CoopBossTargetFaultGate::Fail|Boolean()	TwinCells.Platform.FaultGate::FaultEdge|Boolean()	SRC CoopBossTargetFix/CoopBossTargetRules.cs:151-158 (true exactly once, at the trip)
+gate-member	CoopBranchVisibilityRules/Gate::.ctor|Void()	TwinCells.Platform.FaultGate::.ctor|Void(String,TwinCells.Platform.FaultPolicy)	SRC CoopBranchVisibilityFix/CoopBranchVisibilityRules.cs:115; migration design 1.5
+gate-member	CoopBranchVisibilityRules/Gate::Tripped:Boolean	TwinCells.Platform.FaultGate::get_Tripped|Boolean()	SRC CoopBranchVisibilityFix/CoopBranchVisibilityRules.cs:117 (field)
+gate-member	CoopBranchVisibilityRules/Gate::get_Faults|Int64()	TwinCells.Platform.FaultGate::get_Faults|Int64()	SRC CoopBranchVisibilityFix/CoopBranchVisibilityRules.cs:117
+gate-member	CoopBranchVisibilityRules/Gate::Ok|Void()	TwinCells.Platform.FaultGate::Ok|Void()	SRC CoopBranchVisibilityFix/CoopBranchVisibilityRules.cs:118
+gate-member	CoopBranchVisibilityRules/Gate::Fail|Boolean()	TwinCells.Platform.FaultGate::Fail|Boolean()	SRC CoopBranchVisibilityFix/CoopBranchVisibilityRules.cs:119 (returns Tripped)
+gate-member	CoopTransitionGateRules/Gate::.ctor|Void()	TwinCells.Platform.FaultGate::.ctor|Void(String,TwinCells.Platform.FaultPolicy)	SRC CoopTransitionGate/CoopTransitionGateRules.cs:150; migration design 1.5
+gate-member	CoopTransitionGateRules/Gate::Tripped:Boolean	TwinCells.Platform.FaultGate::get_Tripped|Boolean()	SRC CoopTransitionGate/CoopTransitionGateRules.cs:152 (field)
+gate-member	CoopTransitionGateRules/Gate::get_Faults|Int64()	TwinCells.Platform.FaultGate::get_Faults|Int64()	SRC CoopTransitionGate/CoopTransitionGateRules.cs:152
+gate-member	CoopTransitionGateRules/Gate::Ok|Void()	TwinCells.Platform.FaultGate::Ok|Void()	SRC CoopTransitionGate/CoopTransitionGateRules.cs:153
+gate-member	CoopTransitionGateRules/Gate::Fail|Boolean()	TwinCells.Platform.FaultGate::Fail|Boolean()	SRC CoopTransitionGate/CoopTransitionGateRules.cs:154 (returns Tripped)
+gate-member	CoopPartyHudRules/Gate::.ctor|Void()	TwinCells.Platform.FaultGate::.ctor|Void(String,TwinCells.Platform.FaultPolicy)	SRC CoopPartyHud/CoopPartyHudRules.cs:232; migration design 1.5
+gate-member	CoopPartyHudRules/Gate::Tripped:Boolean	TwinCells.Platform.FaultGate::get_Tripped|Boolean()	SRC CoopPartyHud/CoopPartyHudRules.cs:234 (field)
+gate-member	CoopPartyHudRules/Gate::get_Faults|Int64()	TwinCells.Platform.FaultGate::get_Faults|Int64()	SRC CoopPartyHud/CoopPartyHudRules.cs:234
+gate-member	CoopPartyHudRules/Gate::Ok|Void()	TwinCells.Platform.FaultGate::Ok|Void()	SRC CoopPartyHud/CoopPartyHudRules.cs:235
+gate-member	CoopPartyHudRules/Gate::Fail|Boolean()	TwinCells.Platform.FaultGate::Fail|Boolean()	SRC CoopPartyHud/CoopPartyHudRules.cs:236 (returns Tripped)
+gate-member	DeathSoundRules/FaultGate::.ctor|Void()	TwinCells.Platform.FaultGate::.ctor|Void(String,TwinCells.Platform.FaultPolicy)	SRC CoopDeathSoundFix/DeathSoundRules.cs:129; migration design 1.5
+gate-member	DeathSoundRules/FaultGate::get_Tripped|Boolean()	TwinCells.Platform.FaultGate::get_Tripped|Boolean()	SRC CoopDeathSoundFix/DeathSoundRules.cs:132
+gate-member	DeathSoundRules/FaultGate::get_Total|Int64()	TwinCells.Platform.FaultGate::get_Faults|Int64()	SRC CoopDeathSoundFix/DeathSoundRules.cs:133
+gate-member	DeathSoundRules/FaultGate::Ok|Void()	TwinCells.Platform.FaultGate::Ok|Void()	SRC CoopDeathSoundFix/DeathSoundRules.cs:134
+gate-member	DeathSoundRules/FaultGate::Fail|Boolean()	TwinCells.Platform.FaultGate::Fail|Boolean()	SRC CoopDeathSoundFix/DeathSoundRules.cs:135 (returns Tripped)
+gate-member	NameplateFaultGate::.ctor|Void()	TwinCells.Platform.FaultGate::.ctor|Void(String,TwinCells.Platform.FaultPolicy)	SRC CoopNameplateFix/NameplateRules.cs:98; migration design 1.5
+gate-member	NameplateFaultGate::get_Tripped|Boolean()	TwinCells.Platform.FaultGate::get_Tripped|Boolean()	SRC CoopNameplateFix/NameplateRules.cs:103
+gate-member	NameplateFaultGate::get_Faults|Int64()	TwinCells.Platform.FaultGate::get_Faults|Int64()	SRC CoopNameplateFix/NameplateRules.cs:104
+gate-member	NameplateFaultGate::Ok|Void()	TwinCells.Platform.FaultGate::Ok|Void()	SRC CoopNameplateFix/NameplateRules.cs:105
+gate-member	NameplateFaultGate::Fail|Void(Boolean&,Boolean&)	TwinCells.Platform.FaultGate::Fail|Void(Boolean&,Boolean&)	SRC CoopNameplateFix/NameplateRules.cs:106-114 (first, trip once)
+gate-member	PadFixGate::get_Name|String()	TwinCells.Platform.FaultGate::get_Owner|String()	SRC CoopPadFix/PadFixRules.cs:277
+gate-member	PadFixGate::get_Faults|Int64()	TwinCells.Platform.FaultGate::get_Faults|Int64()	SRC CoopPadFix/PadFixRules.cs:278
+gate-member	PadFixGate::Ok|Void()	TwinCells.Platform.FaultGate::Ok|Void()	SRC CoopPadFix/PadFixRules.cs:279
+gate-member	PadFixGate::Fail|Boolean()	TwinCells.Platform.FaultGate::FaultEdge|Boolean()	SRC CoopPadFix/PadFixRules.cs:280-287 (true exactly once, at the trip)
+gate-member	CoopDiagFaultGate::.ctor|Void(String)	TwinCells.Platform.FaultGate::.ctor|Void(String,TwinCells.Platform.FaultPolicy)	SRC CoopDiag/CoopDiagRules.cs:169; migration design 1.5
+gate-member	CoopDiagFaultGate::Name:String	TwinCells.Platform.FaultGate::get_Owner|String()	SRC CoopDiag/CoopDiagRules.cs:168 (readonly field)
+gate-member	CoopDiagFaultGate::get_Tripped|Boolean()	TwinCells.Platform.FaultGate::get_Tripped|Boolean()	SRC CoopDiag/CoopDiagRules.cs:170
+gate-member	CoopDiagFaultGate::get_Total|Int32()	TwinCells.Platform.FaultGate::get_Faults|Int64() conv.i4	SRC CoopDiag/CoopDiagRules.cs:171 (Int32 total; at most 20 before the trip)
+gate-member	CoopDiagFaultGate::Ok|Void()	TwinCells.Platform.FaultGate::Ok|Void()	SRC CoopDiag/CoopDiagRules.cs:172
+gate-member	CoopDiagFaultGate::Fault|Boolean()	TwinCells.Platform.FaultGate::FaultEdge|Boolean()	SRC CoopDiag/CoopDiagRules.cs:173-178 (true exactly once, at the trip)
+gate-policy	CoopPackRuntime.PartGate	TwinCells.Platform.FaultPolicies::Standard	SRC pack/PartGate.cs:10-11 (8/64); infra.md 1.5, 3.2.1
+gate-policy	FaultGate	TwinCells.Platform.FaultPolicies::Standard	SRC CoopLobby/LobbyCore.cs:69 (8/64); infra.md 1.5, 3.2.1
+gate-policy	OptFaultGate	TwinCells.Platform.FaultPolicies::Standard	SRC CoopOpt/OptCore.cs:69 (8/64); infra.md 1.5, 3.2.1
+gate-policy	BossOutroFaultGate	TwinCells.Platform.FaultPolicies::Standard	SRC CoopBossOutroFix/BossOutroRules.cs:91-92 (8/64); infra.md 1.5, 3.2.1
+gate-policy	CoopBossTargetFaultGate	TwinCells.Platform.FaultPolicies::Standard	SRC CoopBossTargetFix/CoopBossTargetRules.cs:145-146 (8/64); infra.md 1.5, 3.2.1
+gate-policy	CoopBranchVisibilityRules/Gate	TwinCells.Platform.FaultPolicies::Standard	SRC CoopBranchVisibilityFix/CoopBranchVisibilityRules.cs MaxConsecutiveFaults=8, MaxTotalFaults=64; infra.md 1.5, 3.2.1
+gate-policy	DeathSoundRules/FaultGate	TwinCells.Platform.FaultPolicies::Standard	SRC CoopDeathSoundFix/DeathSoundRules.cs:19-20 (8/64); infra.md 1.5, 3.2.1
+gate-policy	NameplateFaultGate	TwinCells.Platform.FaultPolicies::Standard	SRC CoopNameplateFix/NameplateRules.cs:100-101 (8/64); infra.md 1.5, 3.2.1
+gate-policy	PadFixGate	TwinCells.Platform.FaultPolicies::Standard	SRC CoopPadFix/PadFixRules.cs:273 (8/64); infra.md 1.5, 3.2.1
+gate-policy	CoopTransitionGateRules/Gate	TwinCells.Platform.FaultPolicies::Standard	SRC CoopTransitionGate/CoopTransitionGateRules.cs:29 (8/64); infra.md 1.5, 3.2.1
+gate-policy	CoopDiagFaultGate	TwinCells.Platform.FaultPolicies::Diag	SRC CoopDiag/CoopDiagRules.cs:40, 173-177 (3/20, true once at the trip); infra.md 1.5, 3.2.1
+gate-policy	CoopPartyHudRules/Gate	TwinCells.Platform.FaultPolicies::PartyHud	SRC CoopPartyHud/CoopPartyHudRules.cs:231 (1/1); infra.md 1.5, 3.2.1
+#
+# ---------------------------------------------------------------- ENTRY (infra.md:1027; migration design:186-187)
+entry-base	ModCore.Mods.ModBase	-	SRC CoopBossOutroFix/CoopBossOutroFix.cs:9 (": ModBase")
+entry-param	ModCore.Mods.ModInfo	-	SRC CoopBossOutroFix/CoopBossOutroFix.cs:11 ("(ModInfo info):base(info)")
+entry-removed	ModCore.Mods.ModBase::.ctor	-	SRC CoopBossOutroFix/CoopBossOutroFix.cs:11
+entry-added	System.Object::.ctor	-	migration design:186-187 (entries lose ": ModBase" and the (ModInfo) constructor)
+# review round 6 (finding "ENTRY cannot explain the design's entry form"): the ModBase virtual every entry overrides; without
+# the base a sealed entry declares it non-virtual (CS0549) or as an interface implementation (Final|NewSlot)
+entry-override	Initialize|Void()	-	SRC CoopBossOutroFix/CoopBossOutroFix.cs:12 ("public override void Initialize()"; the only ModBase override of the 30 entries and the pack); migration design 1.3 (entries keep Initialize())
+#
+# ---------------------------------------------------------------- NAME (infra.md:1028; migration design:42 D-M1-05)
+# review round 4: the exact type-name strings of SRC (every "DeadCellsMultiplayerMod.*" literal of the 183 files, with its
+# first site; offline verification), not the prefix; each added typeof must name the removed string's type
+name-string	DeadCellsMultiplayerMod.AdvancedCoop.CoopAdvancedHardening	-	SRC CoopRuneDropFix/RuneDropPatch.cs:69
+name-string	DeadCellsMultiplayerMod.GameDataSync	-	SRC CoopSyncFixes/CoopSyncFixes.World.cs:25
+name-string	DeadCellsMultiplayerMod.Ghost.GhostBase.GhostKing	-	SRC CoopBossTargetFix/CoopBossTargetPatch.cs:109
+name-string	DeadCellsMultiplayerMod.Ghost.KingWeaponsManager	-	SRC CoopDiag/CoopDiagPinTable.cs:26
+name-string	DeadCellsMultiplayerMod.Ghost.KingWeaponSupport	-	SRC CoopComboFix/ComboFixPatch.cs:49
+name-string	DeadCellsMultiplayerMod.GhostHero	-	SRC CoopBossTargetFix/CoopBossTargetRules.cs:41
+name-string	DeadCellsMultiplayerMod.Interaction.InteractionSync	-	SRC CoopSyncFixes/CoopSyncFixes.DoorsAndDeaths.cs:12
+name-string	DeadCellsMultiplayerMod.KingHead.Kinghead	-	SRC CoopBranchVisibilityFix/CoopBranchVisibilityPatch.cs:97
+name-string	DeadCellsMultiplayerMod.LobbySession	-	SRC CoopBossOutroFix/BossOutroPatch.cs:89
+name-string	DeadCellsMultiplayerMod.Mobs.Bosses.BossSyncHelpers	-	SRC CoopBossOutroFix/BossOutroPatch.cs:91
+name-string	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization	-	SRC CoopBossOutroFix/BossOutroPatch.cs:73
+name-string	DeadCellsMultiplayerMod.MobWireBinary	-	SRC CoopSyncFixes/CoopSyncFixes.WirePayloads.cs:75
+name-string	DeadCellsMultiplayerMod.ModEntry	-	SRC CoopBossOutroFix/BossOutroPatch.cs:92
+name-string	DeadCellsMultiplayerMod.ModEntry+RemoteDownedState	-	SRC CoopReviveCostFix/CoopReviveCostPatch.cs:146
+name-string	DeadCellsMultiplayerMod.MultiplayerModUI.Connection._ConnectionUI	-	SRC CoopLobby/LobbyModel.cs:42
+name-string	DeadCellsMultiplayerMod.MultiplayerModUI.Connection.ConnectionUI	-	SRC CoopLobby/LobbyRefresh.cs:137
+name-string	DeadCellsMultiplayerMod.MultiplayerModUI.Connection.LobbyHeadFx	-	SRC CoopLobby/LobbyUiNative.cs:76
+name-string	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync	-	SRC CoopSyncFixes/CoopSyncFixes.ExitMembership.cs:11
+name-string	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI	-	SRC CoopLobby/LobbyUiNative.cs:98
+name-string	DeadCellsMultiplayerMod.MultiplayerSettingsStorage	-	SRC CoopDiag/CoopDiagPinTable.cs:61
+name-string	DeadCellsMultiplayerMod.PortableCore.MobLifecycleLedger	-	SRC CoopDeathSoundFix/DeathSoundPatch.cs:56
+name-string	DeadCellsMultiplayerMod.PortableCore.RunLaunchDescriptor	-	SRC CoopSyncFixes/CoopSyncFixes.cs:715
+name-string	DeadCellsMultiplayerMod.RemoteDownedCorpse	-	SRC CoopLobby/LobbyColorTint.cs:76
+name-string	DeadCellsMultiplayerMod.RunLaunchCoordinator	-	SRC CoopSyncFixes/CoopSyncFixes.cs:21
+name-string	DeadCellsMultiplayerMod.RunLaunchWireCodec	-	SRC CoopSyncFixes/CoopSyncFixes.cs:195
+name-string	DeadCellsMultiplayerMod.SteamConnect	-	SRC CoopLobby/LobbyUiPages.cs:74
+name-string	DeadCellsMultiplayerMod.Tools.UiChrome	-	SRC CoopLobby/LobbyUiNative.cs:100
+# review round 7 (finding "G-PARITY cannot explain the native-event conversion"): the GameProxy hook types that parts look up
+# by a constant name, `X.Assembly.GetType("dc...Hook_Y", true)` -> typeof(dc...Hook_Y) (D-M1-05; infra.md:899-904: every
+# string-named GameProxy lookup becomes typeof). Only the constant-name lookups of parts/ files; the names a part passes
+# through a helper parameter or a name array (DeathSoundPatch.cs:292, CoopTransitionGatePatch.cs:94-95,
+# CoopSyncFixes.Elevators.cs:63-64) and the PROXYV fingerprint files are not NAME lookups (rows of their batch if needed)
+name-string	dc.Hook_Boot	-	SRC CoopFrameFix/PlayerTint.cs:84; CoopLobby/LobbyColorTint.cs:94
+name-string	dc.Hook_Entity	-	SRC CoopReviveFix/CoopReviveFix.cs:47 (infra.md:900-901)
+name-string	dc.Hook__Options	-	SRC CoopPadFix/PadFixHooks.cs:258
+name-string	dc.cine.Hook_LevelTransition	-	SRC CoopSyncFixes/CoopSyncFixes.JoinLease.cs:30; CoopSyncFixes/CoopSyncFixes.Routes.cs:47
+name-string	dc.en.Hook_Mob	-	SRC CoopSyncFixes/CoopSyncFixes.EliteDeaths.cs:17
+name-string	dc.en.inter.Hook_EliteShrine	-	SRC CoopShrineDeathFix/ShrineLateDeathPatch.Native.cs:181
+name-string	dc.hxd.Hook_Pad	-	SRC CoopPadFix/PadFixHooks.cs:267
+name-string	dc.libs.heaps.slib.Hook_AnimManager	-	SRC CoopSyncFixes/CoopSyncFixes.CinematicVisualManagers.cs:62
+name-string	dc.libs.heaps.slib.Hook_HSprite	-	SRC CoopFrameFix/PlayerTint.cs:83; CoopSyncFixes/CoopSyncFixes.Colors.cs:21
+name-string	dc.pr.Hook_Game	-	SRC CoopSyncFixes/CoopSyncFixes.RouteGeneratedGraphs.cs:64; CoopSyncFixes/CoopSyncFixes.Routes.cs:45-46; CoopSyncFixes/CoopSyncFixes.SecretFamily.cs:66; CoopSyncFixes/CoopSyncFixes.World.cs:406
+name-string	dc.pr.Hook_Level	-	SRC CoopShrineFix/ShrineReplicaPatch.cs:252; CoopSyncFixes/CoopSyncFixes.Elevators.cs:67
+name-string	dc.tool.Hook_Controller	-	SRC CoopPadFix/PadFixHooks.cs:274
+name-string	dc.en.Hook_Hero+hook_canBeHitBy	-	SRC CoopOpt/OptHostTargets.cs:302 (M1 B11-pre; port review 8.2)
+name-string	dc.en.Hook_Hero+orig_canBeHitBy	-	SRC CoopOpt/OptHostTargets.cs:302
+name-string	dc.pr.Hook_Game+hook_hasCinematic	-	SRC CoopOpt/OptHostTargets.cs:303
+name-string	dc.pr.Hook_Game+orig_hasCinematic	-	SRC CoopOpt/OptHostTargets.cs:303
+name-string	dc.en.Hook_Mob+orig_preUpdate	-	SRC CoopOpt/OptClient.cs:171
+name-string	dc.ui.hud.Hook_MiniMap+orig_postUpdate	-	SRC CoopOpt/OptMinimap.cs:163
+name-string	dc.ui.hud.Hook_MiniMap+orig_track	-	SRC CoopOpt/OptMinimap.cs:164
+name-string	dc.ui.hud.Hook_MiniMap+orig_initContainers	-	SRC CoopOpt/OptMinimap.cs:165
+name-lookup	System.Reflection.Assembly::GetType	-	SRC CoopLobby/LobbyColor.cs:494; infra.md:1028
+name-lookup	System.Type::GetType	-	SRC CoopDeathSoundFix/DeathSoundProxyPin.cs:78
+# M1 B8a: part 10's own type-name lookup helper (SRC CoopLobby/LobbyCore.cs:37, ModType(fullName) = typeof(ModEntry).Assembly.GetType(fullName, true): 17 sites in SRC; port review 1.7), the 15 of the compiled files each converted to typeof of the named type (LobbyVersion.cs's two are not compiled, D-M1-13)
+name-lookup	LobbyCore::ModType	-	SRC CoopLobby/LobbyCore.cs:37 (Mod.GetType(fullName, true)); port review 1.7 (the 17 ModType strings become typeof)
+name-lookup	OptCore::ModType	-	SRC CoopOpt/OptCore.cs:37 (Mod.GetType(fullName, true)); port review 8.1 (the MobsSynchronization, LobbySession and BossSyncHelpers strings become typeof; M1 B11-pre)
+name-support	System.Type::get_Assembly	-	SRC CoopBossOutroFix/BossOutroPatch.cs:201 (typeof(ModEntry).Assembly)
+name-support	System.Type::GetTypeFromHandle	-	infra.md:1028
+#
+# ---------------------------------------------------------------- BREADCRUMB (infra.md:1029; migration design 2.2 rows 1, 2, 14)
+# step names: "p<part>.<id>[.<id>]" with the part number of the hunk's part (ILParity.cs StepNameOk)
+breadcrumb-call	TwinCells.Diagnostics.LastStep::Enter	-	migration design:82 (src/Diagnostics/LastStep.cs), 424-425, 437 (enter steps), 560 (B2)
+breadcrumb-call	TwinCells.Diagnostics.LastStep::Exit	-	migration design:82, 424-425, 437 (exit steps), 560 (B2)
+# M1 B5b (migration design 2.2 row 3 "STALL and 'STALL ended' lines get the LastStep tail"; port review 9.5): the one tail member a
+# part's STALL lines may append, Log(string.Concat(<line>, " ", LastStep.Tail())) (ILParity.cs CheckCrumbTail); extra = the part
+breadcrumb-tail	TwinCells.Diagnostics.LastStep::Tail	03	migration design 2.2 row 3 (CoopDiag owns the STALL line edit), 4.1 row B5; src/Diagnostics/LastStep.cs Tail (B2); SRC CoopDiag/CoopDiagWatchdog.cs:36-37, CoopDiagHooks.cs:146
+#
+# ---------------------------------------------------------------- REPORT (migration design:59 D-M1-22; round-3 finding: no I/O getter)
+# the count (M1 B3a, gap G-B3-2; ILParity.cs ReportCountForm): exactly a local the transpiler's matching writes with a computed
+# value (`replaced`, `sites`), the Length of such a local array (`found.Length`: ldlen), or one of these getters on it; in an
+# iterator transpiler the same on a hoisted local of its state machine. No arithmetic, conditional, static field or constant.
+# System.String::get_Length is no longer listed (a string's length is no match count; no SRC transpiler reports one).
+report-count	System.Collections.Generic.List`1::get_Count	-	migration design:59 (D-M1-22: HookHub.Matched(<slot>, n))
+report-count	System.Collections.Generic.ICollection`1::get_Count	-	migration design:59
+report-count	System.Collections.Generic.IReadOnlyCollection`1::get_Count	-	migration design:59
+report-count	System.Collections.Generic.HashSet`1::get_Count	-	migration design:59
+report-count	System.Collections.Generic.Dictionary`2::get_Count	-	migration design:59
+report-count	System.Array::get_Length	-	migration design:59
+#
+# ---------------------------------------------------------------- CTX (migration design:188-189: only part 27 reads a data root; D-M1-16)
+ctx-removed	ModCore.Mods.ModBase::get_Info	-	SRC CoopPadFix/CoopPadFix.cs:37 (DataRoot(Info))
+ctx-removed	CoopPadFix::DataRoot	-	SRC CoopPadFix/CoopPadFix.cs:63
+ctx-added	TwinCells.Platform.ModuleContext::get_DataRoot	-	migration design:188-189 (ModuleContext.DataRoot), 53 (D-M1-16)
+#
+# ---------------------------------------------------------------- ILREAD (migration design:44 D-M1-07)
+ilread-removed	System.Reflection.MethodBase::GetMethodBody	-	migration design:44 (D-M1-07); SRC CoopOpt/OptHost.cs (A1, guard walk)
+ilread-removed	System.Reflection.MethodBody::GetILAsByteArray	-	migration design:44 (D-M1-07)
+ilread-added	TwinCells.Platform.IlBytes::Get	-	migration design:44 (D-M1-07), 81 (src/Platform/IlBytes.cs)
+#
+# ---------------------------------------------------------------- PINMOVE (migration design:45 D-M1-08, 319-321)
+# extra = the first 8 hex digits of the pin the constant holds; a moved literal must start with them
+pinmove-const	TwinCells.Startup.EnvironmentPins::HashlinkSharp207FC8DD	207FC8DD	migration design:45, 320 (B3 adds it)
+pinmove-const	TwinCells.Startup.EnvironmentPins::Harmony70E76478	70E76478	migration design:45, 320 (B3 adds it)
+pinmove-const	TwinCells.Startup.EnvironmentPins::ModCoreCommon0BCB0F33	0BCB0F33	migration design:45, 320 (B3 adds it)
+pinmove-const	TwinCells.Startup.EnvironmentPins::HlbootSha256	A37869A3	src/Startup/EnvironmentPins.cs:24; infra.md:287
+pinmove-support	System.String::op_Inequality	-	SRC CoopBossOutroFix/BossOutroPatch.cs:202
+pinmove-support	System.String::op_Equality	-	SRC CoopBossTargetFix/CoopBossTargetProxyFingerprint.cs:37
+pinmove-support	System.String::Equals	-	SRC CoopSyncFixes/CoopSyncFixes.Elevators.cs:832
+#
+# ---------------------------------------------------------------- PIN, DCCM framework files (migration design:45 D-M1-08, 319-321)
+# M1 B3 fixes round 2 (ILParity.cs CheckFilePin): value = the file of EnvironmentPins.PinnedFiles, extra = the first 8 hex
+# digits of its pin. A PIN hunk that removes one of these literals must move it (PINMOVE) or convert the check to one
+# EnvironmentPins.FileMatches("<file>") with the same branch; deleting the check is refused (each part keeps its site).
+pin-file	HashlinkSharp.dll	207FC8DD	src/Startup/EnvironmentPins.cs:48, 59; migration design:45, 320; SRC CoopFrameFix/CallbackFinalization.cs:36, CoopLoadFix/ChainCache.cs:55, CoopOpt/OptClient.cs:63, OptHost.cs:51, OptMinimap.cs:79
+pin-file	0Harmony.dll	70E76478	src/Startup/EnvironmentPins.cs:51, 60; migration design:45, 320; SRC CoopBossOutroFix/BossOutroPatch.cs:69, 205, CoopDeathSoundFix/DeathSoundPatch.cs:51, 155, CoopLoadFix/ChainCache.cs:59, 133, CoopOpt/OptClient.cs:61, OptHost.cs:54, OptMinimap.cs:81
+pin-file	ModCore.Common.dll	0BCB0F33	src/Startup/EnvironmentPins.cs:54, 61; migration design:45, 320; SRC CoopOpt/OptHost.cs:53
+pin-file-added	TwinCells.Startup.EnvironmentPins::FileMatches	-	migration design:45 (D-M1-08), 319-321 (1.7: FileMatches(fileName)); src/Startup/EnvironmentPins.Files.cs:32
+#
+# ---------------------------------------------------------------- HELPER (migration design:60 D-M1-23, 530-533)
+# review round 4: no rows. HELPER compares every argument of the helper call pair position by position (ILParity.cs
+# CheckHelper); a dictionary lookup of a pin-table key (CoopDiagPins.Methods[key]) has no positional form, so the B1
+# round-3 helper-table row is gone (fail closed): B5 adds the reviewed mapping for CoopDiag's sites or MANUAL rows.
+# M1 B5b (gap G-B5-2): the reviewed mapping. helper-pintable names R's pin-table row constructor and the argument positions of key,
+# declaring type, member and parameter count; ILParity.cs reads R's rows from it (ReadPinTable) and checks every helper-pinkey row
+# against the row of its key (type, member, parameter count). helper-pinkey: <part>:<key> -> the target key (parts-pass form, the
+# parameter types of the legacy member: legacy/ sources, M1 B5b) that the typed argument of that key's helper site must name.
+helper-pintable	CoopDiagPinTable/Row::.ctor	0,2,3,4	SRC CoopDiag/CoopDiagPinTable.cs:21 (Row(key, assembly, type, method, parameters, isStatic, ilLength, sha256, use)), :30-66
+helper-pinkey	03:frame	DeadCellsMultiplayerMod.ModEntry::OnFrameUpdate(System.Double)	SRC CoopDiag/CoopDiagPinTable.cs:32; CoopDiagHooks.cs:64
+helper-pinkey	03:rx	NetNode::TryHandleFastPathLine(System.String,System.Nullable`1<Int32>)	SRC CoopDiag/CoopDiagPinTable.cs:33; CoopDiagHooks.cs:65
+helper-pinkey	03:ready	DeadCellsMultiplayerMod.ModEntry::IsHeroRuntimeReadyForCoop(dc.pr.Game,dc.en.Hero)	SRC CoopDiag/CoopDiagPinTable.cs:34; CoopDiagHooks.cs:66
+helper-pinkey	03:frameCore	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::OnFrameUpdateCore(System.Double)	SRC CoopDiag/CoopDiagPinTable.cs:36; CoopDiagHooks.cs:70
+helper-pinkey	03:dirty	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::FlushHostDirtyMobQueue(NetNode)	SRC CoopDiag/CoopDiagPinTable.cs:37; CoopDiagHooks.cs:71
+helper-pinkey	03:bossScan	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ScanHostBossPartDespawns(NetNode)	SRC CoopDiag/CoopDiagPinTable.cs:38; CoopDiagHooks.cs:72
+helper-pinkey	03:registry	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::FlushHostMobRegistry(NetNode)	SRC CoopDiag/CoopDiagPinTable.cs:39; CoopDiagHooks.cs:73
+helper-pinkey	03:priority	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::FlushHostPriorityResync(NetNode)	SRC CoopDiag/CoopDiagPinTable.cs:40; CoopDiagHooks.cs:74
+helper-pinkey	03:pass	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::FlushHostPriorityResyncPass(NetNode,System.Boolean,System.Boolean,System.Boolean)	SRC CoopDiag/CoopDiagPinTable.cs:41; CoopDiagHooks.cs:75
+helper-pinkey	03:tombstone	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::FlushHostDeathTombstoneResends(NetNode)	SRC CoopDiag/CoopDiagPinTable.cs:42; CoopDiagHooks.cs:76
+helper-pinkey	03:activation	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::RunHostRemotePlayerActivationPass(NetNode)	SRC CoopDiag/CoopDiagPinTable.cs:43; CoopDiagHooks.cs:77
+helper-pinkey	03:slot	DeadCellsMultiplayerMod.ModEntry::EnsureClientKingSlot(System.Int32)	SRC CoopDiag/CoopDiagPinTable.cs:45; CoopDiagHooks.cs:78
+helper-pinkey	03:create	DeadCellsMultiplayerMod.GhostHero::CreateGhostKing(dc.pr.Level,System.String)	SRC CoopDiag/CoopDiagPinTable.cs:46; CoopDiagHooks.cs:79
+helper-pinkey	03:check	dccm:HaxeProxy.Runtime.Internals.Inheritance.InheritanceManager::Check(System.Type,Hashlink.Reflection.Types.HashlinkObjectType,HaxeProxy.Runtime.Internals.Inheritance.CustomHaxeType&)	SRC CoopDiag/CoopDiagPinTable.cs:56; CoopDiagHooks.cs:80
+helper-pinkey	03:init	DeadCellsMultiplayerMod.Ghost.GhostBase.GhostKing::init()	SRC CoopDiag/CoopDiagPinTable.cs:47; CoopDiagHooks.cs:81
+helper-pinkey	03:initGfx	DeadCellsMultiplayerMod.Ghost.GhostBase.GhostKing::initGfx()	SRC CoopDiag/CoopDiagPinTable.cs:48; CoopDiagHooks.cs:82
+helper-pinkey	03:deps	DeadCellsMultiplayerMod.Ghost.GhostBase.GhostKing::EnsureRuntimeDependencies()	SRC CoopDiag/CoopDiagPinTable.cs:49; CoopDiagHooks.cs:83
+helper-pinkey	03:weapons	DeadCellsMultiplayerMod.Ghost.KingWeaponsManager::.ctor(dc.en.Hero,DeadCellsMultiplayerMod.Ghost.GhostBase.GhostKing)	SRC CoopDiag/CoopDiagPinTable.cs:50; CoopDiagHooks.cs:84
+helper-pinkey	03:skin	DeadCellsMultiplayerMod.Ghost.GhostBase.GhostKing::ApplyRemoteSkin(System.String)	SRC CoopDiag/CoopDiagPinTable.cs:51; CoopDiagHooks.cs:85
+helper-pinkey	03:head	DeadCellsMultiplayerMod.ModEntry::RecreateClientHead(System.Int32)	SRC CoopDiag/CoopDiagPinTable.cs:52; CoopDiagHooks.cs:86
+helper-pinkey	03:label	DeadCellsMultiplayerMod.GhostHero::SetLabel(dc.Entity,System.String)	SRC CoopDiag/CoopDiagPinTable.cs:53; CoopDiagHooks.cs:87
+helper-pinkey	03:dive	DeadCellsMultiplayerMod.ModEntry::ApplyCachedRemoteDiveSkillInfoIfAny(System.Int32,DeadCellsMultiplayerMod.Ghost.GhostBase.GhostKing)	SRC CoopDiag/CoopDiagPinTable.cs:54; CoopDiagHooks.cs:88
+helper-pinkey	03:notify	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::NotifyPlayerCombatStateChanged(System.String)	SRC CoopDiag/CoopDiagPinTable.cs:55; CoopDiagHooks.cs:89
+#
+# ---------------------------------------------------------------- DERIVED (migration design:536-537; round-3 finding P4f/P4g)
+# a local both sides use may change type only along one of these rows, when its class explains a hunk of the method
+# (a gate-type local -> TwinCells.Platform.FaultGate under GATE is built in)
+local-type-change	System.Reflection.MethodInfo>System.Reflection.MethodBase	TARGET	migration design:218 (HookHub designators return MethodBase)
+local-type-change	System.Reflection.ConstructorInfo>System.Reflection.MethodBase	TARGET	migration design:219 (HookHub.Ctor returns MethodBase)
+#
+# ---------------------------------------------------------------- StackFlow (structural; review round 4)
+# external instance methods that R-opt calls with a plain `call` (not callvirt): ILTool's operand does not say whether a
+# `call` has a receiver, so StackFlow takes these from here (every row is a MemberRef with HASTHIS that R-opt A3598028
+# calls by `call`; offline verification). A missing row only makes the rules stricter (a value is
+# then attributed wrongly and the hunk stays unexplained); a later batch whose part calls another one adds its row.
+call-instance	dc._Main::get_GAME_VERSION	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	dc.cine.LevelTransition::get_map	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	dc.en.Hero::cancelSkillControlLock	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	dc.en.Hero::unlockControls	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	dc.en.inter.EliteShrine::get_lMob	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	dc.en.inter.Portal::get_destMap	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	dc.Entity::get__level	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (28x; offline verification)
+call-instance	dc.Entity::get_life	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	dc.Entity::get_maxLife	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	dc.Entity::get_spr	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (6x; offline verification)
+call-instance	dc.h2d.BatchElement::get_a	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	dc.h2d.BatchElement::get_batch	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	dc.h2d.BatchElement::get_visible	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	dc.h2d.BatchElement::get_x	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	dc.h2d.BatchElement::get_y	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	dc.h2d.Drawable::get_color	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	dc.h2d.Flow::set_needReflow	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (2x; offline verification)
+call-instance	dc.h2d.Object::get_parent	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	dc.h2d.Object::remove	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (3x; offline verification)
+call-instance	dc.h2d.Object::set_visible	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (3x; offline verification)
+call-instance	dc.haxe.ds.StringMap::exists	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (2x; offline verification)
+call-instance	dc.level.LevelMap::get_id	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (5x; offline verification)
+call-instance	dc.level.LevelMap::get_rooms	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (2x; offline verification)
+call-instance	dc.level.Room::get_id	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (2x; offline verification)
+call-instance	dc.libs._GitVersion::get_SHORT_HASH	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	dc.libs.heaps.GamePad::get_device	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (2x; offline verification)
+call-instance	dc.libs.heaps.slib.HSprite::get__animManager	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	dc.libs.heaps.slib.LibGroup::get_frames	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	dc.libs.heaps.slib.SpriteLib::get_groups	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (2x; offline verification)
+call-instance	dc.Main::get_options	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (2x; offline verification)
+call-instance	dc.pr.Game::get_controller	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	dc.pr.Game::get_curCine	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (7x; offline verification)
+call-instance	dc.pr.Game::get_curLevel	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	dc.pr.Game::get_hero	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (25x; offline verification)
+call-instance	dc.pr.Game::get_user	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	dc.pr.Level::get_entities	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (3x; offline verification)
+call-instance	dc.pr.Level::get_game	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (2x; offline verification)
+call-instance	dc.pr.Level::get_map	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (26x; offline verification)
+call-instance	dc.steam._Api_::get_active	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	dc.tool.atk.AttackSourceImpl::get_parent	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	dc.tool.Controller::get_activeGamepads	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	dc.tool.ControllerAccess::get_parent	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (2x; offline verification)
+call-instance	dc.tool.Cooldown::get_fastCheck	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	dc.tool.HeroHead::get_customHeadSpr	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (6x; offline verification)
+call-instance	dc.tool.InventItem::get_kind	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (2x; offline verification)
+call-instance	HarmonyLib.Harmony::Unpatch	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	HarmonyLib.Harmony::UnpatchSelf	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	HaxeProxy.Runtime.HaxeProxyBase::get_HashlinkPointer	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (101x; offline verification)
+call-instance	ModCore.Mods.ModBase::get_Info	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	ModCore.Modules.Game::get_HeroInstance	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (2x; offline verification)
+call-instance	Mono.Cecil.ArrayDimension::get_LowerBound	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (14x; offline verification)
+call-instance	Mono.Cecil.ArrayDimension::get_UpperBound	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (14x; offline verification)
+call-instance	Mono.Cecil.AssemblyDefinition::Dispose	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (3x; offline verification)
+call-instance	Mono.Cecil.Cil.OpCode::get_Name	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (14x; offline verification)
+call-instance	Mono.Cecil.CustomAttributeArgument::get_Type	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (14x; offline verification)
+call-instance	Mono.Cecil.CustomAttributeArgument::get_Value	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (43x; offline verification)
+call-instance	Mono.Cecil.CustomAttributeNamedArgument::get_Argument	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (28x; offline verification)
+call-instance	Mono.Cecil.CustomAttributeNamedArgument::get_Name	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (28x; offline verification)
+call-instance	Mono.Collections.Generic.Collection`1/Enumerator::get_Current	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (141x; offline verification)
+call-instance	Mono.Collections.Generic.Collection`1/Enumerator::MoveNext	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (141x; offline verification)
+call-instance	NetNode::get_IsAlive	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (6x; offline verification)
+call-instance	NetNode::get_IsHost	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (10x; offline verification)
+call-instance	System.Boolean::ToString	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (19x; offline verification)
+call-instance	System.Byte::ToString	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (3x; offline verification)
+call-instance	System.Char::ToString	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (6x; offline verification)
+call-instance	System.Collections.DictionaryEntry::get_Key	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (10x; offline verification)
+call-instance	System.Collections.DictionaryEntry::get_Value	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (30x; offline verification)
+call-instance	System.Collections.Generic.Dictionary`2/Enumerator::get_Current	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (15x; offline verification)
+call-instance	System.Collections.Generic.Dictionary`2/Enumerator::MoveNext	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (15x; offline verification)
+call-instance	System.Collections.Generic.Dictionary`2/KeyCollection/Enumerator::get_Current	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (2x; offline verification)
+call-instance	System.Collections.Generic.Dictionary`2/KeyCollection/Enumerator::MoveNext	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (2x; offline verification)
+call-instance	System.Collections.Generic.Dictionary`2/ValueCollection/Enumerator::get_Current	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (19x; offline verification)
+call-instance	System.Collections.Generic.Dictionary`2/ValueCollection/Enumerator::MoveNext	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (19x; offline verification)
+call-instance	System.Collections.Generic.HashSet`1::Add	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	System.Collections.Generic.HashSet`1/Enumerator::get_Current	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (5x; offline verification)
+call-instance	System.Collections.Generic.HashSet`1/Enumerator::MoveNext	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (5x; offline verification)
+call-instance	System.Collections.Generic.KeyValuePair`2::get_Key	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (84x; offline verification)
+call-instance	System.Collections.Generic.KeyValuePair`2::get_Value	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (74x; offline verification)
+call-instance	System.Collections.Generic.List`1::Add	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (5x; offline verification)
+call-instance	System.Collections.Generic.List`1::get_Count	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (3x; offline verification)
+call-instance	System.Collections.Generic.List`1::GetEnumerator	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (2x; offline verification)
+call-instance	System.Collections.Generic.List`1::RemoveAll	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	System.Collections.Generic.List`1/Enumerator::get_Current	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (118x; offline verification)
+call-instance	System.Collections.Generic.List`1/Enumerator::MoveNext	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (118x; offline verification)
+call-instance	System.Collections.Generic.SortedSet`1/Enumerator::get_Current	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	System.Collections.Generic.SortedSet`1/Enumerator::MoveNext	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	System.DateTime::ToString	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	System.DateTime::ToUniversalTime	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	System.Delegate::get_Method	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (2x; offline verification)
+call-instance	System.Double::Equals	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	System.Double::ToString	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (26x; offline verification)
+call-instance	System.Double::TryFormat	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	System.Enum::HasFlag	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	System.Guid::ToString	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (8x; offline verification)
+call-instance	System.Int16::ToString	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	System.Int32::CompareTo	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	System.Int32::ToString	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (202x; offline verification)
+call-instance	System.Int32::TryFormat	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	System.Int64::ToString	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (96x; offline verification)
+call-instance	System.Int64::TryFormat	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	System.IntPtr::ToInt64	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (20x; offline verification)
+call-instance	System.IntPtr::ToString	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	System.IO.Stream::Dispose	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (3x; offline verification)
+call-instance	System.Nullable`1::get_HasValue	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (117x; offline verification)
+call-instance	System.Nullable`1::get_Value	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (36x; offline verification)
+call-instance	System.Nullable`1::GetValueOrDefault	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (97x; offline verification)
+call-instance	System.Object::GetType	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (11x; offline verification)
+call-instance	System.ReadOnlySpan`1::get_Item	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	System.ReadOnlySpan`1::get_Length	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (2x; offline verification)
+call-instance	System.ReadOnlySpan`1::Slice	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (19x; offline verification)
+call-instance	System.Reflection.AssemblyInformationalVersionAttribute::get_InformationalVersion	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	System.Reflection.CustomAttributeTypedArgument::get_Value	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (3x; offline verification)
+call-instance	System.Reflection.Emit.OpCode::get_Name	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	System.Reflection.Emit.OpCode::get_OperandType	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (3x; offline verification)
+call-instance	System.Reflection.Emit.OpCode::get_Size	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	System.Reflection.Emit.OpCode::get_Value	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (2x; offline verification)
+call-instance	System.Reflection.MethodBase::get_IsStatic	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (2x; offline verification)
+call-instance	System.Reflection.PropertyInfo::GetGetMethod	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (2x; offline verification)
+call-instance	System.Reflection.PropertyInfo::GetValue	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (7x; offline verification)
+call-instance	System.Runtime.CompilerServices.AsyncTaskMethodBuilder::AwaitUnsafeOnCompleted	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (4x; offline verification)
+call-instance	System.Runtime.CompilerServices.AsyncTaskMethodBuilder::get_Task	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (3x; offline verification)
+call-instance	System.Runtime.CompilerServices.AsyncTaskMethodBuilder::SetException	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (3x; offline verification)
+call-instance	System.Runtime.CompilerServices.AsyncTaskMethodBuilder::SetResult	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (3x; offline verification)
+call-instance	System.Runtime.CompilerServices.AsyncTaskMethodBuilder::SetStateMachine	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (3x; offline verification)
+call-instance	System.Runtime.CompilerServices.AsyncTaskMethodBuilder::Start	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (3x; offline verification)
+call-instance	System.Runtime.CompilerServices.ConfiguredTaskAwaitable::GetAwaiter	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (4x; offline verification)
+call-instance	System.Runtime.CompilerServices.ConfiguredTaskAwaitable/ConfiguredTaskAwaiter::get_IsCompleted	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (4x; offline verification)
+call-instance	System.Runtime.CompilerServices.ConfiguredTaskAwaitable/ConfiguredTaskAwaiter::GetResult	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (4x; offline verification)
+call-instance	System.Runtime.CompilerServices.DefaultInterpolatedStringHandler::AppendFormatted	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (134x; offline verification)
+call-instance	System.Runtime.CompilerServices.DefaultInterpolatedStringHandler::AppendLiteral	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (144x; offline verification)
+call-instance	System.Runtime.CompilerServices.DefaultInterpolatedStringHandler::ToStringAndClear	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (18x; offline verification)
+call-instance	System.RuntimeMethodHandle::GetFunctionPointer	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (3x; offline verification)
+call-instance	System.SByte::ToString	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	System.Span`1::get_Item	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (2x; offline verification)
+call-instance	System.Span`1::get_Length	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (2x; offline verification)
+call-instance	System.Span`1::Slice	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (3x; offline verification)
+call-instance	System.String::get_Length	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (30x; offline verification)
+call-instance	System.String::IndexOf	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	System.String::Split	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+call-instance	System.String::StartsWith	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (3x; offline verification)
+call-instance	System.String::Trim	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (3x; offline verification)
+call-instance	System.Text.StringBuilder::Append	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (6x; offline verification)
+call-instance	System.Threading.Timer::Dispose	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (2x; offline verification)
+call-instance	System.TimeSpan::get_TotalMilliseconds	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (3x; offline verification)
+call-instance	System.Type::GetConstructor	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (2x; offline verification)
+call-instance	System.Type::GetEvent	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (4x; offline verification)
+call-instance	System.Type::GetField	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (5x; offline verification)
+call-instance	System.Type::GetMethod	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (275x; offline verification)
+call-instance	System.Type::GetProperty	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (10x; offline verification)
+call-instance	System.Type::IsAssignableTo	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (2x; offline verification)
+call-instance	System.UInt16::ToString	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)

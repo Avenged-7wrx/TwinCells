@@ -1,0 +1,137 @@
+# Gate G9 (build/gates/G9.ps1; M1 B2 review round 1, finding "G9 does not enforce Alpha2 accounting completeness"): the
+# Alpha2 files (paths in the CoopPack 3D0A5880 tests tree, Alpha2 verification files and the suite files it names)
+# that tests/offline/parts/suites.json accounts for: the files of the deleted and later rows, the "from" of every moved
+# file and the tooling rows (a "#suffix" names a part of one file and counts as that file). G9 recomputes the set from
+# suites.json and fails on a file missing from it or not listed here; G9.ps1 pins the SHA-256 of the data rows below
+# (joined by LF, with a final LF). A batch that moves a later row in keeps the set unchanged; a change of the set edits
+# this file and the pin in one reviewed commit. Taken from suites.json at f2cf9fa (122 files; B2b-14 checked completeness
+# against the Alpha2 map, and the B2 round-1 verifier re-checked all 112 files[] entries and 75 suite files).
+# M1 B4b: the later row SteamInvite.worker moved in as two worker suites; besides its two drivers, the three checks files
+# they compile (the Alpha2 map's CoopSteamInviteFix notRun rows "checks of Test-Offline.ps1 / Test-HostInvites.ps1" and
+# the fixture builder) are moved too and accounted here: HostInviteChecks.cs, OfflineFixtureBuilder.cs,
+# OfflineIntegrationChecks.cs (125 files).
+CoopBossOutroFix/BossOutroChecks.cs
+CoopBossOutroFix/BossOutroProxyChecks.cs
+CoopBossOutroFix/Test-Bind.ps1
+CoopBossOutroFix/Test-Managed.ps1
+CoopBossTargetFix/CoopBossTargetChecks.cs
+CoopBossTargetFix/CoopBossTargetGlue.cs
+CoopBossTargetFix/CoopBossTargetPinChecks.cs
+CoopBossTargetFix/Run-Glue.ps1
+CoopBossTargetFix/Test-Managed.ps1
+CoopBranchVisibilityFix/CoopBranchVisibilityChecks.cs
+CoopBranchVisibilityFix/Get-BaseIlPins.ps1
+CoopBranchVisibilityFix/Test-Managed.ps1
+CoopBranchVisibilityFix/Test-Pins.ps1
+CoopComboFix/ComboFixChecks.cs
+CoopComboFix/Test-Managed.ps1
+CoopCorpseRotationFix/CorpseRotationChecks.cs
+CoopCorpseRotationFix/Invoke-Managed.ps1
+CoopCorpseRotationFix/Test-Managed.ps1
+CoopDeadCameraFix/DeadCameraChecks.cs
+CoopDeadCameraFix/Invoke-Managed.ps1
+CoopDeadCameraFix/Test-Managed.ps1
+CoopDeathSoundFix/DeathSoundChecks.cs
+CoopDeathSoundFix/DeathSoundMutants.json
+CoopDeathSoundFix/Test-Managed.ps1
+CoopDiag/CoopDiagChecks.cs
+CoopDiag/CoopDiagPinChecks.cs
+CoopDiag/Test-OptGuardDisjoint.ps1
+CoopDiag/Test-PackSuite.ps1
+CoopDialogPresenceFix/DialogPresenceChecks.cs
+CoopDialogPresenceFix/Test-Managed.ps1
+CoopDownedAnchorFix/DownedAnchorChecks.cs
+CoopDownedAnchorFix/Test-Managed.ps1
+CoopFlintFix/Invoke-Managed.ps1
+CoopFlintFix/Test-Managed.ps1
+CoopFrameFix/FrameFixChecks.cs
+CoopFrameFix/Test-Managed.ps1
+CoopInventoryFix/InventorySlotChecks.cs
+CoopInventoryFix/Invoke-Managed.ps1
+CoopInventoryFix/Invoke-ResetBoundary.ps1
+CoopInventoryFix/ResetBoundaryCheck.cs
+CoopInventoryFix/Test-Managed.ps1
+CoopLoadFix/ChainChecks.cs
+CoopLoadFix/Test-Managed.ps1
+CoopLobby/LobbyCapChecks.cs
+CoopLobby/LobbyColorChecks.cs
+CoopLobby/LobbyUiChecks.cs
+CoopLobby/LobbyVersionChecks.cs
+CoopLobby/LobbyVersionReceiptChecks.cs
+CoopLobby/Test-HandshakeChain.ps1
+CoopLobby/Test-Managed.ps1
+CoopMobRegistrationFix/Invoke-Managed.ps1
+CoopMobRegistrationFix/MobRegistrationChecks.cs
+CoopMobRegistrationFix/Test-Managed.ps1
+CoopNameplateFix/NameplateChecks.cs
+CoopNameplateFix/Test-Managed.ps1
+CoopNetworkFixes/Invoke-QueueFixture.ps1
+CoopNetworkFixes/QueuePatchChecks.cs
+CoopNetworkFixes/Test-Offline.ps1
+CoopOpt/LobbyRefreshChecks.cs
+CoopOpt/LobbyRefreshMutants.json
+CoopOpt/OptClientChecks.cs
+CoopOpt/OptHostChecks.cs
+CoopOpt/OptMinimapChecks.cs
+CoopOpt/OptT3ProxyChecks.cs
+CoopOpt/OptT3ProxyMutants.json
+CoopOpt/Test-Managed.ps1
+CoopOpt/Test-T3LoadedProxy.ps1
+CoopOpt/Test-U12.ps1
+CoopPadFix/PadFixAbiChecks.cs
+CoopPadFix/PadFixRulesChecks.cs
+CoopPadFix/Test-Managed.ps1
+CoopPartyHud/CoopPartyHudChecks.cs
+CoopPartyHud/Test-Install.ps1
+CoopPartyHud/Test-Managed.ps1
+CoopPerfFix/Run-ReviveWithNewModules.ps1
+CoopReviveCostFix/Build-UnitModule.ps1
+CoopReviveCostFix/Build.ps1
+CoopReviveCostFix/CoopReviveCostChecks.cs
+CoopReviveCostFix/Inner-ReviveCost.ps1
+CoopReviveCostFix/Run-ReviveCost.ps1
+CoopReviveCostFix/Test-Bind.ps1
+CoopReviveCostFix/Test-Fingerprint.ps1
+CoopReviveCostFix/Test-Managed.ps1
+CoopReviveCostFix/Test-Mutants.ps1
+CoopReviveCostFix/Test-ProbeBind.ps1
+CoopReviveCostFix/Test-ScriptNames.ps1
+CoopReviveFix/BoundaryChecks.cs
+CoopReviveFix/PortabilityChecks.cs
+CoopReviveFix/Test-Managed.ps1
+CoopRuneDropFix/Invoke-Managed.ps1
+CoopRuneDropFix/RuneDropChecks.cs
+CoopRuneDropFix/Test-Managed.ps1
+CoopShrineDeathFix/BaseShrineFixture.cs
+CoopShrineDeathFix/GuardChecks.cs
+CoopShrineDeathFix/Invoke-Managed.ps1
+CoopShrineDeathFix/LateDeathChecks.cs
+CoopShrineDeathFix/Test-Guards.ps1
+CoopShrineDeathFix/Test-Managed.ps1
+CoopShrineFix/Invoke-Managed.ps1
+CoopShrineFix/ShrineReplicaChecks.cs
+CoopShrineFix/Test-Managed.ps1
+CoopSteamInviteFix/HostInviteChecks.cs
+CoopSteamInviteFix/OfflineFixtureBuilder.cs
+CoopSteamInviteFix/OfflineIntegrationChecks.cs
+CoopSteamInviteFix/Test-HostInvites.ps1
+CoopSteamInviteFix/Test-Offline.ps1
+CoopSyncFixes/CineGate-G9-TestManaged-Shim.ps1
+CoopSyncFixes/CineGate-Test-Managed.ps1
+CoopSyncFixes/CineGate-Test-Mutants.ps1
+CoopSyncFixes/CineGateChecks.cs
+CoopSyncFixes/Elevator-Test-Managed.ps1
+CoopSyncFixes/ElevatorRideChecks.cs
+CoopSyncFixes/PaletteChecks.cs
+CoopSyncFixes/Test-Palette.ps1
+CoopTransitionGate/CoopTransitionGateChecks.cs
+CoopTransitionGate/Get-BaseIlPins.ps1
+CoopTransitionGate/Test-Managed.ps1
+CoopTransitionGate/Test-Pins.ps1
+tests/HostLifecycle.cs
+tests/Invoke-FingerprintHarness.ps1
+tests/Invoke-HostHarness.ps1
+tests/Invoke-PartSuites.ps1
+tests/PackGates.cs
+tests/Test-GateSensitivity.ps1
+tests/suites.json
