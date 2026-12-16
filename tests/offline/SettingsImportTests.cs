@@ -49,6 +49,7 @@ namespace TwinCells.Tests.Offline
             TestContext.Equal(0.55, data.MobsInterpolationQuality, "MobsInterpolationQuality imported");
             TestContext.Equal(2.5, data.MobsHpMultiplier, "MobsHpMultiplier imported");
             TestContext.Equal(3.0, data.BossesHpMultiplier, "BossesHpMultiplier imported");
+            TestContext.Equal("Normal", data.CoopDifficulty, "older settings get the default preset");
             TestContext.Equal(true, data.SyncVerticalPosition, "SyncVerticalPosition imported");
             TestContext.Equal(false, data.ShowPerfLogs, "ShowPerfLogs at default (fixture: true; decision D-a)");
             TestContext.Equal(false, data.DebugPlayerImmortal, "DebugPlayerImmortal at default (fixture: true)");
@@ -132,12 +133,13 @@ namespace TwinCells.Tests.Offline
 
         public static void TestDebugKeySetsMatchTheDataClass(TestContext ctx)
         {
-            // Every property of MultiplayerSettingsData is in exactly one of the four sets, so a new key cannot slip
-            // through the import unclassified.
+            // Every property belongs to an import set or is explicitly local to Twin Cells.
             var props = typeof(MultiplayerSettingsData).GetProperties().Select(p => p.Name).ToArray();
             var all = LegacySettingsImport.ImportKeys.Concat(LegacySettingsImport.ModuleSwitchKeys).Concat(LegacySettingsImport.DebugKeys)
-                .Concat(LegacySettingsImport.DiagnosticKeys).ToArray();
-            TestContext.SameItems(props, all, "import + module + debug + diagnostic keys = data class properties");
+                .Concat(LegacySettingsImport.DiagnosticKeys).Append(nameof(MultiplayerSettingsData.CoopDifficulty)).ToArray();
+            TestContext.SameItems(props, all, "known import and Twin Cells-only properties");
+            var old = LegacySettingsImport.Import("{\"CoopDifficulty\":\"Hard\"}");
+            TestContext.SameItems(new[] { nameof(MultiplayerSettingsData.CoopDifficulty) }, old.UnknownKeys, "difficulty preference is local");
             TestContext.Equal(5, LegacySettingsImport.ImportKeys.Count, "5 imported keys");
             TestContext.Equal(9, LegacySettingsImport.ModuleSwitchKeys.Count, "9 module switches");
             TestContext.Equal(5, LegacySettingsImport.DebugKeys.Count, "5 debug keys");

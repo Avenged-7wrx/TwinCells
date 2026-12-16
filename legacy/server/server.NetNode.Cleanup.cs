@@ -3,10 +3,37 @@ using DeadCellsMultiplayerMod;
 
 public sealed partial class NetNode
 {
+    private void CloseFailedReader(object? peer, int? senderId, string line, Exception error)
+    {
+        _log.Warning("[NetNode] Dispatch failed kind={Kind} peer={Peer} error={Error} line={Line}",
+            ReceiveKind(line), senderId ?? 1, error.GetType().Name, line[..Math.Min(128, line.Length)]);
+        // Both cleanup paths retire the physical inbox first and defer slot reuse
+        // until any in-flight game callback has finished.
+        if (peer != null) CloseReplayPeer(peer);
+        else CleanupClient();
+    }
+
+    private int _receiveClientClosed;
     private void CleanupClient()
     {
+        var idle = ClientReceive.Retire();
+        if (!idle.IsCompleted)
+        {
+            _ = idle.ContinueWith(_ => CleanupClient(), TaskScheduler.Default);
+            return;
+        }
+        if (Interlocked.Exchange(ref _receiveClientClosed, 1) != 0) return;
+        RetirePair(null);
+        // Keep the launch/reload guard until the main-thread restart exit consumes Failed.
+        // NotifyRemoteDisconnected must see this flag before it considers saving a partial world.
+        lock (RestartSync)
+        {
+            Restart.Close();
+            StopClientWorldReadyLocked();
+        }
         lock (_sync)
         {
+            Interlocked.Increment(ref _downedWorld);
             _hasRemote = false;
             _connectedClientCount = 0;
             _remotes.Clear();
@@ -49,13 +76,28 @@ public sealed partial class NetNode
             if (IsCurrentNetworkSession())
             {
                 ShowUnhandledWelcomeRefusal();
-                LobbySession.NotifyRemoteDisconnected(_role);
+                if (Volatile.Read(ref _tcpClientHandshake) == TcpHandshakeExpired && Volatile.Read(ref _peerRefusalShown) == 0)
+                    LobbySession.NotifyClientConnectFailed();
+                else
+                    LobbySession.NotifyRemoteDisconnected(_role);
             }
         });
     }
 
+    private static bool IsPlayerId(int id) => id == 1 || Array.IndexOf(ClientIds, id) >= 0;
+
+    // The host stamps the physical sender. A guest must retain valid relay ids.
+    private static int? ResolvePlayerId(int? claimed, int? senderId, bool forceSenderId)
+    {
+        if (claimed.HasValue && !IsPlayerId(claimed.Value)) return null;
+        if (forceSenderId || !claimed.HasValue)
+            return senderId.HasValue && IsPlayerId(senderId.Value) ? senderId : null;
+        return claimed;
+    }
+
     private RemotePlayerState GetOrCreateRemoteLocked(int id)
     {
+        if (!IsPlayerId(id)) throw new ArgumentOutOfRangeException(nameof(id));
         if (!_remotes.TryGetValue(id, out var state))
         {
             state = new RemotePlayerState(id);
@@ -80,7 +122,19 @@ public sealed partial class NetNode
 
     private void RemovePendingPeerStateLocked(int userId)
     {
+        if (_role == NetRole.Host && _remotes.TryGetValue(userId, out var peer) && peer.LastRelayedPositionSequence > 0)
+        {
+            _retiredPositionSequences ??= new long[MaxClientSlots + 2];
+            _retiredPositionSequences[userId] = peer.LastRelayedPositionSequence;
+        }
         RemoveRemoteLocked(userId);
+        if (_interactionSequences != null && (uint)userId < (uint)_interactionSequences.Length)
+        {
+            _interactionSequences[userId].Plate.Retire();
+            _interactionSequences[userId].Elevator.Retire();
+        }
+        // The receive inbox is retired before slot reuse. Activations already projected
+        // and relayed belong to the world and must reach the host's next hero update.
         _pendingAttacks.RemoveAll(a => a.Id == userId);
         _pendingMobHits.RemoveAll(h => h.UserId == userId);
         _pendingMobDies.RemoveAll(d => d.UserId == userId);
@@ -89,7 +143,7 @@ public sealed partial class NetNode
         _pendingPlayerReviveRequests.RemoveAll(s => s.ReviverId == userId || s.TargetId == userId);
     }
 
-    private static int? ResolvePayloadId(string payload, int? senderId, out string cleanedPayload)
+    private static int? ResolvePayloadId(string payload, int? senderId, bool forceSenderId, out string cleanedPayload)
     {
         cleanedPayload = payload;
         var parts = payload.Split(new[] { '|' }, 2);
@@ -97,8 +151,8 @@ public sealed partial class NetNode
             int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedId))
         {
             cleanedPayload = parts[1];
-            return parsedId;
+            return ResolvePlayerId(parsedId, senderId, forceSenderId);
         }
-        return senderId;
+        return ResolvePlayerId(null, senderId, forceSenderId);
     }
 }

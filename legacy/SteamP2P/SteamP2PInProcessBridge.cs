@@ -23,7 +23,24 @@ namespace DeadCellsMultiplayerMod
         private readonly ConcurrentDictionary<ulong, byte> _acceptedPeers = new();
         private byte[] _receiveBuffer = new byte[SteamMinReceiveBufferBytes];
         private int _nextReadChannel;
-        private bool _disposed;
+        private long _nextInvalidPacketWarning;
+        private int _disposeState;
+        private volatile bool _retiring;
+        private bool _disposed => Volatile.Read(ref _disposeState) != 0;
+        private static SteamP2PInProcessBridge? s_sdkOwner;
+        private TaskCompletionSource? _closed;
+        private TaskCompletionSource Closed => LazyInitializer.EnsureInitialized(ref _closed,
+            static () => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+
+        internal static Task PendingRetirement
+        {
+            get
+            {
+                var owner = Volatile.Read(ref s_sdkOwner);
+                return owner != null && (owner._retiring || owner._disposed) ? owner.Closed.Task : Task.CompletedTask;
+            }
+        }
+        private readonly SteamOutboundQueue _outbound;
 
         public SteamConnect.HostLobbyResult? HostLobbyResult { get; }
         public ulong LocalSteamId { get; }
@@ -41,6 +58,14 @@ namespace DeadCellsMultiplayerMod
 
             _sessionRequestCallback = Callback<P2PSessionRequest_t>.Create(OnSessionRequest);
             _sessionFailCallback = Callback<P2PSessionConnectFail_t>.Create(OnSessionFail);
+            _outbound = new SteamOutboundQueue(WritePacketOrClose, _warnings.Enqueue);
+            ModEntry.RunSteamNetworkingSerialized(() =>
+            {
+                if (Interlocked.CompareExchange(ref s_sdkOwner, this, null) == null) return;
+                _sessionRequestCallback.Dispose();
+                _sessionFailCallback.Dispose();
+                throw new InvalidOperationException("Another in-process Steam session is active");
+            });
         }
 
         internal static bool TryStartHost(
@@ -52,6 +77,9 @@ namespace DeadCellsMultiplayerMod
         {
             bridge = null;
             error = string.Empty;
+            // This synchronous factory also serves direct callers. Wait outside the SDK
+            // monitor and before publishing a joinable lobby. The menu defers pending starts.
+            PendingRetirement.GetAwaiter().GetResult();
             if (!ModEntry.EnsureSteamApiForNetworking("in-process P2P host fallback"))
             {
                 error = "SteamAPI is unavailable in the game process";
@@ -101,6 +129,7 @@ namespace DeadCellsMultiplayerMod
                 error = "Steam host id is missing";
                 return false;
             }
+            PendingRetirement.GetAwaiter().GetResult();
             if (!ModEntry.EnsureSteamApiForNetworking("in-process P2P client fallback"))
             {
                 error = "SteamAPI is unavailable in the game process";
@@ -133,42 +162,80 @@ namespace DeadCellsMultiplayerMod
                 return false;
             }
 
-            try
+            return _outbound.TryEnqueue(new SteamWrite(steamId, sendType, channel, payload, null), out error);
+        }
+
+        public bool TrySendPosition(ulong peer, int channel, byte[] payload, out Task<bool> written)
+        {
+            if (_disposed || peer == 0 || payload.Length == 0 || (_role == NetRole.Client && peer != _hostSteamId))
             {
-                var sent = ModEntry.RunSteamNetworkingSerialized(() =>
-                    SteamNetworking.SendP2PPacket(
-                        new CSteamID(steamId),
-                        payload,
-                        (uint)payload.Length,
-                        sendType,
-                        channel));
-                if (!sent)
-                    error = $"Steam send failed to {steamId} ({sendType}, ch={channel})";
-                else if (_role == NetRole.Host)
-                    _acceptedPeers.TryAdd(steamId, 0);
-                return sent;
-            }
-            catch (Exception ex)
-            {
-                error = ex.Message;
+                written = Task.FromResult(false);
                 return false;
             }
+            return _outbound.TryEnqueueTracked(new SteamWrite(peer, EP2PSend.k_EP2PSendUnreliable, channel, payload, null), out written, out _);
         }
+
+        public Task<bool> SendTrackedAsync(ulong steamId, EP2PSend sendType, int channel, byte[] payload)
+        {
+            if (_disposed || steamId == 0 || payload.Length == 0 || (_role == NetRole.Client && steamId != _hostSteamId))
+                return Task.FromResult(false);
+            _outbound.TryEnqueueTracked(new SteamWrite(steamId, sendType, channel, payload, null), out var completed, out _);
+            return completed;
+        }
+
+        public void SetReliableFailureHandler(Action<ulong> handler) => _outbound.ReliableWriteFailed = handler;
 
         public bool TryClosePeer(ulong steamId)
         {
-            if (_disposed || steamId == 0UL)
-                return false;
-            try
+            return !_disposed && steamId != 0UL &&
+                _outbound.TryEnqueue(new SteamWrite(steamId, default, 0, null, null), out _);
+        }
+
+        public Task<bool> ClosePeerAsync(ulong steamId)
+        {
+            if (_disposed || steamId == 0) return Task.FromResult(false);
+            _outbound.TryEnqueueTracked(new SteamWrite(steamId, default, 0, null, null), out var completed, out _);
+            return completed;
+        }
+
+        private void WritePacketOrClose(SteamWrite item)
+        {
+            if (item.Packet == null)
             {
-                return ModEntry.RunSteamNetworkingSerialized(() =>
-                    SteamNetworking.CloseP2PSessionWithUser(new CSteamID(steamId)));
+                ModEntry.RunSteamNetworkingSerialized(() =>
+                {
+                    if (!IsSdkOwner || !SteamOutboundQueue.CloseSession(item.Peer))
+                        throw new IOException($"Steam close failed for {item.Peer}");
+                    _acceptedPeers.TryRemove(item.Peer, out _);
+                });
+                return;
             }
-            catch
+
+            long deadline = 0;
+            for (int attempt = 0; ; attempt++)
             {
-                return false;
+                var sent = ModEntry.RunSteamNetworkingSerialized(() =>
+                {
+                    if (!IsSdkOwner)
+                        throw new ObjectDisposedException(nameof(SteamP2PInProcessBridge));
+                    bool accepted = SteamNetworking.SendP2PPacket(new CSteamID(item.Peer), item.Packet,
+                        (uint)item.Packet.Length, item.Mode, item.Channel);
+                    if (accepted) RememberHostPeer(item.Peer);
+                    return accepted;
+                });
+                if (sent) return;
+                if (!SteamOutboundQueue.RetryRejected(item.Mode, attempt, ref deadline))
+                    throw new IOException($"Steam send failed to {item.Peer} ({item.Mode}, ch={item.Channel})");
             }
         }
+
+        // Called with the SDK monitor held.
+        private void RememberHostPeer(ulong peer)
+        {
+            if (_role == NetRole.Host && !_acceptedPeers.ContainsKey(peer)) _acceptedPeers.TryAdd(peer, 0);
+        }
+
+        private bool IsSdkOwner => !_disposed && ReferenceEquals(s_sdkOwner, this);
 
         public bool TrySetRichPresence(string key, string value, out string error)
         {
@@ -210,7 +277,7 @@ namespace DeadCellsMultiplayerMod
         public bool TryReadPacket(out SteamP2PWorkerPacket packet)
         {
             packet = default;
-            if (_disposed)
+            if (_disposed || _retiring)
                 return false;
 
             for (var attempt = 0; attempt < 2; attempt++)
@@ -223,9 +290,13 @@ namespace DeadCellsMultiplayerMod
                         SteamNetworking.IsP2PPacketAvailable(out packetSize, channel));
                     if (!available)
                         continue;
-                    if (packetSize == 0 || packetSize > SteamMaxPacketSizeBytes || packetSize > int.MaxValue)
+                    if (packetSize == 0 || packetSize > SteamMaxPacketSizeBytes)
                     {
-                        _warnings.Enqueue($"Rejected invalid Steam P2P packet size {packetSize} on channel {channel}");
+                        var warning = ModEntry.RunSteamNetworkingSerialized(() =>
+                            ReferenceEquals(s_sdkOwner, this) && !_retiring && !_disposed
+                                ? SteamP2PWorker.DiscardInvalidPacket(_receiveBuffer, packetSize, channel, ref _nextInvalidPacketWarning)
+                                : null);
+                        if (warning != null) _warnings.Enqueue(warning);
                         continue;
                     }
 
@@ -236,12 +307,14 @@ namespace DeadCellsMultiplayerMod
                     uint bytesRead = 0;
                     CSteamID remote = default;
                     var read = ModEntry.RunSteamNetworkingSerialized(() =>
-                        SteamNetworking.ReadP2PPacket(
-                            _receiveBuffer,
-                            (uint)_receiveBuffer.Length,
-                            out bytesRead,
-                            out remote,
-                            channel));
+                    {
+                        if (!ReferenceEquals(s_sdkOwner, this) || _retiring || _disposed) return false;
+                        bool received = SteamNetworking.ReadP2PPacket(_receiveBuffer,
+                            (uint)_receiveBuffer.Length, out bytesRead, out remote, channel);
+                        // A surviving SDK session may deliver data before a fresh request callback.
+                        if (received && bytesRead != 0) RememberHostPeer(remote.m_SteamID);
+                        return received;
+                    });
                     if (!read || bytesRead == 0 || bytesRead > _receiveBuffer.Length)
                         continue;
                     if (_role == NetRole.Client && remote.m_SteamID != _hostSteamId)
@@ -277,8 +350,11 @@ namespace DeadCellsMultiplayerMod
 
             try
             {
-                ModEntry.RunSteamNetworkingSerialized(() => SteamNetworking.AcceptP2PSessionWithUser(remote));
-                _acceptedPeers.TryAdd(remote.m_SteamID, 0);
+                ModEntry.RunSteamNetworkingSerialized(() =>
+                {
+                    if (!_disposed && !_retiring && ReferenceEquals(s_sdkOwner, this) && SteamNetworking.AcceptP2PSessionWithUser(remote))
+                        RememberHostPeer(remote.m_SteamID);
+                });
             }
             catch (Exception ex)
             {
@@ -292,40 +368,65 @@ namespace DeadCellsMultiplayerMod
                 _sessionFails.Enqueue(data.m_steamIDRemote.m_SteamID);
         }
 
+        public void SealWrites()
+        {
+            _retiring = true;
+            _outbound.SealWrites();
+        }
+
+        internal Task WhenDrained() => _outbound.WhenDrained();
+
         public void Dispose()
         {
-            if (_disposed)
-                return;
+            if (Interlocked.Exchange(ref _disposeState, 1) != 0) return;
+            _ = Task.Run(FinishDisposal);
+        }
 
-            if (_role == NetRole.Client && _hostSteamId != 0UL)
+        private async Task FinishDisposal()
+        {
+            _outbound.Cancel();
+            ModEntry.RunSteamNetworkingSerialized(() =>
+            {
+                bool ownsSessions = ReferenceEquals(s_sdkOwner, this);
+                if (_role == NetRole.Client && _hostSteamId != 0) _acceptedPeers.TryAdd(_hostSteamId, 0);
+                CloseRetiringPeers();
+                if (ownsSessions && _role == NetRole.Host)
+                    try { SteamFriends.ClearRichPresence(); } catch { }
+                if (HostLobbyResult?.LobbyId > 0UL && (ownsSessions || s_sdkOwner?.HostLobbyResult?.LobbyId != HostLobbyResult.LobbyId))
+                    try { SteamConnect.LeaveLobby(HostLobbyResult.LobbyId); } catch { }
+                try { _sessionRequestCallback.Dispose(); } catch { }
+                try { _sessionFailCallback.Dispose(); } catch { }
+            });
+
+            // The SDK packet queues are process-wide. An unread control still belongs to
+            // this owner while its account has an unconfirmed close.
+            int retryMs = 1000;
+            while (!_acceptedPeers.IsEmpty)
+            {
+                await Task.Delay(retryMs).ConfigureAwait(false);
+                ModEntry.RunSteamNetworkingSerialized(CloseRetiringPeers);
+                retryMs = Math.Min(8000, retryMs * 2);
+            }
+            Interlocked.CompareExchange(ref s_sdkOwner, null, this);
+            Closed.TrySetResult();
+        }
+
+        // Called under the SDK monitor. A failed close or state query retains the account.
+        private void CloseRetiringPeers()
+        {
+            if (!ReferenceEquals(s_sdkOwner, this))
+            {
+                _acceptedPeers.Clear();
+                return;
+            }
+            foreach (var peer in _acceptedPeers)
             {
                 try
                 {
-                    ModEntry.RunSteamNetworkingSerialized(() =>
-                        SteamNetworking.CloseP2PSessionWithUser(new CSteamID(_hostSteamId)));
+                    if (SteamOutboundQueue.CloseSession(peer.Key)) _acceptedPeers.TryRemove(peer.Key, out _);
                 }
-                catch { }
+                catch { /* Retry this account after releasing the SDK monitor. */ }
             }
-            else if (_role == NetRole.Host && HostLobbyResult?.LobbyId > 0UL)
-            {
-                foreach (var peer in _acceptedPeers.Keys)
-                {
-                    if (peer == 0UL)
-                        continue;
-                    try
-                    {
-                        ModEntry.RunSteamNetworkingSerialized(() =>
-                            SteamNetworking.CloseP2PSessionWithUser(new CSteamID(peer)));
-                    }
-                    catch { }
-                }
-                _acceptedPeers.Clear();
-                try { SteamConnect.LeaveLobby(HostLobbyResult.LobbyId); } catch { }
-            }
-
-            _disposed = true;
-            try { _sessionRequestCallback.Dispose(); } catch { }
-            try { _sessionFailCallback.Dispose(); } catch { }
         }
     }
 }

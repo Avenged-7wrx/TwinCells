@@ -16,7 +16,7 @@ public struct UiRect
     public override string ToString()=>$"({X:0.#},{Y:0.#} {W:0.#}x{H:0.#})";
 }
 
-public enum UiButtonKind{Continue,Start,Custom,Ready,Save,Invite,Back,Disconnect,Unknown}
+public enum UiButtonKind{Continue,Start,Custom,Ready,Save,Invite,Back,Disconnect,Unknown,Difficulty}
 public enum UiPose{Idle,Raising,Held,Lowering}
 
 // Ready animation of one player (owner's choice 2026-11-10, scroll-anim verify.md section 3): turning ready plays
@@ -56,7 +56,7 @@ public struct UiReadyAnim
 
 public sealed class UiLayout
 {
-    public const double StageW=640,StageH=384;
+    public const double StageW=640,StageH=384,StatusStep=18;
     public const double CardW=180,CardH=206,CardTop=56,CardGap=40;
     public const double SwatchTop=272,SwatchSize=18,SwatchStep=26;
     public const double RowLeft=80,RowWidth=480,RowGap=15,ButtonMaxW=150,ButtonH=26,RowStep=32,BottomRowTop=332;
@@ -80,11 +80,12 @@ public sealed class UiLayout
     public UiRect Px(UiRect m)=>new UiRect(X(m.X),Y(m.Y),L(m.W),L(m.H));
 
     // rowCounts: button count per row, top to bottom (see Rows()).
-    public static UiLayout Compute(double windowW,double windowH,IList<int> rowCounts,int localCard)
+    public static UiLayout Compute(double windowW,double windowH,IList<int> rowCounts,int localCard,int statusLines=0)
     {
         var l=new UiLayout{WindowW=Math.Max(1,windowW),WindowH=Math.Max(1,windowH)};
-        l.K=Math.Min(l.WindowW/StageW,l.WindowH/StageH);
-        l.Ox=(l.WindowW-StageW*l.K)/2;l.Oy=(l.WindowH-StageH*l.K)/2;
+        double height=StageH+statusLines*StatusStep;
+        l.K=Math.Min(l.WindowW/StageW,l.WindowH/height);
+        l.Ox=(l.WindowW-StageW*l.K)/2;l.Oy=(l.WindowH-height*l.K)/2;
         double x0=(StageW-2*CardW-CardGap)/2;
         l.Cards[0]=new UiRect(x0,CardTop,CardW,CardH);
         l.Cards[1]=new UiRect(x0+CardW+CardGap,CardTop,CardW,CardH);
@@ -130,17 +131,31 @@ public static class LobbyUiRules
     {
         int n=labels?.Count??0;var k=new UiButtonKind[n];
         bool positional=false,exitKnown=!string.IsNullOrEmpty(exitLabel);
-        if(host&&(n==6||n==7))
-            positional=Starts(labels[0],"Continue (")&&labels[1]=="Normal Mode"&&labels[2]=="Custom Mode"&&Starts(labels[3],"Ready: ");
-        else if(!host&&n==3)positional=Starts(labels[0],"Ready: ");
+        bool hasDifficulty=host&&n>=7&&n<=9&&SelectedDifficulty(labels[3])!=null;
+        bool hasPairEntry=hasDifficulty&&n>=8&&labels[6] is ("Pair progress" or "Прогресс пары");
+        if(host)
+        {
+            int prefix=hasDifficulty?4:3;
+            int baseCount=n-(hasDifficulty?1:0)-(hasPairEntry?1:0);
+            positional=(baseCount==6||baseCount==7)&&Starts(labels[0],"Continue (")&&
+                labels[1]=="Normal Mode"&&labels[2]=="Custom Mode"&&Starts(labels[prefix],"Ready: ");
+        }
+        else if(n==3)positional=Starts(labels[0],"Ready: ");
         if(positional&&exitKnown)positional=labels[n-1]==exitLabel;     // the release ends with the exit button
         if(positional)
         {
             if(host)
             {
-                var order=n==7?new[]{UiButtonKind.Continue,UiButtonKind.Start,UiButtonKind.Custom,UiButtonKind.Ready,UiButtonKind.Save,UiButtonKind.Invite,UiButtonKind.Back}
-                    :new[]{UiButtonKind.Continue,UiButtonKind.Start,UiButtonKind.Custom,UiButtonKind.Ready,UiButtonKind.Save,UiButtonKind.Back};
-                Array.Copy(order,k,n);
+                int i=0;
+                k[i++]=UiButtonKind.Continue;
+                k[i++]=UiButtonKind.Start;
+                k[i++]=UiButtonKind.Custom;
+                if(hasDifficulty)k[i++]=UiButtonKind.Difficulty;
+                k[i++]=UiButtonKind.Ready;
+                k[i++]=UiButtonKind.Save;
+                if(hasPairEntry)k[i++]=UiButtonKind.Unknown;
+                if(i<n-1)k[i++]=UiButtonKind.Invite;
+                k[i]=UiButtonKind.Back;
             }
             else{k[0]=UiButtonKind.Ready;k[1]=UiButtonKind.Save;k[2]=UiButtonKind.Disconnect;}
             return k;
@@ -151,6 +166,7 @@ public static class LobbyUiRules
     }
     static UiButtonKind ByLabel(string s)
     {
+        if(SelectedDifficulty(s)!=null)return UiButtonKind.Difficulty;
         if(Starts(s,"Ready: "))return UiButtonKind.Ready;
         if(Starts(s,"Continue ("))return UiButtonKind.Continue;
         if(s=="Normal Mode")return UiButtonKind.Start;
@@ -167,7 +183,19 @@ public static class LobbyUiRules
     public static List<List<int>> Rows(bool host,IList<UiButtonKind> kinds)
     {
         var launch=new List<int>();var other=new List<int>();
-        for(int i=0;i<kinds.Count;i++)(host&&IsLaunch(kinds[i])?launch:other).Add(i);
+        int difficulty=-1;
+        for(int i=0;i<kinds.Count;i++)
+        {
+            if(host&&kinds[i]==UiButtonKind.Difficulty)difficulty=i;
+            (host&&IsLaunch(kinds[i])?launch:other).Add(i);
+        }
+        // Keep the new selector next to Custom Mode. With the PAIR and Steam entries
+        // present, a third row would put the launch buttons over the color swatches.
+        if(launch.Count>0&&difficulty>=0)
+        {
+            other.Remove(difficulty);
+            launch.Add(difficulty);
+        }
         var rows=new List<List<int>>();
         if(launch.Count>0)rows.Add(launch);
         for(int i=0;i<other.Count;i+=5)rows.Add(other.GetRange(i,Math.Min(5,other.Count-i)));
@@ -211,12 +239,12 @@ public static class LobbyUiRules
     public static string LabelKey(UiButtonKind k)=>k switch
     {
         UiButtonKind.Continue=>"continue",UiButtonKind.Start=>"newGame",UiButtonKind.Custom=>"customMode",UiButtonKind.Ready=>"ready",
-        UiButtonKind.Save=>"slot",UiButtonKind.Invite=>"invite",UiButtonKind.Back=>"back",UiButtonKind.Disconnect=>"disconnect",_=>null
+        UiButtonKind.Difficulty=>null,UiButtonKind.Save=>"slot",UiButtonKind.Invite=>"invite",UiButtonKind.Back=>"back",UiButtonKind.Disconnect=>"disconnect",_=>null
     };
     public static string HelpKey(UiButtonKind k)=>k switch
     {
         UiButtonKind.Continue=>"continueHelp",UiButtonKind.Start=>"normalMode",UiButtonKind.Ready=>"toggleReady",UiButtonKind.Save=>"saveSlotHelp",
-        UiButtonKind.Back=>"backHelp",UiButtonKind.Disconnect=>"disconnectHelp",_=>null    // Custom, Invite: no key yet (report)
+        UiButtonKind.Difficulty=>null,UiButtonKind.Back=>"backHelp",UiButtonKind.Disconnect=>"disconnectHelp",_=>null    // Custom, Invite: no key yet (report)
     };
     // "Save: Slot 3" or its translation "Сохранение: слот 3" -> 3 (last number), -1 when none.
     public static int SlotNumber(string label)
@@ -233,6 +261,18 @@ public static class LobbyUiRules
         const string p="Selected mode: ";
         return info!=null&&info.StartsWith(p,StringComparison.Ordinal)?info.Substring(p.Length).Trim():null;
     }
+    // Keep the entire localized line because it also names the preset and, in the pair panel, its scope.
+    public static string SelectedDifficulty(string info) =>
+        Starts(info,"Difficulty: ")||Starts(info,"Сложность: ")||
+        Starts(info,"Difficulty (new run): ")||Starts(info,"Сложность (новый забег): ")||
+        Starts(info,"New run: ")||Starts(info,"Новый забег: ") ? info : null;
+    public static string ContinueDifficulty(string info) =>
+        Starts(info,"Continue keeps the saved run's difficulty: ")||Starts(info,"Продолжение сохранит сложность забега: ")||
+        Starts(info,"Continue offer: ")||Starts(info,"Предложено для продолжения: ") ? info : null;
+    public static string DifficultyNotice(string info) =>
+        Starts(info,"The host set the difficulty to ")||Starts(info,"Хост выбрал сложность: ")||
+        Starts(info,"The host changed the run options.")||Starts(info,"Хост изменил параметры забега.") ? info : null;
+
     // GetPendingLaunchSummaryLabel values (IL 80239-80290, 82811-82817) -> how to say them in the game language:
     // "normalMode"/"customMode" (LobbyText keys) or a game msgid (prefixed "msgid:") with the whole-label translation
     // (language verify.md missed item 2). null = unknown, show as is.

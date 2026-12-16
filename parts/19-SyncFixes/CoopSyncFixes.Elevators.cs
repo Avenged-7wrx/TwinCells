@@ -120,6 +120,9 @@ public sealed partial class CoopSyncFixes
             if(CoopSyncFixesElevatorRide.FaultTrips(count) && !ElevatorRideTripped)
             {
                 System.Threading.Volatile.Write(ref ElevatorRideTripped,true);
+                var net=ModEntry._net;
+                if(net!=null && ElevatorSessions.TryGetValue(net,out var session))
+                    foreach(var id in session.Peers.Keys)net.SetPositionLift(id,false);
                 Serilog.Log.Error("[CoopSyncFixes] Elevator ride presentation switched off after {Count} faults (STATE/ACT elevator sync unchanged)",count);
             }
         }
@@ -215,6 +218,7 @@ public sealed partial class CoopSyncFixes
         var session=ElevatorSessions.GetValue(net,_=>new ElevatorSession());var build=(int)Field("s_levelIdentityGeneration");
         if(session.Pointer!=level.HashlinkPointer || session.Build!=build || session.Floor!=floor)
         {
+            foreach(var id in session.Peers.Keys)net.SetPositionLift(id,false);
             session.Pointer=level.HashlinkPointer;session.Build=build;session.Floor=floor;session.Token=Guid.NewGuid().ToString("N");
             session.Epoch++;session.LocalBuildSerial++;session.RemoteEpoch=0;session.RemoteBoot=null;session.Latest.Clear();session.AcceptedSequences.Clear();session.Peers.Clear();session.LastSubscribe=0;
             session.RideTrack=null;session.LastRideSend=0; // A new floor starts without a ride; the host's peers reset with its own floor.
@@ -294,18 +298,35 @@ public sealed partial class CoopSyncFixes
     }
     static void StampElevator(ElevatorMessage value,ElevatorSession session,string kind,string token)
     {value.Kind=kind;value.Token=token;value.Floor=session.Floor;value.Boot=session.Boot;value.Epoch=session.Epoch;}
-    static ElevatorMessage CaptureElevator(Elevator elevator,ElevatorSession session)
+    static ElevatorMessage RecordHostElevatorState(ElevatorSession session,string track,long sequence,
+        (int Left,int Right,int Top,int Bottom,int Width) bounds,
+        (int Cx,int Cy,double Xr,double Yr,double Ty,int MoveDir,double Dy,double Bdy,double Speed) motion)
     {
-        return new ElevatorMessage{Kind="STATE",Floor=session.Floor,Boot=session.Boot,Epoch=session.Epoch,Sequence=++session.Sequence,
-            Track=ElevatorTrack(elevator),Left=elevator.xLeft,Right=elevator.xRight,Top=elevator.yTop,Bottom=elevator.yBottom,Width=elevator.cWid,
-            Cx=elevator.cx,Cy=elevator.cy,Xr=elevator.xr,Yr=elevator.yr,Ty=elevator.ty,MoveDir=elevator.moveDir,Dy=elevator.dy,Bdy=elevator.bdy,Speed=elevator.speed};
+        if(!session.Latest.TryGetValue(track,out var state))
+        {
+            state=new ElevatorMessage{Track=track};
+            StampElevator(state,session,"STATE",null);
+            session.Latest.Add(track,state);
+        }
+        state.Sequence=sequence;
+        (state.Left,state.Right,state.Top,state.Bottom,state.Width)=bounds;
+        (state.Cx,state.Cy,state.Xr,state.Yr,state.Ty,state.MoveDir,state.Dy,state.Bdy,state.Speed)=motion;
+        return state;
+    }
+    static void CaptureElevator(Elevator elevator,ElevatorSession session)
+    {
+        var track=ElevatorTrack(elevator);
+        // Keep the original sequence for each physics callback and publish only after all native reads succeed.
+        RecordHostElevatorState(session,track,++session.Sequence,
+            (elevator.xLeft,elevator.xRight,elevator.yTop,elevator.yBottom,elevator.cWid),
+            (elevator.cx,elevator.cy,elevator.xr,elevator.yr,elevator.ty,elevator.moveDir,elevator.dy,elevator.bdy,elevator.speed));
     }
     static void AfterElevatorPhysics(object value)
     {
         var elevator=value as Elevator;var net=ModEntry._net;if(!IsSupportedElevator(elevator) || net==null || !net.IsHost || !net.IsAlive || elevator.destroyed)return;
         var level=ModEntry.me?._level;if(level?.HashlinkPointer!=elevator._level?.HashlinkPointer)return;
         var session=RefreshElevatorSession(net,level);if(session==null)return;
-        session.Latest[ElevatorTrack(elevator)]=CaptureElevator(elevator,session);
+        CaptureElevator(elevator,session);
     }
     static void RecordElevatorStateError(double error)
     {
@@ -347,6 +368,7 @@ public sealed partial class CoopSyncFixes
         var session=RefreshElevatorSession(net,hero._level);
         if(session==null || session.RemoteEpoch<=0 || session.RemoteBoot==null)return false;
         ElevatorSendHost(net,new ElevatorMessage{Kind="ACT",Token=session.Token,Floor=session.Floor,Boot=session.RemoteBoot,Epoch=session.RemoteEpoch,Track=ElevatorTrack(elevator),Request=++session.Request});
+        IS.LocalLiftRequested?.Invoke(elevator, hero);
         return false;
     }
     static bool ReadElevatorRemotePosition(NetNode net,int id,out object record,out long sequence,out double x,out double y,out string level,out int life)
@@ -395,6 +417,22 @@ public sealed partial class CoopSyncFixes
             session.AcceptedSequences.TryGetValue(message.Track,out var accepted) && message.Sequence<=accepted)return false;
         session.AcceptedSequences[message.Track]=message.Sequence;session.Latest[message.Track]=message;return true;
     }
+    static ElevatorPeer ElevatorSubscriber(ElevatorSession session,ElevatorMessage message,object connection,bool steam,out bool added)
+    {
+        session.Peers.TryGetValue(message.Sender,out var peer);
+        added=false;
+        if(peer!=null && ReferenceEquals(connection,peer.Connection) && (message.BuildSerial<peer.BuildSerial || message.BuildSerial==peer.BuildSerial && peer.Token!=message.Token))return null;
+        if(peer==null || !ReferenceEquals(connection,peer.Connection) || peer.Token!=message.Token)
+        {
+            session.Peers[message.Sender]=peer=new ElevatorPeer{Connection=connection,Steam=steam,Token=message.Token,Floor=message.Floor,BuildSerial=message.BuildSerial};
+            added=true;
+        }
+        return peer;
+    }
+    static bool ElevatorStateDue(ElevatorPeer peer,ElevatorMessage state,ElevatorMotion motion,long now) =>
+        !peer.SentStates.TryGetValue(state.Track,out var sent) || now-sent.At>=ElevatorStateKeepaliveMs ||
+        !motion.Matches(sent.Motion) || CoopSyncFixesElevatorRide.LiftMoving((state.Cy+state.Yr)*24,state.Ty,state.Dy,state.Bdy);
+
     static void PumpElevators()
     {
         if(!ElevatorModuleInitialized)return;
@@ -413,11 +451,11 @@ public sealed partial class CoopSyncFixes
                 var kind=CoopSyncFixesElevatorRide.HostKind(message.Kind,ElevatorRideReady());
                 if(kind==CoopSyncFixesElevatorRide.HostSub)
                 {
-                    session.Peers.TryGetValue(message.Sender,out var peer);
-                    if(peer!=null && ReferenceEquals(connection,peer.Connection) && (message.BuildSerial<peer.BuildSerial || message.BuildSerial==peer.BuildSerial && peer.Token!=message.Token))continue;
-                    if(peer==null || !ReferenceEquals(connection,peer.Connection) || peer.Token!=message.Token)
+                    var peer=ElevatorSubscriber(session,message,connection,steam,out var added);
+                    if(peer==null)continue;
+                    if(added)
                     {
-                        session.Peers[message.Sender]=peer=new ElevatorPeer{Connection=connection,Steam=steam,Token=message.Token,Floor=message.Floor,BuildSerial=message.BuildSerial};
+                        net.SetPositionLift(message.Sender,false);
                         if(ReadElevatorRemotePosition(net,message.Sender,out var record,out var sequence,out _,out _,out _,out _))
                         {peer.PositionRecord=record;peer.PositionSequence=sequence;} // First ACT requires a post-subscription position update.
                     }
@@ -433,7 +471,13 @@ public sealed partial class CoopSyncFixes
                     Elevator match=null;int matches=0;
                     foreach(var e in CurrentSimpleElevators(level))if(ElevatorTrack(e)==message.Track && matches++==0)match=e;
                     if(matches==1 && RemoteCanActivateElevator(net,message.Sender,peer,match,level) && match.isReady())
-                        ((SimpleElevator)match).onActivate(ModEntry.me,false);
+                    {
+                        // This ACT borrows the host hero for a request made by the client.
+                        bool outer=IS.InRemoteHapticAction;
+                        IS.InRemoteHapticAction=true;
+                        try { ((SimpleElevator)match).onActivate(ModEntry.me,false); }
+                        finally { IS.InRemoteHapticAction=outer; }
+                    }
                 }
                 else if(kind==CoopSyncFixesElevatorRide.HostRide)TryAcceptElevatorRide(session,message,connection,level);
             }
@@ -471,7 +515,10 @@ public sealed partial class CoopSyncFixes
             foreach(var elevator in unique)
             {
                 if(!session.Latest.TryGetValue(ElevatorTrack(elevator),out var state))continue;
-                state.Token=pair.Value.Token;ElevatorSendPeer(net,pair.Key,pair.Value,state);
+                var peer=pair.Value;var motion=new ElevatorMotion(state);
+                if(!ElevatorStateDue(peer,state,motion,now))continue;
+                state.Token=peer.Token;
+                if(ElevatorSendPeer(net,pair.Key,peer,state))peer.SentStates[state.Track]=(motion,now);
             }
         }
         peers.Clear();session.SendPeers=peers;unique.Clear();session.SendUnique=unique;tracks.Clear();session.SendTracks=tracks;
@@ -586,6 +633,7 @@ public sealed partial class CoopSyncFixes
             {ElevatorRideReportAgeMs=-1;if(peer.RidePresenting)EndElevatorRidePresentation(pair.Key,peer,level,peer.RideOn?"stale":"off");continue;}
             if(!peer.RidePresenting)
             {
+                net.SetPositionLift(pair.Key,true);
                 peer.RidePresenting=true;peer.RidePinned=0;peer.RideMaxCorrection=0;peer.RideLastMoving=0;peer.RideStartedAt=now;peer.RideMaxAge=0;peer.RideMaxHold=0;
                 LogElevatorRide("[CoopSyncFixes] Elevator ride presentation start peer={Peer} type={Type} level={Level} track={Track}",
                     pair.Key,typeof(SimpleElevator).FullName,level.map.id?.ToString(),peer.RideTrack);
@@ -596,7 +644,11 @@ public sealed partial class CoopSyncFixes
                 peer.RidePinned++;ElevatorRidePinnedFrames++;
                 if(age>peer.RideMaxAge)peer.RideMaxAge=age;if(age>ElevatorRideMaxReportAgeMs)ElevatorRideMaxReportAgeMs=age;
             }
-            else ElevatorRideHeldFrames++;
+            else
+            {
+                net.ReleasePositionPin(pair.Key);
+                ElevatorRideHeldFrames++;
+            }
         }
     }
     static bool PinElevatorRider(NetNode net,Level level,int id,ElevatorPeer peer,long now)
@@ -623,12 +675,14 @@ public sealed partial class CoopSyncFixes
         // X stays the client's POS (the base mod's own value); only the feet move onto the host's platform.
         var target=CoopSyncFixesElevatorRide.PinnedY(liftFoot);var before=(ghost.cy+ghost.yr)*24;
         ghost.setPosPixel(x,target);
+        ModEntry.PlaceMotionSprite(net,id,ghost,net.MotionNow(),x,target,0,false,true);
         var correction=Math.Abs(target-(y-CoopSyncFixesElevatorRide.PinLiftPx));if(correction>peer.RideMaxCorrection)peer.RideMaxCorrection=correction;
         if(Math.Abs(before-target)>0.01)ElevatorRideHeadDirty.Invoke(null,new object[]{slot,true});
         return true;
     }
     static void EndElevatorRidePresentation(int id,ElevatorPeer peer,Level level,string reason)
     {
+        ModEntry._net?.SetPositionLift(id,false);
         peer.RidePresenting=false;
         // maxReportAgeMs: the oldest RIDE report a pinned frame relied on (a partner stall shows here before it shows as
         // reason=stale); maxHoldMs: the longest pin after the host lift stopped (the partner's arrival lag).

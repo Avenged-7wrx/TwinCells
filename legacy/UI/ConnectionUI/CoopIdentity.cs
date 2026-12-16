@@ -23,6 +23,7 @@ namespace DeadCellsMultiplayerMod
 
         public static void ReceiveRemoteCoopState(int userId, string? coopId, bool hasContinueSave)
         {
+            if (TwinCells.Pairs.PairMode.Enabled) return;
             if (userId <= 0)
                 return;
 
@@ -49,6 +50,7 @@ namespace DeadCellsMultiplayerMod
 
         internal static void SendCoopStateToRemote()
         {
+            if (TwinCells.Pairs.PairMode.Enabled) return;
             var net = NetRef;
             if (net == null || !net.IsAlive)
                 return;
@@ -70,6 +72,7 @@ namespace DeadCellsMultiplayerMod
         {
             InvalidateLocalContinueSaveStateCache();
             _ConnectionUI.RefreshLocalHeroCosmeticsForSaveSlot();
+            PublishLobbyDifficulty(resend: true);
             SendCoopStateToRemote();
             SendLocalCosmeticsToRemote();
             RequestLobbyMenuRefresh();
@@ -77,7 +80,7 @@ namespace DeadCellsMultiplayerMod
 
         internal static void PrepareCoopIdentityForPendingLaunch(PendingLaunchAction action)
         {
-            if (_role != NetRole.Host)
+            if (_role != NetRole.Host || TwinCells.Pairs.PairMode.Enabled)
                 return;
 
             if (action != PendingLaunchAction.NewGame)
@@ -121,6 +124,7 @@ namespace DeadCellsMultiplayerMod
 
         internal static void TryStoreRemoteCoopIdForPendingNewGame()
         {
+            if (TwinCells.Pairs.PairMode.Enabled) return;
             string? remoteCoopId;
             int? seed;
             lock (Sync)
@@ -177,6 +181,7 @@ namespace DeadCellsMultiplayerMod
 
         internal static bool IsHostContinueCompatible(out string reason)
         {
+            if (TwinCells.Pairs.PairMode.Enabled) return TwinCells.Pairs.PairMode.CanContinue(out reason);
             if (!TryGetLocalContinueReadiness(out var localCoopId, out reason))
                 return false;
 
@@ -246,6 +251,7 @@ namespace DeadCellsMultiplayerMod
 
         internal static bool CanClientAcceptContinueLaunchLocked(out string reason)
         {
+            if (TwinCells.Pairs.PairMode.Enabled) return TwinCells.Pairs.PairMode.CanContinue(out reason);
             if (!TryGetLocalContinueReadiness(out var localCoopId, out reason))
                 return false;
 
@@ -298,6 +304,7 @@ namespace DeadCellsMultiplayerMod
 
         internal static bool HasLocalContinueSaveState(out string reason)
         {
+            if (TwinCells.Pairs.PairMode.Enabled) return TwinCells.Pairs.PairMode.CanContinue(out reason);
             var slot = ResolveCurrentSaveSlotForCache();
             var now = Stopwatch.GetTimestamp();
             lock (Sync)
@@ -328,6 +335,11 @@ namespace DeadCellsMultiplayerMod
         {
             try
             {
+                if (TwinCells.Story.ManualStoryRuntime.Retired(ResolveCurrentSaveSlotForCache(), MUser.GetCurrentCoopId()))
+                {
+                    reason = "This co-op campaign has ended";
+                    return false;
+                }
                 var relativePath = GetMultiplayerSaveRelativeFilePath(null);
                 if (!dc.tool.File.Class.exists.Invoke(MakeHLString(relativePath)))
                 {

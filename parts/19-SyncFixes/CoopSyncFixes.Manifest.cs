@@ -14,11 +14,20 @@ public sealed partial class CoopSyncFixes
 {
     private sealed class MobBirth
     {
+        public NetNode.MobSpawn Spawn;
+        [JsonProperty(DefaultValueHandling=DefaultValueHandling.Ignore)] public int BossSlot;
+        [JsonProperty(DefaultValueHandling=DefaultValueHandling.Ignore)] public long BossOwner;
+        [JsonProperty(DefaultValueHandling=DefaultValueHandling.Ignore)] public double HurtParent;
+        [JsonProperty(DefaultValueHandling=DefaultValueHandling.Ignore)] public NetNode.BossPartActivation? Activation;
+        [JsonProperty(DefaultValueHandling=DefaultValueHandling.Ignore)] public char StoryReward;
         public int Id,BirthId;public string Type;public double X,Y;public bool Bootstrap,Dead;
         public double CurrentX,CurrentY;public int Dir,Life,MaxLife;public string State;
     }
     private sealed class MobManifest
     {
+        // Pre-extension 109 hosts omit this field. New hosts send both values, so
+        // a missing owner on an extended live part is still an invalid snapshot.
+        [JsonProperty(DefaultValueHandling=DefaultValueHandling.Populate)] public bool? MobSyncDisabled=false;
         public int V=2,Generation,HighWatermark;public string Level;public double Seed,Frame;public long Epoch,Revision;
         public List<MobBirth> Entries=new();
     }
@@ -76,14 +85,22 @@ public sealed partial class CoopSyncFixes
     private static void CaptureBirth(MobManifest manifest,Mob mob,int id,bool bootstrap,MapHistory history)
     {
         if(mob==null || id<=0)return;
-        foreach(var old in manifest.Entries)if(old.Id==id){old.Bootstrap|=bootstrap;return;}
+        foreach(var old in manifest.Entries)if(old.Id==id)
+        {
+            old.Bootstrap|=bootstrap;
+            // Registration can precede native init. TryGetMobSyncId also visits here
+            // before onDie, while the initialized actor still has its authored manager.
+            if(old.BossOwner==0 && mob is dc.en.mob.AmazonBase sister) old.BossOwner=MS.BossPartRoster.ServantMarker(sister);
+            return;
+        }
         if(manifest.Entries.Count>=8192)throw new InvalidOperationException("World manifest enemy capacity exceeded");
         var type=(string)Invoke("BuildMobStateTypeSignature",mob);
         NativeBirth prior=null;
         if(!Disabled("HISTORY") && history!=null && history.Births.TryGetValue(mob.HashlinkPointer,out var found) &&
             found.Native!=null && !found.Native.destroyed && found.Uid==mob.__uid && found.Native.HashlinkPointer==mob.HashlinkPointer && !found.Birth.Dead && found.Birth.Type==type)prior=found;
-        var birth=new MobBirth {Id=id,BirthId=prior?.Birth.BirthId ?? id,Type=type,X=prior?.Birth.X ?? (double)Invoke("GetWorldX",mob),
+        var birth=new MobBirth {Spawn=prior?.Birth.Spawn ?? MS.PublishedSpawn(mob),Id=id,BirthId=prior?.Birth.BirthId ?? id,Type=type,X=prior?.Birth.X ?? (double)Invoke("GetWorldX",mob),
             Y=prior?.Birth.Y ?? (double)Invoke("GetWorldY",mob),Bootstrap=prior?.Birth.Bootstrap ?? bootstrap};
+        if(mob is dc.en.mob.AmazonBase servant)birth.BossOwner=MS.BossPartRoster.ServantMarker(servant);
         manifest.Entries.Add(birth);manifest.Revision++;
         if(history!=null)history.Births[mob.HashlinkPointer]=new NativeBirth {Native=mob,Birth=birth,Uid=mob.__uid};
     }
@@ -103,25 +120,45 @@ public sealed partial class CoopSyncFixes
         {
             var active=store.Active;if(active==null || active.Generation!=generation)return;
             foreach(var record in active.Entries)if(record.Id==id)
-            {if(!record.Dead){record.Dead=true;active.Revision++;}return;}
+            {
+                var reward=MS.StoryFinisher(id,generation);
+                if(!record.Dead || (reward!=0 && record.StoryReward!=reward))
+                {
+                    record.Dead=true;
+                    if(reward!=0)record.StoryReward=reward;
+                    active.Revision++;
+                }
+                return;
+            }
         }
     }
     private static void ObserveSentDeath(NetNode __instance,int mobIndex,int generation)=>RememberManifestDeath(__instance,mobIndex,generation);
     private static void ObserveRecordedDeath(int syncId,int generation)=>RememberManifestDeath(ModEntry._net,syncId,generation);
-    private static string BuildManifestSnapshot(NetNode net,long epoch,out long revision)
+    private static string? BuildManifestSnapshot(NetNode net,long epoch,out long revision)
     {
         revision=0;
         lock(Gate)
         {
             if(!HostManifests.TryGetValue(net,out var store) || store.Active?.Epoch!=epoch)return null;
             var active=store.Active;var forward=(IDictionary)Field("IdToMob");var reverse=(IDictionary)Field("MobToId");
-            var snapshot=new MobManifest {Level=active.Level,Seed=active.Seed,Generation=active.Generation,Epoch=epoch,Revision=active.Revision,
+            var snapshot=new MobManifest {MobSyncDisabled=!MultiplayerSettingsStorage.EnableMobsSync,Level=active.Level,Seed=active.Seed,Generation=active.Generation,Epoch=epoch,Revision=active.Revision,
                 Frame=(double)Invoke("GetCurrentFrame",new object[] {null}),HighWatermark=(int)Field("nextRuntimeSyncId")-1};
             foreach(var birth in active.Entries)
             {
                 var mob=forward.Contains(birth.Id)?forward[birth.Id] as Mob:null;
                 if(!birth.Dead && (mob==null || mob.destroyed || !reverse.Contains(mob) || (int)reverse[mob]!=birth.Id))continue;
-                var item=new MobBirth {Id=birth.Id,BirthId=birth.BirthId,Type=birth.Type,X=birth.X,Y=birth.Y,Dead=birth.Dead,Bootstrap=birth.Bootstrap,
+                if(!birth.Dead)
+                {
+                    var observed=MS.PublishedSpawn(mob);
+                    if(observed.Flags!=0)birth.Spawn=observed;
+                    if(MS.BossPartRoster.IsPart(mob))
+                    {
+                        var row=MS.BossPartRoster.Describe(default,mob);
+                        if(row.BossOwner==0)return null;
+                        birth.BossOwner=row.BossOwner;birth.BossSlot=row.BossSlot;birth.HurtParent=row.HurtParent;birth.Activation=row.Activation;
+                    }
+                }
+                var item=new MobBirth {Spawn=birth.Spawn,BossSlot=birth.BossSlot,BossOwner=birth.BossOwner,HurtParent=birth.HurtParent,Activation=birth.Activation,StoryReward=birth.StoryReward,Id=birth.Id,BirthId=birth.BirthId,Type=birth.Type,X=birth.X,Y=birth.Y,Dead=birth.Dead,Bootstrap=birth.Bootstrap,
                     CurrentX=birth.X,CurrentY=birth.Y,Life=0,MaxLife=1,Dir=1,State=""};
                 if(!birth.Dead)
                 {
@@ -142,7 +179,9 @@ public sealed partial class CoopSyncFixes
         foreach(var item in manifest.Entries)
             if(item.Id<=0 || item.Id>manifest.HighWatermark || item.BirthId<=0 || !seen.Add(item.Id) || !births.Add(item.BirthId) || string.IsNullOrEmpty(item.Type) || item.Type.Length>512 ||
                 !double.IsFinite(item.X) || !double.IsFinite(item.Y) || !double.IsFinite(item.CurrentX) || !double.IsFinite(item.CurrentY) ||
-                item.MaxLife<0 || item.Life<0)throw new InvalidOperationException("Invalid mob snapshot entry");
+                item.MaxLife<0 || item.Life<0 || (!item.Dead && MS.IsEncounterPart(item.Type) &&
+                (manifest.MobSyncDisabled.HasValue || item.BossOwner!=0 || item.BossSlot!=0 || item.HurtParent!=0 || item.Activation!=null) &&
+                (!MS.BossPartRoster.Valid(item.Type,item.BossOwner,item.BossSlot,item.HurtParent) || item.Activation is { Valid:false })))throw new InvalidOperationException("Invalid mob snapshot entry");
     }
     private static bool WaitForManifestBindings(NetNode net)
     {
@@ -270,57 +309,174 @@ public sealed partial class CoopSyncFixes
         if(line==null)return;
         if(warning)Log.Warning("[CoopSyncFixes] {CineGateLine:l}",line);else Log.Information("[CoopSyncFixes] {CineGateLine:l}",line);
     }
+    private sealed class SnapshotBindings
+    {
+        internal readonly List<NetNode.MobStateSnapshot> States=new();
+        internal readonly List<NetNode.MobDie> Deaths=new();
+        internal readonly List<Mob> TerminalSisters=new();
+        internal readonly HashSet<Mob> Reserved=new();
+        internal readonly List<(Mob Mob,double X,double Y)> Placements=new();
+        internal readonly Dictionary<(long Owner,string Kind),int> ServantSlots=new();
+        internal readonly Dictionary<(string Type,NetNode.MobSpawn Spawn),int> Conflicts=new();
+
+        internal void Clear()
+        {
+            States.Clear(); Deaths.Clear(); TerminalSisters.Clear();
+            Reserved.Clear(); Placements.Clear(); ServantSlots.Clear(); Conflicts.Clear();
+        }
+    }
+
+    [ThreadStatic] private static SnapshotBindings? SpareSnapshotBindings;
+
     private static void ApplyJoinManifest(WorldJoin state)
     {
-        if(!AtWorldTarget(state.Header) || !ValidWireHeader(ModEntry._net,state.Header))return;
-        var manifest=state.Manifest;var states=new List<NetNode.MobStateSnapshot>();var dies=new List<NetNode.MobDie>();
-        var bind=Mobs.GetMethod("TryBindUnboundMobByTypeAndSpawnLocked",Flags,null,new[] {typeof(int),typeof(string),typeof(double),typeof(double),
-            typeof(HashSet<Mob>),typeof(Mob).MakeByRefType(),typeof(bool).MakeByRefType()},null);
-        var reserved=new HashSet<Mob>();var boundCount=0;var deadCount=0;
-        var placements=new List<(Mob Mob,double X,double Y)>();
+        var net=ModEntry._net;
+        if(!AtWorldTarget(state.Header) || !ValidWireHeader(net,state.Header))return;
+        var manifest=state.Manifest;
+        if(!manifest.MobSyncDisabled.HasValue && !net.LegacyMobRegistry)
+        {
+            lock(Gate)MS.BossPartRoster.UseLegacyActors(net);
+        }
+        if(net.HostMobSyncDisabled!=(manifest.MobSyncDisabled==true))
+        {
+            net.HostMobSyncDisabled=manifest.MobSyncDisabled==true;
+            MS.ClearTrackingForLevelChange();
+            if(!net.HostMobSyncDisabled && MultiplayerSettingsStorage.EnableMobsSync)return;
+        }
+        if(!MS.MobSyncActive)
+        {
+            AdoptWireManifest(net,state);
+            lock(Gate)
+            {
+                MS.SelectStoryRewardRun(net,state.Header?.HostRunNonce);
+                foreach(var item in manifest.Entries)
+                    if(item.Dead)MS.ReceiveStoryReward(item.Id,item.StoryReward);
+            }
+            state.ManifestApplied=true;
+            return;
+        }
+        // A native callback may enter another snapshot. Only completed batches
+        // return to this thread's cache, with every native reference released.
+        var batch=SpareSnapshotBindings??new SnapshotBindings();
+        SpareSnapshotBindings=null;
+        try { BindJoinManifest(net,state,batch); }
+        finally { batch.Clear(); SpareSnapshotBindings=batch; }
+    }
+
+    private static void BindJoinManifest(NetNode net,WorldJoin state,SnapshotBindings batch)
+    {
+        var manifest=state.Manifest;
+        var states=batch.States;var dies=batch.Deaths;var reserved=batch.Reserved;
+        var placements=batch.Placements;var servantSlots=batch.ServantSlots;
+        int boundCount=0,deadCount=0,spatial=0,replicas=0,known=0;
         lock(Gate)
         {
-            var forward=(IDictionary)Field("IdToMob");var reverse=(IDictionary)Field("MobToId");
+            MS.SelectStoryRewardRun(net,state.Header?.HostRunNonce);
+            MS.RetirePublishedReplicasLocked();
+            MS.BeginBirthBatchLocked();
+            var forward=CsfMobs.IdToMob;var reverse=CsfMobs.MobToId;
+            var history=CurrentClientBirthMap();
             foreach(var item in manifest.Entries)
             {
-                if(ConfirmedDead(manifest.Generation,item.Id))continue;
-                if(item.Dead && HasCurrentBuildDeathIntent(manifest.Generation,item.Id) && !forward.Contains(item.Id))continue;
-                Mob mob=FindVerifiedClientBirth(item,reserved);
-                if(mob!=null)Invoke("TryRebindTrackedMobSyncIdLocked",mob,item.Id);
-                else mob=forward.Contains(item.Id)?forward[item.Id] as Mob:null;
-                if(mob==null)
+                if(item.Spawn.Known)known++;
+                bool part=MS.IsEncounterPart(item.Type);
+                if(!part)
                 {
-                    var args=new object[] {item.Id,item.Type,item.X,item.Y,reserved,null,false};
-                    if((bool)bind.Invoke(null,args))mob=args[5] as Mob;
+                    MS.IndexPublishedSpawnLocked(item.Id,item.Type,item.Spawn);
+                    // Count the host's colliding rows before consuming any of them.
+                    // The guest may already have lost the entire origin index.
+                    if(item.Spawn.Flags==32)
+                    {
+                        var key=(item.Type,item.Spawn);
+                        batch.Conflicts[key]=batch.Conflicts.GetValueOrDefault(key)+1;
+                    }
                 }
-                if(mob==null && !item.Dead)
+                else if(item.BossOwner<0 && MS.BossPartRoster.ManagedSlotKind(item.Type) is { } kind)
                 {
-                    mob=Invoke("TryCreateClientMobReplica",item.Type,item.CurrentX,item.CurrentY) as Mob;
-                    if(mob==null)throw new InvalidOperationException("Cannot create live snapshot replica "+item.Type);
-                    var tracked=(IList)Field("trackedMobs");((IDictionary)Field("trackedMobIndices"))[mob]=tracked.Count;tracked.Add(mob);
-                    forward[item.Id]=mob;reverse[mob]=item.Id;
+                    var slot=(item.BossOwner,kind);
+                    servantSlots[slot]=Math.Max(item.Id,servantSlots.GetValueOrDefault(slot));
+                }
+                if(item.Dead)MS.ReceiveStoryReward(item.Id,item.StoryReward);
+            }
+            MS.LogJoinOriginsLocked(manifest.Entries.Count==0?0:manifest.Entries[0].Id,known);
+            foreach(var item in manifest.Entries)
+            {
+                bool completed=ConfirmedDead(manifest.Generation,item.Id);
+                var owned=!net.LegacyMobRegistry && MS.IsEncounterPart(item.Type);
+                // W01 clears both ticket journals. Only the same run's explicit dead
+                // row may restore a completed native callback. A live row always binds.
+                if(!completed && item.Dead && !owned && !string.IsNullOrEmpty(state.Header.HostRunNonce))
+                    completed=MS.RestoreCompletedStoryDeathLocked(manifest.Generation,item.Id,item.Type,item.Spawn);
+                if(completed && !owned)
+                {
+                    MS.ReconcileCompletedBirthLocked(item.Id);
+                    continue;
+                }
+                var entry=new NetNode.MobRegistryEntry(item.Id,manifest.Generation,item.Type,item.CurrentX,item.CurrentY,owned?default:item.Spawn)
+                    {BossOwner=item.BossOwner,BossSlot=item.BossSlot,HurtParent=item.HurtParent,Activation=item.Activation};
+                if(owned && (completed || item.Dead && (!forward.TryGetValue(item.Id,out var exact) || !MS.OwnsPublishedBirth(item.Id,exact))))
+                {
+                    if(MS.BossPartRoster.ManagedSlotKind(item.Type) is { } kind &&
+                        MS.BossPartRoster.Valid(item.Type,item.BossOwner,item.BossSlot,item.HurtParent) &&
+                        servantSlots.GetValueOrDefault((item.BossOwner,kind))==item.Id)
+                    {
+                        if(MS.BossPartRoster.BindServantDeath(net,entry,kind) is { } original)
+                        {
+                            batch.TerminalSisters.Add(original);
+                            dies.Add(new NetNode.MobDie(1,item.Id,item.X,item.Y,manifest.Generation,item.Type));
+                        }
+                    }
+                    else if(!completed)MS.BossPartRoster.Withdraw(item.Id);
+                    deadCount++;
+                    continue;
+                }
+                if(owned && !item.Dead)MS.BossPartRoster.Receive(net,entry);
+                if(item.Dead && !forward.ContainsKey(item.Id) && HasCurrentBuildDeathIntent(manifest.Generation,item.Id))continue;
+                Mob mob=owned?null:FindVerifiedClientBirth(history,item,reserved);
+                if(mob!=null)Invoke("TryRebindTrackedMobSyncIdLocked",mob,item.Id);
+                else forward.TryGetValue(item.Id,out mob);
+                if(mob==null && !owned)
+                    MS.TryBindUnboundMobByTypeAndSpawnLocked(item.Id,item.Type,item.X,item.Y,reserved,out mob,out _);
+                if(mob==null && !owned && MS.TryBindJoinNativeLocked(item.Id,item.Type,item.Spawn,item.X,item.Y,reserved,
+                    item.Spawn.Flags==32 && batch.Conflicts.GetValueOrDefault((item.Type,item.Spawn))>1,out mob))spatial++;
+                // An older host cannot name an owner or a hand side. Keep the native
+                // factory in charge and let a later state bind an existing actor.
+                if(mob==null && net.LegacyMobRegistry && MS.IsEncounterPart(item.Type))continue;
+                if(mob==null && !item.Dead && !owned)
+                {
+                    if(!MS.TryCreateOrDeferPublishedReplicaLocked(net,entry,item.CurrentX,item.CurrentY,out mob))
+                        throw new InvalidOperationException("Cannot create live snapshot replica "+item.Type);
+                    if(mob!=null)replicas++;
                 }
                 if(mob!=null)
                 {
-                    if(!reverse.Contains(mob) || (int)reverse[mob]!=item.Id || !ReferenceEquals(forward[item.Id],mob))
+                    if(!reverse.TryGetValue(mob,out int id) || id!=item.Id || !ReferenceEquals(forward.GetValueOrDefault(item.Id),mob))
                         throw new InvalidOperationException("Mob snapshot broke identity bijection");
                     reserved.Add(mob);boundCount++;
-                    RememberVerifiedClientBirth(item,mob);
                 }
+                if(history!=null && (mob!=null || !item.Dead))RememberVerifiedClientBirth(history,item,mob);
                 if(item.Dead)
                 {
                     deadCount++;
                     if(mob==null)
-                    {var ledger=Field("s_clientMobLifecycle");ledger.GetType().GetMethod("MarkDead").Invoke(ledger,new object[] {manifest.Generation,item.Id});}
+                    {
+                        if(!MS.AwaitPublishedDeathLocked(item.Id))
+                        {
+                            var ledger=Field("s_clientMobLifecycle");
+                            ledger.GetType().GetMethod("MarkDead").Invoke(ledger,new object[] {manifest.Generation,item.Id});
+                        }
+                    }
                     else dies.Add(new NetNode.MobDie(1,item.Id,item.X,item.Y,manifest.Generation,item.Type));
                 }
                 else
                 {
+                    MS.RememberBirthHealth(item.Id,item.Life,item.MaxLife);
                     states.Add(new NetNode.MobStateSnapshot(item.Id,item.CurrentX,item.CurrentY,item.Dir,item.Life,Math.Max(1,item.MaxLife),"",item.Type,
                         item.State??"",manifest.Generation,manifest.Frame));
-                    placements.Add((mob,item.CurrentX,item.CurrentY));
+                    if(mob!=null)placements.Add((mob,item.CurrentX,item.CurrentY));
                 }
             }
+            MS.BossPartRoster.OwnerBindingsReady();
             // Finish every birth-coordinate match before moving any candidate. Off-screen
             // interpolation is intentionally gated by vanilla culling, so a fresh join must
             // also initialize physical coordinates from the authoritative snapshot.
@@ -330,9 +486,19 @@ public sealed partial class CoopSyncFixes
             }
         }
         SnapshotApplyDepth++;
-        try {Invoke("ApplyIncomingHostMobStates",states);Invoke("ApplyIncomingMobDies",dies);AdoptWireManifest(ModEntry._net,state);state.ManifestApplied=true;}
+        try
+        {
+            if(states.Count!=0)MS.ApplyIncomingHostMobStates(states);
+            // These originals have passed the same slot binding and terminal admission
+            // as a delayed factory. Complete them through its native callback path.
+            // A mixed batch retains normal packet order and cascading boss deaths.
+            if(batch.TerminalSisters.Count==dies.Count)
+                foreach(var sister in batch.TerminalSisters)MS.ApplyBoundMobDeath(sister,wakeForReplay:false);
+            else if(dies.Count!=0)MS.ApplyIncomingMobDies(dies);
+            AdoptWireManifest(net,state);state.ManifestApplied=true;
+        }
         finally {SnapshotApplyDepth--;}
-        Log.Information("[CoopSyncFixes] Bound full mob snapshot level={Level} count={Count} bound={Bound} dead={Dead} revision={Revision}",
-            manifest.Level,manifest.Entries.Count,boundCount,deadCount,manifest.Revision);
+        Log.Information("[CoopSyncFixes] Bound full mob snapshot level={Level} count={Count} bound={Bound} dead={Dead} revision={Revision} spatial={Spatial} replicas={Replicas}",
+            manifest.Level,manifest.Entries.Count,boundCount,deadCount,manifest.Revision,spatial,replicas);
     }
 }

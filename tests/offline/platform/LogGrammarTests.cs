@@ -41,7 +41,7 @@ namespace TwinCells.Tests.Offline
     {
         private static readonly string[] ScanDirs = { "src/Platform", "src/Platform/Dccm", "src/Diagnostics" };
         // M1 B3c: plus EnvironmentPins.cs, whose problem texts are printed inside verify.failed's {Problems}
-        private static readonly string[] ScanFiles = { "src/Startup/EnvironmentPins.cs", "src/Startup/StartupGate.cs" };
+        private static readonly string[] ScanFiles = { "src/Startup/EnvironmentPins.cs", "src/Startup/StartupGate.cs", "src/Restart/RestartLog.cs", "src/Network/ReceiveLog.cs" };
         private static readonly Regex SerilogHole = new Regex("\\{[A-Za-z][A-Za-z0-9_]*(:[^{}]*)?\\}", RegexOptions.CultureInvariant);
         private static readonly Regex Texty = new Regex(" |[A-Za-z]=", RegexOptions.CultureInvariant);
         // M1 B3 fixes round 1: the Serilog level methods whose first argument is the message template
@@ -199,7 +199,7 @@ namespace TwinCells.Tests.Offline
 
         private static string Prefix(GrammarRow r) => r.Channel switch
         {
-            "modules" or "hookhub" or "startup" or "guard" or "verify" => LogGrammar.ChannelText(r.Channel),
+            "modules" or "hookhub" or "startup" or "guard" or "verify" or "restart" or "diag" or "receive" => LogGrammar.ChannelText(r.Channel),
             _ => string.Empty,
         };
 
@@ -227,7 +227,7 @@ namespace TwinCells.Tests.Offline
             TestContext.True(rows.Any(r => r.Channel == "file:" + ModuleHost.CountersFile) && rows.Any(r => r.Channel == "file:" + ModuleHost.InstallListFile), "the two file channels are ModuleHost's file names");
             // docs/log-grammar.md lists the same ids
             var md = File.ReadAllText(Path.Combine(Repo(ctx), "docs", "log-grammar.md"));
-            var mdIds = new HashSet<string>(Regex.Matches(md, "`((?:modules|hookhub|startup|guard|verify|gate|msg|file|ignore|serilog)\\.[a-z0-9.-]+)`").Select(m => m.Groups[1].Value), StringComparer.Ordinal);
+            var mdIds = new HashSet<string>(Regex.Matches(md, "`((?:modules|hookhub|startup|guard|verify|restart|diag|receive|gate|msg|file|ignore|serilog)\\.[a-z0-9.-]+)`").Select(m => m.Groups[1].Value), StringComparer.Ordinal);
             TestContext.SameItems(rows.Select(r => r.Id), mdIds, "ids of docs/log-grammar.tsv and docs/log-grammar.md");
             // the placeholder classes compile for every row
             var classes = LogGrammar.DefaultClasses(SwitchTable.Rows.Select(r => r.Part));

@@ -17,7 +17,8 @@
 //                      wiring, 435 checks; plus Alpha2's report line "checks=<n> failed=<f>" checked against the lines.
 //   elevator           ElevatorRideChecks without the pin section (entry elevator, Elevator-Test-Managed.ps1; M1 deletes the
 //                      pins, port review 6 P2): its rules and csf groups; plus the driver's floor (MinimumChecks 150)
-//                      and its failure list checked against the lines.
+//                      and its failure list checked against the lines. NET batch 2 also exercises host STATE scheduling.
+//   wire-epoch         NET batch 2's host stamping, address validation, wire bytes and allocations on managed fixtures.
 //   cine-gate-mutants  the 51 source mutants of CineGate-Test-Mutants.ps1 (entry cine-gate-mutants; tests-matrix 1.3: "keep the
 //                      51 cine-gate mutants as a source-level run on the M1 CSF sources compiled alone"). The 38 files of
 //                      parts/19-SyncFixes (parts/order.tsv order, line ends LF) and this folder's CineGateChecks.cs are
@@ -71,6 +72,9 @@ namespace TwinCells.Tests.Parts.Bound
                     break;
                 case "elevator":
                     Elevator(run);
+                    break;
+                case "wire-epoch":
+                    run.Lines.AddRange(global::CoopSyncFixesWireEpochChecks.Run());
                     break;
                 case "cine-gate-mutants":
                     Mutants(run, settings);

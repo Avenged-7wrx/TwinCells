@@ -94,9 +94,20 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     if (IsClient(LobbySession.NetRef) && HasClientMobTombstoneLocked(die.MobIndex))
                         RemoveClientMobTombstoneLocked(die.MobIndex, "authoritative_mobdie");
 
+                    if (IsClient(LobbySession.NetRef) && die.UserId == 1)
+                    {
+                        ReceiveStoryReward(die.MobIndex, die.StoryReward);
+                        AcceptClientDeathLocked(die.MobIndex);
+                        if (WaitForPlannedNativeDeathLocked(die.MobIndex)) continue;
+                    }
                     var mob = ResolveMobFromDieLocked(die);
                     if (mob == null)
                     {
+                        if (IsClient(LobbySession.NetRef) && die.UserId == 1 && IsEncounterPart(die.Type))
+                        {
+                            if (!BossPartRoster.HoldUnboundTerminal(die.MobIndex, die.Type)) BossPartRoster.Withdraw(die.MobIndex);
+                            continue;
+                        }
                         // A dropped boss death is what strands the client boss at 0/1 HP with a
                         // locked camera and no rewards. Buffer boss-typed packets for retry and
                         // bounded escalation instead of losing them.
@@ -107,23 +118,15 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     var isBoss = BossSyncHelpers.IsBossMob(mob);
                     if (isBoss && clientCompletedAuthoritativeBossDeaths.Contains(mob))
                         continue;
-                    var life = 0;
                     try
                     {
-                        life = mob.life;
-                        if (mob.destroyed)
+                        if (mob.destroyed || mob.onDieDone)
                             continue;
                     }
                     catch
                     {
                         continue;
                     }
-
-                    // Hardening: do not ignore dead-but-not-destroyed mobs. This was a common
-                    // source of client-side ghost elites: life already reached 0, HP bar disappeared,
-                    // but onDie/despawn never ran locally. Let the authoritative MOBDIE packet finish cleanup.
-                    if (!isBoss && life <= 0 && mob.destroyed)
-                        continue;
 
                     if (s_dieVictimDedupScratch.Add(mob))
                         s_dieVictimsScratch.Add(mob);
@@ -135,59 +138,19 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             s_dieVictimDedupScratch.Clear();
 
             for (int i = 0; i < s_dieVictimsScratch.Count; i++)
-            {
-                var mob = s_dieVictimsScratch[i];
-                if (mob == null)
-                    continue;
-
-                // Non-boss (client): DEFER to the mob's own update cycle instead of re-running
-                // onDie synchronously. The hardening that processed dead-but-not-destroyed mobs
-                // here re-killed mobs that had already died cleanly (host MOBDIE arriving after a
-                // local kill), corrupting their death state - the source of the level-transition
-                // render fatal. The deferred flush skips mobs that finish destroying themselves
-                // and only completes genuinely stuck ghosts.
-                if (!IsHost(LobbySession.NetRef) && !BossSyncHelpers.IsBossMob(mob) && TryDeferCulledClientMobDeath(mob))
-                    continue;
-
-                TryWakeMobForForcedSimulation(mob);
-                try
-                {
-                    RunWithAuthoritativeClientMobDie(mob, () =>
-                    {
-                        RunWithSuppressedMobDieSend(() =>
-                        {
-                            mob.life = 0;
-                            mob.onDie();
-                        });
-                    });
-
-                    if (BossSyncHelpers.IsBossMob(mob) && IsCompletedAuthoritativeBossDeath(mob))
-                    {
-                        lock (Sync)
-                        {
-                            clientCompletedAuthoritativeBossDeaths.Add(mob);
-                            s_clientBossAuthoritativeZeroLifeFrame.Remove(mob);
-                        }
-                    }
-
-                }
-                catch
-                {
-                }
-
-            }
+                ApplyBoundMobDeath(s_dieVictimsScratch[i]);
 
             s_dieVictimsScratch.Clear();
         }
 
-        private static bool IsCompletedAuthoritativeBossDeath(Mob mob)
+        private static bool NativeDeathCompleted(Mob mob)
         {
             if (mob == null)
                 return false;
 
             try
             {
-                return mob.destroyed || mob.life <= 0;
+                return mob.destroyed || mob.onDieDone;
             }
             catch
             {
@@ -228,10 +191,12 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
                     if (isHost && !IsKnownRemoteHitSenderOnHost(net, hit.UserId))
                         continue;
+                    if (!isHost && BossPartRoster.HasPublication(hit.MobIndex) && BirthIsDead(hit.MobIndex)) continue;
 
                     var mob = ResolveMobFromHitLocked(hit);
                     if (mob == null)
                     {
+                        if (!isHost && HoldUnboundPartHitLocked(net, hit)) continue;
                         // This is where a client's damage is lost. The host already publishes an
                         // immediate reliable keyframe after every hit it DOES apply (below), so a
                         // client needing many times more hits than the host is this drop, not a
@@ -265,6 +230,19 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                         targetLife = prevLife;
                     }
 
+                    if (!isHost)
+                    {
+                        if (s_deferredOwnedReplicas.Count != 0 && s_deferredOwnedReplicas.TryGetValue(hit.MobIndex, out var waiting))
+                        {
+                            waiting.Hold(hit);
+                            s_nextOwnedReplicaRetry = 0;
+                            continue;
+                        }
+                        RememberBirthHealth(hit.MobIndex, targetLife, maxLife);
+                        if (clientMobTargets.TryGetValue(mob, out var state))
+                            clientMobTargets[mob] = state.WithHealth(targetLife, maxLife);
+                        else s_clientHitBeforeState[mob] = targetLife;
+                    }
                     var forceDie = targetLife <= 0 && prevLife > 0;
                     var syncId = -1;
                     TryGetMobSyncId(mob, out syncId);
@@ -280,7 +258,12 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                         syncId,
                         isBoss,
                         replaySpecialHit,
-                        hit.DamageHint));
+                        hit.DamageHint)
+                    {
+                        Source = hit.Source,
+                        // Distinguish an existing attack from a new phase started by an earlier hit in this batch.
+                        IdleAtBatchStart = isHost && isBoss && count > 1 && !HasLocalQueuedOrChargingSkill(mob)
+                    });
                 }
             }
 
@@ -307,36 +290,40 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 if (mob == null)
                     continue;
 
+                var pendingZero = false;
                 if (isHost)
-                    TryWakeMobForForcedSimulation(mob);
+                {
+                    // This batch resolved its targets before applying any hits. Another
+                    // hit (or the owner's native part cleanup) may already have finished it.
+                    if (NativeDeathCompleted(mob))
+                        continue;
+                    var live = GetMobLifeOrFallback(mob, -1);
+                    if (live <= 0)
+                    {
+                        // Only a still-readable, pending native death can acknowledge the second hit.
+                        if (!update.IsBoss || !update.ReplaySpecialHit || update.PreviousLife <= 0 || live != 0)
+                            continue;
+                        pendingZero = true;
+                    }
+                    else TryWakeMobForForcedSimulation(mob);
+                }
 
                 var appliedLife = update.TargetLife;
                 if (update.ReplaySpecialHit)
                 {
-                    // Boss phase scripts remain the one conservative exception: replaying a
-                    // reconstructed hit in the middle of a queued boss skill can strand that script.
-                    // Normal mobs and elites always use native host damage, even while attacking, so
-                    // their armor/invulnerability/elite callbacks stay vanilla-authoritative.
-                    if (isHost && update.IsBoss && HasLocalQueuedOrChargingSkill(mob))
-                    {
-                        ApplyAuthoritativeLifeState(mob, update.TargetLife, update.TargetMaxLife);
-                        appliedLife = GetMobLifeOrFallback(mob, update.TargetLife);
-                    }
-                    else
-                    {
-                        TryWakeMobForForcedSimulation(mob);
-                        TryReplayIncomingSpecialHitReaction(mob, update.DamageHint);
-                        appliedLife = GetMobLifeOrFallback(mob, update.TargetLife);
-                    }
+                    if (!pendingZero)
+                        ApplyIncomingDamageIntent(mob, update, isHost);
+                    appliedLife = GetMobLifeOrFallback(mob, isHost ? -1 : update.TargetLife);
+                    if (appliedLife < 0)
+                        continue;
                 }
                 else if (update.ForceDie)
                 {
-                    TryWakeMobForForcedSimulation(mob);
                     if (isHost)
                     {
-                        if (update.IsBoss)
+                        if (update.IsBoss || OwnsStoryDeath(mob))
                         {
-                            TryApplyHostBossFinishingHit(mob, update.TargetMaxLife);
+                            ReplayPeerHit(mob, update, legacyFinish: true);
                         }
                         else
                         {
@@ -361,13 +348,15 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     }
                     else
                     {
+                        TryWakeMobForForcedSimulation(mob);
                         ApplyAuthoritativeLifeState(mob, 0, update.TargetMaxLife);
                         appliedLife = 0;
                     }
                 }
                 else
                 {
-                    ApplyAuthoritativeLifeState(mob, update.TargetLife, update.TargetMaxLife);
+                    var targetLife = isHost ? System.Math.Min(mob.life, update.TargetLife) : update.TargetLife;
+                    ApplyAuthoritativeLifeState(mob, targetLife, update.TargetMaxLife);
                     appliedLife = GetMobLifeOrFallback(mob, update.TargetLife);
                 }
 
@@ -377,7 +366,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 if (isHost)
                 {
                     var mobStillPresent = false;
-                    try { mobStillPresent = !mob.destroyed; } catch { }
+                    try { mobStillPresent = !mob.destroyed && !mob.onDieDone; } catch { }
                     if (mobStillPresent)
                     {
                         // Publish a reliable fully-typed keyframe immediately after any remote hit.
@@ -390,7 +379,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 if (isHost && net != null && update.SyncId >= 0)
                 {
                     var destroyed = false;
-                    try { destroyed = mob.destroyed; } catch { }
+                    try { destroyed = mob.destroyed || mob.onDieDone; } catch { }
                     // A lethal native replay already emitted the authoritative death/tombstone.
                     // Do not read coordinates from a disposed proxy just to send a redundant HP=0.
                     if (!destroyed && TryGetCurrentLevelIdentityToken(out var identityToken))
@@ -415,64 +404,35 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (mob == null)
                 return;
 
-            var replayAttempted = false;
+            s_hapticBossFinishDepth++;
             try
             {
                 var damage = System.Math.Max(1.0, targetMaxLife * 8.0);
-                Hero? sourceHero = ModEntry.me ?? ModCore.Modules.Game.Instance?.HeroInstance;
-                try
-                {
-                    if (sourceHero != null && sourceHero.destroyed)
-                        sourceHero = null;
-                }
-                catch
-                {
-                    sourceHero = null;
-                }
-
+                var sourceHero = PeerSourceFor(mob);
                 var attackUtils = AttackUtils.Class;
                 var createFromHeroAndHit = attackUtils?.createFromHeroAndHit;
                 if (createFromHeroAndHit != null)
                 {
-                    replayAttempted = true;
                     _ = createFromHeroAndHit(sourceHero, damage, null, mob);
-                    if (TryFinalizeHostMobDeath(mob))
-                        return;
-
-                    // A boss that is alive after one valid finishing hit may have entered its next
-                    // phase or a temporary invulnerability window. Never immediately hit it again
-                    // or force life to zero; that skipped multi-phase vanilla boss logic.
-                    if (GetMobLifeOrFallback(mob, 1) > 0)
-                        return;
+                    return;
                 }
 
                 var createFromHero = attackUtils?.createFromHero;
                 var hit = attackUtils?.hit;
-                if (!replayAttempted && createFromHero != null && hit != null)
+                if (createFromHero != null && hit != null)
                 {
                     var attack = createFromHero(sourceHero, damage, null);
                     if (attack != null)
-                    {
-                        replayAttempted = true;
                         hit(attack, mob);
-                        if (TryFinalizeHostMobDeath(mob))
-                            return;
-
-                        if (GetMobLifeOrFallback(mob, 1) > 0)
-                            return;
-                    }
                 }
-
-                if (replayAttempted || TryFinalizeHostMobDeath(mob))
-                    return;
-
-                // Last resort only when this game/proxy revision exposes no valid attack helper.
-                mob.life = 0;
-                TryFinalizeHostMobDeath(mob);
             }
             catch (Exception ex)
             {
                 Log.Warning(ex, "[MobsSync] Host boss finishing hit replay failed");
+            }
+            finally
+            {
+                s_hapticBossFinishDepth--;
             }
         }
 

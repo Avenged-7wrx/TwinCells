@@ -110,8 +110,8 @@
 //   4. Inserts `global::TwinCells.Platform.PatchCounters.Hit(<slot>);` as the first statement of every counted method
 //      (on the line of its open brace): Harmony prefix/postfix/finalizer methods, native-hook probes and the transpiler
 //      helpers listed in build/transpilers.tsv. A prefix/postfix/finalizer method installed on more than one target gets
-//      a trailing parameter `MethodBase __originalMethod = null!` (an existing one is reused) and calls
-//      Hit(<slot>, __originalMethod).
+//      an optional int sub-slot and calls Hit(<slot>, sub). HookHub installs a generated entry that supplies the
+//      target's constant sub-slot. Direct calls use the default (0).
 //      Slot = position of the method in patch-methods.tsv order (part order, then method key).
 //   5. Rewrites `HookHub.Matched(n)` inside each `reported` transpiler of build/transpilers.tsv to
 //      `HookHub.Matched(<slot>, n)` with the transpiler's slot from that file. M1 B7a (gap G3-P-4): a reported transpiler
@@ -170,7 +170,7 @@
 //       (the give-back of another module's taken-over handler); such a call is not extracted (no counter, no subfeatures row)
 //     Matched(int sites) in source; the build rewrites it to Matched(int slot, int sites), or (M1 B7a, a reported
 //       transpiler with a row per target) to Matched(int slot, int sites, MethodBase original)
-//   TwinCells.Platform.PatchCounters.Hit(int slot) and Hit(int slot, MethodBase original)
+//   TwinCells.Platform.PatchCounters.Hit(int slot) and Hit(int slot, int sub)
 //   TwinCells.Platform.ModuleId: enum value NN and member name <ModuleId> of the folder parts/NN-<ModuleId>/
 // Committed data files (columns separated by one TAB; '#' lines and blank lines ignored):
 //   build/transpilers.tsv  slot, part (NN-ModuleId), transpiler (Type::Method), target (target key as in
@@ -3021,7 +3021,7 @@ namespace TwinCells.Build
         }
 
         // ---------------------------------------------------------------- counters (D-M1-03)
-        internal sealed class CounterAction { public int Slot; public bool Multi, AddParam, ReturnsVoid; }
+        internal sealed class CounterAction { public int Slot, TargetCount; public bool ReturnsVoid; }
 
         sealed class Counted
         {
@@ -3078,22 +3078,21 @@ namespace TwinCells.Build
                 { Error(decl, "counted method " + c.Key + " has " + c.Uses.Count + " uses (" + string.Join(", ", c.Uses.Select(u => u.Kind + " " + u.Target)) + ") that would share a counter key; a method serves several targets only as a Harmony prefix/postfix/finalizer, each target once (split it)"); continue; }
                 var harmonyTargets = c.Uses.Where(u => u.Kind == "prefix" || u.Kind == "postfix" || u.Kind == "finalizer").Select(u => u.Target).Distinct().ToList();
                 c.Multi = harmonyTargets.Count > 1;
-                var action = new CounterAction { Slot = c.Slot, Multi = c.Multi, ReturnsVoid = c.Method.ReturnsVoid };
+                var action = new CounterAction { Slot = c.Slot, ReturnsVoid = c.Method.ReturnsVoid };
                 if (c.Multi)
                 {
+                    action.TargetCount = harmonyTargets.Count;
                     report.MultiTargetMethods++;
                     report.MultiTarget.Add(c.Key + "\t" + harmonyTargets.Count);
                     report.SubSlots += harmonyTargets.Count + 1;
-                    var existing = c.Method.Parameters.FirstOrDefault(x => x.Name == "__originalMethod");
-                    if (existing != null)
-                    {
-                        if (TypeKey(existing.Type) != "System.Reflection.MethodBase") Error(decl, "parameter __originalMethod of " + c.Key + " must be a System.Reflection.MethodBase");
-                    }
-                    else if (c.Method.Parameters.Length > 0 && c.Method.Parameters.Last().IsParams) Error(decl, "multi-target method " + c.Key + " ends with params; __originalMethod cannot be added");
-                    else action.AddParam = true;
+                    if (c.Method.IsGenericMethod || c.Method.ReturnsByRef || c.Method.ReturnsByRefReadonly ||
+                        c.Method.Parameters.Any(x => x.IsParams || x.Name == "__tcCounterSub"))
+                        Error(decl, "multi-target method " + c.Key + " must accept a trailing counter sub-slot and be callable from its generated entry");
+                    if (c.Method.Parameters.Any(x => x.Name == "__originalMethod"))
+                        Error(decl, "counted multi-target method " + c.Key + " requests __originalMethod on every call");
                     foreach (var (node, use) in References(c.Method, true))
-                        if (use == "value") Error(node, "multi-target method " + c.Key + " is used as a method group; its __originalMethod parameter would not be supplied");
-                        else if (use == "nameof" && !InsideDesignatorArgument(node) && !InsideHelperDesignatorArgument(node)) Error(node, "nameof(" + c.Method.Name + ") outside a HookHub designator: a reflective or emitted call of multi-target method " + c.Key + " would not supply __originalMethod");
+                        if (use == "value") Error(node, "multi-target method " + c.Key + " is used as a method group; its counter sub-slot would not be supplied");
+                        else if (use == "nameof" && !InsideDesignatorArgument(node) && !InsideHelperDesignatorArgument(node)) Error(node, "nameof(" + c.Method.Name + ") outside a HookHub designator: a reflective or emitted call of multi-target method " + c.Key + " would not supply its counter sub-slot");
                     // review round 3 (finding "multi-target guard misses most by-name lookups"): any string constant equal to the
                     // name, or naming it as "Type:Name" (AccessTools) or "Type.Name", anywhere in any part, as an argument of any
                     // call, an operand of ==, Equals or a pattern, inside lambdas, is a lookup the guard cannot follow, except
@@ -3111,7 +3110,7 @@ namespace TwinCells.Build
                             if (e.Parent is EqualsValueClauseSyntax ev && ev.Parent is VariableDeclaratorSyntax vdc && pm.GetDeclaredSymbol(vdc) is ISymbol vs &&
                                 ((vs is IFieldSymbol vf && vf.IsConst) || (vs is ILocalSymbol vl && vl.IsConst))) continue;   // a const declaration: its uses are checked
                             if (InsideDesignatorArgument(e) || InsideHelperDesignatorArgument(e)) continue;
-                            Error(e, "the string \"" + s + "\" names multi-target method " + c.Key + " outside a HookHub designator; a reflective or emitted call by that name would not supply __originalMethod");
+                            Error(e, "the string \"" + s + "\" names multi-target method " + c.Key + " outside a HookHub designator; a reflective or emitted call by that name would not supply its counter sub-slot");
                         }
                     }
                 }
@@ -3124,7 +3123,7 @@ namespace TwinCells.Build
         /// <summary>Review round 4 (finding "a nameof inside a standalone designator whose MethodBase or HarmonyMethod is then
         /// invoked"): a multi-target name is accepted only inside a designator that an extracted install consumes, or one
         /// passed directly to a HookHub uninstall (HookHub never invokes either); a standalone designator's result can be
-        /// invoked or turned into a delegate without __originalMethod.</summary>
+        /// invoked or turned into a delegate without the generated sub-slot.</summary>
         bool InsideDesignatorArgument(SyntaxNode n)
         {
             foreach (var ie in n.Ancestors().OfType<InvocationExpressionSyntax>())
@@ -3150,8 +3149,7 @@ namespace TwinCells.Build
 
         /// <summary>Review round 2: a nameof inside a D-M1-23 (b) helper call-site argument that an expansion consumed, when
         /// the helper parameter it binds to only feeds HookHub (CoopDiag's `pre: nameof(CoopDiagTimers.TimePre)` at 16 sites,
-        /// CSF's `nameof(AdvertiseCapability)` at 2): Harmony then supplies __originalMethod, as for a nameof written
-        /// inside a designator.</summary>
+        /// CSF's `nameof(AdvertiseCapability)` at 2): HookHub selects the entry just as for a nameof inside a designator.</summary>
         bool InsideHelperDesignatorArgument(SyntaxNode n)
         {
             foreach (var a in n.AncestorsAndSelf())
@@ -3485,6 +3483,41 @@ namespace TwinCells.Build
             readonly Pass p;
             public Rewriter(Pass p) : base(false) { this.p = p; }
 
+            public override SyntaxList<TNode> VisitList<TNode>(SyntaxList<TNode> list)
+            {
+                var rewritten = base.VisitList(list);
+                if (typeof(TNode) != typeof(MemberDeclarationSyntax)) return rewritten;
+                for (int i = list.Count - 1; i >= 0; i--)
+                {
+                    if (!(list[i] is MethodDeclarationSyntax method) || !p.counters.TryGetValue(method, out var c) || c.TargetCount == 0)
+                        continue;
+                    var body = rewritten[i];
+                    var trailing = body.GetTrailingTrivia();
+                    // Keep generated entries on the closing-brace line so the original source line map is intact.
+                    var entries = Enumerable.Range(1, c.TargetCount).Select(sub =>
+                        (TNode)(SyntaxNode)CounterEntry(method, sub).WithTrailingTrivia(sub == c.TargetCount ? trailing : SyntaxTriviaList.Create(SyntaxFactory.Space)));
+                    rewritten = rewritten.Replace(body, body.WithTrailingTrivia(SyntaxFactory.Space)).InsertRange(i + 1, entries);
+                }
+                return rewritten;
+            }
+
+            static MethodDeclarationSyntax CounterEntry(MethodDeclarationSyntax method, int sub)
+            {
+                // Keep the declaring type (Harmony keys __state by type) and all authored argument/alias attributes.
+                var args = method.ParameterList.Parameters.Select(x =>
+                    (x.Modifiers.Any(SyntaxKind.OutKeyword) ? "out " : x.Modifiers.Any(SyntaxKind.RefKeyword) ? "ref " :
+                     x.Modifiers.Any(SyntaxKind.InKeyword) ? "in " : "") + x.Identifier.Text);
+                string subText = sub.ToString(CultureInfo.InvariantCulture);
+                string name = "__tcCounter_" + method.Identifier.ValueText + "_" + subText;
+                string call = method.Identifier.Text + "(" + string.Join(", ", args.Append(subText)) + ")";
+                var entry = method.WithIdentifier(SyntaxFactory.Identifier(name))
+                    .WithBody(null).WithExpressionBody(SyntaxFactory.ArrowExpressionClause(SyntaxFactory.ParseExpression(call)))
+                    .WithSemicolonToken(SyntaxFactory.Token(SyntaxKind.SemicolonToken));
+                // No source trivia is needed on the generated member. In particular, retain directives only on the body.
+                entry = entry.ReplaceTrivia(entry.DescendantTrivia(descendIntoTrivia: false), (_, _) => default);
+                return entry.NormalizeWhitespace(eol: " ");
+            }
+
             public override SyntaxNode VisitMethodDeclaration(MethodDeclarationSyntax node)
             {
                 var u = (MethodDeclarationSyntax)base.VisitMethodDeclaration(node);
@@ -3642,13 +3675,12 @@ namespace TwinCells.Build
             static MethodDeclarationSyntax ApplyCounter(MethodDeclarationSyntax u, CounterAction c)
             {
                 string s = c.Slot.ToString(CultureInfo.InvariantCulture);
-                var stmt = SyntaxFactory.ParseStatement("global::TwinCells.Platform.PatchCounters.Hit(" + s + (c.Multi ? ", __originalMethod" : "") + ");")
+                var stmt = SyntaxFactory.ParseStatement("global::TwinCells.Platform.PatchCounters.Hit(" + s + (c.TargetCount > 0 ? ", __tcCounterSub" : "") + ");")
                     .WithLeadingTrivia(SyntaxTriviaList.Empty).WithTrailingTrivia(SyntaxFactory.Space);
-                if (c.AddParam)
+                if (c.TargetCount > 0)
                 {
-                    // `= null!`: no CS8625 under TwinCells' nullable-enabled options, and the same metadata as `= null`
-                    // (a `MethodBase?` would add a NullableAttribute; review finding, M1 B1)
-                    var prm = SyntaxFactory.ParseParameterList("(global::System.Reflection.MethodBase __originalMethod = null!)").Parameters[0];
+                    // Ordinary C# calls continue to use the direct sub-slot.
+                    var prm = SyntaxFactory.ParseParameterList("(int __tcCounterSub = 0)").Parameters[0];
                     u = u.WithParameterList(u.ParameterList.WithParameters(u.ParameterList.Parameters.Add(prm)));
                 }
                 if (u.Body != null)

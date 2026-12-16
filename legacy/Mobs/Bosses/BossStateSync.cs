@@ -159,13 +159,15 @@ public static class BossStateSync
             return 0;
 
         var payload = wirePayload;
-        try { payload = Uri.UnescapeDataString(payload); } catch { }
-
-        var parts = payload.Split('.', StringSplitOptions.RemoveEmptyEntries);
-        foreach (var token in parts)
+        if (payload.Contains('%'))
         {
-            var t = token?.Trim();
-            if (string.IsNullOrEmpty(t) || !t.StartsWith(EntityIdPrefix, StringComparison.OrdinalIgnoreCase))
+            try { payload = Uri.UnescapeDataString(payload); } catch { }
+        }
+        var wire = payload.AsSpan();
+        foreach (var range in wire.Split('.'))
+        {
+            var t = wire[range].Trim();
+            if (!t.StartsWith(EntityIdPrefix, StringComparison.OrdinalIgnoreCase))
                 continue;
 
             var s = t[EntityIdPrefix.Length..].Trim();
@@ -178,12 +180,6 @@ public static class BossStateSync
 
     public static void ApplyBossStateFromPayload(Mob mob, string? payload)
     {
-        // While a boss-intro or phase-transition cinematic runs locally, the cine owns the
-        // boss: forcing host actions/phase here (e.g. DookuBeast state onto a still-phase-1
-        // Dooku) is a hard-crash vector. Full state sync resumes when the cine ends.
-        if (DeadCellsMultiplayerMod.ModEntry.IsLocalBossIntroCineActive())
-            return;
-
         if (mob == null || mob.destroyed || string.IsNullOrWhiteSpace(payload))
             return;
 
@@ -193,12 +189,10 @@ public static class BossStateSync
         bool? vulnerableVal = null;
         bool? platformsVal = null;
 
-        var parts = payload.Split('.', StringSplitOptions.RemoveEmptyEntries);
-        foreach (var token in parts)
+        var wire = payload.AsSpan();
+        foreach (var range in wire.Split('.'))
         {
-            var t = token?.Trim();
-            if (string.IsNullOrEmpty(t))
-                continue;
+            var t = wire[range].Trim();
 
             if (t.StartsWith(BeholderArenaSync.VulnerablePrefix, StringComparison.OrdinalIgnoreCase))
             {
@@ -231,6 +225,13 @@ public static class BossStateSync
                     actionVal = a;
             }
         }
+
+        // Identity-only records (bb/bid) bind the recipient but have no native state to
+        // change. Only consult the local cinematic when there is a field to apply.
+        if (!(phaseVal.HasValue || actionVal.HasValue || emergedVal.HasValue ||
+              vulnerableVal.HasValue || platformsVal.HasValue)) return;
+        // The cinematic owns phases/actions during a native introduction or transition.
+        if (DeadCellsMultiplayerMod.ModEntry.IsLocalBossIntroCineActive()) return;
 
         if (mob is GardenerBoss gardener)
         {

@@ -6,11 +6,13 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Linq.Expressions;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Text.RegularExpressions;
 using HarmonyLib;
 using TwinCells.Diagnostics;
+using TwinCells.Difficulty;
 using TwinCells.Platform;
 using static TwinCells.Tests.Parts.G10.Harness;
 
@@ -61,6 +63,19 @@ namespace TwinCells.Tests.Parts.G10
             yield return ("gate-total", GateTotal);
             yield return ("gameinit-throw", GameInitThrow);
             yield return ("frame-state", FrameState);
+            yield return ("dualsense-boundaries", DualSenseCases.Boundaries);
+            yield return ("dualsense-live2", DualSenseLiveCases.Run);
+            yield return ("dualsense-live3", DualSenseLiveCases.Live3);
+            yield return ("dualsense-live4", DualSenseLiveCases.Live4);
+            yield return ("dualsense-live5", DualSenseLiveCases.Live5);
+            yield return ("dualsense-live6", DualSenseLiveCases.Live6);
+            yield return ("dualsense-motion", DualSenseLiveCases.Motion);
+            yield return ("dualsense-sound", DualSenseLiveCases.SoundHaptics);
+            yield return ("dualsense-catalogue", DualSenseLiveCases.Catalogue);
+            yield return ("dualsense-doors", DualSenseLiveCases.Doors);
+            yield return ("dualsense-lifts", DualSenseLiveCases.Lifts);
+            yield return ("dualsense-world", DualSenseLiveCases.WorldCues);
+            yield return ("dualsense-late-world", DualSenseLiveCases.LateWorld);
             yield return ("qa-frame", QaFrame);
             yield return ("qa-frame-refused", sc => QaRefused(sc, "CoopDiag@frame", "CoopDiag has no frame forwarding"));
             yield return ("qa-gameinit", QaGameInit);
@@ -138,7 +153,132 @@ namespace TwinCells.Tests.Parts.G10
             yield return ("breadcrumb-off", sc => BreadcrumbStub(sc, "off"));
             yield return ("breadcrumb-failed", sc => BreadcrumbStub(sc, "fail"));
             yield return ("breadcrumb-resolver", sc => BreadcrumbStub(sc, "resolver"));
+            yield return ("difficulty-hp-boundaries", DifficultyHpBoundaries);
+            yield return ("difficulty-damage-boundaries", DifficultyDamageBoundaries);
+            yield return ("difficulty-hook-fault", DifficultyHookFault);
             yield return ("log-grammar", _ => { });
+        }
+
+        private static void DifficultyDamageBoundaries(Sc sc)
+        {
+            MethodInfo HookMethod(string name) => typeof(CoopDifficultyHooks).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic)!;
+            int Subscriptions(string install) => Il.Read(HookMethod(install)).Count(i => i.Method?.Name == "AddEvent");
+            int health = Subscriptions("InstallHealthHooks");
+            int summons = Subscriptions("InstallMushroomHook");
+            int damage = Subscriptions("InstallDamageHook");
+            sc.Equal(11, health, "host health writers and spawn boundaries");
+            sc.Equal(1, summons, "one non-mob summon hook on each peer with host scaling");
+            sc.Equal(1, damage, "one Hard damage hook");
+            foreach (var (level, host, client) in new[]
+            {
+                (CoopDifficulty.Easy, 0, 0), (CoopDifficulty.Normal, 12, 1), (CoopDifficulty.Hard, 13, 2),
+            })
+            {
+                int damageCount = CoopDifficultyHooks.NeedsDamageHook(level) ? damage : 0;
+                int summonCount = CoopDifficultyRules.Hp(level) != 1.0 ? summons : 0;
+                sc.Equal(host, (CoopDifficultyHooks.NeedsHealthHooks(level, true) ? health : 0) + summonCount + damageCount, level + " host install count");
+                sc.Equal(client, summonCount + damageCount, level + " client install count when host HP arrives");
+            }
+            var body = Il.Read(HookMethod("AfterComputeReduceMul"));
+            int original = body.FindIndex(i => i.Method?.Name == "Invoke" && i.Method.DeclaringType?.Name == "orig_computeReduceMul");
+            int select = body.FindIndex(i => i.Method?.Name == "ScaleDamage");
+            sc.True(original >= 0 && select > original, "original attack reduction is computed first");
+            var scale = Il.Read(HookMethod("ScaleDamage"));
+            sc.True(scale.Any(i => i.Method?.Name == "get_hero"), "selects the live Game hero");
+            sc.True(scale.Any(i => i.Field?.Name == "me"), "uses the cached ModEntry hero as fallback");
+            var end = Il.Read(HookMethod("EndRun"));
+            int remove = end.FindIndex(i => i.Method?.Name == "Remove");
+            sc.True(remove >= 0 && end.FindIndex(i => i.Method?.Name == "Restore") > remove,
+                "EndRun removes the handler before restoring the pinned dispatcher redirect");
+        }
+
+        private static void DifficultyHpBoundaries(Sc sc)
+        {
+            var lobby = typeof(DeadCellsMultiplayerMod.ModEntry).Assembly.GetType("DeadCellsMultiplayerMod.LobbySession", true)!;
+            List<Il.Ins> Body(string name) => Il.Read(lobby.GetMethod(name, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)!);
+            int Call(List<Il.Ins> body, string name) => body.FindIndex(i => i.Method?.Name == name);
+            var continued = Body("ContinueHostRun");
+            int offer = Call(continued, "PrepareHostDifficultyLaunch");
+            int start = Call(continued, "StartHostServerOnly");
+            int resolve = Call(continued, "ResolveContinueDifficulty");
+            int begin = Call(continued, "BeginHostRun");
+            sc.True(offer >= 0 && resolve > offer && start > resolve && begin > start &&
+                Call(continued, "TryLaunchContinue") > begin,
+                "R6 Continue validates consent and saved difficulty before starting the network and loading the first level");
+            sc.True(Call(Body("BuildHostRunLaunchDescriptor"), "BeginHostRun") >= 0, "host new run applies preset");
+            var stored = Body("ResolveContinueDifficulty");
+            sc.True(Call(stored, "GetRunOptions") >= 0 && Call(stored, "get_CoopDifficulty") >= 0 &&
+                Call(stored, "ResolveLevel") >= 0, "R6 Continue uses slot metadata or Pair HEAD");
+            var io = lobby.Assembly.GetType("TwinCells.Pairs.PairNativeIO", true)!;
+            var checkpoint = Il.Read(io.GetMethod("Save", BindingFlags.Static | BindingFlags.NonPublic)!);
+            sc.True(Call(checkpoint, "get_Run") >= 0 && Call(checkpoint, "get_RunMode") >= 0, "R8 checkpoint stores the active profile");
+            var changed = Body("NotifyDifficultyOptionsChanged");
+            sc.True(Call(changed, "set_CoopDifficultyPreference") < 0 && Call(Body("CycleLobbyDifficulty"),
+                "set_CoopDifficultyPreference") >= 0, "R11 only the host selector writes the preference");
+            foreach (string name in new[] { "MainMenuHook", "StartNetwork", "StartHostServerOnly" })
+                sc.True(Call(Body(name), "EndRun") >= 0, "R15 end point: " + name);
+            // M2 BETA1 B1: the menu stop has one teardown owner (StopNetworkFromMenu => EndNetworkSession(Menu), m2-int8), so its
+            // end point is EndNetworkSession: the run ends after the pair notice and before the node is released.
+            var teardown = Body("EndNetworkSession");
+            int notice = Call(teardown, "NotifyPairBeforeExit"), ended = Call(teardown, "EndRun"), released = Call(teardown, "ReleaseSessionOwner");
+            sc.True(Call(Body("StopNetworkFromMenu"), "EndNetworkSession") >= 0 && notice >= 0 && ended > notice && released > ended,
+                "R15 end point: StopNetworkFromMenu through EndNetworkSession (pair notice, EndRun, node release)");
+            sc.True(Call(Body("ResetLobbyLaunchStateLocked"), "EndRun") < 0, "R15 lobby reset retains run");
+            sc.True(Call(Body("NotifyRemoteDisconnected"), "EndRun") < 0, "R15 disconnect countdown retains run");
+            var hostOnly = Body("StartHostServerOnly");
+            sc.True(Call(hostOnly, "PrepareLobbyForNewNetworkSession") < Call(hostOnly, "EndRun"), "R15 live-host branch precedes new-node EndRun");
+
+            foreach (var level in new[] { CoopDifficulty.Easy, CoopDifficulty.Normal, CoopDifficulty.Hard })
+            {
+                sc.Equal(level != CoopDifficulty.Easy, CoopDifficultyHooks.NeedsHealthHooks(level, host: true), level + " host HP hooks");
+                sc.True(!CoopDifficultyHooks.NeedsHealthHooks(level, host: false), level + " client HP hooks");
+            }
+            sc.Env[SwitchTable.DifficultyOffName] = "1";
+            sc.Install(19);
+            sc.True(CoopDifficultyHooks.UseLegacyHp, "difficulty kill switch selects the player-count HP control");
+            sc.Equal(0, HookHub.InstallLines().Count(l => l.StartsWith("31\t", StringComparison.Ordinal)), "no difficulty hooks in a control process");
+        }
+
+        private static void DifficultyHookFault(Sc sc)
+        {
+            sc.Env[SwitchTable.ProbeName] = "1";
+            sc.Env[SwitchTable.QaFaultName] = "Difficulty@gate:Difficulty";
+            sc.Install(19, 22);
+            var gate = CoopDifficultyHooks.Gate;
+            var sink = gate.Sink;
+            gate.Sink = line => sc.GateLines.Add("gate:" + line);
+            CoopDifficultyHooks.Session.BeginRun(CoopDifficulty.Normal, 0, "new");
+            int vanilla = 0;
+            try
+            {
+                var hook = typeof(CoopDifficultyHooks).GetMethod("AfterMobInitLife", BindingFlags.Static | BindingFlags.NonPublic)!;
+                var originalType = hook.GetParameters()[0].ParameterType;
+                var parameters = originalType.GetMethod("Invoke")!.GetParameters().Select(p => Expression.Parameter(p.ParameterType)).ToArray();
+                Action original = () => vanilla++;
+                var standIn = Expression.Lambda(originalType, Expression.Invoke(Expression.Constant(original)), parameters).Compile();
+                object?[] args = { standIn, null, 30.0, null };
+                hook.Invoke(null, args);
+                hook.Invoke(null, args);
+                sc.Equal(2, vanilla, "vanilla initLife still runs once on each call");
+                sc.True(gate.Tripped && gate.Faults == 1, "injected fault trips difficulty alone on the first hook");
+                sc.One(sc.GateLines, "^gate:Difficulty fault; part switched off for this session: QA fault injection:", "difficulty fault is logged");
+                CoopDifficultyHooks.EndRun("title");
+                CoopDifficultyHooks.Session.BeginRun(CoopDifficulty.Hard, 0, "new");
+                var damage = typeof(CoopDifficultyHooks).GetMethod("AfterComputeReduceMul", BindingFlags.Static | BindingFlags.NonPublic)!;
+                var damageOriginal = damage.GetParameters()[0].ParameterType;
+                var damageParams = damageOriginal.GetMethod("Invoke")!.GetParameters().Select(p => Expression.Parameter(p.ParameterType)).ToArray();
+                var vanillaDamage = Expression.Lambda(damageOriginal, Expression.Constant(0.75), damageParams).Compile();
+                sc.Equal(0.75, (double)damage.Invoke(null, new object?[] { vanillaDamage, null, null, null })!,
+                    "Hard returns the original factor with the difficulty gate tripped");
+                ModuleHost.Frame(0.016);
+                sc.Equal(ModuleState.Installed, ModuleHost.StateOf(ModuleId.SyncFixes), "link module remains installed");
+                sc.Equal(1, World.Entries[22]!.FrameCalls, "unrelated frame module still runs");
+            }
+            finally
+            {
+                gate.Sink = sink;
+                CoopDifficultyHooks.EndRun("stop-network");
+            }
         }
 
         // ------------------------------------------------------------ breadcrumbs (M1 B5a)
@@ -197,7 +337,7 @@ namespace TwinCells.Tests.Parts.G10
             sc.Equal(2L, LastStep.Current.Seq, "no mark after the rollback");
         }
 
-        private static readonly int[] FrameRows = { 18, 19, 21, 22 };
+        private static readonly int[] FrameRows = { 18, 19, 21, 22, 27 };
 
         private static ModuleState State(int row) => ModuleHost.StateOf((ModuleId)row);
 
@@ -248,7 +388,7 @@ namespace TwinCells.Tests.Parts.G10
 
             ModuleHost.Frame(0.016);
             ModuleHost.Frame(0.016);
-            sc.Seq(FrameRows.Concat(FrameRows), World.FrameOrder, "frame forwarding: the four frame rows in table order, every frame");
+            sc.Seq(FrameRows.Concat(FrameRows), World.FrameOrder, "frame forwarding: the five frame rows in table order, every frame");
             ModuleHost.GameInit();
             m = sc.Modules();
             sc.One(m, "^game init: deferred=1$", "the game-init delivery line");
@@ -411,7 +551,7 @@ namespace TwinCells.Tests.Parts.G10
             sc.Install();
             ExpectTerminals(sc, Defaults(new Dictionary<int, string> { [18] = Failed(18, "stub frame part failed", "rollback complete \\(1/1 steps\\)") }));
             ModuleHost.Frame(0.1);
-            sc.Seq(new[] { 19, 21, 22 }, World.FrameOrder, "a failed frame module is not forwarded");
+            sc.Seq(new[] { 19, 21, 22, 27 }, World.FrameOrder, "a failed frame module is not forwarded");
         }
 
         private static void FailCsf(Sc sc)
@@ -433,7 +573,7 @@ namespace TwinCells.Tests.Parts.G10
             var rolled = HookHub.InstallLines().Where(l => l.StartsWith("19\t", StringComparison.Ordinal)).ToList();
             sc.True(rolled.Count == 3 && rolled.All(l => l.Split('\t')[7] == "rolledBack"), "install list: 3 records rolledBack");
             ModuleHost.Frame(0.1);
-            sc.Seq(new[] { 18, 21, 22 }, World.FrameOrder, "the failed frame module is not forwarded");
+            sc.Seq(new[] { 18, 21, 22, 27 }, World.FrameOrder, "the failed frame module is not forwarded");
         }
 
         private static void FailCsfRollbackIncomplete(Sc sc)
@@ -566,7 +706,7 @@ namespace TwinCells.Tests.Parts.G10
             World.PlanFor(18).AfterInit = e => throw new InvalidOperationException("stub frame part failed");
             sc.Install();
             ModuleHost.Frame(0.25);
-            sc.Seq(new[] { 19, 21 }, World.FrameOrder, "only installed frame modules are forwarded");
+            sc.Seq(new[] { 19, 21, 27 }, World.FrameOrder, "only installed frame modules are forwarded");
             sc.Equal(0.25, World.Entries[19]!.LastDt, "dt passed through");
         }
 
@@ -1129,22 +1269,34 @@ namespace TwinCells.Tests.Parts.G10
             if (probe)
                 sc.Env["COOP_PROBE"] = "1";
             sc.Install();
+            long generation = 12;
+            long channelFallbacks = 0;
+            ModuleHost.ReadAliasObserver = () => (generation, channelFallbacks == 0, channelFallbacks);
             for (int i = 0; i < 3; i++)
                 Call(Targets.Of(1), 0);
             sc.Advance(4);
             ModuleHost.Frame(0.016);
             sc.None(sc.Hub(), "^hits ", "no hits line before 5 s");
+            generation += 3;
+            channelFallbacks += 2;
             sc.Advance(2);
             ModuleHost.Frame(0.016);
             var key = Regex.Escape("CoopCorpseRotationFix/prefix/" + HookHub.TargetKey(Targets.Of(1)) + "/" + HookHub.MethodKey(typeof(Patches).GetMethod("P01")!));
             sc.One(sc.Hub(), "^hits (.* )?" + key + "=\\+3( .*)?$", "the 5-s delta line (3 calls)");
+            if (probe)
+                sc.One(sc.Hub(), "^mob alias observer post-start notifications=3 generation=15 canCertify=False channelFallbacks=2$", "observer delta and channel fallback count");
+            else
+                sc.None(sc.Hub(), "^mob alias observer ", "observer totals require QA probe");
             sc.Advance(25);
             ModuleHost.Frame(0.016);
             if (probe)
             {
                 sc.Equal(2, sc.FileWrites, "two files at 30 s");
-                sc.True(sc.Files.TryGetValue(ModuleHost.CountersFile, out var c) && c.Count == 32 && c[0] == "# key\tslot\tsub\thits", "counter table: header, 30 cells, unconfigured");
-                sc.True(sc.Files.TryGetValue(ModuleHost.InstallListFile, out var l) && l.Count == 31 && l[0].StartsWith("# module\tpart\tkind", StringComparison.Ordinal), "install list: header and 30 records");
+                sc.True(sc.Files.TryGetValue(ModuleHost.CountersFile, out var c) && c.Count == 33 && c[0] == "# key\tslot\tsub\thits" &&
+                    c[^1] == "# dualsense\t0\t0\t0\tNone", "counter table: header, 30 cells, unconfigured and pad capability");
+                sc.True(sc.Files.TryGetValue(ModuleHost.InstallListFile, out var l) && l.Count == 32 &&
+                    l[0].StartsWith("# module\tpart\tkind", StringComparison.Ordinal) && l[^1] == "# dualsense\t0\t0\t0\tNone",
+                    "install list: header, 30 records and the matching pad capability");
                 ModuleHost.AtExit();
                 sc.Equal(4, sc.FileWrites, "written again at process exit");
             }
@@ -1153,6 +1305,7 @@ namespace TwinCells.Tests.Parts.G10
                 ModuleHost.AtExit();
                 sc.Equal(0, sc.FileWrites, "no QA files without COOP_PROBE=1");
             }
+            ModuleHost.ReadAliasObserver = null;
         }
 
         // ------------------------------------------------------------ late install, takeover (1.3, 1.4 item 7)
@@ -1579,7 +1732,7 @@ namespace TwinCells.Tests.Parts.G10
             // forgets its entry here (or lists a row that is not built) fails instead of skipping the check silently
             var builtRows = Enumerable.Range(1, ModuleTable.Count).Where(n => ModuleTable.Row((ModuleId)n).Built).ToList();
             sc.Seq(builtRows, entries.Keys.OrderBy(k => k).ToList(), "CheckCreates lists exactly the rows the code table builds");
-            var frameRows = new[] { 18, 19, 21, 22 };   // M1 B7a: rows 21 and 22 are frame rows too (ModuleTable, PartTable.g.cs); M1 B10a: row 19
+            var frameRows = new[] { 18, 19, 21, 22, 27 };   // M1 B7a: rows 21 and 22 are frame rows too (ModuleTable, PartTable.g.cs); M1 B10a: row 19
             var gameInitRows = new[] { 16 };   // M1 B9a: row 16 is the one game-init row (ModuleTable)
             foreach (var kv in entries)
             {
@@ -1848,9 +2001,9 @@ namespace TwinCells.Tests.Parts.G10
             sc.Seq(new[] { BossPartOwner }, OwnersOn(hot[0], "prefix"), "part 7's prefix on MobsSynchronization.IsBossOwnedTransientPart");
             sc.Seq(new[] { AffectOwner }, OwnersOn(hot[1], "prefix"), "part 7's prefix on MobsSynchronization.BuildMobAffectPresencePayload");
             var pos = FramePosTargets();
-            sc.Seq(new[] { PosGateOwner }, OwnersOn(pos[0], "postfix"), "part 7's postfix on ModEntry.ResetLocalHeroPositionSendCache");
-            sc.Seq(new[] { PosGateOwner }, OwnersOn(pos[1], "prefix"), "part 7's prefix on NetNode.TickSend");
-            sc.Equal(6, lines.Count(l => l.StartsWith("07\t", O) && l.Contains("\tinstalled\t", O)), "part 7's six installed records");
+            sc.True(!OwnersOn(pos[0], "postfix").Contains(PosGateOwner), "forced sends are invalidated directly");
+            sc.True(!OwnersOn(pos[1], "prefix").Contains(PosGateOwner), "position admission runs once in TickSend");
+            sc.Equal(4, lines.Count(l => l.StartsWith("07\t", O) && l.Contains("\tinstalled\t", O)), "part 7's four installed records");
             sc.True(lines.All(l => !l.StartsWith("07\t", O) || !l.Contains("\tnative\t", O)), "part 7 holds no native record (the render subscription failed before it was made)");
             sc.True(global::CallbackFinalization.Ready && !global::CallbackFinalization.Disabled && global::CallbackFinalization.InitializationError == null, "part 7's callback finalization is ready (its HashlinkSharp.dll check passed): error " + (global::CallbackFinalization.InitializationError ?? "none"));
             sc.True(global::HotPaths.BossPartReady && global::HotPaths.AffectReady && global::HotPaths.BossPartError == null && global::HotPaths.AffectError == null, "part 7's two hot paths are ready");
@@ -2281,9 +2434,9 @@ namespace TwinCells.Tests.Parts.G10
             expect[26] = switchOne ? Off(26, "TC_NAMEPLATE_DISABLE", null) : "^" + P(26) + " " + Ver(26) + " installed in \\d+ ms: harmony=2 transpilers=0 hooks=0 adopted=0$";
             expect[27] = switchOne ? Off(27, "COOP_PACK_PAD_DISABLE", "TC_PAD_DISABLE") : "^" + P(27) + " " + Ver(27) + " failed: Object reference not set to an instance of an object\\.; rollback complete \\(0/0 steps\\)$";
             expect[29] = switchOne ? Off(29, "TC_REVIVE_COST_DISABLE", null) : "^" + P(29) + " " + Ver(29) + " installed in \\d+ ms: harmony=4 transpilers=0 hooks=0 adopted=0$";
-            // M1 B8a: part 7 installs six Harmony patches (its player colours fail at their native subscription offline and the entry
+            // M1 B8a: part 7 installs four Harmony patches (its player colours fail at their native subscription offline and the entry
             // swallows it, as in Alpha2); part 10 installs REFRESH (3) and CAP (6); its UI undid its own patches, COLOR refused
-            expect[7] = switchOne ? Off(7, "TC_FRAME_DISABLE", null) : "^" + P(7) + " " + Ver(7) + " installed in \\d+ ms: harmony=6 transpilers=0 hooks=0 adopted=0$";
+            expect[7] = switchOne ? Off(7, "TC_FRAME_DISABLE", null) : "^" + P(7) + " " + Ver(7) + " installed in \\d+ ms: harmony=4 transpilers=0 hooks=0 adopted=0$";
             expect[10] = switchOne ? Off(10, "COOP_PACK_LOBBY_DISABLE", "TC_LOBBY_DISABLE") : "^" + P(10) + " " + Ver(10) + " installed in \\d+ ms: harmony=9 transpilers=0 hooks=0 adopted=0$";
             // M1 B8b: part 28 installs five Harmony patches; part 30 fails closed offline at its first native subscription (the GameProxy
             // add accessor needs the HashLink VM, as part 14's), after its own catch undid its two Harmony patches through HookHub.Unpatch
@@ -2306,7 +2459,7 @@ namespace TwinCells.Tests.Parts.G10
             // OptHost only binds at Initialize (its patches are the late installs of its IOnGameEndInit receiver, B11preInstalled)
             expect[20] = switchOne ? Off(20, "COOP_PACK_OPT_DISABLE", "TC_OPT_DISABLE") : "^" + P(20) + " " + Ver(20) + " installed in \\d+ ms: harmony=4 transpilers=0 hooks=0 adopted=0$";
             ExpectTerminals(sc, expect);
-            ExpectSummary(sc, switchOne ? Summary(0, 0, 30, 0, 0, 0) : Summary(21, 1, 0, 8, 0, 119, transpilers: 14, adopted: 21));
+            ExpectSummary(sc, switchOne ? Summary(0, 0, 30, 0, 0, 0) : Summary(21, 1, 0, 8, 0, 117, transpilers: 14, adopted: 21));
             var pin = DeadBaseMethod("PinAnchoredGroundedCorpse");
             var ensure = DeadBaseMethod("EnsureViewportTracksHero");
             var resolve = AnchorMethod();
@@ -2341,12 +2494,12 @@ namespace TwinCells.Tests.Parts.G10
                 var diag = DiagTargets();
                 sc.Equal(23, diag.Count, "part 3 patches 23 targets as CoopDiag.U13: " + string.Join(", ", diag.Take(4)));
                 // M1 B7a: part 23's frame postfix (SRC CoopBranchVisibilityPatch.cs:121) is on ModEntry.OnFrameUpdate too
-                sc.Seq(new[] { BranchOwner, DiagOwner, DialogOwner, LobbyCapOwner, PartyHudOwner }, OwnersOn(DiagFrameTarget(), "postfix"), "part 3's heartbeat postfix, part 4's live-partner postfix, part 23's frame postfix, part 10's CAP postfix (M1 B8a; LobbyUi's Last postfix was undone by its own rollback offline) and part 28's frame postfix (M1 B8b; part 30's was undone by its own catch) on ModEntry.OnFrameUpdate");
+                sc.Seq(new[] { BranchOwner, DiagOwner, LobbyCapOwner, PartyHudOwner }, OwnersOn(DiagFrameTarget(), "postfix"), "part 3's heartbeat postfix, part 23's frame postfix, part 10's CAP postfix (M1 B8a; LobbyUi's Last postfix was undone by its own rollback offline) and part 28's frame postfix (M1 B8b; part 30's was undone by its own catch) on ModEntry.OnFrameUpdate");
                 sc.Equal(43, HookHub.InstallLines().Count(l => l.StartsWith("03\t", StringComparison.Ordinal) && l.Contains("\tinstalled\t", StringComparison.Ordinal)), "part 3's 43 installed records");
                 sc.Seq(new[] { AnchorOwner }, OwnersOn(resolve, "prefix"), "part 5's prefix on ModEntry.ResolveLocalDownedAnchor");
                 sc.Seq(new[] { AnchorOwner }, OwnersOn(resolve, "postfix"), "part 5's postfix on ModEntry.ResolveLocalDownedAnchor");
                 // M1 B6a: parts 4, 6, 8 and 9 (owners from SRC DialogPresencePatch.cs:40, CoopFlintFix.cs:16, InventorySlotPatch.cs:17, ChainCache.cs:61)
-                var postfixes = Harmony.GetPatchInfo(DiagFrameTarget())!.Postfixes;
+                var postfixes = Harmony.GetPatchInfo(LegacyMethod("DeadCellsMultiplayerMod.ModEntry", "PresentRemotePresence"))!.Postfixes;
                 sc.True(postfixes.Single(x => x.owner == DialogOwner).priority == Priority.Last, "part 4's postfix has Priority.Last (SRC DialogPresencePatch.cs:113)");
                 sc.Equal(1, HookHub.InstallLines().Count(l => l.StartsWith("04\t", StringComparison.Ordinal) && l.Contains("\tinstalled\t", StringComparison.Ordinal)), "part 4's one installed record");
                 sc.Seq(new[] { FlintOwner }, OwnersOn(FlintTarget(), "prefix"), "part 6's prefix on the three-parameter KingWeaponSupport.RequiresVisualOnlyRemoteReplay");
@@ -2393,7 +2546,12 @@ namespace TwinCells.Tests.Parts.G10
                 sc.True(global::RuneDropPatch.Ready && !global::RuneDropPatch.Disabled && global::RuneDropPatch.InitializationError == null, "part 15 is ready: error " + (global::RuneDropPatch.InitializationError ?? "none"));
                 // gap G5-B6-2: part 14 failed at its native subscription, through HookHub.AddEvent
                 var reviveError = global::CoopReviveFix.InitializationError ?? "";
-                sc.True(reviveError.Contains("at dc.Hook_Entity.add_applyAttackResult(", StringComparison.Ordinal) && reviveError.Contains("at TwinCells.Platform.HookHub.AddEvent(", StringComparison.Ordinal),
+                // Door controls also exercise this accessor. After Harmony detaches, its managed trampoline
+                // can still appear in the stack of the original GameProxy add method.
+                bool nativeAdd = reviveError.Contains("at dc.Hook_Entity.add_applyAttackResult(", StringComparison.Ordinal) ||
+                    reviveError.Contains("dc.Hook_Entity::add_applyAttackResult>(hook_applyAttackResult ", StringComparison.Ordinal);
+                sc.True(nativeAdd && reviveError.Contains("System.NullReferenceException", StringComparison.Ordinal) &&
+                        reviveError.Contains("at TwinCells.Platform.HookHub.AddEvent(", StringComparison.Ordinal),
                         "part 14 failed in the native add accessor through HookHub.AddEvent: " + reviveError.Replace("\r", " ").Replace("\n", " "));
                 // M1 B8a (gap G7-B8-1): a check group that throws is a failure of that group; the rollbacks below still run
                 Guarded(sc, "B7aInstalled", B7aInstalled);
@@ -2433,9 +2591,9 @@ namespace TwinCells.Tests.Parts.G10
                 sc.True(rb.Complete && rb.Steps == 21 && rb.Done == 21, "part 18 rolls back: " + rb.Text);
                 var left = Harmony.GetAllPatchedMethods().Where(mm => Patched(mm, WorkerParentOwner)).Select(mm => HookHub.TargetKey(mm)).ToList();
                 sc.True(left.Count == 0, "no patch of " + WorkerParentOwner + " left: " + string.Join(", ", left));
-                // M1 B8a: parts 7 and 10 roll back first, through HookHub (their prefixes share NetNode.HandleLine and ModEntry.OnFrameUpdate with parts 8 and 3, 4, 23, whose "nothing left" checks follow) (6 steps; part 10's records: its UI's own undone ones are no-op steps)
+                // M1 B8a: parts 7 and 10 roll back first, through HookHub (their prefixes share NetNode.HandleLine and ModEntry.OnFrameUpdate with parts 8 and 3, 4, 23, whose "nothing left" checks follow) (4 steps; part 10's records: its UI's own undone ones are no-op steps)
                 var rb7 = HookHub.Rollback(ModuleId.Frame);
-                sc.True(rb7.Complete && rb7.Steps == 6 && rb7.Done == 6, "part 7 rolls back: " + rb7.Text);
+                sc.True(rb7.Complete && rb7.Steps == 4 && rb7.Done == 4, "part 7 rolls back: " + rb7.Text);
                 var rb10 = HookHub.Rollback(ModuleId.Lobby);
                 sc.True(rb10.Complete && rb10.Steps == rb10.Done && rb10.Steps >= 9, "part 10 rolls back: " + rb10.Text);
                 sc.True(FrameOwners.Concat(LobbyOwners).All(o => !OwnerPatched(o)), "no patch of parts 7 and 10 left");
@@ -2466,7 +2624,7 @@ namespace TwinCells.Tests.Parts.G10
                 var rb9 = HookHub.Rollback(ModuleId.Load);
                 sc.True(rb9.Complete && rb9.Steps == 1 && rb9.Done == 1, "part 9 rolls back: " + rb9.Text);
                 // M1 B7a: part 23's frame postfix is still on OnFrameUpdate here (it rolls back below), so that target is read by owner
-                sc.True(!Patched(DiagFrameTarget(), DialogOwner) && !Patched(DiagFrameTarget(), DiagOwner) && !Patched(FlintTarget()) && InventoryTargets().All(x => !Patched(x)) && !LoadPatched(), "no patch of parts 4, 6, 8 and 9 left");
+                sc.True(!Patched(LegacyMethod("DeadCellsMultiplayerMod.ModEntry", "PresentRemotePresence"), DialogOwner) && !Patched(DiagFrameTarget(), DiagOwner) && !Patched(FlintTarget()) && InventoryTargets().All(x => !Patched(x)) && !LoadPatched(), "no patch of parts 4, 6, 8 and 9 left");
                 // M1 B6b: parts 11, 12, 13 and 15 roll back through HookHub (1, 1, 2 and 1 steps), and nothing of their owners is left
                 var rb11 = HookHub.Rollback(ModuleId.MobRegistration);
                 sc.True(rb11.Complete && rb11.Steps == 1 && rb11.Done == 1, "part 11 rolls back: " + rb11.Text);

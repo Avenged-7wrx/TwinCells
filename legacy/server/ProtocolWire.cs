@@ -26,7 +26,13 @@ internal static class ProtocolWire
         return result.Success;
     }
 
-    public static ProtocolEncodeResult Encode(string? line, int maxBytes)
+    public static ProtocolEncodeResult Encode(string? line, int maxBytes) => EncodePayload(line, maxBytes, terminate: false);
+
+    internal static int FramedLength(string line) => line.Length + (line.EndsWith('\n') ? 0 : 1);
+
+    internal static ProtocolEncodeResult EncodeLine(string line, int maxBytes) => EncodePayload(line, maxBytes, terminate: true);
+
+    private static ProtocolEncodeResult EncodePayload(string? line, int maxBytes, bool terminate)
     {
         if (string.IsNullOrEmpty(line))
             return new(false, Array.Empty<byte>(), ProtocolErrorCode.EmptyInput);
@@ -35,6 +41,17 @@ internal static class ProtocolWire
 
         try
         {
+            if (terminate && !line.EndsWith('\n'))
+            {
+                // Frame the UTF-8 bytes directly. Keep the final LF inside the wire limit.
+                if (line.Length >= maxBytes) return new(false, Array.Empty<byte>(), ProtocolErrorCode.Oversized);
+                int count = Encoding.UTF8.GetByteCount(line);
+                if (count >= maxBytes) return new(false, Array.Empty<byte>(), ProtocolErrorCode.Oversized);
+                var framed = new byte[count + 1];
+                Encoding.UTF8.GetBytes(line.AsSpan(), framed);
+                framed[count] = (byte)'\n';
+                return new(true, framed, ProtocolErrorCode.None);
+            }
             var bytes = Encoding.UTF8.GetBytes(line);
             return bytes.Length <= maxBytes
                 ? new(true, bytes, ProtocolErrorCode.None)

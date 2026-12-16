@@ -21,23 +21,13 @@ public sealed partial class NetNode : IDisposable
     private TcpClient? _client;     // client
     private NetworkStream? _stream;
     private Task? _steamTransportTask;
-    /// <summary>
-    /// Keep-alive runs on its own task, never on the transport receive loop.
-    /// <see cref="SteamBridgeLoop"/> hands non-fast-path lines to the game main thread and awaits
-    /// that hand-off to preserve protocol order. While the peer's main thread is busy (level
-    /// generation, a host-authoritative graph wait, a loading screen) that await can park the
-    /// receive loop for seconds. When keep-alive lived inside that loop, a peer that was merely
-    /// loading looked identical to a peer that had died, and the other side dropped the session at
-    /// <see cref="SteamReceiveTimeoutSeconds"/>. That is invisible on localhost and is exactly the
-    /// "joined the lobby, then got kicked when the host pressed Start" failure online.
-    /// </summary>
+    // Keep-alive has its own transport task during loading.
     private Task? _steamKeepAliveTask;
-    /// <summary>
-    /// Number of received lines handed to the main thread but not yet executed. A non-zero value
-    /// proves the peer is still delivering data, so the receive timeout must not fire while the
-    /// only thing that is slow is our own game thread.
-    /// </summary>
-    private int _steamMainThreadDispatchBacklog;
+    private TwinCells.Network.ReceiveInbox? _clientReceive;
+    private TwinCells.Network.ReceiveInbox ClientReceive => LazyInitializer.EnsureInitialized(ref _clientReceive,
+        static () => new TwinCells.Network.ReceiveInbox());
+    private int _nextReceiveSlot;
+    private int _nextControlSlot;
     private readonly bool _useSteamTransport;
     private readonly CSteamID _steamHostId;
     private ISteamP2PBridge? _steamBridge;
@@ -51,6 +41,10 @@ public sealed partial class NetNode : IDisposable
     private int ID;
 
     public int id => ID;
+
+    // EXITCOMMIT numbers belong to this host connection. They span biome changes.
+    internal long NextExitTransitionSequence;
+    internal long LastAppliedExitTransitionSequence;
 
     internal NetTransportSnapshot ReadTransportSnapshot()
     {
@@ -84,7 +78,7 @@ public sealed partial class NetNode : IDisposable
     {
         lock (_usedClientIds)
         {
-            for (var i = 0; i < ClientIds.Length; i++)
+            for (var i = 0; i < (TwinCells.Pairs.PairMode.Enabled || _pairLink != null ? 1 : ClientIds.Length); i++)
             {
                 var id = ClientIds[i];
                 if (!_usedClientIds.Contains(id))
@@ -105,7 +99,10 @@ public sealed partial class NetNode : IDisposable
         return !_disposed && ReferenceEquals(LobbySession.NetRef, this);
     }
 
-    private bool IsSupersededNetworkSession()
+    internal bool IsLiveClientOwner() =>
+        !IsHost && IsCurrentNetworkSession() && Volatile.Read(ref _receiveClientClosed) == 0 && IsAlive;
+
+    internal bool IsSupersededNetworkSession()
     {
         var active = LobbySession.NetRef;
         return _disposed || (active != null && !ReferenceEquals(active, this));
@@ -170,6 +167,8 @@ public sealed partial class NetNode : IDisposable
     private string? _cachedHostRunExecutePayload;
     private string? _cachedHostRunReadyPayload;
     private int? _cachedHostRunLaunchSequence;
+    // The run entries a newer run commit replaced (a Boss Rush door commit from a live run), kept for a cancel.
+    private (int Sequence, string? Commit, string? Execute, string? Ready, int? Seed, int? SeedSequence, string? LaunchKind) _displacedHostRun;
     private int? _cachedHostBossRune;
     private int? _cachedHostSerializerSeq;
     private int? _cachedHostSerializerUid;
@@ -188,7 +187,10 @@ public sealed partial class NetNode : IDisposable
     /// </remarks>
     private readonly Dictionary<string, string> _cachedHostLevelSeedsByLevelId = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _cachedHostLevelGraphsByLevelId = new(StringComparer.Ordinal);
-    private const int MaxCachedHostLevelPayloads = 12;
+    private const int MaxCachedHostLevelPayloads = 64;
+    // Keep the payload maps readable by part 19. Seeds and graphs can arrive independently.
+    private Dictionary<string, long>? _hostSeedInsertions, _hostGraphInsertions;
+    private long _nextHostLevelInsertion;
     private string? _cachedHostHeroSkin;
     private string? _cachedHostHeroHeadSkin;
     /// <summary>
@@ -206,8 +208,6 @@ public sealed partial class NetNode : IDisposable
     private string? _cachedHostRuneProgressPayload;
     private string? _cachedHostCoopId;
     private bool _cachedHostHasContinueSave;
-    private double? _cachedHostMobsHpMult;
-    private double? _cachedHostBossesHpMult;
 
     public bool HasRemote
     {

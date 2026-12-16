@@ -12,7 +12,7 @@ using ModCore.Mods;
 // Switches: COOP_PAD_DISABLE=1 (nothing installed), COOP_PAD_DPAD_DISABLE=1 (no D-pad change),
 // COOP_PAD_GLYPHS_DISABLE=1 (pad names unchanged); the pack row switch COOP_PACK_PAD_DISABLE comes with integration.
 // Log prefix [CoopPadFix]; one "... ready" line at install, "Initialization failed: <reason>" (ERR) when it cannot install.
-public sealed class CoopPadFix
+public sealed class CoopPadFix : TwinCells.Platform.IRollbackAware
 {
     // M1 PIN (migration design 2.1 row 27): the hlboot pin A37869A3 is deleted (src/Startup/EnvironmentPins.cs checks hlboot once, at start-up).
     static readonly object InitGate=new object();
@@ -23,6 +23,8 @@ public sealed class CoopPadFix
     {
         lock(InitGate)
         {
+            if(!PadFixStatus.Ready)
+                TwinCells.Platform.ModuleHost.SetFrameEnabled(TwinCells.Platform.ModuleId.Pad, false);
             if(PadFixStatus.Ready||PadFixStatus.Disabled)return;
             if(InstallAttempted)throw new InvalidOperationException("CoopPadFix initialization previously failed");
             InstallAttempted=true;
@@ -37,6 +39,7 @@ public sealed class CoopPadFix
                 string statePath=PadFixRules.StatePath(probe=="1"?null:Context.DataRoot,Environment.CurrentDirectory,probe,Environment.GetEnvironmentVariable(PadFixRules.QaStateVariable));
                 PadFixStatus.StatePath=statePath;
                 PadFixHooks.Install(statePath,dpad,glyphs);
+                DualSenseHooks.Install();
                 PadFixStatus.Ready=true;
                 PadFixLog.Info("D-pad default and DualSense glyph detection ready: dpad="+(dpad?"on":"off by "+PadFixRules.DpadSwitch)
                     +" glyphs="+(glyphs?"on":"off by "+PadFixRules.GlyphSwitch)+" padLog=on proxy="+PadFixStatus.ProxyCheck+" state="+statePath);
@@ -44,6 +47,7 @@ public sealed class CoopPadFix
             catch(Exception ex)
             {
                 PadFixStatus.InitError=ex.ToString();
+                DualSenseHooks.Uninstall();
                 try{PadFixHooks.Uninstall();}catch{}
                 PadFixLog.Error("Initialization failed: "+Innermost(ex));
                 throw;
@@ -67,6 +71,10 @@ public sealed class CoopPadFix
     //
     //
     //
+    public void OnFrameUpdate(double dt) => DualSenseHooks.Frame(dt);
+
+    void TwinCells.Platform.IRollbackAware.AfterRollback() => DualSenseHooks.Uninstall();
+
     static string Innermost(Exception e)
     {
         while((e is TargetInvocationException||e is TypeInitializationException)&&e.InnerException!=null)e=e.InnerException;

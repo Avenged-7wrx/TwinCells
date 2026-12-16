@@ -4,7 +4,9 @@ param(
   [Parameter(Mandatory)][string[]]$Sources,
   # Extra reference assemblies (paths). The pwsh reference pack is always referenced.
   [string[]]$References = @(),
-  [string]$AssemblyName = 'TwinCells.OfflineCheck'
+  [string]$AssemblyName = 'TwinCells.OfflineCheck',
+  # A fresh fixture process can use the existing friend identity to exercise product internals.
+  [switch]$AsPartsFixture
 )
 # Compiles sources with the pinned Roslyn of pwsh 7 into memory and loads the result into the current process.
 # Returns the loaded System.Reflection.Assembly. Used by build/gates/G8.ps1 and tests/offline/Run-OfflineTests.ps1 to
@@ -29,7 +31,8 @@ foreach ($r in $References) { $refs.Add([Microsoft.CodeAnalysis.MetadataReferenc
 $co = [Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions]::new([Microsoft.CodeAnalysis.OutputKind]::DynamicallyLinkedLibrary).
   WithNullableContextOptions([Microsoft.CodeAnalysis.NullableContextOptions]::Enable).
   WithOptimizationLevel([Microsoft.CodeAnalysis.OptimizationLevel]::Debug)
-$comp = [Microsoft.CodeAnalysis.CSharp.CSharpCompilation]::Create($AssemblyName + '.' + [Guid]::NewGuid().ToString('N'), $trees, $refs, $co)
+$name = if ($AsPartsFixture) { 'TwinCells.Tests.Parts' } else { $AssemblyName + '.' + [Guid]::NewGuid().ToString('N') }
+$comp = [Microsoft.CodeAnalysis.CSharp.CSharpCompilation]::Create($name, $trees, $refs, $co)
 $ms = [IO.MemoryStream]::new()
 $res = $comp.Emit($ms)
 $errs = @($res.Diagnostics | Where-Object { $_.Severity -eq [Microsoft.CodeAnalysis.DiagnosticSeverity]::Error })

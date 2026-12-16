@@ -14,7 +14,8 @@ internal sealed class CoopSessionStateMachine
             [CoopSessionPhase.LaunchCommitted] = [CoopSessionPhase.LoadingLevel, CoopSessionPhase.Lobby, CoopSessionPhase.Faulted],
             [CoopSessionPhase.LoadingLevel] = [CoopSessionPhase.Playing, CoopSessionPhase.TransitionCommitted, CoopSessionPhase.Lobby, CoopSessionPhase.Faulted, CoopSessionPhase.Disconnected],
             [CoopSessionPhase.Playing] = [CoopSessionPhase.TransitionCommitted, CoopSessionPhase.RunEnded, CoopSessionPhase.Faulted, CoopSessionPhase.Disconnected],
-            [CoopSessionPhase.TransitionCommitted] = [CoopSessionPhase.LoadingLevel, CoopSessionPhase.Lobby, CoopSessionPhase.RunEnded, CoopSessionPhase.Faulted],
+            // Playing: a transition cancelled before its load resumes the live run it interrupted.
+            [CoopSessionPhase.TransitionCommitted] = [CoopSessionPhase.LoadingLevel, CoopSessionPhase.Playing, CoopSessionPhase.Lobby, CoopSessionPhase.RunEnded, CoopSessionPhase.Faulted],
             [CoopSessionPhase.RunEnded] = [CoopSessionPhase.Lobby, CoopSessionPhase.Disconnected],
             [CoopSessionPhase.Faulted] = [CoopSessionPhase.Lobby, CoopSessionPhase.Disconnected],
         };

@@ -25,7 +25,8 @@ namespace DeadCellsMultiplayerMod
         private const double SubLevelRenderGuardTimeoutSeconds = 8.0;
         private const double PostNativeRemoteKingCreationDelaySeconds = 0.35;
 
-        internal static bool IsRemoteKingTransitionActive => s_remoteKingRenderDetachedForTransition;
+        internal static bool IsRemoteKingTransitionActive =>
+            s_remoteKingRenderDetachedForTransition || _net?.ManualRestartDepartingWorld is not null;
         internal static bool IsRemoteKingTransitionGuardArmed => s_subLevelRenderGuardArmed;
         internal static bool IsRemoteKingSubLevelTransitionGuardArmed => s_subLevelRenderGuardArmed;
         internal static bool IsRemoteKingCreationBlocked =>
@@ -43,9 +44,15 @@ namespace DeadCellsMultiplayerMod
             var outermost = ++s_activateSubLevelRuntimeHookDepth == 1;
             var guardActiveForCall = false;
             var callFailed = false;
+            LevelLoad? load = null;
 
             try
             {
+                if (outermost && ObservedLevelLoadConnection() is { } observedNet)
+                {
+                    load = EnterNativeLevelLoad(observedNet, levelMap?.id?.ToString(), "z-door", 0);
+                    load?.Preparation?.Cancel();
+                }
                 if (outermost &&
                     _netRole != NetRole.None &&
                     _net != null &&
@@ -69,6 +76,7 @@ namespace DeadCellsMultiplayerMod
             catch
             {
                 callFailed = true;
+                if (load != null) FinishLevelLoad(load, "native-error");
                 if (outermost && s_subLevelRenderGuardArmed)
                     CancelRemoteKingSubLevelTransition("activateSubLevel-native-threw");
                 throw;
@@ -88,6 +96,7 @@ namespace DeadCellsMultiplayerMod
                             System.Globalization.CultureInfo.InvariantCulture,
                             $"activateSubLevel-native-returned:link={linkId?.ToString() ?? "null"}"));
                 }
+                if (!callFailed && load != null) CompleteNativeLevelLoad(load, self);
             }
         }
 
@@ -221,6 +230,7 @@ namespace DeadCellsMultiplayerMod
             Hook_Level.orig_onActivation orig,
             Level self)
         {
+            NetNode.InvalidateChestLayout();
             var targetLevelId = "<unknown>";
             var activationKind = "unknown";
 
@@ -303,7 +313,6 @@ namespace DeadCellsMultiplayerMod
             DrainRemoteCombatQueuesAfterLevelChange();
             MarkDiveNetGuardAfterSpawnOrRoomChange();
             SendCurrentRoomTarget(force: true);
-            MainThreadPump.EnqueueMainThreadCoalesced("ghost:receive-coords", ReceiveGhostCoords);
 
             Logger.Information(
                 "[NetMod][SubLevelGuard] completed reason={CompletionReason} armedBy={ArmedReason}",

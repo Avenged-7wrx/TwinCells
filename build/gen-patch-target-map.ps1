@@ -26,6 +26,8 @@ param(
   [string[]]$CounterTables = @(),
   # Optional (M1 B12b), instead of -CounterTables: a digest written by -CounterTables (docs/p1-counters.tsv, committed).
   [string]$CounterDigest,
+  # Allow the frozen M1 P1 digest only for the offline structural map. New digests always use the strict checks.
+  [switch]$HistoricalDigest,
   # Optional (M1 B12b): R evidence of P2/P3 and the r4 receipt, a TSV "part<TAB>counter key<TAB>row<TAB>line[<TAB>source]"
   # (D-M1-20; docs/r-evidence.tsv). The counter key is the key text of twincells-counters.tsv.
   [string]$REvidence
@@ -81,7 +83,8 @@ param(
 #               numbers are built (M1 B12a);
 #   not-installed (M1 B12b, gap G12-B12b-4): an env:<VAR>=<v> reason whose VAR is no switch name of docs/switches.md (its
 #               table is pinned to SwitchTable.Describe() by SwitchesDocTests); docs/switches.md is required with -M1Exit
-#               or once all 30 are built; a reason other than env:, role:, process:worker, physical-pad and no-row-yet;
+#               or once all 30 are built; a reason other than env:, role:, process:worker, physical-pad, no-row-yet, post-p1
+#               and profile:hp=1 / profile:dmg=1 (31-Difficulty only);
 #   -InstallList: per run, a build-list target the install list does not show in state "installed" (column 8; undone,
 #               takenOver, rolledBack and rollbackFailed records do not count, M1 B12a) and that no not-installed.tsv
 #               reason excuses in that run: env:<VAR>=<v> only when the run's -RunEnv sets VAR=v (M1 B12b; without
@@ -89,7 +92,10 @@ param(
 #               worker-process rows; physical-pad and no-row-yet excuse a zero counter, never a missing install (gaps
 #               G4-B12-2, G7-B12-2), unless -ModuleLog names its module off, not built or failed in that run (M1 B12a);
 #               M1 B12b: a target shown installed in a run whose environment holds its env: reason (a stale reason);
-#   counters (M1 B12b, with -CounterTables or -CounterDigest): a "must still fire" row whose counter is 0 in every P1 row
+#               M2: ready DualSense evidence requires each applicable late Pad hook (1=triggers, 2=motors).
+#               Pending or failed installation evidence fails validation, even after cleanup.
+#   counters (M1 B12b, with -CounterTables or -CounterDigest): post-p1 marks a new M2 DualSense counter absent from the
+#               archived M1 digest. Fresh counter tables must have every key. A "must still fire" row whose counter is 0 in every P1 row
 #               and that has no physical-pad or no-row-yet reason (G12-B12b-1, -2); a no-row-yet reason on a row whose
 #               counter advanced (stale); a counter key of the build that no P1 table holds;
 #   parity (M1 B12b, with -REvidence and counters): a row whose C counter is 0 in every P1 row while its R evidence says
@@ -113,13 +119,20 @@ $Part18Status = 'no counter in M1 (worker-made; two-PC rows, M7)'
 $ExitRewrites = @('M2a-frame-scheduler', 'M2a-player-registry', 'M2a-position-gate', 'M2a-message-registry', 'M2a-receive-backpressure', 'M2a-breadcrumbs',
   'M2b-mob-hygiene', 'M2b-handleline-ordinal', 'M2b-direct-edits', 'M3-remote-intent-applier', 'M3-apply-host-death', 'M3-client-consume-peek',
   'M4-exit-rendezvous', 'M4-deaths-held', 'M4-life-state', 'M5-menu-hud', 'M6-handshake-admission')
-$ReasonRx = '^(env:[A-Z][A-Z0-9_]*=\S+|role:host|role:client|process:worker|physical-pad|no-row-yet)$'
+$ReasonRx = '^(env:[A-Z][A-Z0-9_]*=\S+|role:host|role:client|process:worker|physical-pad|no-row-yet|post-p1|profile:(hp|dmg)=1)$'
 try {
   if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'run with pwsh 7' }
   if (-not $RepoRoot) { $RepoRoot = $Repo }
   foreach ($p in @($OutDir, $RepoRoot, $REvidence, $CounterDigest) + @($InstallList) + @($ModuleLog) + @($RunEnv) + @($CounterTables)) { if ($p -and $p -match '-Audit-(Host|Client)') { throw "audit pair path refused: $p" } }
   if ($ModuleLog.Count -gt 0 -and $InstallList.Count -eq 0) { throw '-ModuleLog belongs to the run of -InstallList' }
   if ($RunEnv.Count -gt 0 -and $InstallList.Count -eq 0) { throw '-RunEnv belongs to the run of -InstallList' }
+  $usingM1Archive = $false
+  if ($HistoricalDigest) {
+    if (!$CounterDigest -or $CounterTables.Count -or $InstallList.Count) { throw '-HistoricalDigest requires the archived P1 digest alone as C evidence' }
+    $digest = [IO.File]::ReadAllText($CounterDigest).Replace("`r`n", "`n")
+    $sha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($digest)))
+    $usingM1Archive = $sha -ceq '7ADA9D03B557F441E092CA2F6777C770A6C889C26C1B27AEDADB2639802B6EEB'
+  }
   if ($CounterTables.Count -gt 0 -and $CounterDigest) { throw '-CounterTables and -CounterDigest are two forms of the same input; give one' }
   $OutDir = [IO.Path]::GetFullPath($OutDir)
   if (($OutDir + '\').StartsWith($Repo.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { throw "-OutDir must lie outside the repository (B12 copies the reviewed map to docs/): $OutDir" }
@@ -154,6 +167,28 @@ try {
     }
     $h
   }
+  function Read-PadCapability($caps, [string]$id, [string[]]$fields) {
+    if ($caps.ContainsKey($id) -or $fields.Count -notin 2, 4 -or
+        $fields[0] -cnotmatch '^[0-3]$' -or $fields[1] -cnotmatch '^[0-3]$') {
+      throw "invalid or duplicate DualSense capability for run '$id'"
+    }
+    $active = [int]$fields[0]; $observed = [int]$fields[1]
+    $detected = $active -bor $observed
+    $state = 'Legacy'
+    if ($fields.Count -eq 4) {
+      if ($fields[2] -cnotmatch '^[0-3]$' -or $fields[3] -cnotin 'None', 'Pending', 'Ready', 'Failed') {
+        throw "invalid DualSense install evidence for run '$id'"
+      }
+      $detected = [int]$fields[2]; $state = $fields[3]
+      if ((($active -bor $observed) -band $detected) -ne ($active -bor $observed) -or
+          ($state -eq 'None' -and $detected -ne 0) -or
+          ($state -eq 'Pending' -and $detected -eq 0) -or
+          ($state -eq 'Ready' -and ($observed -eq 0 -or ($active -band $observed) -ne $active))) {
+        throw "inconsistent DualSense install evidence for run '$id'"
+      }
+    }
+    $caps[$id] = @{ Active = $active; Observed = $observed; Detected = $detected; State = $state; Text = $fields -join "`t" }
+  }
   $targets = Rows 'build\patch-targets.txt' 9 9; if ($null -eq $targets) { $targets = @() }
   $methods = Rows 'build\patch-methods.tsv' 6 6; if ($null -eq $methods) { $methods = @() }
   $subs = Rows 'build\subfeatures.tsv' 4 5; if ($null -eq $subs) { throw 'build/subfeatures.tsv is missing' }
@@ -174,20 +209,36 @@ try {
   $logRuns = Read-RunItems $ModuleLog '-ModuleLog'
   $envRuns = Read-RunItems $RunEnv '-RunEnv'
   foreach ($id in @($logRuns.Keys) + @($envRuns.Keys)) { if (-not $installRuns.Contains($id)) { throw "run '$id' of -ModuleLog/-RunEnv has no -InstallList" } }
-  $install = [ordered]@{}
+  $install = [ordered]@{}; $installCaps = @{}; $padInstalls = @{}
+  $padHeader = "# dualsense`t"
   foreach ($id in $installRuns.Keys) {
     $set = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    foreach ($l in [IO.File]::ReadAllLines($installRuns[$id])) { if (-not $l -or $l.StartsWith('#')) { continue }; $c = $l.Split("`t"); if ($c.Count -ge 8 -and $c[7] -eq 'installed') { $nn = 0; if ([int]::TryParse($c[0], [ref]$nn)) { [void]$set.Add("$nn|$($c[4])") } } }
+    $padInstalls[$id] = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($l in [IO.File]::ReadAllLines($installRuns[$id])) {
+      if ($l.StartsWith($padHeader)) {
+        Read-PadCapability $installCaps $id ($l.Substring($padHeader.Length).Split("`t"))
+      }
+      if (-not $l -or $l.StartsWith('#')) { continue }
+      $c = $l.Split("`t")
+      $nn = 0
+      if ($c.Count -ge 8 -and $c[7] -eq 'installed' -and [int]::TryParse($c[0], [ref]$nn)) {
+        [void]$set.Add("$nn|$($c[4])")
+        if ($nn -eq 27) { [void]$padInstalls[$id].Add("$($c[4])|$($c[5])") }
+      }
+    }
     $install[$id] = $set
   }
   # M1 B12a: the modules the run's log names off, not built or failed (the module line grammar, docs/log-grammar.tsv
   # modules.off, modules.not-built, modules.failed*, modules.gameinit-failed*), by their Part name
   $offModules = @{}
+  $difficultyProfiles = @{}
   foreach ($id in $logRuns.Keys) {
     $set = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($l in [IO.File]::ReadAllLines($logRuns[$id])) {
       $m = [regex]::Match($l, '\[TwinCells\.Modules\] (?<p>[A-Za-z0-9]+) (switched off by |not built$|\S+ failed: |failed at game init: )')
       if ($m.Success) { [void]$set.Add($m.Groups['p'].Value) }
+      $profile = [regex]::Match($l, '\[Difficulty\] run=(Easy|Normal|Hard) mode=0 hp=([0-9.]+) dmg=([0-9.]+) source=\w+ role=(host|client) hooks=\d+\b')
+      if ($profile.Success) { $difficultyProfiles[$id] = @{ hp = $profile.Groups[2].Value; dmg = $profile.Groups[3].Value } }
     }
     $offModules[$id] = $set
   }
@@ -207,44 +258,59 @@ try {
   }
   # M1 B12b: the P1 counters, from the raw tables (and their digest written to -OutDir) or from a digest
   $counterRuns = [Collections.Generic.List[string]]::new()
-  $counterSha = @{}
+  $counterSha = @{}; $counterCaps = @{}; $padKeysByRun = @{}
+  $archivedM1 = $false
   $adv = @{}; $seenKey = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
   if ($CounterTables.Count -gt 0) {
     $ct = Read-RunItems $CounterTables '-CounterTables'
     foreach ($id in $ct.Keys) {
       if ($id -eq '-') { throw '-CounterTables needs "<row id>[/<role>]=<path>" items (a bare path names no row)' }
       $counterRuns.Add($id); $counterSha[$id] = (Get-FileHash -LiteralPath $ct[$id] -Algorithm SHA256).Hash
+      $padKeysByRun[$id] = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
       $n = 0
       foreach ($l in [IO.File]::ReadAllLines($ct[$id])) {
         $n++
+        if ($l.StartsWith($padHeader)) {
+          Read-PadCapability $counterCaps $id ($l.Substring($padHeader.Length).Split("`t"))
+        }
         if (-not $l -or $l.StartsWith('#')) { continue }
         $c = $l.Split("`t")
         if ($c.Count -ne 4) { throw "$($ct[$id]) line $n has $($c.Count) columns (key, slot, sub, hits expected)" }
         $k = "$($c[0])|$($c[2])"; [void]$seenKey.Add($k)
+        if ($c[0] -clike 'CoopPadFix/*/DualSenseHooks::*') { [void]$padKeysByRun[$id].Add($k) }
         $hits = 0L; if (-not [long]::TryParse($c[3], [ref]$hits)) { throw "$($ct[$id]) line $n`: hits '$($c[3])' is no number" }
         if ($hits -gt 0) { if (-not $adv.ContainsKey($k)) { $adv[$k] = [Collections.Generic.List[string]]::new() }; $adv[$k].Add($id) }
       }
     }
   } elseif ($CounterDigest) {
     if (-not (Test-Path -LiteralPath $CounterDigest -PathType Leaf)) { throw "-CounterDigest not found: $CounterDigest" }
+    $digestLines = [IO.File]::ReadAllLines($CounterDigest)
+    # Only the frozen M1 evidence has the smaller counter schema. Ignore checkout line endings.
+    $digestBytes = [Text.Encoding]::UTF8.GetBytes(($digestLines -join "`n") + "`n")
+    $archivedM1 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($digestBytes)) -ceq
+        '7ADA9D03B557F441E092CA2F6777C770A6C889C26C1B27AEDADB2639802B6EEB'
     $n = 0
-    foreach ($l in [IO.File]::ReadAllLines($CounterDigest)) {
+    foreach ($l in $digestLines) {
       $n++
       if (-not $l -or $l.StartsWith('#')) { continue }
       $c = $l.Split("`t")
       if ($c[0] -eq 'run' -and $c.Count -eq 3) { $counterRuns.Add($c[1]); $counterSha[$c[1]] = $c[2]; continue }
+      if ($c[0] -ceq 'dualsense' -and $c.Count -ge 3 -and $counterSha.ContainsKey($c[1])) {
+        Read-PadCapability $counterCaps $c[1] $c[2..($c.Count - 1)]; continue
+      }
       if ($c[0] -eq 'key' -and $c.Count -eq 4) {
         $k = "$($c[1])|$($c[2])"; [void]$seenKey.Add($k)
         if ($c[3] -eq '*') { $adv[$k] = [Collections.Generic.List[string]]::new(); foreach ($r in $counterRuns) { $adv[$k].Add($r) } }
         elseif ($c[3] -ne '-') { $adv[$k] = [Collections.Generic.List[string]]::new(); foreach ($r in $c[3].Split(',')) { if (-not $counterSha.ContainsKey($r)) { throw "-CounterDigest line $n names run '$r' before (or without) its run line" }; $adv[$k].Add($r) } }
         continue
       }
-      throw "-CounterDigest line $n is neither 'run<TAB><id><TAB><sha256>' nor 'key<TAB><key><TAB><sub><TAB><runs>'"
+      throw "-CounterDigest line $n is not a valid run, key or DualSense capability row"
     }
     if ($counterRuns.Count -eq 0) { throw "-CounterDigest names no run: $CounterDigest" }
   }
   $counterRows = @($counterRuns | ForEach-Object { if ($_.Contains('/')) { $_.Substring(0, $_.LastIndexOf('/')) } else { $_ } } | Sort-Object -Unique)
   $haveCounters = $counterRuns.Count -gt 0
+  $motorRuns = @($counterRuns | Where-Object { !$counterCaps.ContainsKey($_) -or ($counterCaps[$_].Observed -band 2) })
   # M1 B12b: the R evidence (D-M1-20)
   $rev = @{}; $revRows = 0
   if ($REvidence) {
@@ -271,6 +337,7 @@ $PartNames = @{
   '18' = 'CoopSteamInviteFix'; '19' = 'CoopSyncFixes'; '20' = 'CoopOpt'; '21' = 'CoopBossOutroFix'; '22' = 'CoopBossTargetFix'
   '23' = 'CoopBranchVisibilityFix'; '24' = 'CoopComboFix'; '25' = 'CoopDeathSoundFix'; '26' = 'CoopNameplateFix'; '27' = 'CoopPadFix'
   '28' = 'CoopPartyHud'; '29' = 'CoopReviveCostFix'; '30' = 'CoopTransitionGate'
+  '31' = 'Difficulty'
 }
 
 $problems = [Collections.Generic.List[string]]::new()
@@ -324,7 +391,8 @@ if ($exitRules) {
 
 # ---- build/not-installed.tsv reasons (M1 B12b, gap G12-B12b-4)
 foreach ($n in $notInst) {
-  if ($n[2] -notmatch $ReasonRx) { Problem 'not-installed' "$($n[0]) $($n[1]): reason '$($n[2])' is not env:<VAR>=<v>, role:host, role:client, process:worker, physical-pad or no-row-yet"; continue }
+  if ($n[2] -notmatch $ReasonRx) { Problem 'not-installed' "$($n[0]) $($n[1]): reason '$($n[2])' is not env:<VAR>=<v>, role:host, role:client, process:worker, physical-pad, no-row-yet, post-p1 or profile:hp=1 / profile:dmg=1"; continue }
+  if ($n[2] -like 'profile:*' -and $n[0] -ne '31-Difficulty') { Problem 'not-installed' "$($n[0]) $($n[1]): profile reasons apply to 31-Difficulty only"; continue }
   if ($n[2] -like 'env:*' -and $null -ne $switchNames) {
     $var = $n[2].Substring(4, $n[2].IndexOf('=') - 4)
     if (-not $switchNames.Contains($var)) { Problem 'not-installed' "$($n[0]) $($n[1]): env reason names $var, which is no switch name of docs/switches.md" }
@@ -482,16 +550,41 @@ foreach ($e in $entries) {
       $status = if ($apply.Count -eq 0) { $retCol } elseif ($terminal) { $parts -join '; ' } else { ($parts -join '; ') + "; then $retCol" }
       $group = if ($apply.Count -gt 0) { $apply[0].M } else { $d[3] }
       if ($e.Part -eq '18-SteamInvite') { $status = $Part18Status; $group = 'M7' }
+      if ($e.Part -eq '31-Difficulty') { $status = 'lazy at run start'; $group = 'M2'; $retCol = 'kept' }
       $statusDone++
     }
   }
   # ---- M1 B12b: the P1 counters and the R evidence of this row
   $cRows = '-'; $rCol = '-'; $advRuns = $null
-  if ($haveCounters -and @($e.Counters).Count -gt 0) {
+  $presenceTarget = $e.Target -ceq 'DeadCellsMultiplayerMod.ModEntry::PresentRemotePresence()' -and
+    $e.Method -cin @('DialogPresencePatch::AfterFrame','CoopSyncFixes::TickCinematicPresentation')
+  # A reviewed M2 hook is outside the schema of the archived M1 digest. Fresh counter tables still require every key.
+  $isDualSense = $e.Part -eq '27-Pad' -and $e.Method -clike 'DualSenseHooks::*'
+  $postP1 = $e.Reason -contains 'post-p1'
+  if ($postP1 -and ($e.Part -ne '27-Pad' -or $e.Method -notlike 'DualSenseHooks::*')) {
+    Problem 'counters' "post-p1 is reserved for the M2 DualSense installs: $($e.Part) $($e.Method) on $($e.Target)"
+  }
+  if ($usingM1Archive -and $e.Part -eq '31-Difficulty') {
+    $cRows = 'pending: difficulty requires new P1'
+  } elseif ($usingM1Archive -and $presenceTarget) {
+    $cRows = 'pending: guarded presence requires new P1'
+  } elseif ($archivedM1 -and $postP1 -and @($e.Counters).Count -gt 0) {
+    foreach ($c in $e.Counters) {
+      if ($seenKey.Contains("$($c.Text)|$($c.Sub)")) {
+        Problem 'counters' "post-p1 counter already exists in the archived digest: $($e.Part) $($c.Text)"
+      }
+    }
+    $cRows = 'post-P1'
+  } elseif ($haveCounters -and @($e.Counters).Count -gt 0) {
     $runsAdv = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($c in $e.Counters) {
       $k = "$($c.Text)|$($c.Sub)"
       if (-not $seenKey.Contains($k)) { Problem 'counters' "the counter $($c.Text) (sub $($c.Sub)) of $($e.Part) $($e.Kind) on $($e.Target) is in no P1 counter table (the tables are of another build?)" }
+      elseif ($isDualSense) {
+        foreach ($r in $padKeysByRun.Keys) {
+          if (!$padKeysByRun[$r].Contains($k)) { Problem 'counters' "$r is missing DualSense counter $($c.Text) (sub $($c.Sub))" }
+        }
+      }
       if ($adv.ContainsKey($k)) { foreach ($r in $adv[$k]) { [void]$runsAdv.Add($r) } }
     }
     $advRuns = $runsAdv
@@ -511,7 +604,11 @@ foreach ($e in $entries) {
   if ($null -ne $advRuns -and $e.Source -eq 'install' -and $e.Part -ne '18-SteamInvite') {
     $zero = $advRuns.Count -eq 0
     $excuse = @($e.Reason | Where-Object { $_ -eq 'physical-pad' -or $_ -eq 'no-row-yet' })
-    if ($status -like '*must still fire*' -and $zero -and $excuse.Count -eq 0) { Problem 'counters' "must still fire, but the counter ($($e.CounterKey)) stayed 0 in every P1 row ($($counterRows.Count) rows) and no physical-pad or no-row-yet reason: $($e.Part) $($e.Sf) $($e.Kind) $($e.Method) on $($e.Target)" }
+    if ($status -like '*must still fire*' -and $isDualSense -and $e.Method -ceq 'DualSenseHooks::AfterDowned') {
+      if ($motorRuns.Count -gt 0 -and !@($motorRuns | Where-Object { $advRuns.Contains($_) }).Count) {
+        Problem 'counters' "must still fire, but DualSense AfterDowned stayed 0 in every motor-capable run ($($motorRuns.Count) runs)"
+      }
+    } elseif (($presenceTarget -or $status -like '*must still fire*') -and $zero -and $excuse.Count -eq 0) { Problem 'counters' "must still fire, but the counter ($($e.CounterKey)) stayed 0 in every P1 row ($($counterRows.Count) rows) and no physical-pad or no-row-yet reason: $($e.Part) $($e.Sf) $($e.Kind) $($e.Method) on $($e.Target)" }
     if (-not $zero -and @($e.Reason | Where-Object { $_ -eq 'no-row-yet' }).Count) { Problem 'counters' "stale no-row-yet reason: the counter ($($e.CounterKey)) advanced in $(@($advRuns | ForEach-Object { RowOf $_ } | Sort-Object -Unique) -join ','): $($e.Part) $($e.Kind) $($e.Method) on $($e.Target)" }
     if ($zero -and $status -like '*transpiler match*') { $infos.Add("transpiler match with a zero helper counter in every P1 row (no failure; the match is the HookHub install line's sites=n/n): $($e.Part) $($e.Method) on $($e.Target) ($(if ($e.CounterKey) { $e.CounterKey } else { 'no helper' }))") }
     if ($zero -and $revHits.Count -gt 0) {
@@ -528,11 +625,38 @@ foreach ($k in $rev.Keys) { foreach ($x in $rev[$k]) { if (-not $x.PSObject.Prop
 # ---- the install lists of C runs
 $excusedByLog = 0; $excusedByEnv = 0; $excusedByRole = 0; $logRunsUsed = [Collections.Generic.HashSet[string]]::new()
 $checked = @($entries | Where-Object { ($_.Source -eq 'install' -and $_.Kind -ne 'reverse') -or ($_.Source -eq 'worker' -and $_.Process -eq 'parent') })
+function DualSenseLateMask($entry) {
+  if ($entry.Part -ne '27-Pad' -or $entry.Method -cnotlike 'DualSenseHooks::*') { return 0 }
+  switch ($entry.Sf) {
+    'dualsense-bindings' { return 1 }
+    'dualsense-triggers' { return 1 }
+    'dualsense-vibration' { return 2 }
+    'dualsense-lifecycle' {
+      if ($entry.Method -cnotin @('DualSenseHooks::AfterBootInit', 'DualSenseHooks::AfterPadEnabled',
+          'DualSenseHooks::AroundPadDisabled', 'DualSenseHooks::AroundExit')) { return 3 }
+    }
+  }
+  return 0
+}
+function Check-PadEvidence([string]$check, [string]$prefix, $capability) {
+  if ($null -eq $capability) { return }
+  if ($capability.State -eq 'Failed') {
+    Problem $check "$($prefix)DualSense hook installation failed (detected=$($capability.Detected))"
+  } elseif ($capability.State -in 'Pending', 'Legacy') {
+    Problem $check "$($prefix)DualSense installation evidence incomplete ($($capability.State)), detected=$($capability.Detected)"
+  }
+}
+foreach ($run in $counterCaps.Keys) { Check-PadEvidence 'counters' "$($run): " $counterCaps[$run] }
 foreach ($run in $install.Keys) {
   $set = $install[$run]; $role = RoleOf $run
   $off = if ($offModules.ContainsKey($run)) { $offModules[$run] } else { $null }
   $em = if ($runEnvs.ContainsKey($run)) { $runEnvs[$run] } else { $null }
   $pfx = if ($run -eq '-') { '' } else { "$run`: " }
+  $padCap = $installCaps[$run]
+  if ($counterRuns.Contains($run) -and $padCap.Text -cne $counterCaps[$run].Text) {
+    Problem 'install-list' "$($pfx)DualSense evidence disagrees between install list and counter table"
+  }
+  Check-PadEvidence 'install-list' $pfx $padCap
   foreach ($e in $checked) {
     $nn = [int]$e.Part.Substring(0, 2)
     # M1 B12a: only a record in state "installed" (column 8) shows the install; an undone, taken-over or rolled-back record does not
@@ -540,13 +664,30 @@ foreach ($run in $install.Keys) {
     # M1 B12b (gap G12-B12b-4): an env: reason holds only when the run's environment sets VAR=v
     $envHolds = @($e.Reason | Where-Object { $_ -like 'env:*' -and $null -ne $em -and $em[$_.Substring(4, $_.IndexOf('=') - 4)] -eq $_.Substring($_.IndexOf('=') + 1) })
     $roleHolds = @($e.Reason | Where-Object { $_ -like 'role:*' -and $role -and $_.Substring(5) -ne $role })
+    $padMask = if ($null -ne $padCap) { DualSenseLateMask $e } else { 0 }
+    if ($padMask -ne 0 -and $padCap.State -in 'Pending', 'Failed', 'Legacy') { continue }
+    if ($null -ne $padCap -and $nn -eq 27 -and $e.Method -clike 'DualSenseHooks::*') {
+      $seen = $padInstalls[$run].Contains("$($e.Target)|$($e.Method)")
+    }
+    $padAbsent = $padMask -ne 0 -and !($padCap.Active -band $padMask)
+    $padRequired = $padMask -ne 0 -and !$padAbsent
     if ($seen) {
       if ($envHolds.Count -gt 0) { Problem 'install-list' "$($pfx)installed although its $($envHolds[0]) reason holds in this run (a stale not-installed.tsv reason): $($e.Part) $($e.Kind) $($e.Target)" }
+      elseif ($padAbsent) { Problem 'install-list' "$($pfx)installed without its recorded DualSense capability: $($e.Part) $($e.Kind) $($e.Target)" }
       continue
     }
-    if ($envHolds.Count -gt 0) { $excusedByEnv++; continue }
-    if ($roleHolds.Count -gt 0) { $excusedByRole++; continue }
-    if ($null -ne $off -and $off.Contains($PartNames[$e.Part.Substring(0, 2)])) { $script:excusedByLog++; [void]$logRunsUsed.Add($run); continue }
+    if (!$padRequired) {
+      if ($envHolds.Count -gt 0) { $excusedByEnv++; continue }
+      if ($roleHolds.Count -gt 0) { $excusedByRole++; continue }
+      # the difficulty profile excuse (31-Difficulty only; padRequired is never set outside part 27)
+      if ($e.Part -eq '31-Difficulty') {
+        $profile = $difficultyProfiles[$run]
+        if ($null -ne $profile -and (($e.Reason -contains 'profile:hp=1' -and $profile.hp -eq '1') -or
+            ($e.Reason -contains 'profile:dmg=1' -and $profile.dmg -eq '1'))) { continue }
+      }
+      if ($null -ne $off -and $off.Contains($PartNames[$e.Part.Substring(0, 2)])) { $script:excusedByLog++; [void]$logRunsUsed.Add($run); continue }
+    }
+    if ($padAbsent) { continue }
     $envNote = if (@($e.Reason | Where-Object { $_ -like 'env:*' }).Count) { " ($(@($e.Reason | Where-Object { $_ -like 'env:*' }) -join ',') does not hold$(if ($null -eq $em) { ': no -RunEnv for this run' } else { ' in this run' }))" } else { '' }
     Problem 'install-list' "$($pfx)not in the install list and no not-installed.tsv reason that excuses an install: $($e.Part) $($e.Kind) $($e.Target)$envNote"
   }
@@ -570,23 +711,27 @@ $header = @('# Patch-target map (migration design section 6). GENERATED by build
   "# columns: $($Columns -join '<TAB>')")
 [IO.File]::WriteAllLines((Join-Path $OutDir 'patch-target-map.tsv'), [string[]]($header + @($rows | ForEach-Object { $_.Cells -join "`t" })), [Text.UTF8Encoding]::new($false))
 # the digest of the counter tables (M1 B12b): committed as docs/p1-counters.tsv, read back with -CounterDigest
-if ($CounterTables.Count -gt 0) {
+if ($CounterTables.Count -gt 0 -and $checks['counters'] -eq 0) {
   $dg = [Collections.Generic.List[string]]::new()
   $dg.Add('# P1 counter digest (M1 B12b). GENERATED by build/gen-patch-target-map.ps1 -CounterTables from the twincells-counters.tsv of every fresh C role of pass P1; read with -CounterDigest.')
   $dg.Add("# run<TAB><row>/<role><TAB><SHA-256 of its twincells-counters.tsv>; key<TAB><counter key text><TAB><sub><TAB><runs where hits > 0: * = every run above, - = none>")
   foreach ($r in $counterRuns) { $dg.Add("run`t$r`t$($counterSha[$r])") }
+  foreach ($r in $counterRuns) {
+    if ($counterCaps.ContainsKey($r)) { $dg.Add("dualsense`t$r`t$($counterCaps[$r].Text)") }
+  }
   foreach ($k in ($seenKey | Sort-Object)) { $bar = $k.LastIndexOf('|'); $dg.Add("key`t$($k.Substring(0, $bar))`t$($k.Substring($bar + 1))`t$(if (-not $adv.ContainsKey($k)) { '-' } elseif ($adv[$k].Count -eq $counterRuns.Count) { '*' } else { $adv[$k] -join ',' })") }
   [IO.File]::WriteAllLines((Join-Path $OutDir 'p1-counters.tsv'), [string[]]$dg, [Text.UTF8Encoding]::new($false))
 }
 $checkLine = 'checks: ' + (($checks.Keys | ForEach-Object {
         if ($_ -eq 'install-list' -and $install.Count -eq 0) { 'install-list=not run (needs -InstallList of a C run)' }
+        elseif ($usingM1Archive -and $_ -in @('counters','parity') -and !$checks[$_]) { "$_=historical (guarded presence pending)" }
         elseif ($_ -eq 'counters' -and -not $haveCounters) { 'counters=needs P1 (-CounterTables or -CounterDigest)' }
         elseif ($_ -eq 'parity' -and -not ($haveCounters -and $REvidence)) { "parity=needs $(if (-not $haveCounters) { 'P1 counters and ' })R evidence (-REvidence)" }
         else { "$_=$(if ($checks[$_] -eq 0) { 'PASS' } else { "FAIL($($checks[$_]))" })$(if ($_ -eq 'install-list') { $excusedText } elseif ($_ -eq 'counters') { " (runs=$($counterRuns.Count) rows=$($counterRows.Count))" } elseif ($_ -eq 'parity') { " (R evidence lines=$revRows)" })" }
       }) -join ' ')
 $md = [Collections.Generic.List[string]]::new()
 $md.Add('# Patch-target map'); $md.Add('')
-$md.Add("Generated by ``build/gen-patch-target-map.ps1`` (migration design section 6) from ``build/patch-targets.txt``, ``build/worker-targets.tsv``, ``build/not-installed.tsv``, ``build/legacy-pins.tsv``, ``docs/retirement.tsv`` and ``docs/rewrite-targets.tsv``$(if ($haveCounters) { ", the counters of $($counterRuns.Count) fresh C role(s) in $($counterRows.Count) P1 row(s)" })$(if ($REvidence) { " and $revRows R evidence line(s) (D-M1-20)" }). Rows: $($rows.Count). Grouped by the milestone of each patch's first obligation (the earliest rewrite that overrides its default, else its retirement), then by part. counterRows: the P1 rows where the counter advanced on C (``<n>/<rows>``; the .tsv lists them); rEvidence: ``fired`` with the R row and line, or ``not observable``.")
+$md.Add("Generated by ``build/gen-patch-target-map.ps1`` (migration design section 6) from ``build/patch-targets.txt``, ``build/worker-targets.tsv``, ``build/not-installed.tsv``, ``build/legacy-pins.tsv``, ``docs/retirement.tsv`` and ``docs/rewrite-targets.tsv``$(if ($haveCounters) { ", the counters of $($counterRuns.Count) recorded C role(s) in $($counterRows.Count) P1 row(s)" })$(if ($REvidence) { " and $revRows R evidence line(s) (D-M1-20)" }). Rows: $($rows.Count). Grouped by the milestone of each patch's first obligation (the earliest rewrite that overrides its default, else its retirement), then by part. counterRows: the P1 rows where the counter advanced on C (``<n>/<rows>``; the .tsv lists them); rEvidence: ``fired`` with the R row and line, or ``not observable``.")
 $md.Add(''); $md.Add($checkLine); $md.Add('')
 function MdRow($cells) { '| ' + (($cells | ForEach-Object { ([string]$_).Replace('|', '\|') }) -join ' | ') + ' |' }
 foreach ($g in ($rows | Group-Object Group | Sort-Object { $(if ($Order.ContainsKey($_.Name)) { $Order[$_.Name] } elseif ($_.Name -eq 'relied-on') { 50 } else { 60 }) })) {

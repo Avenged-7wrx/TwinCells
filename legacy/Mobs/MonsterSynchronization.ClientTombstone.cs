@@ -30,7 +30,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 LogTombstoneCreateSkippedLocked(syncId, "not_client");
                 return;
             }
-            if (authoritativeClientMobDieDepth > 0)
+            if (ClientDeathAuthorized(mob) || BirthIsDead(syncId))
             {
                 LogTombstoneCreateSkippedLocked(syncId, "authoritative_mobdie");
                 return;
@@ -86,6 +86,15 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 RecreateFailCount = 0
             };
 
+            if (IsOwnedPart(ExtractRuntimeClassKey(tomb.Type)))
+            {
+                var birth = s_birthById.GetValueOrDefault(syncId) ?? RentBirth(syncId, tomb.Type);
+                if (birth != null)
+                {
+                    birth.BoundNative = birth.Replica = null;
+                    birth.OwnerWaitSession = LobbySession.NetRef;
+                }
+            }
             s_clientMobTombstonesBySyncId[syncId] = tomb;
             MobSyncTrace.LogClientTombstoneCreated(syncId, tomb.Type, reason ?? "client_unregister");
         }
@@ -177,13 +186,15 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             tomb.LastSeenFrame = frame;
 
             // Recreate cooldown: rate-limits duplicate attempts without starving recovery.
-            if (frame - tomb.LastRecreateAttemptFrame < ClientMobTombstoneRecreateCooldownFrames)
+            var ownerWaitElapsed = tomb.OwnerWaitDeadline != 0 && Environment.TickCount64 >= tomb.OwnerWaitDeadline;
+            if (!ownerWaitElapsed && frame - tomb.LastRecreateAttemptFrame < ClientMobTombstoneRecreateCooldownFrames)
                 return false;
             if (tomb.RecreateFailCount >= ClientMobTombstoneMaxRecreateFails)
             {
                 RemoveClientMobTombstoneLocked(syncId, "recreate_fail_cap");
                 return false;
             }
+            if (ownerWaitElapsed) tomb.OwnerWaitDeadline = 0;
 
             // The host now claims a different runtime mob type under this id (in-place replacement,
             // elite transform, boss phase swap). The tombstone is stale against that newer identity.
@@ -201,9 +212,16 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
             tomb.LastRecreateAttemptFrame = frame;
 
-            var replica = TryCreateClientMobReplica(effectiveType, useX, useY);
+            if (BirthIsDead(syncId)) return false;
+            if (IsEncounterPart(effectiveType)) return BossPartRoster.TryMaterialize(syncId, out recovered);
+            var replica = CreateClientMobReplica(effectiveType, useX, useY, out bool waitingForOwner);
             if (replica == null)
             {
+                if (waitingForOwner)
+                {
+                    if (tomb.OwnerWaitDeadline == 0) tomb.OwnerWaitDeadline = Environment.TickCount64 + OwnedReplicaWaitMs;
+                    return false;
+                }
                 tomb.RecreateFailCount++;
                 MobSyncTrace.LogClientTombstoneRecovery(syncId, effectiveType, false, "replica_create_failed");
                 return false;
@@ -226,6 +244,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             // the recovery log entry specific; both paths are idempotent.
             s_clientMobTombstonesBySyncId.Remove(syncId);
             MobSyncTrace.LogClientTombstoneRecovery(syncId, effectiveType, true, "replica_bound");
+            RememberRecoveredBirthLocked(syncId, replica);
             recovered = replica;
             return true;
         }

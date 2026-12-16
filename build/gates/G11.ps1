@@ -72,9 +72,10 @@ $RequiredInternal = 'COOP_STEAM_INVITE_NONCE'
 # M1 B3c (gap G2-B3-6): re-pinned after New-ContractLiterals.ps1 blanks comments before the files-column scan; exactly the 10
 # rows the gap named changed, and only in their files column (+csf1.3a, +csfcine1, +csfelev1, +csfelev2, CCMB1|, CPHUD1|,
 # [CoopOpt], [CoopReviveCostFix], REFRESH, [CoopDiag]); was 1199CF266ACD762F.
-$ContractLiteralsSha256 = '7D82F0914B850160B77A922D6A6D26C66BC4426D82EC47CEF15ECE3A9398C5C2'
+$ContractLiteralsSha256 = '419B2C5168F47ED31B449BAF562E8A6FDF9B94C5A9DDEB2E2AC712303ECBE7AE'
 # The reviewed exclusions (literal -> decision): no other row may be excluded, and each of these must be.
 $ReviewedExclusions = [ordered]@{
+  'CoopFrameFix.PositionGate.20261110' = 'network design batch 1'
   'CoopLobby.Version.20261112' = 'D-M1-13'
   'VERSION'                    = 'D-M1-13'
   '+TwinCells-Alpha2'          = 'D-M1-13'
@@ -268,7 +269,7 @@ if ($defaultLiterals -and $litSha -cne $ContractLiteralsSha256) { $fail.Add("lit
 foreach ($lr in $litRows) {
   if ($lr.Status -eq 'excluded') {
     $litExcluded++
-    if (-not $ReviewedExclusions.Contains($lr.Literal)) { $fail.Add("literal-excluded`t'$($lr.Literal)' is excluded but is not on the reviewed exclusion list (D-M1-13 VERSION, D-M1-11 [CoopPack])") }
+    if (-not $ReviewedExclusions.Contains($lr.Literal)) { $fail.Add("literal-excluded`t'$($lr.Literal)' is excluded but is not on the reviewed exclusion list (network design part 07 owner, D-M1-13 VERSION, D-M1-11 [CoopPack])") }
   }
 }
 foreach ($k in $ReviewedExclusions.Keys) { if (-not @($litRows | Where-Object { $_.Status -eq 'excluded' -and $_.Literal -ceq $k }).Count) { $fail.Add("literal-excluded`tthe reviewed exclusion '$k' ($($ReviewedExclusions[$k])) is not an excluded row") } }

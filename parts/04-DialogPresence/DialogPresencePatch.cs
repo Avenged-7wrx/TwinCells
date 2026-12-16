@@ -106,8 +106,8 @@ public static class DialogPresencePatch
                 if(!(Field(mod,"BossLevelIds",typeof(HashSet<string>),true).GetValue(null) is HashSet<string> boss)||boss.Count<10)
                     throw new InvalidOperationException("Pinned boss level list changed");
                 BossLevels=boss;
-                target=(MethodInfo)HookHub.Method(mod,nameof(ModEntry.OnFrameUpdate),typeof(double));
-                if(target?.ReturnType!=typeof(void)||target.IsStatic)throw new InvalidOperationException("Pinned frame callback signature changed");
+                target=(MethodInfo)HookHub.Method(mod,nameof(ModEntry.PresentRemotePresence),typeof(void));
+                if(target?.ReturnType!=typeof(bool)||target.IsStatic)throw new InvalidOperationException("Pinned frame callback signature changed");
                 Disabled=Environment.GetEnvironmentVariable("COOP_DIALOG_PRESENCE_DISABLE")=="1";
                 harmony=new Harmony(Owner);
                 HookHub.Patch(ModuleId.DialogPresence,harmony,target,postfix:HookHub.Postfix(typeof(DialogPresencePatch),nameof(AfterFrame),Priority.Last));
@@ -127,11 +127,12 @@ public static class DialogPresencePatch
 
     // Runs after every ModEntry.OnFrameUpdate, also on the title screen and during teardown, so
     // every read is guarded and nothing may escape: an exception here would reach Boot.update.
-    static void AfterFrame(ModEntry __instance)
+    static void AfterFrame(ModEntry __instance,ref bool __result)
     {
         if(!Published||Breaker.Tripped||__instance==null)return;
         try
         {
+            if(__result){Forget();return;}
             var game=dc.pr.Game.Class.ME;
             if(game==null||game.HashlinkPointer==IntPtr.Zero){Forget();return;}
             var cine=game.curCine;
@@ -164,9 +165,10 @@ public static class DialogPresencePatch
             if(!(OwnerHero.GetValue(__instance) is Hero ghostHero)||ghostHero.HashlinkPointer!=hero.HashlinkPointer||
                 !(OwnerGame.GetValue(__instance) is dc.pr.Game ghostGame)||ghostGame.HashlinkPointer!=game.HashlinkPointer){Interlocked.Increment(ref Skipped);return;}
             if(Disabled)return;
+            __result=true;
             Receive(__instance);                       // the mod's own consumer; it keeps its own transition guards
             CineFrames++;Interlocked.Increment(ref Frames);Breaker.Ok();
-            UpdatePartnerHeads(game,hero,level);
+            if(ModEntry.ProbeCinematicHeads)UpdatePartnerHeads(game,hero,level);
         }
         catch(Exception error)
         {

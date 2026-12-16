@@ -33,7 +33,7 @@
 # --- FrameScheduler, one pump (M2a): the scheduler phases call the legacy methods themselves, never copies of them.
 M2a-frame-scheduler	M2a	DeadCellsMultiplayerMod.ModEntry::OnFrameUpdate(System.Double)	-	-	must still fire	PLAN 9.1; M1-DESIGN 2.4	every other postfix (parts 10, 23, 24, 28, 30) is called through; part 28's postfix added by 2.4 (port review 5.4 item 1)
 M2a-frame-scheduler	M2a	DeadCellsMultiplayerMod.ModEntry::OnFrameUpdate(System.Double)	03-Diag	-	absorbed	PLAN 9.1	core telemetry
-M2a-frame-scheduler	M2a	DeadCellsMultiplayerMod.ModEntry::OnFrameUpdate(System.Double)	04-DialogPresence	-	deleted	PLAN 9.1
+M2a-frame-scheduler	M2a	DeadCellsMultiplayerMod.ModEntry::PresentRemotePresence()	04-DialogPresence	-	deleted	PLAN 9.1	NET-motion: guarded dialog adapter until full phase 4a retires this patch.
 M2a-frame-scheduler	M2a	DeadCellsMultiplayerMod.ModEntry::OnFrameUpdate(System.Double)	19-SyncFixes	28-cinematic-presentation	deleted	PLAN 9.1; M1-DESIGN 2.4	CSF 28 sits on it twice (Pre First and Post, port review 15 item 2)
 M2a-frame-scheduler	M2a	DeadCellsMultiplayerMod.ModEntry::OnFrameUpdate(System.Double)	30-TransitionGate	-	must still fire	PLAN 9.1
 M2a-frame-scheduler	M2a	DeadCellsMultiplayerMod.ModEntry::ModCore.Events.Interfaces.Game.Hero.IOnHeroUpdate.OnHeroUpdate(System.Double)	19-SyncFixes	28-cinematic-presentation	deleted	M1-DESIGN 2.4	correction: CSF 28's prefix is on ModEntry's explicit IOnHeroUpdate.OnHeroUpdate, not InteractionSync's
@@ -51,13 +51,13 @@ M2a-player-registry	M2a	DeadCellsMultiplayerMod.ModEntry::ApplyRemoteDownedGhost
 M2a-player-registry	M2a	DeadCellsMultiplayerMod.ModEntry::FindNearestReviveTarget()	23-BranchVisibility	branch-corpse	transpiler match	PLAN 9.1	until M4
 M2a-player-registry	M2a	DeadCellsMultiplayerMod.ModEntry::FindNearestReviveTarget()	29-ReviveCost	-	review on edit	port review 9.8	part 29 relies on this body (relied-on pin)
 # --- PositionGate (M2a; PLAN 9 row 7)
-M2a-position-gate	M2a	NetNode::TickSend(System.Double,System.Double,System.Int32,System.String)	07-Frame	posGate	absorbed	PLAN 9 row 7	PositionGate becomes change detection in TickSend
-M2a-position-gate	M2a	DeadCellsMultiplayerMod.ModEntry::ResetLocalHeroPositionSendCache()	07-Frame	posGate	absorbed	PLAN 9 row 7
+M2a-position-gate	M2a	NetNode::TickSend(System.Double,System.Double,System.Int32,System.String)	07-Frame	-	no patch	PLAN 9 row 7	PositionGate becomes change detection in TickSend. NET-motion: absorbed directly into the per-node producer.
+M2a-position-gate	M2a	DeadCellsMultiplayerMod.ModEntry::ResetLocalHeroPositionSendCache()	07-Frame	-	no patch	PLAN 9 row 7	NET-motion: absorbed directly into the per-node producer.
 # --- MessageRegistry dispatcher (M2a): in front of HandleLine; non-TC1. lines still reach HandleLine.
 M2a-message-registry	M2a	NetNode::HandleLine(System.String,System.Nullable`1<System.Int32>,System.String&)	-	-	must still fire	PLAN 9.1	untouched; G-PATCH-LIVE on the full matrix
 M2a-message-registry	M2a	NetNode::HandleLine(System.String,System.Nullable`1<System.Int32>,System.String&)	19-SyncFixes	28-cinematic-presentation	deleted	PLAN 9.1; PLAN 9.2 row 28	M1 B12a: CSF 28's HandleLine prefixes and finalizer go with CSF 28 in M2a (same-milestone rule of the generator)
 # --- Receive-loop back-pressure (M2a): every patch found on the receive path must still fire.
-M2a-receive-backpressure	M2a	DeadCellsMultiplayerMod.MainThreadPump::EnqueueNetworkMainThreadAsync(System.Action,System.Threading.CancellationToken)	-	-	no patch	PLAN 9.1	touched, no M1 patch
+M2a-receive-backpressure	M2a	NetNode::DispatchReceivedLine(System.String,System.Int64,System.Nullable`1<System.Int32>,System.Object)	-	-	no patch	PLAN 9.1	Both transport readers pass the receive timestamp into the bounded inbox here
 M2a-receive-backpressure	M2a	NetNode::ProcessIncomingSteamPayloadAsync(System.String,System.Int32,NetNode/SteamClientConnection,System.Threading.CancellationToken)	-	-	no patch	PLAN 9.1	touched, no M1 patch
 M2a-receive-backpressure	M2a	NetNode::RecvLoop(System.Net.Sockets.NetworkStream,System.Threading.CancellationToken,System.Nullable`1<System.Int32>,NetNode/ClientConnection)	-	-	no patch	PLAN 9.1	the TCP receive loop; touched, no M1 patch
 M2a-receive-backpressure	M2a	NetNode::SteamBridgeLoopCore(System.Threading.CancellationToken)	-	-	no patch	PLAN 9.1	the Steam receive loop [I: the loop that drains bridge.TryReadPacket]; touched, no M1 patch
@@ -73,7 +73,7 @@ M2a-breadcrumbs	M2a	event:dc.Hook_Entity::applyAttackResult	14-Revive	-	must sti
 M2a-breadcrumbs	M2a	DeadCellsMultiplayerMod.ModEntry::ModCore.Events.Interfaces.Game.Hero.IOnHeroUpdate.OnHeroUpdate(System.Double)	-	-	must still fire	PLAN 9.1	only CSF 28 sits on it (deleted in M2a)
 M2a-breadcrumbs	M2a	DeadCellsMultiplayerMod.ModEntry::ModCore.Events.Interfaces.Game.Hero.IOnHeroUpdate.OnHeroUpdate(System.Double)	19-SyncFixes	28-cinematic-presentation	deleted	PLAN 9.1	M1 B12a: CSF 28 is deleted in M2a (FrameScheduler row); a breadcrumb added there would find no CSF 28 patch (same-milestone rule of the generator)
 M2a-breadcrumbs	M2a	DeadCellsMultiplayerMod.ModEntry::hook_boot_update(dc.Hook_Boot/orig_update,dc.Boot,System.Double)	-	-	no patch	PLAN 9.1	touched, no M1 patch
-M2a-breadcrumbs	M2a	DeadCellsMultiplayerMod.ModEntry::EnterLocalFakeDeath(dc.en.Hero,NetNode)	-	-	no patch	PLAN 9.1	touched, no M1 patch
+M2a-breadcrumbs	M2a	DeadCellsMultiplayerMod.ModEntry::EnterLocalFakeDeath(dc.en.Hero,NetNode)	27-Pad	dualsense-vibration	must still fire	PLAN 9.1 and M2 DualSense	M2 adds the local downed feedback postfix
 M2a-breadcrumbs	M2a	DeadCellsMultiplayerMod.ModEntry::StartLocalDeadCine(dc.en.Hero)	-	-	no patch	PLAN 9.1	touched, no M1 patch
 M2a-breadcrumbs	M2a	DeadCellsMultiplayerMod.DeadBase::.ctor(dc.en.Hero,DeadCellsMultiplayerMod.Ghost.GhostBase.GhostKing)	-	-	no patch	PLAN 9.1	calls EnsureViewportTracksHero (part 2's transpiler target)
 M2a-breadcrumbs	M2a	DeadCellsMultiplayerMod.DeadBase::update()	-	-	no patch	PLAN 9.1	calls EnsureViewportTracksHero (part 2's transpiler target)
@@ -204,7 +204,7 @@ M6-handshake-admission	M6	DeadCellsMultiplayerMod.SteamConnect::BuildWorkerStart
 M6-handshake-admission	M6	DeadCellsMultiplayerMod.SteamConnect::BuildWorkerLoadAssembliesForRuntime(System.String)	18-SteamInvite	-	re-checked	PLAN 9.1	S4
 M6-handshake-admission	M6	DeadCellsMultiplayerMod.SteamP2PWorkerBridge::ReadReadyEvent(System.IO.StreamReader,System.Diagnostics.Process,System.String,System.Int32,System.String&)	18-SteamInvite	-	re-checked	PLAN 9.1	S5
 M6-handshake-admission	M6	DeadCellsMultiplayerMod.SteamP2PWorkerBridge::TryStart(NetRole,Steamworks.CSteamID,System.Int32,System.String,DeadCellsMultiplayerMod.SteamConnect/SteamLobbyVisibility,DeadCellsMultiplayerMod.SteamP2PWorkerBridge&,System.String&)	18-SteamInvite	-	re-checked	PLAN 9.1	S6
-M6-handshake-admission	M6	DeadCellsMultiplayerMod.SteamP2PWorkerBridge/<EventReaderLoop>d__33::MoveNext()	18-SteamInvite	-	re-checked	PLAN 9.1	S7 (compiler ordinal of this legacy tree)
+M6-handshake-admission	M6	DeadCellsMultiplayerMod.SteamP2PWorkerBridge/<EventReaderLoop>d__40::MoveNext()	18-SteamInvite	-	re-checked	PLAN 9.1	S7 (compiler ordinal of this legacy tree)
 M6-handshake-admission	M6	NetNode::TrySetSteamHostRichPresence(System.UInt64)	18-SteamInvite	-	re-checked	PLAN 9.1	S8
 M6-handshake-admission	M6	NetNode::Dispose()	18-SteamInvite	-	re-checked	PLAN 9.1	S9
 M6-handshake-admission	M6	DeadCellsMultiplayerMod.SteamP2PWorkerBridge::Dispose()	18-SteamInvite	-	re-checked	PLAN 9.1	S10

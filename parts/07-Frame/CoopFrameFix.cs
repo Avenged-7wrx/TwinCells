@@ -17,7 +17,7 @@ public sealed class CoopFrameFix
 {
     // M1 ENTRY (migration design 1.3): no ModBase and no (ModInfo) constructor; ModuleTable row 7 creates it and ModuleHost calls Initialize.
     static Timer StatsTimer;
-    static long LastSuppressed,LastReRegistered,LastTintFrames,LastTintSprites,LastPosPassed,LastPosSkipped;
+    static long LastSuppressed,LastReRegistered,LastTintFrames,LastTintSprites;
     public void Initialize()
     {
         try
@@ -53,8 +53,12 @@ public sealed class CoopFrameFix
         try
         {
             Log.Information("[CoopFrameFix] hot {Line}",HotPaths.StatsLine);
-            Log.Information("[CoopFrameFix] pos passed={Passed} skipped={Skipped} notConnected={Idle} posErrors={Errors} posDisabled={Disabled}",
-                Delta(PositionGate.Passed,ref LastPosPassed),Delta(PositionGate.Skipped,ref LastPosSkipped),PositionGate.NotConnected,PositionGate.Faults,PositionGate.Disabled);
+            DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization.ReportMobShaders();
+            var net = DeadCellsMultiplayerMod.ModEntry._net;
+            if (net != null)
+                Log.Information("[CoopFrameFix] pos offers={Offers} admissions={Admissions} supersessions={Supersessions} writes={Writes} posDisabled={Disabled}",
+                    net.PositionOffers,net.PositionAdmissions,
+                    net.PositionSupersessions,net.PositionWrites,PositionGate.Disabled);
             Log.Information("[CoopFrameFix] stats suppressed={Suppressed} reRegistered={ReRegistered} callbackFaults={CallbackFaults} callbackDisabled={CallbackDisabled} tintMode={TintMode} tintFrames={TintFrames} tintSprites={TintSprites} tintErrors={TintErrors} twoPlayerProfile={Pair}",
                 Delta(CallbackFinalization.Suppressed,ref LastSuppressed),Delta(CallbackFinalization.ReRegistered,ref LastReRegistered),
                 CallbackFinalization.Faults,CallbackFinalization.Disabled,PlayerTint.Current,

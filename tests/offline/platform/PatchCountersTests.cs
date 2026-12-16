@@ -334,10 +334,9 @@ namespace TwinCells.Tests.Offline
             var t = typeof(PatchCounters);
             TestContext.True(t.IsAbstract && t.IsSealed && t.IsPublic && t.FullName == "TwinCells.Platform.PatchCounters", "public static class TwinCells.Platform.PatchCounters");
             var hits = t.GetMethods(BindingFlags.Public | BindingFlags.Static).Where(m => m.Name == "Hit").ToList();
-            // G-PARITY's COUNTER class (build/gates/ILParity.cs): "Hit|Void(Int32)" and "Hit|Void(Int32,System.Reflection.MethodBase)"
-            TestContext.Equal("Void(Int32)|Void(Int32,System.Reflection.MethodBase)",
+            TestContext.Equal("Void(Int32)|Void(Int32,Int32)|Void(Int32,System.Reflection.MethodBase)",
                 string.Join("|", hits.Select(m => m.ReturnType.Name + "(" + string.Join(",", m.GetParameters().Select(p => p.ParameterType == typeof(int) ? "Int32" : p.ParameterType.FullName)) + ")").OrderBy(x => x, StringComparer.Ordinal)),
-                "exactly the two signatures the parts pass inserts");
+                "the two generated signatures and the MethodBase compatibility overload");
         }
 
         // ---------------------------------------------------------------- round trip through the real parts pass
@@ -361,7 +360,7 @@ namespace TwinCells.Tests.Offline
             }
             """;
 
-        // PartsPassTests.Basic and .Multi, unchanged, and a third part with __result and a skipping prefix
+        // Single-use and shared patches, and a third part with __result and a skipping prefix.
         private const string Basic = """
             using System;
             using HarmonyLib;
@@ -405,7 +404,7 @@ namespace TwinCells.Tests.Offline
                 }
                 public static void DirectCall() { Before(); }
                 static void Before() { }
-                static void Reuse(MethodBase __originalMethod) { _ = __originalMethod; }
+                static void Reuse() { }
             }
             """;
 
@@ -473,23 +472,18 @@ namespace TwinCells.Tests.Offline
                 var pc = a.GetType("TwinCells.Platform.PatchCounters", true)!;
                 var layout = a.GetType("TwinCells.Platform.PatchCounterLayout", true)!.GetMethod("Parse")!.Invoke(null, new object[] { r.PatchMethods.ToArray() });
                 pc.GetMethod("Configure", All)!.Invoke(null, new object[] { layout!, false });
-                var target = a.GetType("Legacy.Target", true)!;
-                var bind = pc.GetMethod("BindTarget", All)!;
-                MethodBase TM(string n, params Type[] p) => target.GetMethod(n, All, null, p, null)!;
-                TestContext.True((bool)bind.Invoke(null, new object[] { 3, 1, TM("Foo", typeof(int)) })! && (bool)bind.Invoke(null, new object[] { 3, 2, TM("Foo", typeof(string)) })!, "bind slot 3");
-                TestContext.True((bool)bind.Invoke(null, new object[] { 4, 1, TM("Bar") })! && (bool)bind.Invoke(null, new object[] { 4, 2, TM("Baz") })!, "bind slot 4");
                 var corpse = a.GetType("CorpsePatch", true)!;
                 var camera = a.GetType("CameraPatch", true)!;
                 var result = a.GetType("ResultPatch", true)!;
                 corpse.GetMethod("AfterBar", All)!.Invoke(null, null);
                 TestContext.True((bool)corpse.GetMethod("BeforeQux", All)!.Invoke(null, null)!, "BeforeQux still returns its value");
                 camera.GetMethod("DirectCall", All)!.Invoke(null, null);
-                var before = camera.GetMethod("Before", All)!;
-                TestContext.Equal("__originalMethod", before.GetParameters().Single().Name, "the pass added __originalMethod");
-                before.Invoke(null, new object[] { TM("Foo", typeof(string)) });
-                before.Invoke(null, new object[] { TM("Foo", typeof(string)) });
-                camera.GetMethod("Reuse", All)!.Invoke(null, new object[] { TM("Baz") });
-                camera.GetMethod("Reuse", All)!.Invoke(null, new object[] { TM("Qux") });
+                var before = camera.GetMethod("__tcCounter_Before_2", All)!;
+                TestContext.Equal(0, before.GetParameters().Length, "the generated entry keeps the authored signature");
+                before.Invoke(null, null);
+                before.Invoke(null, null);
+                camera.GetMethod("__tcCounter_Reuse_2", All)!.Invoke(null, null);
+                camera.GetMethod("Reuse", All)!.Invoke(null, new object[] { -1 });
                 var args = new object[] { 5 };
                 result.GetMethod("AfterProp", All)!.Invoke(null, args);
                 TestContext.Equal(6, (int)args[0], "a postfix still changes __result after the counter");

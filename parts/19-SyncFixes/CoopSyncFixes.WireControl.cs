@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using DeadCellsMultiplayerMod;
 using Newtonsoft.Json;
 using Serilog;
+using MS=DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization;
 
 public sealed partial class CoopSyncFixes
 {
@@ -40,8 +41,8 @@ public sealed partial class CoopSyncFixes
         var ticket=new WireTicket(header.HostRunNonce,header.Epoch,header.Generation,header.Floor,context.Nonce);
         lock(WireSync(net))
         {
-            var state=WireStates.GetValue(net,_=>new WireState());net.ClearMobSyncQueues();
-            state.ClientTicket=ticket;state.ClientOpen=false;
+            var state=WireStates.GetValue(net,static _=>new WireState(host:false));net.ClearMobSyncQueues();
+            state.ClientTicket=ticket;state.ClientOpen=false;state.StoryJoin=null;
             state.Expected=new WireAuthority {RunNonce=header.HostRunNonce,SessionId=header.SessionId,RunId=header.RunId,Sequence=header.Sequence,
                 Epoch=header.Epoch,Generation=header.Generation,Floor=header.Floor,Level=header.Level,Seed=header.Seed};
         }
@@ -51,10 +52,10 @@ public sealed partial class CoopSyncFixes
         if(!WireEnabled)return true;
         lock(WireSync(net))
         {
-            var state=WireStates.GetValue(net,_=>new WireState());
+            var state=WireStates.GetValue(net,static _=>new WireState(host:false));
             if(state.ClientTicket==null || state.ClientTicket.Epoch!=join.Header.Epoch || state.ClientTicket.RunNonce!=join.Header.HostRunNonce)
                 return false;
-            state.ClientOpen=true;return true;
+            state.StoryJoin=join;state.ClientOpen=true;return true;
         }
     }
     private static void GrantPeerWire(NetNode net,int id,object connection,WorldHeader header,bool open)
@@ -78,11 +79,13 @@ public sealed partial class CoopSyncFixes
         if(!WireEnabled)return false;
         lock(WireSync(net))
         {
-            if(!WireStates.TryGetValue(net,out var state))return true;
+            // The first validated manifest creates the ticket. Keep its outstanding
+            // request and received chunks across frames until that manifest is applied.
+            if(!WireStates.TryGetValue(net,out var state))return prior.Complete;
             var expected=state.Expected;
             if(expected!=null && expected.Level==level.map.id.ToString() &&
                 BitConverter.DoubleToInt64Bits(expected.Seed)==BitConverter.DoubleToInt64Bits(level.map.seed) &&
-                expected.Generation==(int)Field("s_levelIdentityToken") &&
+                expected.Generation==(MS.MobSyncActive?CsfMobLive.LevelIdentityToken():CsfMobCalls.LevelToken(level)) &&
                 (expected.Epoch>(prior.Header?.Epoch??prior.ExpectedWireEpoch) || expected.RunNonce!=(prior.Header?.HostRunNonce??prior.ExpectedWireRun)))return true;
             return prior.Complete && state.ClientTicket==null;
         }
@@ -119,12 +122,19 @@ public sealed partial class CoopSyncFixes
                 authority.SessionId!=(Guid)Property(descriptor,"SessionId") || authority.RunId!=(long)Property(descriptor,"RunId") || authority.Sequence!=(int)Property(descriptor,"Sequence"))return false;
             lock(WireSync(__instance))
             {
-                var state=WireStates.GetValue(__instance,_=>new WireState());var previous=state.Expected;
+                var state=WireStates.GetValue(__instance,static _=>new WireState(host:false));var previous=state.Expected;
                 if(previous!=null && previous.SessionId==authority.SessionId && previous.RunId==authority.RunId && previous.Sequence==authority.Sequence &&
                     (authority.RunNonce!=previous.RunNonce || authority.Epoch<=previous.Epoch))return false;
                 state.Expected=authority;
+                bool sameBranch=previous!=null && previous.SessionId==authority.SessionId && previous.RunId==authority.RunId &&
+                    previous.Sequence==authority.Sequence && previous.RunNonce==authority.RunNonce && previous.Generation==authority.Generation &&
+                    previous.Level==authority.Level && BitConverter.DoubleToInt64Bits(previous.Seed)==BitConverter.DoubleToInt64Bits(authority.Seed);
+                if(!sameBranch)DiscardRetiredStoryReceipts(state);
                 if(state.ClientTicket!=null && !SameWire(state.ClientTicket,authority.Ticket(null)))
-                {__instance.ClearMobSyncQueues();state.ClientTicket=null;state.ClientOpen=false;}
+                {
+                    if(sameBranch)RetireStoryReceipts(__instance,state);
+                    __instance.ClearMobSyncQueues();state.ClientTicket=null;state.ClientOpen=false;state.StoryJoin=null;
+                }
             }
         }
         catch(Exception error){Log.Warning(error,"[CoopSyncFixes] Rejected epoch announcement");}

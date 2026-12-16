@@ -16,7 +16,7 @@ using System.Globalization;
 
 namespace TwinCells.Platform
 {
-    /// <summary>The 30 modules in parts.json order. The value is the folder number NN of parts/NN-&lt;name&gt;/.</summary>
+    /// <summary>Journal owners. IDs 1 through 30 are the Alpha2 modules in parts.json order.</summary>
     public enum ModuleId
     {
         CorpseRotation = 1,
@@ -49,6 +49,8 @@ namespace TwinCells.Platform
         PartyHud = 28,
         ReviveCost = 29,
         TransitionGate = 30,
+        SharedLoot = 32, // Shared Loot run owner (player beta since M2 BETA1 B4), outside the Alpha2 startup table.
+        Difficulty = 31, // Core feature with run-time installation, outside the Alpha2 startup table.
     }
 
     /// <summary>The DCCM events the pack forwarded to a part (PartTable.g.cs PartEvents).</summary>
@@ -190,7 +192,7 @@ namespace TwinCells.Platform
             new ModuleRow(ModuleId.Combo, "0.2.0-alpha", ModuleEvents.None, false, null),
             new ModuleRow(ModuleId.DeathSound, "0.2.0-alpha", ModuleEvents.None, false, null),
             new ModuleRow(ModuleId.Nameplate, "0.2.0-alpha", ModuleEvents.None, false, null),
-            new ModuleRow(ModuleId.Pad, "0.2.0-alpha", ModuleEvents.None, false, null),
+            new ModuleRow(ModuleId.Pad, "0.2.0-alpha", ModuleEvents.Frame, false, null),
             new ModuleRow(ModuleId.PartyHud, "0.2.0-alpha", ModuleEvents.None, false, null),
             new ModuleRow(ModuleId.ReviveCost, "0.2.0-alpha", ModuleEvents.None, false, null),
             new ModuleRow(ModuleId.TransitionGate, "0.2.0-alpha", ModuleEvents.None, false, null),

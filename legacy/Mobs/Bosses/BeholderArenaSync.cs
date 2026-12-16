@@ -94,7 +94,7 @@ internal static class BeholderArenaSync
         // from reporting damage at all) during a phase the host considers vulnerable, which reads
         // as an invulnerable boss just the same. Until a host value arrives, native behaviour
         // stands.
-        if (ClientVulnerable.TryGetValue(self, out var box) && box != null)
+        if (MobsSynchronization.MobsSynchronization.MobSyncActive && ClientVulnerable.TryGetValue(self, out var box) && box != null)
             return box.Value;
 
         return native;

@@ -1,3 +1,4 @@
+using DeadCellsMultiplayerMod.Interaction;
 using System.Globalization;
 using DeadCellsMultiplayerMod.Network;
 
@@ -36,7 +37,7 @@ public sealed partial class NetNode
         return $"HEADANIM|{id}|{animName}\n";
     }
 
-    private static string BuildRoomLine(int id, string levelId, int roomId)
+    private static string BuildRoomLine(int id, string levelId, int roomId, bool capable)
     {
         var safeLevelId = (levelId ?? string.Empty)
             .Replace("|", "/", StringComparison.Ordinal)
@@ -45,7 +46,7 @@ public sealed partial class NetNode
 
         return string.Create(
             CultureInfo.InvariantCulture,
-            $"ZROOM|{id}|{safeLevelId}|{roomId}\n");
+            $"ZROOM|{id}|{safeLevelId}|{roomId}{InteractionRoom.Trailer(capable ? roomId : null)}\n");
     }
 
     private static string BuildWeaponLine(string tag, int id, string kind, int slot, int permanentId, int? ammo)
@@ -103,7 +104,7 @@ public sealed partial class NetNode
 
         return string.Create(
             CultureInfo.InvariantCulture,
-            $"EXITCOMMIT|{commit.Sequence}|{commit.DoorCx}|{commit.DoorCy}|{Safe(commit.FromLevelId)}|{Safe(commit.DestinationLevelId)}\n");
+            $"EXITCOMMIT|{commit.Sequence}|{commit.DoorCx}|{commit.DoorCy}|{Safe(commit.FromLevelId)}|{Safe(commit.DestinationLevelId)}{InteractionRoom.Trailer(commit.Branch)}\n");
     }
 
     private static string BuildExitReadyLine(ExitReadyState state)
@@ -114,7 +115,7 @@ public sealed partial class NetNode
             .Replace("\n", string.Empty, StringComparison.Ordinal);
         return string.Create(
             CultureInfo.InvariantCulture,
-            $"EXITREADY|{state.UserId}|{state.DoorCx}|{state.DoorCy}|{(state.Pressed ? 1 : 0)}|{(state.InsideCircle ? 1 : 0)}|{(state.IsOutOfGame ? 1 : 0)}|{(state.IsOnScreen ? 1 : 0)}|{safeLevelId}\n");
+            $"EXITREADY|{state.UserId}|{state.DoorCx}|{state.DoorCy}|{(state.Pressed ? 1 : 0)}|{(state.InsideCircle ? 1 : 0)}|{(state.IsOutOfGame ? 1 : 0)}|{(state.IsOnScreen ? 1 : 0)}|{safeLevelId}{InteractionRoom.Trailer(state.Branch)}\n");
     }
 
     private static string BuildPlayerDownLine(PlayerDownState state)
@@ -154,15 +155,27 @@ public sealed partial class NetNode
             $"PREVIVE|{request.ReviverId}|{request.TargetId}\n");
     }
 
-    private static string BuildPosLine(int id, double cx, double cy, int dir, string? levelId = null, long positionSequence = 0)
+    private static string BuildPosLine(int id, double cx, double cy, int dir, string? levelId, long positionSequence, long segment, long slotBase, long? generation, long stamp)
     {
         var safeLevelId = (levelId ?? string.Empty)
             .Replace("|", "/", StringComparison.Ordinal)
             .Replace("\r", string.Empty, StringComparison.Ordinal)
             .Replace("\n", string.Empty, StringComparison.Ordinal);
 
-        return string.Create(
-            CultureInfo.InvariantCulture,
-            $"{id}|{cx}|{cy}|{dir}|{safeLevelId}|{positionSequence}\n");
+        // Generation zero identifies the first world. A missing generation came from an older
+        // sender or relay; forwarding it as unknown preserves that peer's protocol-101 behavior.
+        if (generation.HasValue && stamp != -1)
+        {
+            Span<char> clock = stackalloc char[12];
+            int length = TwinCells.Presence.PositionHistory.WriteClock(stamp, clock);
+            return string.Create(CultureInfo.InvariantCulture, $"{id}|{cx}|{cy}|{dir}|{safeLevelId}|{positionSequence}|{segment}|{slotBase}|{generation.Value}|{clock[..length]}\n");
+        }
+        if (generation is long world)
+            return string.Create(CultureInfo.InvariantCulture, $"{id}|{cx}|{cy}|{dir}|{safeLevelId}|{positionSequence}|{segment}|{slotBase}|{world}\n");
+        if (slotBase != 0)
+            return string.Create(CultureInfo.InvariantCulture, $"{id}|{cx}|{cy}|{dir}|{safeLevelId}|{positionSequence}|{segment}|{slotBase}\n");
+        if (segment != 0)
+            return string.Create(CultureInfo.InvariantCulture, $"{id}|{cx}|{cy}|{dir}|{safeLevelId}|{positionSequence}|{segment}\n");
+        return string.Create(CultureInfo.InvariantCulture, $"{id}|{cx}|{cy}|{dir}|{safeLevelId}|{positionSequence}\n");
     }
 }

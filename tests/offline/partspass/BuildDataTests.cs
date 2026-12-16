@@ -119,7 +119,7 @@ namespace TwinCells.Platform
         public static void Matched(int sites) { }
         public static void Matched(int slot, int sites) { }
     }
-    public static class PatchCounters { public static void Hit(int slot) { } public static void Hit(int slot, System.Reflection.MethodBase m) { } }
+    public static class PatchCounters { public static void Hit(int slot) { } public static void Hit(int slot, int sub) { } }
 }
 namespace HarmonyLib { public class Harmony { public void Patch(System.Reflection.MethodBase m) { } } }
 namespace PartA
@@ -129,7 +129,9 @@ namespace PartA
         static string Name = ""Foo"";
         public static void Install() { var m = TwinCells.Platform.HookHub.Method(typeof(Game.T), ""Bar""); }
         static void Pre() { TwinCells.Platform.PatchCounters.Hit(1); }
-        static void Post(System.Reflection.MethodBase __originalMethod = null) { TwinCells.Platform.PatchCounters.Hit(2, __originalMethod); }
+        static void Post(int __tcCounterSub = 0) { TwinCells.Platform.PatchCounters.Hit(2, __tcCounterSub); }
+        static void __tcCounter_Post_1() => Post(1);
+        static void __tcCounter_Post_2() => Post(2);
         static void Plain() { }
         // M1 B3 fixes round 2: transpilers (no counter of their own) and their counted helpers (slots 3 and 4)
         static System.Collections.Generic.IEnumerable<int> TrA(System.Collections.Generic.IEnumerable<int> c) => c;
@@ -305,7 +307,7 @@ namespace PartB
             {
                 i.PatchTargets = i.PatchTargets.Concat(new[] { "01-M1\tprefix\tGame.T::Bar()\tPartA.P::Pre\tid\t-\t-\t-\tPartA.P::Install" }).ToArray();
                 i.PatchMethods = new[] { "1\t0\t01-M1\tdirect\tPartA.P::Pre\t-", "1\t1\t01-M1\tprefix\tPartA.P::Pre\tGame.T::Bar()", "1\t2\t01-M1\tprefix\tPartA.P::Pre\tGame.T::Foo(System.Int32)" }.Concat(i.PatchMethods.Where(l => l.StartsWith("2\t", StringComparison.Ordinal))).ToArray();
-            }), "counter", "does not start with PatchCounters.Hit(1, __originalMethod)", "a multi-target method whose IL has the one-target counter");
+            }), "counter", "does not start with PatchCounters.Hit(1, __tcCounterSub)", "a multi-target method whose IL has the one-target counter");
             // build data: the committed rows are not this build's; the embedded resources differ from the files
             Expect(With(i => i.BuildPatchTargetsSha = new string('0', 64)), "build-data", "build/patch-targets.txt", "patch-targets.txt changed after the build");
             Expect(With(i => i.Transpilers = i.Transpilers.Select(l => l.Replace("\t1\treported", "\t2\treported")).ToArray()), "build-data", "TwinCells.Transpilers.tsv differs", "transpilers.tsv changed after the build");

@@ -25,7 +25,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
         /// <summary>
         /// Host assigns NetIds in walk order (assignment order only). Clients track unbound mobs
-        /// and wait for MOBREG / state packets — they never invent NetIds from list index.
+        /// and wait for MOBREG / state packets вЂ” they never invent NetIds from list index.
         /// </summary>
         internal static void AssignHostNetIdsForRebuildLocked(IReadOnlyList<Mob> candidateTrackedMobs)
         {
@@ -61,7 +61,10 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             try
             {
                 if (!BossSyncHelpers.IsBossMob(mob))
+                {
+                    WatchHostPartLocked(mob, netId);
                     return;
+                }
             }
             catch
             {
@@ -143,11 +146,14 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         private static void BuildHostMobRegistryEntriesLocked(int generation, List<NetNode.MobRegistryEntry> dst)
         {
             dst.Clear();
+            bool complete = true;
             for (var i = 0; i < trackedMobs.Count; i++)
             {
                 var mob = trackedMobs[i];
                 if (mob == null || !MobToId.TryGetValue(mob, out var netId) || netId < 0)
                     continue;
+                bool part = BossPartRoster.IsPart(mob);
+                if (part && NativeDeathCompleted(mob)) continue;
 
                 double x;
                 double y;
@@ -158,17 +164,27 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 }
                 catch
                 {
+                    if (part) complete = false;
                     continue;
                 }
 
                 var type = BuildMobStateTypeSignature(mob);
-                dst.Add(new NetNode.MobRegistryEntry(netId, generation, type, x, y));
+                var row = new NetNode.MobRegistryEntry(netId, generation, type, x, y, part ? default : PublishedSpawn(mob));
+                if (part)
+                {
+                    row = BossPartRoster.Describe(row, mob);
+                    if (row.BossOwner == 0) { complete = false; continue; }
+                }
+                dst.Add(row);
             }
+            if (!complete) MarkHostMobRegistryDirtyForRuntimeSpawn();
         }
 
         internal static void ConsumeIncomingMobRegistry(NetNode net)
         {
-            if (!net.TryConsumeMobRegistry(out var entries) || entries == null || entries.Count == 0)
+            // Snapshot/death postfixes may filter a rented batch down to zero.
+            // Every non-null successful rental still belongs to this finally.
+            if (!net.TryConsumeMobRegistry(out var entries) || entries == null)
                 return;
 
             try
@@ -177,15 +193,17 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 var rejectedGeneration = 0;
                 lock (Sync)
                 {
+                    IndexRegistryPublicationsLocked(entries);
                     for (var i = 0; i < entries.Count; i++)
                     {
                         var entry = entries[i];
-                        if (entry.NetId <= 0)
+                        if (entry.NetId <= 0 || string.IsNullOrEmpty(entry.Type))
                             continue;
                         if (!ShouldAcceptPacketGenerationLocked(entry.Generation, ref rejectedCount, ref rejectedGeneration))
                             continue;
 
-                        if (TryGetTrackedMobBySyncIdLocked(entry.NetId, out var already) &&
+                        if (!net.LegacyMobRegistry && BossPartRoster.Receive(net, entry)) continue;
+                        if (TryGetRegistryOwnerLocked(entry.NetId, out var already) &&
                             already != null &&
                             DoesMobMatchStateType(already, entry.Type))
                         {
@@ -215,7 +233,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                         {
                             // A same-cell same-type mob already holds a different NetId for this
                             // enemy (host wrapper/proxy duplication). Never build a duplicate
-                            // replica — the enemy is already present locally under the other id.
+                            // replica вЂ” the enemy is already present locally under the other id.
                             MobSyncTrace.LogIncomingMappingMismatch(
                                 "registry_duplicate_twin",
                                 entry.NetId,
@@ -229,25 +247,16 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                         // early and a later resync repairs it, but for a host runtime spawn (malaise
                         // wave, summon, elite replacement) the mob simply does not exist here and
                         // never will. Build the replica so the second player can see and fight it.
+                        if ((net.LegacyMobRegistry && IsEncounterPart(entry.Type)) || s_deferredOwnedReplicas.ContainsKey(entry.NetId) ||
+                            (BirthIsDead(entry.NetId) && !UnresolvedBossDie.AwaitingRegistryLocked(entry)))
+                            continue;
                         var spawned = TryCreateClientMobReplica(entry.Type, entry.X, entry.Y);
                         if (spawned != null)
-                        {
-                            MobToId[spawned] = entry.NetId;
-                            IdToMob[entry.NetId] = spawned;
-                            if (FindTrackedMobIndexLocked(spawned) < 0)
-                            {
-                                trackedMobs.Add(spawned);
-                                trackedMobIndices[spawned] = trackedMobs.Count - 1;
-                            }
-
-                            MobSyncTrace.LogBindSyncId(
-                                "mobreg_spawn",
-                                entry.NetId,
-                                entry.Type ?? string.Empty,
-                                entry.X,
-                                entry.Y);
-                        }
+                            BindSpawnedRegistryMobLocked(entry, spawned);
+                        else if (!TryDeferOwnedReplicaLocked(net, entry))
+                            BindDecision(entry.NetId, entry.Type, "no-native-or-replica");
                     }
+                    BossPartRoster.OwnerBindingsReady();
                 }
             }
             finally
@@ -296,100 +305,10 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 return false;
             if (!double.IsFinite(x) || !double.IsFinite(y))
                 return false;
+            if (IsClient(LobbySession.NetRef) && LobbySession.NetRef?.LegacyMobRegistry != true)
+                return TryBindClientPublicationLocked(netId, type, reservedMobs, out bound);
 
-            var maxDistanceSq = ClientRegistryBindMaxDistancePx * ClientRegistryBindMaxDistancePx;
-            QuantizeWorldPositionToCells(x, y, out var entryCx, out var entryCy);
-            var bestDistanceSq = double.MaxValue;
-            var secondBestDistanceSq = double.MaxValue;
-            Mob? best = null;
-            var bestCellExact = false;
-            var secondBestCellExact = false;
-            var candidateCount = 0;
-            var twinCount = 0;
-
-            for (var i = 0; i < trackedMobs.Count; i++)
-            {
-                var mob = trackedMobs[i];
-                if (mob == null || (reservedMobs != null && reservedMobs.Contains(mob)))
-                    continue;
-                if (!IsStateRebindCandidateLocked(mob))
-                    continue;
-                if (!DoesMobMatchStateType(mob, type))
-                    continue;
-
-                double dx;
-                double dy;
-                try
-                {
-                    dx = GetWorldX(mob) - x;
-                    dy = GetWorldY(mob) - y;
-                }
-                catch
-                {
-                    continue;
-                }
-
-                if (!double.IsFinite(dx) || !double.IsFinite(dy))
-                    continue;
-
-                var distanceSq = dx * dx + dy * dy;
-                if (distanceSq > maxDistanceSq)
-                    continue;
-
-                GetMobWorldCells(mob, out var mobCx, out var mobCy);
-                var cellExact = mobCx == entryCx && mobCy == entryCy;
-
-                var isBound = MobToId.TryGetValue(mob, out _);
-                if (isBound)
-                {
-                    // Already owned by another NetId. A same-cell same-type "twin" means the host
-                    // gave one native enemy two ids; the enemy is already present, so remember the
-                    // twin for the caller instead of spawning a duplicate replica.
-                    if (cellExact)
-                        twinCount++;
-                    continue;
-                }
-
-                candidateCount++;
-                var prefer = best == null ||
-                             (cellExact && !bestCellExact) ||
-                             (cellExact == bestCellExact && distanceSq < bestDistanceSq);
-                if (prefer)
-                {
-                    if (best != null)
-                    {
-                        secondBestDistanceSq = bestDistanceSq;
-                        secondBestCellExact = bestCellExact;
-                    }
-                    bestDistanceSq = distanceSq;
-                    bestCellExact = cellExact;
-                    best = mob;
-                }
-                else if (cellExact == bestCellExact && distanceSq < secondBestDistanceSq)
-                {
-                    secondBestDistanceSq = distanceSq;
-                    secondBestCellExact = cellExact;
-                }
-            }
-
-            if (best == null)
-            {
-                duplicateTwin = twinCount > 0;
-                return false;
-            }
-
-            if (candidateCount > 1 &&
-                secondBestDistanceSq < double.MaxValue &&
-                secondBestCellExact == bestCellExact)
-            {
-                var gap = Math.Sqrt(secondBestDistanceSq) - Math.Sqrt(bestDistanceSq);
-                if (!IsBossRelatedEntity(type) && gap < ClientStateRebindMinimumGapPx)
-                    return false;
-            }
-
-            TryRebindTrackedMobSyncIdLocked(best, netId);
-            bound = best;
-            return true;
+            return BindNearestUnboundLocked(netId, type, x, y, reservedMobs, false, out bound, out duplicateTwin);
         }
     }
 }

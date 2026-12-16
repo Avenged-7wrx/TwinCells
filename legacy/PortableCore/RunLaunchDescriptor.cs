@@ -1,3 +1,5 @@
+using TwinCells.Difficulty;
+
 namespace DeadCellsMultiplayerMod.PortableCore;
 
 /// <summary>
@@ -43,8 +45,13 @@ internal sealed record RunLaunchDescriptor(
     string Route,       // real: BossRushDoor.bossRushType (native Boss Rush variant)
     string BossSequence,// RESERVED: derives from the seed; not independently transmitted
     ulong Modifiers,    // RESERVED: derives from the seed; not independently transmitted
-    string TargetArena) // real: concrete entry arena id
+    string TargetArena, // real: concrete entry arena id
+    int CoopDifficulty,
+    int CoopMode)
 {
+    internal const string ContinueKind = "dc.LaunchMode+LoadSave";
+    internal const string NewGameKind = "dc.LaunchMode+NewGame";
+
     public bool TryValidate(out string error)
     {
         if (SessionId == Guid.Empty)
@@ -55,7 +62,7 @@ internal sealed record RunLaunchDescriptor(
             return Fail("Sequence must be positive.", out error);
         if (ProtocolVersion <= 0)
             return Fail("ProtocolVersion must be positive.", out error);
-        if (RunSeed <= 0)
+        if (RunSeed <= 0 && LaunchKind != ContinueKind)
             return Fail("RunSeed must be positive.", out error);
         if (string.IsNullOrWhiteSpace(LaunchKind))
             return Fail("LaunchKind is required.", out error);
@@ -68,6 +75,11 @@ internal sealed record RunLaunchDescriptor(
         }
         if (Difficulty < 0)
             return Fail("Difficulty cannot be negative.", out error);
+        if (CoopDifficulty is < (int)TwinCells.Difficulty.CoopDifficulty.Easy or > (int)TwinCells.Difficulty.CoopDifficulty.Hard)
+            return Fail("CoopDifficulty is invalid.", out error);
+        if (!CoopDifficultyRules.IsMode(CoopMode) ||
+            (CoopMode != CoopDifficultyRules.Ordinary && ProtocolVersion < CoopDifficultyRules.SharedLootProtocol))
+            return Fail("CoopMode is invalid.", out error);
         if (BossCells < 0)
             return Fail("BossCells cannot be negative.", out error);
         if (SaveSlot < 0)
@@ -111,7 +123,7 @@ internal sealed record RunLaunchDescriptor(
     public string ToDiagnosticString() =>
         $"session={SessionId} run={RunId} seq={Sequence} proto={ProtocolVersion} " +
         $"kind={LaunchKind} bossRush={BossRush} runSeed={RunSeed} brSeed={BossRushSeed} " +
-        $"lvlSeed={LevelGenSeed} tier={BossRushTier} diff={Difficulty} bc={BossCells} " +
+        $"lvlSeed={LevelGenSeed} tier={BossRushTier} diff={Difficulty} bc={BossCells} coopDiff={CoopDifficulty} coopMode={CoopMode} " +
         $"dlc={DlcFlags} mods={Modifiers} save={SaveSlot} level={InitialLevelId} arena={EffectiveTargetArena} " +
         $"route='{Route}' bosses='{BossSequence}'";
 

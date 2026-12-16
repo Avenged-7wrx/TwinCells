@@ -66,6 +66,7 @@ public sealed partial class CoopSyncFixes
     }
     private static void ReconcileActiveBranch()
     {
+        if(!MS.MobSyncActive && ModEntry._net?.IsHost!=true)return;
         var active=ActiveBranch();if(active?.entities==null || active.map==null)return;
         lock(Gate)
         {

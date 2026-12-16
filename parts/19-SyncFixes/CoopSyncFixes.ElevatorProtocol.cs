@@ -15,6 +15,7 @@ public sealed partial class CoopSyncFixes
 {
     // Enabled by the integrated entry point before either peer connects.
     const string ElevatorCapability="+csfelev1", ElevatorTag="CSFEL1|";
+    const int ElevatorMessageFreshMs=1500, ElevatorStateKeepaliveMs=1000;
     const BindingFlags ElevatorInstanceFlags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
     static readonly ConditionalWeakTable<NetNode,ElevatorSession> ElevatorSessions=new();
     sealed class ElevatorMessage
@@ -153,11 +154,24 @@ public sealed partial class CoopSyncFixes
             BitConverter.DoubleToInt64Bits(a.Bdy)==BitConverter.DoubleToInt64Bits(b.Bdy) && BitConverter.DoubleToInt64Bits(a.Speed)==BitConverter.DoubleToInt64Bits(b.Speed) &&
             BitConverter.DoubleToInt64Bits(a.Offset)==BitConverter.DoubleToInt64Bits(b.Offset) && a.ReceivedConnection==b.ReceivedConnection && a.ReceivedAt==b.ReceivedAt;
     }
+    readonly struct ElevatorMotion
+    {
+        readonly (int Cx,int Cy,int MoveDir,long Xr,long Yr,long Ty,long Dy,long Bdy,long Speed) Bits;
+
+        // The wire distinguishes signed zero and preserves the native endpoint representation.
+        public ElevatorMotion(ElevatorMessage state) => Bits=(state.Cx,state.Cy,state.MoveDir,
+            BitConverter.DoubleToInt64Bits(state.Xr),BitConverter.DoubleToInt64Bits(state.Yr),BitConverter.DoubleToInt64Bits(state.Ty),
+            BitConverter.DoubleToInt64Bits(state.Dy),BitConverter.DoubleToInt64Bits(state.Bdy),BitConverter.DoubleToInt64Bits(state.Speed));
+
+        public bool Matches(ElevatorMotion other) => Bits==other.Bits;
+    }
     sealed class ElevatorPeer
     {
         public object Connection;public bool Steam;public string Token,Floor;
         public long LastRequest,BuildSerial,LastSeen;
         public object PositionRecord;public long PositionSequence,PositionSeenAt;
+        // The pump replaces the peer when its connection or subscription token changes.
+        public readonly Dictionary<string,(ElevatorMotion Motion,long At)> SentStates=new();
         // Host view of this client's last RIDE report and of its presentation episode (U11).
         public string RideTrack;public bool RideOn,RidePresenting;public double RideOffset,RideMaxCorrection;
         public long RideAt,LastRide,RideLastMoving,RidePinned,RideStartedAt,RideMaxAge,RideMaxHold;
@@ -284,18 +298,18 @@ public sealed partial class CoopSyncFixes
     static bool CurrentElevatorNode(NetNode net) => ElevatorModuleInitialized && net!=null &&
         ReferenceEquals(net,ModEntry._net) && !RejectedConnections.TryGetValue(net,out _) && net.IsAlive;
     static bool FreshElevatorMessage(ElevatorMessage message,long now) => message.ReceivedAt>0 &&
-        now>=message.ReceivedAt && now-message.ReceivedAt<=(message.Kind=="SUB"?3000:1500);
+        now>=message.ReceivedAt && now-message.ReceivedAt<=(message.Kind=="SUB"?3000:ElevatorMessageFreshMs);
     static object ElevatorConnection(NetNode net,int id,out bool steam)
     {
-        steam=false;var gate=typeof(NetNode).GetField("_clientsLock",ElevatorInstanceFlags).GetValue(net);
-        lock(gate)
+        steam=false;
+        lock(CsfWire.ClientsLock(net))
         {
             // gc-opt P04: the two dictionaries in the same order without a name array, a shared key box, and HandshakeComplete
             // through a typed getter of the connection's (sealed) class instead of a boxed PropertyInfo.GetValue.
             var key=CsfElevatorBoxes.Int(id);
             for(int pass=0;pass<2;pass++)
             {
-                var values=(IDictionary)typeof(NetNode).GetField(pass==0?"_clients":"_steamClients",ElevatorInstanceFlags).GetValue(net);
+                var values=CsfWire.Clients(net,pass==1);
                 if(values==null || !values.Contains(key))continue;
                 var connection=values[key];
                 if(!(pass==0?CsfElevatorConnections.ClientReady:CsfElevatorConnections.SteamReady)(connection))continue;
@@ -304,26 +318,31 @@ public sealed partial class CoopSyncFixes
         }
         return null;
     }
-    static void ElevatorSendPeer(NetNode net,int id,ElevatorPeer peer,ElevatorMessage message)
+    static string EncodeElevatorPeerMessage(ElevatorPeer peer,ElevatorMessage message,string nonce)
     {
-        if(!CurrentElevatorNode(net))return;
+        message.ConnectionNonce=nonce;message.BuildSerial=peer.BuildSerial;
+        return ElevatorEncode(message);
+    }
+    static bool ElevatorSendPeer(NetNode net,int id,ElevatorPeer peer,ElevatorMessage message)
+    {
+        if(!CurrentElevatorNode(net))return false;
         var connection=ElevatorConnection(net,id,out var steam);
-        if(connection==null || !ReferenceEquals(connection,peer.Connection) || steam!=peer.Steam)return;
-        if(!HostConnections.TryGetValue(connection,out var context))return;
-        message.ConnectionNonce=context.Nonce;message.BuildSerial=peer.BuildSerial;
-        var method=typeof(NetNode).GetMethod(steam?"SendLineToSteamClientSafe":"SendLineToClientSafe",ElevatorInstanceFlags);
+        if(connection==null || !ReferenceEquals(connection,peer.Connection) || steam!=peer.Steam)return false;
+        if(!HostConnections.TryGetValue(connection,out var context))return false;
+        var method=CsfWire.Sender(steam);
         // gc-opt P04: the same MethodInfo.Invoke with a kept argument array (Invoke copies the arguments; cleared after).
-        var line=ElevatorEncode(message);var arguments=CsfElevatorArgs.Take(steam?3:2);arguments[0]=connection;arguments[1]=line;
+        var line=EncodeElevatorPeerMessage(peer,message,context.Nonce);
+        var arguments=CsfElevatorArgs.Take(steam?3:2);arguments[0]=connection;arguments[1]=line;
         try{method.Invoke(net,arguments);}finally{CsfElevatorArgs.Give(arguments);}
+        return true;
     }
     static void ElevatorSendHost(NetNode net,ElevatorMessage message)
     {
         if(!CurrentElevatorNode(net) || !ClientConnections.TryGetValue(net,out var context) || !ElevatorSessions.TryGetValue(net,out var session) || !session.WelcomeAccepted)return;
         message.ConnectionNonce=context.Nonce;
         message.BuildSerial=session.LocalBuildSerial;
-        var method=typeof(NetNode).GetMethod("SendLineSafe",ElevatorInstanceFlags);
         var line=ElevatorEncode(message);var arguments=CsfElevatorArgs.Take(1);arguments[0]=line;   // gc-opt P04: kept argument array
-        try{method.Invoke(net,arguments);}finally{CsfElevatorArgs.Give(arguments);}
+        try{CsfElevatorArgs.HostSend.Invoke(net,arguments);}finally{CsfElevatorArgs.Give(arguments);}
     }
 
     // ---- gc-opt P04: buffers and text rules of the elevator wire line (nested Csf* holders, no outer member) ----
@@ -355,6 +374,7 @@ public sealed partial class CoopSyncFixes
     // Argument arrays for MethodInfo.Invoke, per thread, taken out while in use and given back cleared.
     private sealed class CsfElevatorArgs
     {
+        internal static readonly MethodInfo HostSend=typeof(NetNode).GetMethod(nameof(NetNode.SendLineSafe),ElevatorInstanceFlags);
         [ThreadStatic] private static object[] one,two,three;
         internal static object[] Take(int count)
         {

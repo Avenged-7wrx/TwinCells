@@ -150,8 +150,10 @@ namespace TwinCells.Tests.Parts.Bound
                 // measurement); a change of the guarded set, or of the legacy or framework code a walk follows, fails here and is
                 // re-pinned after review
                 sizes.Add("union=" + union.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                run.Check("guard-sizes-pinned", string.Join(",", sizes) == "A1Guard=55,A3Guard=67,T1Guard=4,T2Chain=28,T3Proxy=30,union=109",
-                          "guard sizes " + string.Join(",", sizes) + ", pinned A1Guard=55,A3Guard=67,T1Guard=4,T2Chain=28,T3Proxy=30,union=109");
+                // IsSyncMob now reads the host option on the current transport as well as the local menu.
+                const string pinnedSizes = "A1Guard=57,A3Guard=69,T1Guard=4,T2Chain=28,T3Proxy=30,union=111";
+                run.Check("guard-sizes-pinned", string.Join(",", sizes) == pinnedSizes,
+                          "guard sizes " + string.Join(",", sizes) + ", pinned " + pinnedSizes);
 
                 run.Check("guard-T1Guard-holds-csf", byGuard["T1Guard"].Contains(HookHub.TargetKey(prefix)) && byGuard["T1Guard"].Contains(HookHub.TargetKey(field)),
                           "T1Guard lacks CoopSyncFixes' MatchTrackedNativeLevel or Field (SRC OptHostTargets.cs:61)");

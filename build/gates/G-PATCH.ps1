@@ -112,6 +112,7 @@ try {
       $p = Join-Path $RepoRoot $pair[1]
       if (Test-Path -LiteralPath $p -PathType Leaf) { $genArgs += @($pair[0], $p); $inputs.Add($pair[1].Replace('\', '/')) }
     }
+    if ($inputs.Contains('docs/p1-counters.tsv')) { $genArgs += '-HistoricalDigest' }
     if ($M1Exit) { $genArgs += '-M1Exit' }
     $genLog = @(& (Join-Path $PSHOME 'pwsh.exe') -NoProfile -File $gen @genArgs 2>&1 | ForEach-Object { [string]$_ })
     $genCode = $LASTEXITCODE

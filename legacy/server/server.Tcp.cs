@@ -5,7 +5,6 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Threading;
-using System.Threading.Channels;
 using System.Threading.Tasks;
 using DeadCellsMultiplayerMod;
 using Serilog;
@@ -68,16 +67,18 @@ public sealed partial class NetNode
         while (!ct.IsCancellationRequested && attempt < maxAttempts)
         {
             attempt++;
+            var currentAttempt = attempt;
             MainThreadPump.EnqueueMainThreadCoalesced("net:client-connect-attempt", () =>
             {
                 if (IsCurrentNetworkSession())
-                    LobbySession.NotifyClientConnectAttempt(attempt);
+                    LobbySession.NotifyClientConnectAttempt(currentAttempt);
             });
+            TcpClient? tcp = null;
             try
             {
                 _log.Information("[NetNode] Client connecting to {dest}", _destEp);
 
-                var tcp = new TcpClient(AddressFamily.InterNetwork);
+                tcp = new TcpClient(AddressFamily.InterNetwork);
                 tcp.NoDelay = true;
 
                 using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -86,6 +87,7 @@ public sealed partial class NetNode
                 await tcp.ConnectAsync(_destEp.Address, _destEp.Port, timeoutCts.Token).ConfigureAwait(false);
                 ConfigureTcpSocketKeepAlive(tcp);
                 _client = tcp;
+                _tcpClientWrites = new();
                 _stream = tcp.GetStream();
 
                 _log.Information("[NetNode] Client connected to {dest}", _destEp);
@@ -97,9 +99,14 @@ public sealed partial class NetNode
                 _recvTask = Task.Run(() => RecvLoop(_stream!, ct, 1, null));
                 return;
             }
-            catch (OperationCanceledException) { break; }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                tcp?.Dispose();
+                break;
+            }
             catch (Exception ex)
             {
+                tcp?.Dispose();
                 CloseClientConnection();
                 _log.Warning("[NetNode] Client connect error: {msg}", ex.Message);
                 if (attempt >= maxAttempts)
@@ -121,10 +128,10 @@ public sealed partial class NetNode
     {
         try
         {
-            while (!ct.IsCancellationRequested && _listener != null)
+            while (!ct.IsCancellationRequested && _listener is { } listener)
             {
-                var tcp = await _listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
-                if (ct.IsCancellationRequested)
+                var tcp = await listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
+                if (_disposed || ct.IsCancellationRequested)
                 {
                     try { tcp.Close(); } catch { }
                     break;
@@ -141,13 +148,18 @@ public sealed partial class NetNode
                 var connection = new ClientConnection(tcp, assignedId);
                 lock (_clientsLock)
                 {
+                    if (_disposed)
+                    {
+                        connection.Dispose();
+                        break;
+                    }
                     _clients[assignedId] = connection;
                     _connectedClientCount = CountCompletedHostClientsLocked();
                 }
 
                 _log.Information("[NetNode] Host accepted {ep}", connection.RemoteEndPoint);
 
-                await SendLineToClientSafe(connection, BuildWelcomeLine()).ConfigureAwait(false);
+                if (!await SendJoinWelcome(connection, ct).ConfigureAwait(false)) continue;
 
                 // Identity BEFORE state. Handling "ID|" is what makes the joining peer adopt the
                 // Client role, and the launch coordinator refuses a RUNCOMMIT from a peer whose role
@@ -155,10 +167,14 @@ public sealed partial class NetNode
                 // client rejected a perfectly valid launch it would never be offered again, and sat
                 // in the lobby. (The Steam path already sent WELCOME+ID before its cached state,
                 // which is why this reproduced far more readily over direct IP.)
-                await SendLineToClientSafe(connection, $"ID|{assignedId}\n").ConfigureAwait(false);
+                _ = Task.Run(() => RecvLoop(connection.Stream, ct, assignedId, connection));
 
                 if (_role == NetRole.Host)
                 {
+                    if (!await AwaitWorldReplay(connection, ct).ConfigureAwait(false))
+                        continue;
+                    long replayGeneration;
+                    string? baseline;
                     int? cachedBossRune;
                     int? cachedSeed;
                     int? cachedRunSeedSequence;
@@ -178,10 +194,16 @@ public sealed partial class NetNode
                     string? cachedHeroHeadSkin;
                     string? cachedCoopId;
                     bool cachedHasContinueSave;
-                    double? cachedMobsHpMult;
-                    double? cachedBossesHpMult;
+                    string? cachedDifficultyMobSync;
+                    lock (_clientsLock)
                     lock (_hostCacheSync)
                     {
+                        if (!StartReplayLocked(connection, out replayGeneration, out baseline))
+                        {
+                            // The boundary moved after await. The old snapshot must never launch.
+                            _ = Task.Run(() => CloseReplayPeer(connection));
+                            continue;
+                        }
                         cachedBossRune = _cachedHostBossRune;
                         cachedSeed = _cachedHostSeed;
                         cachedRunSeedSequence = _cachedHostRunSeedSequence;
@@ -204,73 +226,83 @@ public sealed partial class NetNode
                         cachedHeroHeadSkin = _cachedHostHeroHeadSkin;
                         cachedCoopId = _cachedHostCoopId;
                         cachedHasContinueSave = _cachedHostHasContinueSave;
-                        cachedMobsHpMult = _cachedHostMobsHpMult;
-                        cachedBossesHpMult = _cachedHostBossesHpMult;
+                        cachedDifficultyMobSync = _cachedDifficultyMobSync;
                     }
 
-                    if (cachedSerializerSeq.HasValue && cachedSerializerUid.HasValue)
-                        await SendLineToClientSafe(connection, $"HXSYNC|{cachedSerializerSeq.Value}|{cachedSerializerUid.Value}\n").ConfigureAwait(false);
+                    if (baseline == null || !await AwaitBaselineReceipt(connection, replayGeneration, baseline, ct).ConfigureAwait(false))
+                        continue;
+                    try
+                    {
+                        await SendReplayLine(connection, replayGeneration, $"ID|{assignedId}\n").ConfigureAwait(false);
+                        if (_ownRoomLine is { } ownRoom) await SendReplayLine(connection, replayGeneration, ownRoom).ConfigureAwait(false);
+                        if (TwinCells.Pairs.PairMode.Enabled || _pairLink != null) continue;
+                        if (cachedSerializerSeq.HasValue && cachedSerializerUid.HasValue)
+                            await SendReplayLine(connection, replayGeneration, $"HXSYNC|{cachedSerializerSeq.Value}|{cachedSerializerUid.Value}\n").ConfigureAwait(false);
 
-                    if (cachedBossRune.HasValue)
-                        await SendLineToClientSafe(connection, $"BOSSRUNE|{cachedBossRune.Value}\n").ConfigureAwait(false);
+                        if (cachedBossRune.HasValue)
+                            await SendReplayLine(connection, replayGeneration, $"BOSSRUNE|{cachedBossRune.Value}\n").ConfigureAwait(false);
 
-                    if (cachedCoopId != null)
-                        await SendLineToClientSafe(connection, BuildCoopStateLine(1, cachedCoopId, cachedHasContinueSave)).ConfigureAwait(false);
+                        if (cachedCoopId != null)
+                            await SendReplayLine(connection, replayGeneration, BuildCoopStateLine(1, cachedCoopId, cachedHasContinueSave)).ConfigureAwait(false);
 
-                    if (!string.IsNullOrWhiteSpace(cachedCustomGameDataPayload))
-                        await SendLineToClientSafe(connection, $"CGDATA|{cachedCustomGameDataPayload}\n").ConfigureAwait(false);
+                        if (!string.IsNullOrWhiteSpace(cachedCustomGameDataPayload))
+                            await SendReplayLine(connection, replayGeneration, $"CGDATA|{cachedCustomGameDataPayload}\n").ConfigureAwait(false);
 
-                    if (!string.IsNullOrWhiteSpace(cachedRuneProgressPayload))
-                        await SendLineToClientSafe(connection, $"RUNEPROG|{cachedRuneProgressPayload}\n").ConfigureAwait(false);
+                        if (!string.IsNullOrWhiteSpace(cachedRuneProgressPayload))
+                            await SendReplayLine(connection, replayGeneration, $"RUNEPROG|{cachedRuneProgressPayload}\n").ConfigureAwait(false);
 
-                    // GEN carries the pending launch action the client's auto-start gate waits on.
-                    // It must precede RUNCOMMIT so the client already knows which launch kind the
-                    // committed run belongs to when the commit lands.
-                    if (!string.IsNullOrWhiteSpace(cachedGeneratePayload))
-                        await SendLineToClientSafe(connection, $"GEN|{cachedGeneratePayload}\n").ConfigureAwait(false);
+                        // GEN carries the pending launch action the client's auto-start gate waits on.
+                        // It must precede RUNCOMMIT so the client already knows which launch kind the
+                        // committed run belongs to when the commit lands.
+                        if (!string.IsNullOrWhiteSpace(cachedGeneratePayload))
+                            await SendReplayLine(connection, replayGeneration, $"GEN|{cachedGeneratePayload}\n").ConfigureAwait(false);
 
-                    if (!string.IsNullOrWhiteSpace(cachedRunCommitPayload))
-                        await SendLineToClientSafe(connection, $"{RunLaunchWireCodec.CommitTag}|{cachedRunCommitPayload}\n").ConfigureAwait(false);
+                        if (!string.IsNullOrWhiteSpace(cachedRunCommitPayload))
+                            await SendReplayLine(connection, replayGeneration, $"{RunLaunchWireCodec.CommitTag}|{cachedRunCommitPayload}\n").ConfigureAwait(false);
 
-                    if (cachedSeed.HasValue && cachedRunSeedSequence.HasValue)
-                        await SendLineToClientSafe(
-                            connection,
-                            $"SEED|{cachedRunSeedSequence.Value}|{cachedSeed.Value}|{cachedLaunchKind ?? string.Empty}\n").ConfigureAwait(false);
+                        if (cachedSeed.HasValue && cachedRunSeedSequence.HasValue)
+                            await SendReplayLine(
+                                connection, replayGeneration,
+                                $"SEED|{cachedRunSeedSequence.Value}|{cachedSeed.Value}|{cachedLaunchKind ?? string.Empty}\n").ConfigureAwait(false);
 
-                    // A late joiner must receive the authoritative current level before RUNEXEC
-                    // can auto-start it. Keeping execute ahead of LSEED/LGRAPH recreated the old
-                    // race where a fast client entered LevelGen while the large graph packet was
-                    // still behind the execute packet on a real network. Client launch state is
-                    // order-independent, so prerequisites can safely be replayed first.
-                    if (cachedLevelDescPayload != null)
-                        await SendLineToClientSafe(connection, $"LDESC|{cachedLevelDescPayload}\n").ConfigureAwait(false);
+                        // A late joiner must receive the authoritative current level before RUNEXEC
+                        // can auto-start it. Keeping execute ahead of LSEED/LGRAPH recreated the old
+                        // race where a fast client entered LevelGen while the large graph packet was
+                        // still behind the execute packet on a real network. Client launch state is
+                        // order-independent, so prerequisites can safely be replayed first.
+                        if (cachedLevelDescPayload != null)
+                            await SendReplayLine(connection, replayGeneration, $"LDESC|{cachedLevelDescPayload}\n").ConfigureAwait(false);
 
-                    for (var i = 0; i < cachedLevelSeedPayloads.Count; i++)
-                        await SendLineToClientSafe(connection, $"LSEED|{cachedLevelSeedPayloads[i]}\n").ConfigureAwait(false);
+                        for (var i = 0; i < cachedLevelSeedPayloads.Count; i++)
+                            await SendReplayLine(connection, replayGeneration, $"LSEED|{cachedLevelSeedPayloads[i]}\n").ConfigureAwait(false);
 
-                    for (var i = 0; i < cachedLevelGraphPayloads.Count; i++)
-                        await SendLineToClientSafe(connection, $"LGRAPH|{cachedLevelGraphPayloads[i]}\n").ConfigureAwait(false);
+                        for (var i = 0; i < cachedLevelGraphPayloads.Count; i++)
+                            await SendReplayLine(connection, replayGeneration, $"LGRAPH|{cachedLevelGraphPayloads[i]}\n").ConfigureAwait(false);
 
-                    if (!string.IsNullOrWhiteSpace(cachedRunExecutePayload))
-                        await SendLineToClientSafe(connection, $"{RunLaunchWireCodec.ExecuteTag}|{cachedRunExecutePayload}\n").ConfigureAwait(false);
+                        if (cachedDifficultyMobSync != null)
+                            await SendReplayLine(connection, replayGeneration, cachedDifficultyMobSync).ConfigureAwait(false);
 
-                    if (!string.IsNullOrWhiteSpace(cachedHeroSkin))
-                        await SendLineToClientSafe(connection, BuildTaggedLine("SKIN", 1, cachedHeroSkin)).ConfigureAwait(false);
-                    if (!string.IsNullOrWhiteSpace(cachedHeroHeadSkin))
-                        await SendLineToClientSafe(connection, BuildTaggedLine("HEAD", 1, cachedHeroHeadSkin)).ConfigureAwait(false);
+                        if (!string.IsNullOrWhiteSpace(cachedRunExecutePayload))
+                            await SendReplayLine(connection, replayGeneration, $"{RunLaunchWireCodec.ExecuteTag}|{cachedRunExecutePayload}\n").ConfigureAwait(false);
 
-                    if (cachedMobsHpMult.HasValue && cachedBossesHpMult.HasValue)
-                        await SendLineToClientSafe(connection, $"HPMULT|{cachedMobsHpMult.Value.ToString(CultureInfo.InvariantCulture)}|{cachedBossesHpMult.Value.ToString(CultureInfo.InvariantCulture)}\n").ConfigureAwait(false);
+                        if (!string.IsNullOrWhiteSpace(cachedHeroSkin))
+                            await SendReplayLine(connection, replayGeneration, BuildTaggedLine("SKIN", 1, cachedHeroSkin)).ConfigureAwait(false);
+                        if (!string.IsNullOrWhiteSpace(cachedHeroHeadSkin))
+                            await SendReplayLine(connection, replayGeneration, BuildTaggedLine("HEAD", 1, cachedHeroHeadSkin)).ConfigureAwait(false);
 
-                    if (!string.IsNullOrWhiteSpace(cachedRunReadyPayload))
-                        await SendLineToClientSafe(connection, $"{RunLaunchWireCodec.ReadyTag}|{cachedRunReadyPayload}\n").ConfigureAwait(false);
+                        if (!string.IsNullOrWhiteSpace(cachedRunReadyPayload))
+                            await SendReplayLine(connection, replayGeneration, $"{RunLaunchWireCodec.ReadyTag}|{cachedRunReadyPayload}\n").ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        await FinishReplay(connection).ConfigureAwait(false);
+                    }
                 }
 
                 await SendKnownUsersToClientSafe(connection).ConfigureAwait(false);
                 if (_role == NetRole.Host && TryBuildLocalHpLine(out var localHpLine))
                     await SendLineToClientSafe(connection, localHpLine).ConfigureAwait(false);
 
-                _ = Task.Run(() => RecvLoop(connection.Stream, ct, assignedId, connection));
             }
         }
         catch (OperationCanceledException) { }
@@ -285,22 +317,22 @@ public sealed partial class NetNode
     {
         using var recvCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var recvCt = recvCts.Token;
-        var incomingLines = Channel.CreateBounded<string>(new BoundedChannelOptions(PendingNetworkLineLimit)
-        {
-            SingleReader = true,
-            SingleWriter = true,
-            FullMode = BoundedChannelFullMode.Wait,
-            AllowSynchronousContinuations = false
-        });
-
+        if (sender != null) sender.ReceiveCancellation = recvCts;
         try
         {
-            var readTask = ReadIncomingLinesLoop(stream, incomingLines.Writer, senderId, recvCt);
-            var processTask = ProcessIncomingLinesLoop(incomingLines.Reader, senderId, sender, recvCts, recvCt);
-            var handshakeTask = sender == null
-                ? Task.CompletedTask
+            if (sender == null && !await AwaitClientPublication(recvCt).ConfigureAwait(false))
+                return;
+            var handshake = sender == null ? EnforceClientHandshakeTimeout(recvCts, recvCt)
                 : EnforceTcpHandshakeTimeoutAsync(sender, recvCts, recvCt);
-            await Task.WhenAll(readTask, processTask, handshakeTask).ConfigureAwait(false);
+            try
+            {
+                await ReceiveTcpStreamAsync(stream, senderId, sender, recvCt).ConfigureAwait(false);
+            }
+            finally
+            {
+                recvCts.Cancel();
+                try { await handshake.ConfigureAwait(false); } catch (OperationCanceledException) { }
+            }
         }
         catch (OperationCanceledException) when (recvCt.IsCancellationRequested) { }
         catch (ObjectDisposedException) { }
@@ -322,117 +354,72 @@ public sealed partial class NetNode
         }
     }
 
-    private async Task ReadIncomingLinesLoop(NetworkStream stream, ChannelWriter<string> writer, int? senderId, CancellationToken ct)
+    private async Task ReceiveTcpStreamAsync(Stream stream, int? senderId, ClientConnection? sender, CancellationToken ct)
     {
-        var buf = new byte[4096];
-        var sb = new StringBuilder();
-
         try
         {
-            while (!ct.IsCancellationRequested)
-            {
-                int n = await stream.ReadAsync(buf.AsMemory(0, buf.Length), ct).ConfigureAwait(false);
-                if (n <= 0)
-                    break;
-
-                sb.Append(Encoding.UTF8.GetString(buf, 0, n));
-                if (sb.Length > MaxProtocolLineChars)
-                    throw new InvalidDataException($"Incoming protocol line exceeded {MaxProtocolLineChars} characters.");
-
-                while (TryReadBufferedLine(sb, out var line))
-                {
-                    if (line.Length == 0)
-                        continue;
-
-                    NoteIncomingHandshakeLine(line);
-
-                    // Resolve fast-path lines here rather than after the ordered channel. Mob
-                    // traffic needs no game thread, and a control line waiting on a full
-                    // main-thread queue would otherwise head-of-line block every movement
-                    // snapshot behind it — and then the socket read itself.
-                    if (TryHandleFastPathLine(line, senderId))
-                        continue;
-
-                    await writer.WriteAsync(line, ct).ConfigureAwait(false);
-                }
-            }
+            await ReadIncomingLinesLoop(stream, senderId, sender, ct).ConfigureAwait(false);
+            await InboxFor(sender).FinishAtEof().WaitAsync(ct).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-        catch (ObjectDisposedException) { }
-        catch (Exception ex)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            _log.Warning("[NetNode] Recv read error: {msg}", ex.Message);
-        }
-        finally
-        {
-            writer.TryComplete();
+            _ = InboxFor(sender).Retire();
         }
     }
 
-    private async Task ProcessIncomingLinesLoop(
-        ChannelReader<string> reader,
-        int? senderId,
-        ClientConnection? sender,
-        CancellationTokenSource recvCts,
-        CancellationToken ct)
+    private async Task ReadIncomingLinesLoop(Stream stream, int? senderId, ClientConnection? sender, CancellationToken ct)
     {
-        try
+        var buf = new byte[4096];
+        var decoder = Encoding.UTF8.GetDecoder();
+        var chars = new char[buf.Length * 2];
+        int head = 0, end = 0;
+        while (!ct.IsCancellationRequested)
         {
-            while (await reader.WaitToReadAsync(ct).ConfigureAwait(false))
+            int n = await stream.ReadAsync(buf.AsMemory(), ct).ConfigureAwait(false);
+            if (n <= 0) return;
+            long arrival = MotionNow();
+            // A read can end inside a UTF-8 scalar. Only the unfinished line survives
+            // between reads, and its prefix has already been scanned for LF.
+            int space = Encoding.UTF8.GetMaxCharCount(n);
+            if (head != 0 && (head >= chars.Length / 2 || end + space > chars.Length))
             {
-                while (reader.TryRead(out var line))
-                {
-                    var lineCopy = line;
-
-                    await MainThreadPump.EnqueueNetworkMainThreadAsync(() =>
-                    {
-                        if (!IsCurrentNetworkSession())
-                            return;
-                        if (sender != null && sender.Refused)
-                            return;
-
-                        try
-                        {
-                            if (!HandleLine(lineCopy, senderId, out var forwardLine))
-                            {
-                                if (_role == NetRole.Host && sender != null &&
-                                    lineCopy.StartsWith("HELLO", StringComparison.OrdinalIgnoreCase) && sender.TryMarkRefused())
-                                {
-                                    ScheduleRefusedTcpPeerClose(recvCts, ct);
-                                    return;
-                                }
-
-                                try { recvCts.Cancel(); } catch { }
-                                return;
-                            }
-
-                            if (_role == NetRole.Host && sender != null && forwardLine != null)
-                                ForwardLineToOtherClients(sender, forwardLine);
-                        }
-                        catch (Exception ex)
-                        {
-                            _log.Warning("[NetNode] HandleLine(main-thread) failed: {msg}", ex.Message);
-                        }
-                    }, ct).ConfigureAwait(false);
-                }
+                Array.Copy(chars, head, chars, 0, end - head);
+                end -= head;
+                head = 0;
             }
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-        catch (Exception ex)
-        {
-            _log.Warning("[NetNode] Recv process error: {msg}", ex.Message);
+            if (end + space > chars.Length)
+                Array.Resize(ref chars, Math.Min(chars.Length * 2, MaxProtocolLineChars + Encoding.UTF8.GetMaxCharCount(buf.Length)));
+            int scan = end;
+            end += decoder.GetChars(buf, 0, n, chars, end, flush: false);
+            while (TryReadBufferedLine(chars.AsSpan(0, end), ref head, scan, out var line))
+            {
+                if (line.Length == 0) continue;
+                try
+                {
+                    await DispatchReceivedLine(line, arrival, senderId, sender).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    CloseFailedReader(sender, senderId, line, ex);
+                    return;
+                }
+                if (IsTerminal(line)) return;
+            }
+            if (head == end) head = end = 0;
         }
     }
 
     private void ForwardLineToOtherClients(ClientConnection sender, string line)
     {
+        if (!MayForwardInteraction(line)) return;
+        bool tagged = NeedsBranchSupport(line);
         List<ClientConnection> snapshot;
         lock (_clientsLock)
         {
             snapshot = new List<ClientConnection>(_clients.Count);
             foreach (var c in _clients.Values)
             {
-                if (c.AssignedId != sender.AssignedId)
+                if (c.AssignedId != sender.AssignedId && (!tagged || c.BranchSupport))
                     snapshot.Add(c);
             }
         }
@@ -445,30 +432,37 @@ public sealed partial class NetNode
 
     internal void CleanupHostClient(ClientConnection sender)
     {
+        var idle = sender.Receive.Retire();
+        if (!idle.IsCompleted)
+        {
+            _ = idle.ContinueWith(_ => CleanupHostClient(sender), TaskScheduler.Default);
+            return;
+        }
         var wasConnected = sender.HandshakeComplete;
         bool hasClients;
         lock (_clientsLock)
         {
+            if (!IsCurrentPeerLocked(sender))
+                return;
+            // The existing receive-queue guard also drops callbacks from this retired instance.
+            sender.TryMarkRefused();
             _clients.Remove(sender.AssignedId);
+            RemoveRestartPeer(sender);
             _connectedClientCount = CountCompletedHostClientsLocked();
             hasClients = _connectedClientCount > 0;
         }
 
+        RetirePair(sender);
         sender.Dispose();
-
-        if (sender.AssignedId >= 2)
-        {
-            lock (_usedClientIds)
-            {
-                _usedClientIds.Remove(sender.AssignedId);
-            }
-        }
 
         lock (_sync)
         {
             RemovePendingPeerStateLocked(sender.AssignedId);
             _hasRemote = hasClients;
         }
+        // The old instance owns the slot until its pending world/ghost state is gone.
+        lock (_usedClientIds)
+            _usedClientIds.Remove(sender.AssignedId);
 
         if (wasConnected)
         {
@@ -481,7 +475,7 @@ public sealed partial class NetNode
             {
                 MainThreadPump.EnqueueCriticalMainThreadCoalesced("net:remote-disconnected", () =>
                 {
-                    if (IsCurrentNetworkSession())
+                    if (IsDepartedSlotVacant(sender.AssignedId, last: true))
                         LobbySession.NotifyRemoteDisconnected(_role);
                 });
             }
@@ -492,16 +486,31 @@ public sealed partial class NetNode
                 // only correct when the last client leaves the session.
                 MainThreadPump.EnqueueCriticalMainThreadCoalesced("net:remote-left", () =>
                 {
-                    if (IsCurrentNetworkSession())
+                    if (IsDepartedSlotVacant(sender.AssignedId, last: false))
                         ModEntry.Instance?.HandleNetworkDisconnectGhostCleanup(_role);
                 });
             }
         }
     }
 
+    // Keep the queued generation through the synchronous Harmony sender call. The
+    // TCP writer captures it before the scope ends and checks it after taking SendLock.
+    [ThreadStatic] private static (NetNode? Node, ClientConnection? Peer, long Generation) s_queuedTcpAdmission;
+
+    private Task SendQueuedTcpLine(ClientConnection client, string line, long admission)
+    {
+        var previous = s_queuedTcpAdmission;
+        s_queuedTcpAdmission = (this, client, admission);
+        try { return SendLineToClientSafe(client, line); }
+        finally { s_queuedTcpAdmission = previous; }
+    }
+
     internal Task SendLineToClientSafe(ClientConnection client, string line)
     {
-        return SendLineToStreamSafe(client.Stream, client.SendLock, line);
+        long? admission = ReferenceEquals(s_queuedTcpAdmission.Node, this) && ReferenceEquals(s_queuedTcpAdmission.Peer, client)
+            ? s_queuedTcpAdmission.Generation
+            : null;
+        return SendLineToStreamSafe(client.Stream, client.SendLock, ExitForPeer(line, client.BranchSupport), client, admission);
     }
 
     private async Task SendKnownUsersToClientSafe(ClientConnection connection)

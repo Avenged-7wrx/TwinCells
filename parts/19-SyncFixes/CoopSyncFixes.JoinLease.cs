@@ -90,8 +90,33 @@ public sealed partial class CoopSyncFixes
     private static bool DeferNativeTransitionLoad(Delegate original,LevelTransition cine)
     {
         if(!HoldJoiningTransition(cine))return false;
+        var net = ModEntry._net;
+        // The replacement Game has no level yet. LevelTransition.hx:127 loads its first
+        // level inline so Game.update can read curLevel.entitiesByClass on this same tick.
+        if (net is { ManualRestartDepartingWorld: not null, HostLoadingGeneration: > 0 } &&
+            cine.parent is dc.pr.Game { destroyed: false, curLevel: null })
+        {
+            Log.Information("[CoopSyncFixes] Loading first level synchronously during host manual restart g={Generation} with an active join lease", net.HostLoadingGeneration);
+            return false;
+        }
+        // On the client, Loading starts only after the restart seed and graph are claimed.
+        // The departing world's join may still be finalizing when the replacement loads.
+        if (net is { IsHost: false, IsAlive: true, RestartPending: true } &&
+            cine.parent is dc.pr.Game { destroyed: false, curLevel: null } replacement)
+        {
+            long generation;
+            lock (net.RestartSync)
+                generation = net.Restart.Phase == TwinCells.Restart.RestartPhase.Loading &&
+                    net.RestartPreviousWorld is { } previous && previous.HashlinkPointer != replacement.HashlinkPointer
+                    ? net.Restart.Generation : 0;
+            if (generation > 0)
+            {
+                Log.Information("[CoopSyncFixes] Loading first level synchronously during client restart g={Generation} with a finalizing join", generation);
+                return false;
+            }
+        }
         if(!NativeTransitionGates.Exists(g=>g.Cine.HashlinkPointer==cine.HashlinkPointer))
-            NativeTransitionGates.Add(new NativeTransitionGate {Net=ModEntry._net,Cine=cine,Original=original});
+            NativeTransitionGates.Add(new NativeTransitionGate {Net=net,Cine=cine,Original=original});
         return true;
     }
     private static void TickNativeTransitionGates()

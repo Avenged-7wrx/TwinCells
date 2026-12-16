@@ -40,6 +40,9 @@ public static class BossSyncHelpers
         "Calliope",
         "Euterpe",
         "Kleio",
+        "AmazonSurvival",
+        "AmazonTactic",
+        "AmazonBrutal",
         "Death",
         "DeathBoss",
         "Dooku",
@@ -69,6 +72,7 @@ public static class BossSyncHelpers
         {
             // Some generated DLC proxies do not preserve the native base type, but the active
             // Level still exposes the authoritative primary boss reference.
+            if (mob is dc.en.mob.AmazonBase servant) return servant.inBossRoom();
             var level = mob._level;
             if (level != null && ReferenceEquals(level.boss, mob))
                 return true;
@@ -115,6 +119,7 @@ public static class BossSyncHelpers
 
         try
         {
+            if (mob is dc.en.mob.AmazonBase servant) return servant.inBossRoom();
             var level = mob._level;
             if (level != null && ReferenceEquals(level.boss, mob))
                 return true;
@@ -302,19 +307,10 @@ public static class BossSyncHelpers
         if (mob == null)
             return 1;
 
-        var baseMultiplier = playerCount > 1
-            ? (IsBossMob(mob)
-                ? 1 + (playerCount - 1) * BossSyncConstants.BossHpMultiplierPerPlayer
-                : 1 + (playerCount - 1) * BossSyncConstants.RegularMobHpMultiplierPerPlayer)
+        return playerCount > 1
+            ? 1 + (playerCount - 1) * (IsBossMob(mob)
+                ? BossSyncConstants.BossHpMultiplierPerPlayer
+                : BossSyncConstants.RegularMobHpMultiplierPerPlayer)
             : 1.0;
-
-        var userMultiplier = IsBossMob(mob)
-            ? MultiplayerSettingsStorage.BossesHpMultiplier
-            : MultiplayerSettingsStorage.MobsHpMultiplier;
-
-        if (double.IsNaN(userMultiplier) || double.IsInfinity(userMultiplier) || userMultiplier <= 0)
-            userMultiplier = 1;
-
-        return baseMultiplier * userMultiplier;
     }
 }

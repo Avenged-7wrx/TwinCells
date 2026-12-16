@@ -5,14 +5,14 @@
 // replaces the Alpha2 driver CoopLobby/Test-HandshakeChain.ps1, which ran the VERSION chain (LobbyVersion's prefixes with
 // CoopSyncFixes' validators, through the real HarmonyX 2.16.1, on dummy NetNode stand-ins). VERSION is not compiled in M1
 // (D-M1-13): the M1 chain is TwinCells.dll's own handshake (legacy NetNode.BuildHelloLine/BuildWelcomeLine and
-// TryValidateHandshakeLine: protocol 100 and the exact build since M0b), CoopSyncFixes' four validators and advertisers
+// TryValidateHandshakeLine, requiring the current protocol and exact build), CoopSyncFixes' four validators and advertisers
 // (part 19, ported in B10; until then the copies below, the bodies of the SRC part, CoopSyncFixes.Join.cs,
 // .CinematicPresentation.cs and .ElevatorProtocol.cs, as Alpha2's driver copied them, with CoopSyncFixes' Harmony id, priorities and
 // registration order), part 10's CAP (module 10, installed through ModuleHost.InstallForTest; its First prefix on
 // LobbySession.NotifyProtocolMismatch turns a CAP reject into the "Lobby is full" popup) and M0b's refusal classification
 // (TwinCells.Compat.PeerCompat.Classify of the values the validator reports, the text NotifyProtocolMismatch shows).
 // One mode, chain: the real legacy methods patched with the real HarmonyX in the child's default context. Each row sends one
-// line (built by the patched TwinCells advertisers for a TwinCells peer, or the exact Alpha2 / Alpha1 / 0.5.1 / CAP-reject
+// line (built by the patched TwinCells advertisers for a TwinCells peer, or the exact frozen C / Alpha2 / Alpha1 / 0.5.1 / CAP-reject
 // line) to the patched validator and checks accepted, the reported protocol, build and failure, and the UI outcome (Accepted;
 // LobbyFull when the receiving client's CAP prefix takes the line, LobbyCapRules.IsRejectBuild; otherwise
 // Refused:<PeerCompat kind>). The expected values are derived from the rules by hand (each row's comment). Then the chain's
@@ -152,7 +152,7 @@ namespace TwinCells.Tests.Parts.Bound
                 string tokens = "+csf1.3a+csfcine1+csfelev1+csfelev2";
                 run.Check("advertised-hello", ours == "HELLO|" + Product.Protocol.ToString(CultureInfo.InvariantCulture) + "|" + Product.Build + tokens + "\n", ours.TrimEnd('\n'));
                 run.Check("advertised-welcome", oursW == "WELCOME|" + Product.Protocol.ToString(CultureInfo.InvariantCulture) + "|" + Product.Build + tokens + "\n", oursW.TrimEnd('\n'));
-                string p100 = Product.Protocol.ToString(CultureInfo.InvariantCulture);
+                string protocol = Product.Protocol.ToString(CultureInfo.InvariantCulture);
                 string a2 = "0.8.91+TwinCells-Alpha2";
                 var rows = new (string Name, string Tag, string Line, bool Accepted, int Protocol, string Build, string Failure, string Ui)[]
                 {
@@ -160,22 +160,25 @@ namespace TwinCells.Tests.Parts.Bound
                     ("tc-same-hello", "HELLO", ours, true, Product.Protocol, Product.Build, "", "Accepted"),
                     ("tc-same-welcome", "WELCOME", oursW, true, Product.Protocol, Product.Build, "", "Accepted"),
                     // the same build without CoopSyncFixes: every CSF prefix refuses; Join's runs last (Normal) and its out values stand
-                    ("tc-no-csf-hello", "HELLO", "HELLO|" + p100 + "|" + Product.Build + "\n", false, 0, Product.Build, CsfJoin, "Refused:Unknown"),
+                    ("tc-no-csf-hello", "HELLO", "HELLO|" + protocol + "|" + Product.Build + "\n", false, 0, Product.Build, CsfJoin, "Refused:Unknown"),
                     // another Twin Cells build with CoopSyncFixes: the base validator refuses on the build (M0b), kind OtherTwinCellsBuild
-                    ("tc-other-hello", "HELLO", "HELLO|" + p100 + "|TwinCells-0.0.1" + tokens + "\n", false, Product.Protocol, "TwinCells-0.0.1", "build TwinCells-0.0.1 does not match " + Product.Build, "Refused:OtherTwinCellsBuild"),
-                    ("tc-other-welcome", "WELCOME", "WELCOME|" + p100 + "|TwinCells-0.0.1" + tokens + "\n", false, Product.Protocol, "TwinCells-0.0.1", "build TwinCells-0.0.1 does not match " + Product.Build, "Refused:OtherTwinCellsBuild"),
+                    ("tc-other-hello", "HELLO", "HELLO|" + protocol + "|TwinCells-0.0.1" + tokens + "\n", false, Product.Protocol, "TwinCells-0.0.1", "build TwinCells-0.0.1 does not match " + Product.Build, "Refused:OtherTwinCellsBuild"),
+                    ("tc-other-welcome", "WELCOME", "WELCOME|" + protocol + "|TwinCells-0.0.1" + tokens + "\n", false, Product.Protocol, "TwinCells-0.0.1", "build TwinCells-0.0.1 does not match " + Product.Build, "Refused:OtherTwinCellsBuild"),
+                    // Frozen C carries the same capabilities but protocol 100. Its HELLO and WELCOME must both be refused.
+                    ("frozen-c-hello", "HELLO", "HELLO|100|TwinCells-0.3.0-alpha.0" + tokens + "\n", false, 100, "TwinCells-0.3.0-alpha.0", "protocol 100 is incompatible with " + protocol, "Refused:OtherTwinCellsBuild"),
+                    ("frozen-c-welcome", "WELCOME", "WELCOME|100|TwinCells-0.3.0-alpha.0" + tokens + "\n", false, 100, "TwinCells-0.3.0-alpha.0", "protocol 100 is incompatible with " + protocol, "Refused:OtherTwinCellsBuild"),
                     // Alpha2 (VERSION's token first, then the CSF tokens): CSF passes, the base validator refuses protocol 19, kind Alpha2
-                    ("alpha2-hello", "HELLO", "HELLO|19|" + a2 + tokens + "\n", false, 19, a2, "protocol 19 is incompatible with " + p100, "Refused:Alpha2"),
-                    ("alpha2-welcome", "WELCOME", "WELCOME|19|" + a2 + tokens + "\n", false, 19, a2, "protocol 19 is incompatible with " + p100, "Refused:Alpha2"),
+                    ("alpha2-hello", "HELLO", "HELLO|19|" + a2 + tokens + "\n", false, 19, a2, "protocol 19 is incompatible with " + protocol, "Refused:Alpha2"),
+                    ("alpha2-welcome", "WELCOME", "WELCOME|19|" + a2 + tokens + "\n", false, 19, a2, "protocol 19 is incompatible with " + protocol, "Refused:Alpha2"),
                     // Alpha1 (CoopSyncFixes without RIDE): CSF passes, protocol 19 without the Alpha2 token, kind OriginalMod
-                    ("alpha1-hello", "HELLO", "HELLO|19|0.8.91+csf1.3a+csfcine1+csfelev1\n", false, 19, "0.8.91", "protocol 19 is incompatible with " + p100, "Refused:OriginalMod"),
+                    ("alpha1-hello", "HELLO", "HELLO|19|0.8.91+csf1.3a+csfcine1+csfelev1\n", false, 19, "0.8.91", "protocol 19 is incompatible with " + protocol, "Refused:OriginalMod"),
                     // 0.5.1 (no CoopSyncFixes): CSF refuses first and reports protocol 0, so M0b's classifier sees kind Unknown (the
                     // M0b build without CSF reports protocol 19, kind OriginalMod: a text difference CSF brings back in B10)
                     ("base051-hello", "HELLO", "HELLO|19|0.8.91\n", false, 0, "0.8.91", CsfJoin, "Refused:Unknown"),
                     // a CAP reject from a full Twin Cells host (LobbyCapRules.RejectLine of our WELCOME) and from a full Alpha2 host:
                     // CSF strips its tokens, the base validator refuses protocol 0, the client's CAP prefix shows "Lobby is full"
-                    ("tc-cap-reject", "WELCOME", global::LobbyCapRules.RejectLine(oursW), false, 0, RejectBuild(global::LobbyCapRules.RejectLine(oursW)), "protocol 0 is incompatible with " + p100, "LobbyFull"),
-                    ("alpha2-cap-reject", "WELCOME", global::LobbyCapRules.RejectLine("WELCOME|19|" + a2 + tokens + "\n"), false, 0, RejectBuild(global::LobbyCapRules.RejectLine("WELCOME|19|" + a2 + tokens + "\n")), "protocol 0 is incompatible with " + p100, "LobbyFull"),
+                    ("tc-cap-reject", "WELCOME", global::LobbyCapRules.RejectLine(oursW), false, 0, RejectBuild(global::LobbyCapRules.RejectLine(oursW)), "protocol 0 is incompatible with " + protocol, "LobbyFull"),
+                    ("alpha2-cap-reject", "WELCOME", global::LobbyCapRules.RejectLine("WELCOME|19|" + a2 + tokens + "\n"), false, 0, RejectBuild(global::LobbyCapRules.RejectLine("WELCOME|19|" + a2 + tokens + "\n")), "protocol 0 is incompatible with " + protocol, "LobbyFull"),
                 };
                 foreach (var r in rows)
                 {

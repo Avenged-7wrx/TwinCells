@@ -168,9 +168,10 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             {
                 var level = mob._level;
                 var candidate = level?.boss as Mob;
-                if (candidate == null || ReferenceEquals(candidate, mob))
+                if (candidate == null || ReferenceEquals(candidate, mob) ||
+                    (mob.HashlinkPointer != IntPtr.Zero && candidate.HashlinkPointer == mob.HashlinkPointer))
                     return false;
-                if (candidate.destroyed || candidate.life <= 0)
+                if (NativeDeathCompleted(candidate) || candidate.life <= 0)
                     return false;
 
                 var handoffEntityId = 0;

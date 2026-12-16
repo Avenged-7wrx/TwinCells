@@ -2,13 +2,14 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Reflection;
 using System.Threading;
-using System.Threading.Channels;
+using System.Diagnostics;
+using TwinCells.Network;
 using DeadCellsMultiplayerMod.Tools;
 
 namespace DeadCellsMultiplayerMod;
 
 /// <summary>
-/// Unified main-thread pump: Critical coalesce, then Network Channel, then Normal UI queue.
+/// Unified main-thread pump: Frame-owned network dispatch and the regular UI queue.
 /// </summary>
 internal static class MainThreadPump
 {
@@ -39,26 +40,16 @@ internal static class MainThreadPump
     private const int MainThreadQueueMaxActionsPerPump = 64;
     private const double MainThreadQueueBudgetMs = 4.0;
 
-    private static readonly Channel<Action> _networkMainThreadQueue = Channel.CreateBounded<Action>(
-        new BoundedChannelOptions(2048)
-        {
-            SingleReader = true,
-            SingleWriter = false,
-            FullMode = BoundedChannelFullMode.Wait,
-            AllowSynchronousContinuations = false
-        });
+    private static readonly ReceiveDrain NetworkDrain = new(Stopwatch.GetTimestamp, Stopwatch.Frequency);
 
     private static readonly object CriticalMainThreadCoalesceSync = new();
     private static readonly Dictionary<string, Action> _criticalCoalescedActions = new(StringComparer.Ordinal);
     private static readonly ConcurrentQueue<string> _criticalCoalescedKeys = new();
     private const int MainThreadQueueMaxPendingCritical = 64;
-    private const int MainThreadQueueBurstActionsPerPump = 768;
-    private const int MainThreadQueueBurstBacklogThreshold = 96;
     private static long _lastMainThreadCoalescedDropLogTicks;
 
     internal static void ResetMainThreadQueuesLocked()
     {
-        while (_networkMainThreadQueue.Reader.TryRead(out _)) { }
         while (_criticalCoalescedKeys.TryDequeue(out _)) { }
         lock (CriticalMainThreadCoalesceSync)
             _criticalCoalescedActions.Clear();
@@ -106,17 +97,12 @@ internal static class MainThreadPump
         Interlocked.Increment(ref _mainThreadQueueDepth);
     }
 
-    internal static ValueTask EnqueueNetworkMainThreadAsync(Action action, CancellationToken cancellationToken)
+    internal static void EnqueueClientApplication(NetNode? owner, string key, Action apply)
     {
-        if (action == null)
-            return ValueTask.CompletedTask;
-
-        return _networkMainThreadQueue.Writer.WriteAsync(action, cancellationToken);
-    }
-
-    internal static void ClearPendingNetworkMainThreadActions()
-    {
-        while (_networkMainThreadQueue.Reader.TryRead(out _)) { }
+        EnqueueCriticalMainThreadCoalesced(key, () =>
+        {
+            if (owner?.IsLiveClientOwner() == true) apply();
+        });
     }
 
     internal static void EnqueueCriticalMainThreadCoalesced(string coalesceKey, Action action)
@@ -156,59 +142,36 @@ internal static class MainThreadPump
             key);
     }
 
-    /// <summary>
-    /// Drain critical coalesced work first, then reliable network protocol actions.
-    /// </summary>
-    private static int DrainCriticalAndNetworkMainThreadQueues(int budget)
+    internal static ReceiveDrain.Frame EnterFrame() => NetworkDrain.EnterFrame();
+    internal static int ProcessNetworkFrame() => NetworkDrain.Run(RunOne, RecordOverrun);
+
+    private static void RecordOverrun(string line, double elapsed) =>
+        ReceiveLog.Overrun(LobbySession.Log, NetNode.ReceiveKind(line), elapsed);
+
+    private static bool _preferCritical = true;
+    private static string? RunOne(bool reserved)
     {
-        if (budget <= 0)
-            return 0;
-
-        var processed = 0;
-        var networkBacklog = 0;
-        if (_networkMainThreadQueue.Reader.CanCount)
-            networkBacklog = _networkMainThreadQueue.Reader.Count;
-
-        var effectiveBudget = networkBacklog >= MainThreadQueueBurstBacklogThreshold
-            ? Math.Max(budget, MainThreadQueueBurstActionsPerPump)
-            : budget;
-
-        while (processed < effectiveBudget)
+        var net = LobbySession.NetRef;
+        if (!reserved && net?.RunOneReceive(false) is { } ordinary) return ordinary;
+        // Alternate the first opportunity when both control sources stay busy,
+        // including frames where the very first action consumes the entire budget.
+        if (reserved && !_preferCritical && net?.RunOneReceive(true) is { } control)
         {
-            Action? action = null;
-
-            if (_criticalCoalescedKeys.TryDequeue(out var criticalKey))
-            {
-                lock (CriticalMainThreadCoalesceSync)
-                {
-                    _criticalCoalescedActions.TryGetValue(criticalKey, out action);
-                    _criticalCoalescedActions.Remove(criticalKey);
-                }
-            }
-            else if (_networkMainThreadQueue.Reader.TryRead(out var networkAction))
-            {
-                action = networkAction;
-            }
-            else
-            {
-                break;
-            }
-
-            if (action == null)
-                continue;
-
-            processed++;
-            try
-            {
-                action();
-            }
-            catch (Exception ex)
-            {
-                LobbySession.Log?.Warning("[NetMod] Main thread task failed: {Message}", ex.Message);
-            }
+            _preferCritical = true;
+            return control;
         }
-
-        return processed;
+        if (_criticalCoalescedKeys.TryDequeue(out var key))
+        {
+            _preferCritical = false;
+            Action? action;
+            lock (CriticalMainThreadCoalesceSync)
+                _criticalCoalescedActions.Remove(key, out action);
+            try { action?.Invoke(); }
+            catch (Exception ex) { LobbySession.Log?.Warning("[NetMod] Main thread task failed: {Message}", ex.Message); }
+            return key;
+        }
+        if (reserved && net?.RunOneReceive(true) is { } urgent) return urgent;
+        return reserved ? net?.RunOneReceive(false) : null;
     }
 
     internal static void ProcessMainThreadQueue()
@@ -233,9 +196,6 @@ internal static class MainThreadPump
         {
             LobbySession.Log?.Debug("[NetMod][Steam] Friend lobby refresh tick failed: {Message}", ex.Message);
         }
-
-        // Critical + reliable network protocol work must drain even when the UI queue is busy.
-        processed += DrainCriticalAndNetworkMainThreadQueues(MainThreadQueueMaxActionsPerPump);
 
         while (_mainThreadQueue.TryDequeue(out var workItem))
         {

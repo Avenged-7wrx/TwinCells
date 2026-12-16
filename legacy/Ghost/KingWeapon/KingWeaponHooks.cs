@@ -298,7 +298,13 @@ internal static class KingWeaponHooks
 
     private static void Hook_Entity_removeAffects(Hook_Entity.orig_removeAffects orig, Entity self, virtual_a_t_uniqId_val_ list)
     {
-        if(ShouldSuppressLocalHeroAffectMutation(self))
+        // Entity.preUpdate retries the same slot after expiry. Suppressing that
+        // removal while downed loops forever. King replay must still stay isolated.
+        // Entity.applyAttackResult (Entity.hx:1436) also loops until a spent
+        // affect 125 (shield) entry is removed, in King context too.
+        if(ShouldSuppressLocalHeroAffectMutation(self) &&
+            list is not { a: 125, val: <= 0 } &&
+            (KingWeaponSupport.IsInKingContext || list is not { t: <= 0 }))
             return;
         orig(self, list);
     }
@@ -1000,6 +1006,8 @@ internal static class KingWeaponHooks
         if(sourceWeapon is KingWeapon)
             return true;
 
+        if (Mobs.MobsSynchronization.MobsSynchronization.IsAuthoritativePeerAttack(target, sourceEntity))
+            return false;
         if(sourceEntity is KingSkin)
             return true;
 

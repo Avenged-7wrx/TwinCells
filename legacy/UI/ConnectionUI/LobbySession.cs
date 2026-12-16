@@ -27,8 +27,6 @@ namespace DeadCellsMultiplayerMod
                 _inActualRun = false;
                 _serverSeed = null;
                 _remoteSeed = null;
-                _pendingClientRestartSeed = null;
-                _pendingClientRestartReason = string.Empty;
                 _pendingAutoStart = false;
                 _autoStartTriggered = false;
                 _continueLaunchInProgress = false;
@@ -70,8 +68,12 @@ namespace DeadCellsMultiplayerMod
 
         public static void MarkInRun()
         {
+            var net = NetRef;
+            if (IsRestartInFlight(net) && !TryCompleteRestart(net!))
+                return;
             _hostRefusalNotice = null;
             int consumeSequence = 0;
+            int pendingBossDoor = 0;
             lock (Sync)
             {
                 _inActualRun = true;
@@ -84,11 +86,27 @@ namespace DeadCellsMultiplayerMod
                 // Belt-and-suspenders: once the hero is live, the current remote execute/seed
                 // sequence is definitively consumed. Prevents late host rebroadcasts from
                 // forcing unconsumed_host_launch restarts on an already-built world.
-                consumeSequence = Math.Max(_structuredLaunchExecuteSequence, _remoteSeedSequence);
-                if (consumeSequence > 0)
-                    MarkRemoteLaunchSequenceConsumedLocked(consumeSequence);
+                if (_role == NetRole.Client && _remoteSeedSequence > _consumedRemoteSeedSequence &&
+                    GameDataSync.IsBossRushLaunchKind(_remoteLaunchKind))
+                {
+                    // This is the hero in the room containing the door. Its readiness can race
+                    // the host's next descriptor and must not consume or confirm that next run.
+                    pendingBossDoor = _remoteSeedSequence;
+                }
+                else
+                {
+                    consumeSequence = Math.Max(_structuredLaunchExecuteSequence, _remoteSeedSequence);
+                    if (consumeSequence > 0)
+                        MarkRemoteLaunchSequenceConsumedLocked(consumeSequence);
+                }
             }
             ClearClientRestartPending();
+
+            if (pendingBossDoor > 0)
+            {
+                NotifyClientLaunchQueued(pendingBossDoor, reserveForDoor: true);
+                return;
+            }
 
             if (consumeSequence > 0)
             {
@@ -134,26 +152,17 @@ namespace DeadCellsMultiplayerMod
                     ClearStructuredLaunchFlagsLocked();
             }
 
+            var node = NetRef;
+            if (previous != role && previous != NetRole.None && node != null &&
+                (node.RestartPending || node.ManualRestartDepartingWorld is not null) && node.IsHost == (previous == NetRole.Host))
+                node.CloseRestartConnection();
+
             if (role != NetRole.Host)
                 StopHostRunLaunchBeacon($"role_changed_to_{role}");
 
             RunLaunchCoordinator.OnRoleChanged(previous, role);
             if (previous == NetRole.Client && role != NetRole.Client)
-            {
-                GameDataSync.SwapToLocalSerializerSync();
-                MainThreadPump.EnqueueCriticalMainThreadCoalesced("game:restore-original-user", () =>
-                {
-                    try
-                    {
-                        var main = dc.Main.Class.ME;
-                        if (main?.user != null)
-                            GameDataSync.RestoreOriginalUserState(main.user, true);
-                    }
-                    catch
-                    {
-                    }
-                });
-            }
+                GameDataSync.ClearRemoteSerializerState(restoreLocal: true, reason: "client_role_ended");
         }
 
         public static int ForceGenerateServerSeed(string reason)
@@ -184,89 +193,6 @@ namespace DeadCellsMultiplayerMod
             return false;
         }
 
-        public static void ReceiveHostRunRestart(int seed)
-        {
-            lock (Sync)
-            {
-                _remoteSeed = seed;
-                _seedArrived = true;
-                if (_role == NetRole.Client)
-                {
-                    _autoStartTriggered = false;
-                    if (_pendingClientRestartSeed.HasValue)
-                    {
-                        _pendingClientRestartSeed = seed;
-                        _pendingClientRestartReason = "host_same_run_restart";
-                        _pendingAutoStart = false;
-                    }
-                    else if (_inActualRun)
-                    {
-                        _inActualRun = false;
-                        _pendingAutoStart = false;
-                        _pendingClientRestartSeed = seed;
-                        _pendingClientRestartReason = "host_same_run_restart";
-                    }
-                    else
-                    {
-                        SignalClientLaunchProgressLocked();
-                    }
-                }
-            }
-
-            _log?.Information("[NetMod] Client received same-run restart {Seed}", seed);
-        }
-
-        internal static void QueueHostRestartFromDeath(string reason)
-        {
-            var now = DateTime.UtcNow;
-            lock (Sync)
-            {
-                if (_role != NetRole.Host)
-                    return;
-                if (now < _deathRestartCooldownUntil)
-                    return;
-                _deathRestartCooldownUntil = now.AddMilliseconds(DeathRestartCooldownMs);
-            }
-
-            MainThreadPump.EnqueueCriticalMainThreadCoalesced("game:host-restart", () =>
-            {
-                ModEntry.ResetDownedPlayersForRestart();
-
-                var game = ModEntry.Instance?.game;
-                if (game?.user == null)
-                {
-                    _log?.Warning("[NetMod] Skipping host restart ({Reason}): game not ready", reason);
-                    return;
-                }
-
-                _log?.Information("[NetMod] Host restarting run ({Reason})", reason);
-                GameDataSync.ClearPendingBossRuneReloadState();
-                GameDataSync.SendBossRune(game.user, NetRef);
-
-                // Drop old generated-level cache before announcing the restart. Otherwise a client
-                // revisiting PrisonStart could consume the PREVIOUS run's cached LSEED/LGRAPH while
-                // the host was still generating the replacement.
-                try { NetRef?.ClearCachedGeneratedLevelStateForRestart(); } catch { }
-                GameDataSync.ResetGeneratedLevelSyncForRestart();
-                GameDataSync.BeginSameRunRestart(GameDataSync.Seed);
-                try { NetRef?.SendRunRestart(GameDataSync.Seed); } catch { }
-
-                var restartLaunch = GameDataSync.BuildSameRunRestartLaunchMode();
-                try
-                {
-                    // Use Dead Cells' normal loading path on the host too. Manually destroying the
-                    // Game and immediately calling User.newGame left skin/cine/runtime objects alive
-                    // during teardown and was a major source of restart/quit crashes.
-                    RestartCurrentWorldWithLoading(game, restartLaunch);
-                }
-                catch (Exception ex)
-                {
-                    GameDataSync.CancelSameRunRestart();
-                    _log?.Warning("[NetMod] Host loading restart failed: {Message}", ex.Message);
-                }
-            });
-        }
-
         internal static void RestartCurrentWorldWithLoading(dc.pr.Game game, dc.LaunchMode launchMode)
         {
             var main = dc.Main.Class.ME;
@@ -274,6 +200,7 @@ namespace DeadCellsMultiplayerMod
                 throw new InvalidOperationException("Main is unavailable for restart launch.");
 
             PrepareCurrentWorldForRestartTransition(game);
+            Mobs.MobsSynchronization.MobsSynchronization.BeforeClientShaderLaunch();
             main.launchGame(launchMode, null, null);
         }
 
@@ -290,7 +217,8 @@ namespace DeadCellsMultiplayerMod
             // Client same-run restart tears down PrisonStart via Level.onDispose. Pre-dispose
             // Homunculi / heal hero.controller here so the later native GC pass cannot hit
             // Homunculus.dispose's unconditional hero.controller.manualLock write.
-            try { ModEntry.PrepareLevelProcessTeardown(game.curLevel, "client_restart_prepare"); } catch { }
+            var reason = NetRef?.ManualRestartDepartingWorld is not null ? "host_manual_restart_prepare" : "client_restart_prepare";
+            try { ModEntry.PrepareLevelProcessTeardown(game.curLevel, reason); } catch { }
 
             try
             {
@@ -318,11 +246,12 @@ namespace DeadCellsMultiplayerMod
             }
         }
 
-        internal static void QueueClientRestartFromHostSeed(int seed, string reason)
+        internal static void QueueClientRestartFromHostSeed(int seed, string reason, NetNode? expectedNet, long expectedGeneration)
         {
-            MarkClientRestartPending();
             MainThreadPump.EnqueueCriticalMainThreadCoalesced("game:client-restart", () =>
             {
+                if (!CanReconcileClientLaunch(expectedNet, expectedGeneration)) return;
+                MarkClientRestartPending();
                 ModEntry.ResetDownedPlayersForRestart();
 
                 var game = ModEntry.Instance?.game;
@@ -354,39 +283,6 @@ namespace DeadCellsMultiplayerMod
                     _log?.Warning("[NetMod] Client loading restart failed: {Message}", ex.Message);
                 }
             });
-        }
-
-        internal static void TryProcessPendingClientRestart()
-        {
-            int seed;
-            string reason;
-            lock (Sync)
-            {
-                if (_role != NetRole.Client || !_pendingClientRestartSeed.HasValue)
-                    return;
-
-                if (!IsRemoteRunSyncReadyForLaunchLocked())
-                    return;
-
-                seed = _pendingClientRestartSeed.Value;
-                reason = string.IsNullOrWhiteSpace(_pendingClientRestartReason)
-                    ? "host_restart"
-                    : _pendingClientRestartReason;
-                _pendingClientRestartSeed = null;
-                _pendingClientRestartReason = string.Empty;
-                _pendingAutoStart = false;
-                _autoStartTriggered = false;
-            }
-
-            QueueClientRestartFromHostSeed(seed, reason);
-        }
-
-        internal static bool HasPendingClientRestart()
-        {
-            lock (Sync)
-            {
-                return _role == NetRole.Client && _pendingClientRestartSeed.HasValue;
-            }
         }
 
         public static bool TryGetRemoteSeed(out int seed)
@@ -476,8 +372,14 @@ namespace DeadCellsMultiplayerMod
 
         public static void TickMenu(double dt)
         {
+            if (restartPairNode != null) CheckPairRestart();
             UpdateHostDisconnectCountdown();
-            TryProcessPendingClientRestart();
+            var net = NetRef;
+            if (IsRestartInFlight(net))
+            {
+                AdvanceRestart(net!);
+                return;
+            }
             if (DateTime.UtcNow < _autoStartRetryAt)
                 return;
 
@@ -486,8 +388,7 @@ namespace DeadCellsMultiplayerMod
             lock (Sync)
             {
                 if (_role == NetRole.Client &&
-                    !_inActualRun &&
-                    !_pendingClientRestartSeed.HasValue)
+                    !_inActualRun)
                 {
                     // Re-arm when late prereqs (LGRAPH / BOSSRUNE) arrive after seed/exec.
                     // Arming is sole-writer via Reevaluate; claim still requires full readiness.
@@ -531,6 +432,7 @@ namespace DeadCellsMultiplayerMod
                         return;
                     }
 
+                    if (!ReferenceEquals(net, NetRef) || IsRestartInFlight(net)) return;
                     TryAutoStartPendingLaunch(ts);
                 }
                 finally
@@ -886,7 +788,7 @@ namespace DeadCellsMultiplayerMod
                 Endpoint = null,
                 Error = string.Empty
             };
-            ApplySteamJoinResult(screen, true, join, fromOverlay: true);
+            ApplySteamJoinResult(++_steamStartRequest, screen, true, join, fromOverlay: true);
         }
 
         internal static void ShowConnectionMenu(TitleScreen screen, NetRole role)
@@ -982,10 +884,6 @@ namespace DeadCellsMultiplayerMod
                 RemoveMenuItems(screen, "About Core Modding", GetText.Instance.GetString("Play multiplayer"));
                 _inHostStatusMenu = false;
                 _inClientWaitingMenu = false;
-                if (role == NetRole.Host)
-                {
-                    SetRole(NetRole.None);
-                }
                 UiCommit();
             }
             catch (Exception ex)
@@ -999,13 +897,37 @@ namespace DeadCellsMultiplayerMod
             }
         }
 
+        private static int _steamStartRequest;
+        // The node that was current when the pending Steam lookup was selected.
+        private static NetNode? _steamJoinReplaces;
+
+        private static bool DeferSteamHandoff(NetRole role, Action resume)
+        {
+            int request = ++_steamStartRequest;
+            // StartHostServerOnly reuses a live host. Every actual replacement must seal
+            // its old bridge before sampling retirement or the synchronous factory can wait here.
+            if (role != NetRole.Host || NetRef is not { IsAlive: true, IsHost: true })
+                ModEntry.Instance?.DetachForSteamReplacement();
+            var retirement = SteamP2PInProcessBridge.PendingRetirement;
+            if (retirement.IsCompleted) return false;
+            _ = retirement.ContinueWith(_ => MainThreadPump.EnqueueMainThread(() =>
+            {
+                if (request == _steamStartRequest && _menuSelection == role && _menuTransport == ConnectionTransport.Steam)
+                    resume();
+            }), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+            return true;
+        }
+
         internal static void StartSteamHost(
             TitleScreen screen,
             SteamConnect.SteamLobbyVisibility visibility)
         {
             _menuSelection = NetRole.Host;
             _menuTransport = ConnectionTransport.Steam;
+            _steamJoinLobbyResolvePending = false;
+            _steamJoinReplaces = null;
             _steamLobbyVisibility = visibility;
+            if (DeferSteamHandoff(NetRole.Host, () => StartSteamHost(screen, visibility))) return;
             _steamLobbyId = 0;
             _steamLobbyCode = string.Empty;
             _steamHostSteamId = 0UL;
@@ -1075,6 +997,7 @@ namespace DeadCellsMultiplayerMod
 
         internal static void StartSteamJoin(TitleScreen screen)
         {
+            var request = ++_steamStartRequest;
             _menuSelection = NetRole.Client;
             _menuTransport = ConnectionTransport.Steam;
             _steamLobbyId = 0;
@@ -1083,16 +1006,19 @@ namespace DeadCellsMultiplayerMod
             ApplySteamPersonaUsername();
 
             _steamJoinLobbyResolvePending = true;
+            _steamJoinReplaces = NetRef ?? ModEntry._net;
             PrepareSteamJoinConnectionUiOnly(screen);
             _ = Task.Run(() =>
             {
                 var ok = SteamConnect.TryResolveJoinEndpointFromClipboard(out var join);
-                MainThreadPump.EnqueueMainThread(() => ApplySteamJoinResult(screen, ok, join, fromOverlay: false));
+                MainThreadPump.EnqueueMainThread(() => ApplySteamJoinResult(request, screen, ok, join, fromOverlay: false));
             });
         }
 
         internal static void HandleSteamOverlayJoinRequest(ulong lobbyId)
         {
+            _steamFriendJoinPageActive = false;
+            var request = ++_steamStartRequest;
             var screen = GetTitleScreen();
             if (screen == null)
             {
@@ -1111,12 +1037,13 @@ namespace DeadCellsMultiplayerMod
             ApplySteamPersonaUsername();
 
             _steamJoinLobbyResolvePending = true;
+            _steamJoinReplaces = NetRef ?? ModEntry._net;
             PrepareSteamJoinConnectionUiOnly(screen);
             _ = Task.Run(() =>
             {
                 _log?.Information("[NetMod][Steam] Overlay join resolving lobby (lobbyId={LobbyId})", lobbyId);
                 var ok = SteamConnect.TryResolveJoinEndpointFromLobbyId(lobbyId, out var join);
-                MainThreadPump.EnqueueMainThread(() => ApplySteamJoinResult(screen, ok, join, fromOverlay: true));
+                MainThreadPump.EnqueueMainThread(() => ApplySteamJoinResult(request, screen, ok, join, fromOverlay: true));
             });
         }
 
@@ -1163,9 +1090,19 @@ namespace DeadCellsMultiplayerMod
             }
         }
 
-        internal static void ApplySteamJoinResult(TitleScreen screen, bool ok, SteamConnect.JoinLobbyResult join, bool fromOverlay)
+        internal static void ApplySteamJoinResult(int request, TitleScreen screen, bool ok, SteamConnect.JoinLobbyResult join, bool fromOverlay)
+        {
+            if (request != _steamStartRequest || _menuSelection != NetRole.Client || _menuTransport != ConnectionTransport.Steam)
+                return;
+            if (ok && join.HostSteamId != 0UL && DeferSteamHandoff(NetRole.Client,
+                () => FinishSteamJoin(screen, ok, join, fromOverlay))) return;
+            FinishSteamJoin(screen, ok, join, fromOverlay);
+        }
+
+        private static void FinishSteamJoin(TitleScreen screen, bool ok, SteamConnect.JoinLobbyResult join, bool fromOverlay)
         {
             _steamJoinLobbyResolvePending = false;
+            _steamJoinReplaces = null;
 
             if (fromOverlay)
                 _log?.Information("[NetMod][Steam] Overlay join result: ok={Ok} error={Error}", ok, join.Error ?? "(none)");
@@ -1191,8 +1128,8 @@ namespace DeadCellsMultiplayerMod
 
                 ShowConnectionErrorPopup(
                     screen,
-                    GetText.Instance.GetString("Steam join failed"),
-                    GetText.Instance.GetString("Steam join failed. Check console logs."),
+                    Localize("Steam join failed"),
+                    Localize("Steam join failed. Check console logs."),
                     () => ShowJoinTransportMenu(screen));
                 return;
             }
@@ -1205,8 +1142,8 @@ namespace DeadCellsMultiplayerMod
                 _log?.Warning("[NetMod][Steam] Join failed: lobby endpoint and host Steam id are missing");
                 ShowConnectionErrorPopup(
                     screen,
-                    GetText.Instance.GetString("Steam join failed"),
-                    GetText.Instance.GetString("Steam lobby endpoint is invalid. Check console logs."),
+                    Localize("Steam join failed"),
+                    Localize("Steam lobby endpoint is invalid. Check console logs."),
                     () => ShowJoinTransportMenu(screen));
                 return;
             }
@@ -1248,11 +1185,11 @@ namespace DeadCellsMultiplayerMod
                     UiInfo(details, 0xE0E0E0);
 
                 UiButton(
-                    GetText.Instance.GetString("OK"),
+                    Localize("OK"),
                     onOk,
-                    GetText.Instance.GetString("Return to previous menu"));
+                    Localize("Return to previous menu"));
 
-                RemoveMenuItems(screen, "About Core Modding", GetText.Instance.GetString("Play multiplayer"));
+                RemoveMenuItems(screen, "About Core Modding", Localize("Play multiplayer"));
                 _inClientWaitingMenu = false;
                 _inHostStatusMenu = false;
                 UiCommit();
@@ -1280,6 +1217,7 @@ namespace DeadCellsMultiplayerMod
 
                 if (role == NetRole.Host)
                 {
+                    TwinCells.Difficulty.CoopDifficultyHooks.EndRun("start-network");
                     PrepareLobbyForNewNetworkSession(clearRemoteCoopState: true);
                     var streamEnabled = TryGetStreamEnabled(screen);
                     if (_menuTransport == ConnectionTransport.Steam)
@@ -1298,6 +1236,7 @@ namespace DeadCellsMultiplayerMod
                 }
                 else if (role == NetRole.Client)
                 {
+                    TwinCells.Difficulty.CoopDifficultyHooks.EndRun("start-network");
                     PrepareLobbyForNewNetworkSession(clearRemoteCoopState: true);
                     if (_menuTransport == ConnectionTransport.Steam)
                     {
@@ -1341,6 +1280,7 @@ namespace DeadCellsMultiplayerMod
                     return;
                 }
 
+                TwinCells.Difficulty.CoopDifficultyHooks.EndRun("start-host");
                 PrepareLobbyForNewNetworkSession(clearRemoteCoopState: true);
                 if (_menuTransport == ConnectionTransport.Steam)
                 {
@@ -1377,7 +1317,6 @@ namespace DeadCellsMultiplayerMod
 
         internal static void HandleWorldExit(bool isDisposeHook = false)
         {
-            ResetHostDisconnectCountdown();
             lock (Sync)
             {
                 if (_worldExitHandled) return;
@@ -1385,32 +1324,15 @@ namespace DeadCellsMultiplayerMod
             }
 
             var roleBefore = _role;
-            if (roleBefore == NetRole.Host)
-            {
-                try { NetRef?.SendControlAndFlush("KICK", 320); } catch { }
-            }
-
             try
             {
-                NetRef?.Dispose();
+                EndNetworkSession(SessionExit.WorldExit);
+                _menuSelection = NetRole.None;
+                if (roleBefore == NetRole.Client) ForceExitToMainMenu();
             }
-            catch { }
-
-            SetRole(NetRole.None);
-            NetRef = null;
-            ResetClientConnectState();
-            ResetLobbyReadyState();
-            _menuSelection = NetRole.None;
-            ResetSteamState();
-
-            if (roleBefore == NetRole.Client)
+            finally
             {
-                ForceExitToMainMenu();
-            }
-
-            lock (Sync)
-            {
-                _worldExitHandled = false;
+                lock (Sync) _worldExitHandled = false;
             }
         }
     }

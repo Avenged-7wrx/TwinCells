@@ -3,6 +3,14 @@ using System.Collections.Generic;
 
 public sealed partial class NetNode
 {
+    // Unknown connections hold optional preparation. The join protocol opens it
+    // after a fresh admission or after a joining client finishes world activation.
+    internal volatile bool LevelAssetReadAheadAllowed;
+
+    internal bool HostMobSyncDisabled;
+    // Set only by an accepted pre-extension protocol-109 snapshot, never by a single registry packet.
+    internal bool LegacyMobRegistry;
+
     public readonly struct RemoteSnapshot
     {
         public readonly int Id;
@@ -198,8 +206,12 @@ public sealed partial class NetNode
         public readonly double Y;
         public readonly string Type;
         public readonly double DamageHint;
+        public readonly string? Source;
 
         public MobHit(int userId, int mobIndex, int hp, double x, double y, string type = "", int generation = 0, double damageHint = 0.0)
+            : this(userId, mobIndex, hp, x, y, type, generation, damageHint, null) { }
+
+        public MobHit(int userId, int mobIndex, int hp, double x, double y, string type, int generation, double damageHint, string? source)
         {
             UserId = userId;
             MobIndex = mobIndex;
@@ -208,6 +220,7 @@ public sealed partial class NetNode
             X = x;
             Y = y;
             Type = type ?? string.Empty;
+            Source = source;
             DamageHint = double.IsFinite(damageHint) && damageHint > 0.0 ? damageHint : 0.0;
         }
     }
@@ -221,8 +234,14 @@ public sealed partial class NetNode
         public readonly double Y;
         public readonly string Type;
 
+        public readonly char StoryReward;
+
         public MobDie(int userId, int mobIndex, double x, double y, int generation = 0, string type = "")
+            : this(userId, mobIndex, x, y, generation, type, '\0') { }
+
+        public MobDie(int userId, int mobIndex, double x, double y, int generation, string type, char storyReward)
         {
+            StoryReward = storyReward;
             UserId = userId;
             MobIndex = mobIndex;
             X = x;
@@ -230,6 +249,19 @@ public sealed partial class NetNode
             Generation = generation;
             Type = type ?? string.Empty;
         }
+    }
+
+    // Optional birth evidence in protocol 109. X/Y on MOBREG remain live world positions.
+    public readonly record struct MobSpawn(int Room, int X, int Y, int Flags, string Kind, string? Rune)
+    {
+        internal const int Registered = 1, Planned = 2, Elite = 4, Shrine = 8, NoEliteSkill = 16;
+        internal bool Known => (Flags & Registered) != 0 && (Flags & ~31) == 0 &&
+            !string.IsNullOrEmpty(Kind) && Kind.Length <= 256 && (Rune == null || Rune.Length <= 256);
+    }
+
+    public readonly record struct BossPartActivation(int AttackTier, int LifeTier, bool Visible)
+    {
+        internal bool Valid => AttackTier > 0 && LifeTier > 0;
     }
 
     public readonly struct MobRegistryEntry
@@ -240,8 +272,20 @@ public sealed partial class NetNode
         public readonly double X;
         public readonly double Y;
 
+        public readonly MobSpawn Spawn;
+        // A mob parent's host NetId, or the complemented marker cell of a level-authored manager.
+        public long BossOwner { get; init; }
+        // Hand side (1 left, 2 right) or the tentacle factory's sweep argument (0/1).
+        public int BossSlot { get; init; }
+        public double HurtParent { get; init; }
+        public BossPartActivation? Activation { get; init; }
+
         public MobRegistryEntry(int netId, int generation, string type, double x, double y)
+            : this(netId, generation, type, x, y, default) { }
+
+        public MobRegistryEntry(int netId, int generation, string type, double x, double y, MobSpawn spawn)
         {
+            Spawn = spawn;
             NetId = netId;
             Generation = generation;
             Type = type ?? string.Empty;
@@ -265,8 +309,12 @@ public sealed partial class NetNode
         public readonly double ForcedDirSeconds;
         public readonly string Type;
         public readonly int AttackSeq;
+        public readonly string? GridPattern;
 
         public MobAttack(int index, string skillId, bool requiresTargetInArea, int? data, double x, double y, int targetUserId, int dir = 0, double blockSeconds = 0, double forcedDirSeconds = 0, string type = "", int generation = 0, int attackSeq = 0)
+            : this(index, skillId, requiresTargetInArea, data, x, y, targetUserId, dir, blockSeconds, forcedDirSeconds, type, generation, attackSeq, null) { }
+
+        public MobAttack(int index, string skillId, bool requiresTargetInArea, int? data, double x, double y, int targetUserId, int dir, double blockSeconds, double forcedDirSeconds, string type, int generation, int attackSeq, string? gridPattern)
         {
             Index = index;
             Generation = generation;
@@ -281,6 +329,7 @@ public sealed partial class NetNode
             ForcedDirSeconds = forcedDirSeconds;
             Type = type ?? string.Empty;
             AttackSeq = attackSeq;
+            GridPattern = gridPattern;
         }
     }
 
@@ -334,6 +383,7 @@ public sealed partial class NetNode
         public readonly bool IsOutOfGame;
         public readonly bool IsOnScreen;
         public readonly string LevelId;
+        public int? Branch { get; init; }
 
         public ExitReadyState(int userId, int doorCx, int doorCy, bool pressed, bool insideCircle, bool isOutOfGame, bool isOnScreen, string? levelId = null)
         {
@@ -350,6 +400,8 @@ public sealed partial class NetNode
 
     public readonly struct PlayerDownState
     {
+        // Local provenance for a body consumed after a disconnect or a world cut. Never serialized.
+        internal readonly long ReceivedAtTicks = System.Diagnostics.Stopwatch.GetTimestamp();
         public readonly int UserId;
         public readonly bool IsDowned;
         public readonly double X;
@@ -397,6 +449,8 @@ public sealed partial class NetNode
         public readonly int DoorCy;
         public readonly string FromLevelId;
         public readonly string DestinationLevelId;
+        internal long ReceivedAtTick { get; init; }
+        public int? Branch { get; init; }
 
         public ExitTransitionCommit(long sequence, int doorCx, int doorCy, string? fromLevelId, string? destinationLevelId)
         {

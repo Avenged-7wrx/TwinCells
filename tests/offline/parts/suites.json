@@ -371,9 +371,9 @@
         {
           "in": "repo",
           "path": "parts/10-Lobby/LobbyUiRules.cs",
-          "sha256": "3369FBA7C5B7C3B81A14F01CC1F034BD424C23ACDA0ED96BBFDB073EBC38B096",
+          "sha256": "40E385E4637073E4A829353F9E6CDB044AF0E0112D3544F2C8AF7DFA313C2CAA",
           "to": "LobbyUiRules.cs",
-          "note": "M1 B8a: re-pointed from src:CoopLobby/LobbyUiRules.cs (89E61B7D...) to the ported part; the file is SRC's text unchanged (parts/order.tsv class unchanged), pinned in its CRLF checkout form (.gitattributes eol=crlf; SRC's bytes are LF)"
+          "note": "M2 BETA1 B8: candidate LobbyUiRules.cs includes the height of visible lobby status lines. The Alpha2 checks are unchanged."
         }
       ],
       "run": {
@@ -1273,18 +1273,19 @@
         {
           "in": "suite",
           "path": "30-TransitionGate/CoopTransitionGateChecks.cs",
-          "sha256": "6E19B89B19ACFAA98E7CCEB5473EA1990722ED068A5517AE07245F5030EEACDC",
+          "sha256": "C58978A93B2EAAF9C1FAB9DF133D559EF6F41A7C907677257C5B1981DD3C4E1F",
           "to": "source/CoopTransitionGateChecks.cs",
           "from": "CoopTransitionGate/CoopTransitionGateChecks.cs",
           "alpha2Sha256": "6E19B89B19ACFAA98E7CCEB5473EA1990722ED068A5517AE07245F5030EEACDC",
-          "copy": "exact"
+          "copy": "derived",
+          "note": "Fix 4 checks that an unknown sample preserves a departure and a confirmed return clears it."
         },
         {
           "in": "repo",
           "path": "parts/30-TransitionGate/CoopTransitionGateRules.cs",
-          "sha256": "34468C03F0938A1D0056E57A572F6CF989ED78A93F3167EA64FD0190EC66BB5F",
+          "sha256": "EC35EE3A0DF23E557E54D0012466D5F7222FE16619427094DD8647D18A0852D8",
           "to": "source/CoopTransitionGateRules.cs",
-          "note": "M1 B8b: re-pointed from src:CoopTransitionGate/CoopTransitionGateRules.cs (DD17E648...) to the ported part; the file is SRC's text unchanged (parts/order.tsv class unchanged), pinned in its CRLF checkout form (.gitattributes eol=crlf; SRC's bytes are LF)"
+          "note": "Ported transition-gate rules with the fix 4 confirmed-return behavior, pinned in CRLF checkout form."
         }
       ],
       "run": {
@@ -1293,7 +1294,7 @@
       },
       "expect": {
         "exit": 0,
-        "checks": 91,
+        "checks": 92,
         "lines": [
           "  mutant G1-done-holds: killed by partner-done-releases, hold-only-when-all-hold",
           "  mutant G2-closing-held: killed by closing-passes-unchanged, closing-passes-always, hold-only-when-all-hold",
@@ -1301,7 +1302,7 @@
           "  mutant G4-old-peer-soft-lock: killed by no-capability-releases, hold-only-when-all-hold",
           "  mutant G5-downed-ignored: killed by downed-releases, downed-before-done, hold-only-when-all-hold",
           "  mutant G6-no-branch-wildcard: killed by same-gate-wildcard-left, same-gate-wildcard-right",
-          "  mutant G7-left-not-latched: killed by left-latched-after-return",
+          "  mutant G7-left-not-latched: killed by left-latched-while-unknown",
           "  mutant G8-left-no-delay: killed by left-starts, left-before-3s, left-flicker-restarts",
           "  mutant G9-capability-forever: killed by capable-stale",
           "  mutant G10-loose-field-count: killed by parse-rejects:CPTG1|D|1|T_A|0|PerkMaster|1:2|0, parse-rejects:CPTG1|D|1|T_A|0|PerkMaster|1:2|1|x",
@@ -1313,7 +1314,7 @@
           "  mutant G16-tolerance-too-wide: killed by same-gate-other-cell, same-cell",
           "  mutant G17-tolerance-x-only: killed by same-gate-other-cell, same-cell",
           "  mutant G18-cell-overflow: killed by same-cell",
-          "RESULT: PASS 91/91; mutants killed 18/18"
+          "RESULT: PASS 92/92; mutants killed 18/18"
         ]
       },
       "note": "the driver plants its 18 rules mutants itself"
@@ -1347,7 +1348,7 @@
         {
           "in": "repo",
           "path": "tests/offline/platform/LogGrammarTests.cs",
-          "sha256": "55E0CFAE80625DEC8A88D3727E57D70143126021728D7583473FD24708BF0ED3"
+          "sha256": "C57206B4F8F77DF0EE8502BE613C87539171F76F1E02F5EA574BC83CD539F056"
         },
         {
           "in": "repo",
@@ -1358,17 +1359,18 @@
         {
           "in": "repo",
           "path": "tests/offline/platform/ModuleTableTests.cs",
-          "sha256": "6138079D413D304AE7348A041957CABE623AE61935320EA60C079EDC62A3C014"
+          "sha256": "775839C8283823ADC4B4426FD793BCF988E415798F55E160AA15381F5A17C296"
         },
         {
           "in": "repo",
           "path": "tests/offline/platform/PatchCountersTests.cs",
-          "sha256": "31BAEC63A746954BF61D3B314735E55BCA0A44D43EC253C34C5D7DF3CC90BEAC"
+          "sha256": "07284DEF115ED58B56B81DCD5075AF5E9EE7EE3E3D18D37DBB1EA346E7E1E284"
         },
         {
           "in": "repo",
           "path": "tests/offline/platform/SwitchTableTests.cs",
-          "sha256": "EE9AC3233EA49F277E75407243724AB19A9FFA65452DE981AAC816E8178E0BC1"
+          "sha256": "4FACB93A056937173D73F26B8CF1F22BD28431CEF965AD4CE6F9715F64ADA7F8",
+          "note": "M2 BETA1 B4: TestSharedLootBetaSwitch and TestSharedLootSurvivesLauncherStrip replace the QA switch test (Shared Loot offered by default, the kill switch TC_SHARED_LOOT_DISABLE, the retired TC_QA_SHARED_LOOT, the 1.0.2 launcher's strip rule); 69 tests in all"
         },
         {
           "in": "repo",
@@ -1408,8 +1410,8 @@
         "method": "Run"
       },
       "expect": {
-        "total": 66,
-        "pass": 66,
+        "total": 69,
+        "pass": 69,
         "fail": 0,
         "skip": 0
       }
@@ -1438,7 +1440,7 @@
         {
           "in": "repo",
           "path": "legacy/ProtocolReplay.Tests/LaunchProtocolReplayTests.cs",
-          "sha256": "8055CF141FCC72E43F9EA9177D301C3F6EE1CF0AC7027A5CBAD065E4D1740088"
+          "sha256": "51D7A8EE363D4460110BF42CCA555B916DD84F571E727B7078CC8A812076ACF6"
         }
       ],
       "dirs": [],
@@ -1482,12 +1484,12 @@
         {
           "in": "suite",
           "path": "18-SteamInvite/OfflineIntegrationChecks.cs",
-          "sha256": "26EBA9DAA1BA2D813E79E8DF781BFC938FC1AFE18771CFBA7D0F92DB6A9040EB",
+          "sha256": "B0A17948BE6111717024C3D758989253883AB8CEE6401D88549DEEDAD34E9CF8",
           "to": "OfflineIntegrationChecks.cs",
           "from": "CoopSteamInviteFix/OfflineIntegrationChecks.cs",
           "alpha2Sha256": "416457E6F357DEECBEACCB118D5833D8F61B58E3D4327EF83A79DF035BE5480C",
           "copy": "derived",
-          "note": "one line changed (Run): the subject is TwinCells.dll next to the worker DLL (args[3]), not <game>/coremod/mods/DeadCellsMultiplayerMod/DeadCellsMultiplayerMod.dll"
+          "note": "loads the build's TwinCells.dll beside the worker DLL (args[3]). Disposal must mark the bridge retired on return and the identity-checked owned worker must exit within five seconds of asynchronous teardown."
         },
         {
           "in": "suite",
@@ -2400,11 +2402,11 @@
         {
           "in": "suite",
           "path": "15-RuneDrop/RuneDropChecks.cs",
-          "sha256": "FC211CD6F8FEBBA179D9858445A5FF913BEA5D386017431C96F459BADF1552D3",
+          "sha256": "5E9835315E2FE820BB281DBFA216BFE4D2C6E57FAF99E40E9FCA50876294FA90",
           "from": "CoopRuneDropFix/RuneDropChecks.cs",
           "alpha2Sha256": "E3EC77E830DDDF3F2C8544F4EC13075B50949AC56DC10D9BE9A5F8B7525E4EB6",
           "copy": "derived",
-          "note": "Run calls the bound driver's Install hook where it called RuneDropPatch.Install() (the driver installs through ModuleHost.InstallForTest or switches the module off in baseline, which installed nothing in Alpha2 either); the 45 checks and the 4 repair oracles are unchanged"
+          "note": "Run calls the bound driver's Install hook. The fixture publishes its network owner and inspects the original award delegate, key and owner where the client action is queued. The 45 checks and 4 repair oracles retain their original expectations."
         },
         {
           "in": "suite",
@@ -2779,7 +2781,7 @@
       "parts": [
         "10-Lobby"
       ],
-      "note": "M1 B8b (tests-matrix 1.2 row 10: rewritten for the M1 chain; the later row Lobby.handshake moved in): TwinCells.dll's own handshake (protocol 100 and the exact build since M0b) with copies of CoopSyncFixes' four validators and advertisers (part 19 is B10's) under its Harmony id, priorities and order, part 10 installed as module 10 (CAP's First prefix on NotifyProtocolMismatch) and M0b's PeerCompat classification; mode chain: eleven peer lines (Twin Cells with and without CSF, another build, Alpha2, Alpha1, 0.5.1, two CAP rejects) through the real HarmonyX, the prefix order and the CAP prefix (VERSION is gone, D-M1-13), every patch undone",
+      "note": "M1 B8b (tests-matrix 1.2 row 10: rewritten for the M1 chain; the later row Lobby.handshake moved in): TwinCells.dll's own handshake (protocol 101 and an exact build match) with copies of CoopSyncFixes' four validators and advertisers (part 19 is B10's) under its Harmony id, priorities and order, part 10 installed as module 10 (CAP's First prefix on NotifyProtocolMismatch) and M0b's PeerCompat classification; mode chain: thirteen peer lines (Twin Cells with and without CSF, another build, frozen C, Alpha2, Alpha1, 0.5.1, two CAP rejects) through the real HarmonyX, the prefix order and the CAP prefix (VERSION is gone, D-M1-13), every patch undone",
       "files": [
         {
           "in": "suite",
@@ -2790,7 +2792,7 @@
         {
           "in": "suite",
           "path": "10-Lobby/LobbyHandshakeBound.cs",
-          "sha256": "D7BD4A768DE1C2F8C39C8BC960921A0D14E724F1FE0D81B69658AABAD7EADD2A",
+          "sha256": "9ED7C689691794F4F7CAF30FA6ADB8B323BF25F77EDFB04A2155EA254A131159",
           "note": "new in M1 B8b: the bound driver replacing Test-HandshakeChain.ps1 for the M1 chain (no VERSION, D-M1-13)"
         }
       ],
@@ -2821,8 +2823,8 @@
           "mode": "chain",
           "context": "default",
           "expect": {
-            "total": 19,
-            "pass": 19,
+            "total": 21,
+            "pass": 21,
             "fail": 0,
             "skip": 0
           }
@@ -3143,16 +3145,22 @@
         {
           "in": "suite",
           "path": "19-SyncFixes/ElevatorRideChecks.cs",
-          "sha256": "A67CF837773AAB67CDCD9411E493C70FCAE7F2FABC53FAF0797CB8CD1DD66689",
+          "sha256": "56C1231472F1DCB7206138ED18BE7CBCBAFF51F81C432E5A379565BE435A3CB2",
           "from": "CoopSyncFixes/ElevatorRideChecks.cs",
           "alpha2Sha256": "C8469F7661B60EC83820917DBC6C09B6918435A6991573F4CD565592A1259EDA",
           "copy": "derived",
-          "note": "M1 B10a-cont: without the pin section (migration design 4.1 row B10; M1 deletes CoopSyncFixesElevatorRide.Pins and PinMatches, port review 6 P2): the pins group (24 checks) and the 7 checks pin matches the loaded base assembly are comment lines, the glue checks of InitializeElevatorRide and InitializeElevatorProtocol no longer expect a PinMatches call (names unchanged); Check also writes a named PASS/FAIL line into Results; every other check is unchanged (193 -> 162)"
+          "note": "M1 B10a-cont: without the pin section (migration design 4.1 row B10; M1 deletes CoopSyncFixesElevatorRide.Pins and PinMatches, port review 6 P2): the pins group (24 checks) and the 7 checks pin matches the loaded base assembly are comment lines, the glue checks of InitializeElevatorRide and InitializeElevatorProtocol no longer expect a PinMatches call (names unchanged); Check also writes a named PASS/FAIL line into Results; every other check is unchanged (193 -> 162). NET batch 2 adds host STATE scheduling and m2-int wire-byte comparisons."
+        },
+        {
+          "in": "suite",
+          "path": "19-SyncFixes/WireEpochChecks.cs",
+          "sha256": "FD8041A58E67DE636594B84569DA2E95E16052839EC3489F695E869A41C1C39F",
+          "note": "NET batch 2: host MOB stamp and address prefixes on managed fixtures, byte compatibility and allocation measurements."
         },
         {
           "in": "suite",
           "path": "19-SyncFixes/SyncFixesBound.cs",
-          "sha256": "DFDCFAC8A2E803E44C22A60364E62B887EEF4CA9DD24DF3722AD877E15B63F17",
+          "sha256": "3B5F05ACB36EE945DEAB55FC71086AEA936EB2F7179404B334E8F4F9F58F85E3",
           "note": "new in M1 B10a-cont: the bound driver replacing Test-Palette.ps1, CineGate-Test-Managed.ps1 with its G9 shim, CineGate-Test-Mutants.ps1 and Elevator-Test-Managed.ps1 (one mode per Alpha2 entry of the CoopSyncFixes row)"
         }
       ],
@@ -3211,8 +3219,17 @@
         {
           "mode": "elevator",
           "expect": {
-            "total": 163,
-            "pass": 163,
+            "total": 219,
+            "pass": 219,
+            "fail": 0,
+            "skip": 0
+          }
+        },
+        {
+          "mode": "wire-epoch",
+          "expect": {
+            "total": 23,
+            "pass": 23,
             "fail": 0,
             "skip": 0
           }
@@ -3246,7 +3263,7 @@
         {
           "in": "suite",
           "path": "20-Opt/OptGuardBound.cs",
-          "sha256": "5143EE1DB28AE5C009F9999B5B7A967BBB5F0226DA6539F553FCAEDF9EC8FBFF",
+          "sha256": "BA7262E59875D1CD8ADAA9B27474DF9A021580F719464A0CE83CC0071543F537",
           "note": "new in M1 B11-pre: the bound driver replacing CoopDiag/Test-OptGuardDisjoint.ps1 (part 20's own guards on TwinCells.dll)"
         }
       ],

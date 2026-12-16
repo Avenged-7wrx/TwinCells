@@ -126,6 +126,19 @@ gate-consecutive
 gate-total
 gameinit-throw
 frame-state
+dualsense-boundaries
+dualsense-live2
+dualsense-live3
+dualsense-live4
+dualsense-live5
+dualsense-live6
+dualsense-motion
+dualsense-sound
+dualsense-catalogue
+dualsense-doors
+dualsense-lifts
+dualsense-world
+dualsense-late-world
 qa-frame
 qa-frame-refused
 qa-gameinit
@@ -194,4 +207,7 @@ breadcrumb-patches
 breadcrumb-off
 breadcrumb-failed
 breadcrumb-resolver
+difficulty-hp-boundaries
+difficulty-damage-boundaries
+difficulty-hook-fault
 log-grammar

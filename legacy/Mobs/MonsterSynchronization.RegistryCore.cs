@@ -33,7 +33,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             var role = MobSyncNetRoleForTrace(LobbySession.NetRef);
             var levelId = GetLevelTraceIdSafe(level);
             var levelKey = GetLevelRuntimeKey(level);
-            if (level?.entities != null)
+            if (level?.entities != null && MobSyncActive)
             {
                 var entities = level.entities;
                 candidateEntityCount = entities.length;
@@ -94,7 +94,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 }
                 else
                 {
-                    ResetMobTrackingLocked("rebuild_prepare");
+                    BossPartRoster.ResetForLevelRebuild(level);
                     currentLevel = level;
                     // Host-owned NetIds: only the host assigns identity. Clients track unbound
                     // locals and bind from MOBREG / first authoritative state (type + spawn).
@@ -262,6 +262,12 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 return false;
             }
 
+            if (!MobSyncActive)
+            {
+                reason = "world_identity_only";
+                return true;
+            }
+
             if (trackedMobs.Count > 0 && candidateTrackedCount <= 0)
             {
                 reason = "replace_empty";
@@ -278,6 +284,17 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             var sameLastCommittedIdentity = s_lastCommittedIdentityToken > 0 &&
                                             s_lastCommittedIdentityToken == candidateIdentityToken &&
                                             string.Equals(s_lastCommittedLevelId, candidateLevelId, StringComparison.Ordinal);
+            // A warm full-world Continue can restore fewer living mobs on the same
+            // map and seed. Only the verified replacement Level owns that population.
+            if (sameLastCommittedIdentity && currentLevel == null && !s_levelIdentityReady &&
+                trackedMobs.Count == 0 && candidateEntityCount > 0 &&
+                TwinCells.Pairs.PairNativeIO.RestoredCheckpoint(level) != null &&
+                (s_lastCommittedLevelRef == null || !s_lastCommittedLevelRef.TryGetTarget(out var priorLevel) ||
+                 priorLevel.HashlinkPointer != level.HashlinkPointer))
+            {
+                reason = "accepted_restored_checkpoint";
+                return true;
+            }
             var replacingExplicitlyDisposedSameIdentityLevel =
                 sameLastCommittedIdentity &&
                 trackedMobs.Count == 0 &&
@@ -476,6 +493,10 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 // A synchronized restart may reuse the same run/level identity token.
                 // Previous-level duplicate protection must not reject the first, still
                 // partially constructed entity pass of the new Game instance.
+                ResetNativeOriginsLocked();
+                ResetCompletedBossRoom();
+                s_completedStoryBirths.Clear();
+                s_clientMobLifecycle.Clear();
                 s_lastCommittedLevelRef = null;
                 s_lastCommittedLevelId = string.Empty;
                 s_lastCommittedIdentityToken = 0;
@@ -494,6 +515,16 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
         internal static void ResetMobTrackingStateLocked()
         {
+            s_livingTrackedBossCacheTickMs = 0;
+            s_encounterRegistrations.Clear();
+            s_finishedRuntimeBirths.Clear();
+            BossPartRoster.Reset();
+            s_ownedHitsBeforeState.Clear();
+            s_boundOwnedHits.Clear();
+            s_deferredOwnedReplicas.Clear();
+            s_boundOwnedStates.Clear();
+            ResetClientBirthsLocked();
+            TrackedMobAliasCache.Reset();
             trackedMobs.Clear();
             trackedMobIndices.Clear();
             IdToMob.Clear();
@@ -510,6 +541,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             s_pendingCulledMobDeaths.Clear();
             s_pendingCulledMobDeathFirstFrame.Clear();
             clientMobTargets.Clear();
+            s_clientHitBeforeState.Clear();
+            ClientMobDraw.Reset();
             clientCachedAttackTargetByMob.Clear();
             clientQueuedOldSkillMarkers.Clear();
             hostLastSentContactTargetUserIdByMob.Clear();
@@ -555,6 +588,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             // bogus deaths and the watch grew without bound.) Its reset existed and was never
             // called; this is that call site.
             ResetHostBossPartWatchLocked();
+            s_receivedStoryRewards.Clear();
+            s_storyFinishers.Clear();
             // Per-encounter boss arena state must not survive into the next level/fight.
             BeholderArenaSync.Reset();
             s_hostDeathTombstonesBySyncId.Clear();
@@ -595,7 +630,6 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             clientNetworkQueuedAttackMob = null;
             clientNetworkAttackReplayDepth = 0;
             clientNetworkAttackReplayMob = null;
-            authoritativeClientBossDieDepth = 0;
             authoritativeClientMobDieDepth = 0;
             suppressClientAffectDirtyDepth = 0;
             suppressMobDieSendDepth = 0;
@@ -683,8 +717,11 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
             // This can be a temporary managed wrapper for a still-live canonical native mob. Remove
             // only alias-local caches; never remove IdToMob/MobToId owned by the canonical wrapper.
+            TrackedMobAliasCache.Forget(mob);
             s_mobSyncAliases.Remove(mob);
             clientMobTargets.Remove(mob);
+            s_clientHitBeforeState.Remove(mob);
+            ClientMobDraw.Forget(mob);
             clientCachedAttackTargetByMob.Remove(mob);
             clientQueuedOldSkillMarkers.Remove(mob);
             hostLastSentContactTargetUserIdByMob.Remove(mob);
@@ -732,6 +769,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             // Keep the complete canonical mapping and tracked-list entry until the mob is actually
             // destroyed, dies, changes level, or the level registry is rebuilt. Only transient
             // attack/visual caches are cleared so an interrupted skill is not replayed forever.
+            ClientMobDraw.Forget(mob);
             IdToMob[syncId] = mob;
             var index = FindExactTrackedMobIndexLocked(mob);
             if (index < 0)
@@ -835,8 +873,14 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             catch
             {
             }
+            if (MobToId.TryGetValue(mob, out var removing) && s_pointerOwners.Count != 0 &&
+                TryReadNativeIdentity(mob, out var pointer, out var uid) &&
+                s_pointerOwners.TryGetValue(pointer, out var indexed) && indexed == (uid, removing))
+                s_pointerOwners.Remove(pointer);
             trackedMobIndices.Remove(mob);
             clientMobTargets.Remove(mob);
+            s_clientHitBeforeState.Remove(mob);
+            ClientMobDraw.Forget(mob);
             clientCachedAttackTargetByMob.Remove(mob);
             clientQueuedOldSkillMarkers.Remove(mob);
             hostLastSentContactTargetUserIdByMob.Remove(mob);
@@ -885,67 +929,14 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         {
             if (mob == null || trackedMobs.Count == 0)
                 return -1;
-
             if (trackedMobIndices.TryGetValue(mob, out var directIndex))
             {
                 if (directIndex >= 0 && directIndex < trackedMobs.Count && ReferenceEquals(trackedMobs[directIndex], mob))
                     return directIndex;
-
                 trackedMobIndices.Remove(mob);
                 s_trackedMobValidationPending = true;
             }
-
-            // HaxeProxy can expose another managed wrapper for the same native mob. Match it by
-            // current level, runtime class and near-identical position. Unlike Mob.__uid, this does
-            // not alias every enemy of the same class.
-            //
-            // Crowded packs used to return -1 on any ambiguity, which made TryGetMobSyncId mint a
-            // SECOND NetId for the same native enemy (registry_duplicate_twin / missing_sync_id).
-            // Prefer an already-mapped candidate; only reject when several unmapped equals collide.
-            var matchedIndex = -1;
-            var matchedSyncId = int.MaxValue;
-            var matchedHasId = false;
-            var unmappedEquals = 0;
-            for (int i = 0; i < trackedMobs.Count; i++)
-            {
-                var candidate = trackedMobs[i];
-                if (!AreLikelySameNativeMobProxy(candidate, mob))
-                    continue;
-
-                var hasId = false;
-                var candidateSyncId = 0;
-                if (candidate != null && MobToId.TryGetValue(candidate, out candidateSyncId) && candidateSyncId > 0)
-                    hasId = true;
-                if (hasId)
-                {
-                    if (!matchedHasId || candidateSyncId < matchedSyncId)
-                    {
-                        matchedIndex = i;
-                        matchedSyncId = candidateSyncId;
-                        matchedHasId = true;
-                    }
-                    continue;
-                }
-
-                if (!matchedHasId)
-                {
-                    unmappedEquals++;
-                    if (matchedIndex < 0)
-                        matchedIndex = i;
-                }
-            }
-
-            if (matchedIndex < 0)
-                return -1;
-
-            // Multiple unmapped equals and no mapped owner — refuse rather than guess.
-            if (!matchedHasId && unmappedEquals > 1)
-                return -1;
-
-            var canonical = trackedMobs[matchedIndex];
-            if (canonical != null)
-                trackedMobIndices[canonical] = matchedIndex;
-            return matchedIndex;
+            return TrackedMobAliasCache.Scan(mob, trackedMobs, MobToId, trackedMobIndices);
         }
 
         /// <summary>
@@ -1239,7 +1230,10 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 MobSyncTrace.LogStaleTrackedMapping(syncId, FindTrackedMobIndexLocked(mappedMob), reason);
                 LogRemoveAttemptLocked(mappedMob, syncId, "invalidate:" + reason);
                 if (MobToId.TryGetValue(mappedMob, out var reverseSyncId) && reverseSyncId == syncId)
+                {
+                    ClientMobDraw.Forget(mappedMob);
                     MobToId.Remove(mappedMob);
+                }
             }
             else
             {
@@ -1366,7 +1360,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
         internal static bool IsSyncMob(Mob? mob)
         {
-            if (!MultiplayerSettingsStorage.EnableMobsSync)
+            if (!MobSyncActive)
                 return false;
 
             if (mob == null)
@@ -1397,11 +1391,44 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             return s_syncMobTypeCache.GetOrAdd(mob.GetType(), static (System.Type t) =>
             {
                 var typeName = t.FullName ?? t.Name;
-                return typeName.Contains("dc.en.boss.", StringComparison.OrdinalIgnoreCase)
+                if (!(typeName.Contains("dc.en.boss.", StringComparison.OrdinalIgnoreCase)
                     || typeName.Contains(".boss.", StringComparison.OrdinalIgnoreCase)
                     || typeName.Contains("dc.en.mob.", StringComparison.Ordinal)
                     || typeName.Contains(".Mob", StringComparison.Ordinal)
-                    || typeName.Contains(".mob.", StringComparison.Ordinal);
+                    || typeName.Contains(".mob.", StringComparison.Ordinal)))
+                {
+                    return false;
+                }
+
+                // A mob the hero's own item creates is never a host-owned sync mob, on either peer. The game
+                // constructs it from that dc.tool.InventItem: the pets (dc.en.pet.PetMob: S_Cat, S_LilStaphy,
+                // S_ProtectorMushroom) and the Decoy. On the client they are the player's own actors, so locking
+                // their AI, dropping their queued attacks and cancelling their death left them idle and immortal;
+                // the host never learns of them. On the host they gained a NetId, enemy HP scaling and MOBREG/MOBDIE
+                // traffic, yet no client can build their replica (no constructor without the owner and the item),
+                // and MOBREG could bind the host pet's NetId to the client's own pet of the same kind. Decided per
+                // type here (cached, never per frame), after the hostile test in IsSyncMob: one of them on the mob
+                // team still syncs. Part 20's A1 replica and OptClient call this method, so they keep the same verdict.
+                try
+                {
+                    foreach (var ctor in t.GetConstructors(System.Reflection.BindingFlags.Public |
+                                                           System.Reflection.BindingFlags.NonPublic |
+                                                           System.Reflection.BindingFlags.Instance))
+                    {
+                        foreach (var parameter in ctor.GetParameters())
+                        {
+                            if (parameter.ParameterType == typeof(dc.tool.InventItem))
+                                return false;
+                        }
+                    }
+
+                    return true;
+                }
+                catch
+                {
+                    // An unreadable constructor list keeps the name verdict.
+                    return true;
+                }
             });
         }
 
@@ -1417,7 +1444,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 if (!IsLevelIdentityReadyLocked(mobLevel))
                     return;
 
-                if (FindTrackedMobIndexLocked(mob) >= 0)
+                if (FindEnsuredMobIndexLocked(mob) >= 0)
                     return;
 
                 if (mob != null)
@@ -1441,10 +1468,16 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 if (MobToId.TryGetValue(mob, out syncId))
                     return true;
 
+                if (s_pointerOwners.Count != 0 && LobbySession.NetRef?.IsHost == false &&
+                    TryClientPointerOwner(mob, out syncId)) return true;
+
                 if (s_mobSyncAliases.TryGetValue(mob, out var alias) &&
                     alias.Generation == s_levelIdentityGeneration &&
                     IdToMob.TryGetValue(alias.SyncId, out var aliasedCanonical) &&
-                    aliasedCanonical != null &&
+                    aliasedCanonical != null && (s_pointerOwners.Count == 0 || LobbySession.NetRef?.IsHost != false ||
+                    TryReadNativeIdentity(mob, out var pointer, out var uid) &&
+                    TryReadNativeIdentity(aliasedCanonical, out var canonicalPointer, out var canonicalUid) &&
+                    pointer == canonicalPointer && uid == canonicalUid) &&
                     FindExactTrackedMobIndexLocked(aliasedCanonical) >= 0)
                 {
                     syncId = alias.SyncId;
@@ -1620,6 +1653,15 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                         mappedMob != null ? BuildMobStateTypeSignature(mappedMob) : string.Empty,
                         "type_mismatch");
                 }
+            }
+
+            if (IsClient(LobbySession.NetRef) && IsEncounterPart(state.Type) && LobbySession.NetRef?.LegacyMobRegistry != true)
+            {
+                if (state.Life <= 0 || BirthIsDead(state.Index)) return null;
+                if (TryRecoverTombstonedSyncIdLocked(state.Index, state.Type, state.X, state.Y, out var restored)) return restored;
+                if (s_birthById.ContainsKey(state.Index) &&
+                    TryBindClientPublicationLocked(state.Index, state.Type, reservedMobs, out var part)) return part;
+                return null;
             }
 
             // Boss phase/proxy rebuild: follow learned EntityId without proximity.
@@ -2030,6 +2072,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (!IsLevelIdentityReadyLocked(mob._level))
                 return;
 
+            if (IsClient(LobbySession.NetRef) && TryClientPointerOwner(mob, out var currentId) && currentId != syncId &&
+                (!MobToId.ContainsKey(mob) || s_birthById.ContainsKey(currentId))) return;
+            ClientMobDraw.Forget(mob);
             var hadOldSyncId = MobToId.TryGetValue(mob, out var oldSyncId);
             if (hadOldSyncId && oldSyncId >= 0 && oldSyncId != syncId)
             {
@@ -2040,6 +2085,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (IdToMob.TryGetValue(syncId, out var displacedMob) && displacedMob != null &&
                 !ReferenceEquals(displacedMob, mob))
             {
+                ClientMobDraw.Forget(displacedMob);
                 MobToId.Remove(displacedMob);
                 s_mobSyncAliases.Remove(displacedMob);
             }
@@ -2052,6 +2098,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 IdToMob.Remove(syncId);
                 MobToId[mob] = syncId;
                 IdToMob[syncId] = mob;
+                if (IsClient(LobbySession.NetRef)) IndexClientOwner(mob, syncId);
                 s_mobSyncAliases.Remove(mob);
                 if (FindExactTrackedMobIndexLocked(mob) < 0)
                 {
@@ -2064,6 +2111,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             }
 
             ValidateTrackedIntegrityLocked("track_rebind");
+            if (s_heldClientHitCount != 0) s_retryClientHits = true;
         }
 
         private static bool IsStateRebindCandidateLocked(Mob? mob)

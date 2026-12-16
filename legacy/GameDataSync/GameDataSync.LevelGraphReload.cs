@@ -49,7 +49,7 @@ namespace DeadCellsMultiplayerMod
             if (!HasRemoteLevelGraphCached(currentLevelId))
                 return;
 
-            ScheduleLevelReload(currentLevelId, LevelReloadReason.BossRuneChanged, payload: null);
+            ScheduleLevelReload(LobbySession.NetRef, currentLevelId, LevelReloadReason.BossRuneChanged, payload: null);
         }
 
         internal static void MarkPendingBossRuneReload(int bossRune)
@@ -97,17 +97,18 @@ namespace DeadCellsMultiplayerMod
             }
         }
 
-        private static void ScheduleLevelReload(string levelId, LevelReloadReason reason, string? payload)
+        private static void ScheduleLevelReload(NetNode? net, string levelId, LevelReloadReason reason, string? payload)
         {
             if (string.IsNullOrWhiteSpace(levelId) || reason == LevelReloadReason.None)
                 return;
 
-            var net = LobbySession.NetRef;
-            if (net == null || !net.IsAlive || net.IsHost)
+            if (net == null || !net.IsAlive || net.IsHost || net.RestartPending)
                 return;
 
             lock (_levelReloadLock)
             {
+                if (net.IsSupersededNetworkSession())
+                    return;
                 if (_pendingLevelReloadReasons.TryGetValue(levelId, out var existing))
                     reason |= existing;
                 _pendingLevelReloadReasons[levelId] = reason;
@@ -116,19 +117,20 @@ namespace DeadCellsMultiplayerMod
                     _pendingLevelReloadPayloads[levelId] = payload;
                 else if (!_pendingLevelReloadPayloads.ContainsKey(levelId))
                     _pendingLevelReloadPayloads[levelId] = null;
-            }
 
-            MainThreadPump.EnqueueMainThreadCoalesced("level:reload:" + levelId, () =>
-            {
-                try
+                MainThreadPump.EnqueueMainThreadCoalesced("level:reload:" + levelId, () =>
                 {
-                    TryTriggerLevelReload(levelId);
-                }
-                catch (Exception ex)
-                {
-                    _log?.Warning("[NetMod] Failed to process level reload for {LevelId}: {Message}", levelId, ex.Message);
-                }
-            });
+                    try
+                    {
+                        if (net.IsLiveClientOwner())
+                            TryTriggerLevelReload(levelId);
+                    }
+                    catch (Exception ex)
+                    {
+                        _log?.Warning("[NetMod] Failed to process level reload for {LevelId}: {Message}", levelId, ex.Message);
+                    }
+                });
+            }
         }
 
         /// <summary>
@@ -143,7 +145,7 @@ namespace DeadCellsMultiplayerMod
             {
                 if (ModEntry.IsLocalPlayerDowned())
                     return true;
-                if (LobbySession.IsClientRestartPending())
+                if (LobbySession.IsClientRestartPending() || LobbySession.NetRef?.RestartPending == true)
                     return true;
             }
             catch

@@ -151,7 +151,7 @@ public static class ProxyRefs
     }
 
     // the metadata tokens an IL body names (field, method, type, token and signature operands)
-    static void IlTokens(byte[] il, List<EntityHandle> into)
+    static void IlTokens(byte[] il, List<EntityHandle>? into, Action<int>? userString = null)
     {
         var ops = Operands();
         int i = 0;
@@ -175,7 +175,9 @@ public static class ProxyRefs
                 case System.Reflection.Emit.OperandType.InlineTok:
                 case System.Reflection.Emit.OperandType.InlineType:
                 case System.Reflection.Emit.OperandType.InlineSig:
-                    into.Add(MetadataTokens.EntityHandle(BitConverter.ToInt32(il, i))); i += 4; break;
+                    into?.Add(MetadataTokens.EntityHandle(BitConverter.ToInt32(il, i))); i += 4; break;
+                case System.Reflection.Emit.OperandType.InlineString:
+                    userString?.Invoke(BitConverter.ToInt32(il, i) & 0xFFFFFF); i += 4; break;
                 default: i += 4; break;   // InlineBrTarget, InlineI, ShortInlineR, InlineString
             }
         }
@@ -321,8 +323,9 @@ public static class ProxyRefs
         {
             var t = r.GetTypeDefinition(th);
             var origin = OriginOf(origins, DefName(r, th));
-            var module = ModuleOfOrigin(origin);
-            var key = module == null ? "" : origin!.Substring(6);   // "NN-X": sorts in folder order; "" = core
+            bool loot = origin == "src" && DefName(r, th).StartsWith("TwinCells.Modes.SharedLoot.", StringComparison.Ordinal);
+            var module = loot ? "SharedLoot" : ModuleOfOrigin(origin);
+            var key = loot ? "mode/SharedLoot" : module == null ? "" : origin!.Substring(6);   // "NN-X": sorts in folder order; "" = core
             Mark(Closure(r, Direct(pe, r, t)), key, module ?? CoreName);
         }
         var level = new List<EntityHandle>();
@@ -373,6 +376,33 @@ public static class ProxyRefs
     }
 
     /// <summary>Every string of the #US heap (literals used by IL), in heap order (gate G6).</summary>
+    // FL-1 may recognize three diagnostic notices on receive. A load of the same literal in
+    // a producer (including a shared #US token) must still fail the protocol schema lock.
+    public static string[] ExclusiveUserStrings(string path, string owner, string method, string[] allowed)
+    {
+        using var stream = File.OpenRead(path);
+        using var pe = new PEReader(stream);
+        var reader = pe.GetMetadataReader();
+        var names = new HashSet<string>(allowed, StringComparer.Ordinal);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var elsewhere = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var handle in reader.MethodDefinitions)
+        {
+            var definition = reader.GetMethodDefinition(handle);
+            if (definition.RelativeVirtualAddress == 0) continue;
+            var type = reader.GetTypeDefinition(definition.GetDeclaringType());
+            bool receiver = type.Namespace.IsNil && reader.GetString(type.Name) == owner && reader.GetString(definition.Name) == method;
+            var uses = receiver ? seen : elsewhere;
+            IlTokens(pe.GetMethodBody(definition.RelativeVirtualAddress).GetILBytes()!, null, offset =>
+            {
+                string literal = reader.GetUserString(MetadataTokens.UserStringHandle(offset));
+                if (names.Contains(literal)) uses.Add(literal);
+            });
+        }
+        seen.ExceptWith(elsewhere);
+        return seen.ToArray();
+    }
+
     public static string[] UserStrings(string dllPath)
     {
         using var fs = File.OpenRead(dllPath);

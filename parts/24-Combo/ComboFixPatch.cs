@@ -102,6 +102,8 @@ public static class ComboFixPatch
     static long _replaySkips,_bossSkips,_kingSkips,_directPassed,_kSeen,_hintsScaled,_hintsNoStacks,_hintsUnsupported,_hintsKUnknown,
         _hostRemoved,_hostNoStacks,_hostKUnknown;
     static string _lastStats="";static long _lastStatsAt=long.MinValue;
+    static (long Replay,long Boss,long King,long Direct,long Seen,double? K,long Scaled,long NoStacks,
+        long Unsupported,long Removed,long HostNoStacks,long Unknown,long Faults,bool Off) _lastStatsState;
     static bool _warnedHostK,_warnedClientK;
 
     // DCCM hooks. The generated hook/orig delegate types derive from System.Private.CoreLib's MulticastDelegate, which the
@@ -413,13 +415,24 @@ public static class ComboFixPatch
     }
     static void Stats(long now)
     {
+        if(!R.StatsDue(now,_lastStatsAt,true))return;
+        if(_lastStatsAt==long.MinValue&&_replaySkips+_bossSkips+_kingSkips+_directPassed+_kSeen+_hintsScaled+_hostRemoved==0)return;
+        WriteChangedStats(now);
+    }
+    static void WriteChangedStats(long now)
+    {
+        // A quiet minute leaves the timer due. Do not format again until a value changes.
+        long faults=Breaker.Faults;
+        bool off=Breaker.Tripped;
+        var state=(_replaySkips,_bossSkips,_kingSkips,_directPassed,_kSeen,_perStackKnown?_perStack:(double?)null,
+            _hintsScaled,_hintsNoStacks,_hintsUnsupported,_hostRemoved,_hostNoStacks,_hostKUnknown+_hintsKUnknown,faults,off);
+        if(state==_lastStatsState)return;
+        _lastStatsState=state;
         string line="replaySkipped="+_replaySkips+" bossSkipped="+_bossSkips+" kingSkipped="+_kingSkips+" ownDirectHits="+_directPassed+
             " perStackSeen="+_kSeen+(_perStackKnown?"(k="+R.Num(_perStack)+")":"")+" hintsScaled="+_hintsScaled+" hintsNoStacks="+_hintsNoStacks+
             " hintsUnsupported="+_hintsUnsupported+" hostTermRemoved="+_hostRemoved+" hostNoStacks="+_hostNoStacks+
-            " unknownK="+(_hostKUnknown+_hintsKUnknown)+" faults="+Breaker.Faults+(Breaker.Tripped?" OFF":"");
-        bool changed=!string.Equals(line,_lastStats,StringComparison.Ordinal);
-        if(!R.StatsDue(now,_lastStatsAt,changed))return;
-        if(_lastStatsAt==long.MinValue&&_replaySkips+_bossSkips+_kingSkips+_directPassed+_kSeen+_hintsScaled+_hostRemoved==0){_lastStats=line;return;}
+            " unknownK="+(_hostKUnknown+_hintsKUnknown)+" faults="+faults+(off?" OFF":"");
+        if(string.Equals(line,_lastStats,StringComparison.Ordinal))return;
         _lastStats=line;_lastStatsAt=now;
         Info("stats "+line);
     }

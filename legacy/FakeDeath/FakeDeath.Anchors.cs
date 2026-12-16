@@ -360,26 +360,10 @@ namespace DeadCellsMultiplayerMod
 
                 double remoteX;
                 double remoteY;
-                if (!TryGetGhostLogicalPixelPosition(client, out remoteX, out remoteY))
-                {
-                    try
-                    {
-                        remoteX = client.get_targetSprPosX();
-                        remoteY = client.get_targetSprPosY();
-                    }
-                    catch
-                    {
-                        try
-                        {
-                            remoteX = client.spr?.x ?? 0.0;
-                            remoteY = client.spr?.y ?? 0.0;
-                        }
-                        catch
-                        {
-                            continue;
-                        }
-                    }
-                }
+                if (!TryGetGhostLogicalPixelPosition(client, out remoteX, out remoteY) &&
+                    (net == null || !net.TryGetRemotePosition(remoteId, out remoteX, out remoteY, out var level) ||
+                     level != hero._level?.map?.id?.ToString()))
+                    continue;
 
                 if (double.IsFinite(remoteX) && double.IsFinite(remoteY))
                 {
@@ -413,7 +397,7 @@ namespace DeadCellsMultiplayerMod
             }
         }
 
-        private static bool TryGetGhostLogicalPixelPosition(GhostKing king, out double x, out double y)
+        internal static bool TryGetGhostLogicalPixelPosition(GhostKing king, out double x, out double y)
         {
             x = 0.0;
             y = 0.0;

@@ -368,7 +368,7 @@ public static class OptClient
         public bool MobsSyncEnabled()
         {
             bool taken=false;
-            try{Monitor.Enter(_settingsRoot,ref taken);var data=_config.Value;return data!=null&&data.EnableMobsSync;}
+            try{Monitor.Enter(_settingsRoot,ref taken);var data=_config.Value;return data!=null&&data.EnableMobsSync && _netRef()?.HostMobSyncDisabled!=true;}
             finally{if(taken)Monitor.Exit(_settingsRoot);}
         }
         public bool Destroyed(Mob m)=>m.destroyed;

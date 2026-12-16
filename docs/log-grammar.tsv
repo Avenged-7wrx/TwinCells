@@ -39,6 +39,7 @@ modules.qa-stall-ended	modules	g10	src/Diagnostics/LastStep.cs	QA stall at {step
 modules.note-value	modules	g10	src/Platform/SwitchTable.cs	{VAR}={v} ignored: only the value 1 switches a module off	a module switch with another value
 modules.note-value-all	modules	g10	src/Platform/SwitchTable.cs	{VAR}={v} ignored: only the value 1 switches all modules off	TC_MODULES_DISABLE / COOP_PACK_DISABLE with another value
 modules.note-value-counters	modules	g10	src/Platform/SwitchTable.cs	TC_PATCH_COUNTERS_DISABLE={v} ignored: only the value 1 switches the patch counters off	TC_PATCH_COUNTERS_DISABLE with another value
+modules.note-value-shared-loot	modules	static	src/Platform/SwitchTable.cs	TC_SHARED_LOOT_DISABLE={v} ignored: only the value 1 switches Shared Loot off	M2 BETA1 B4: the Shared Loot kill switch with another value (the mode stays offered); tests/offline/platform/SwitchTableTests.cs covers it
 modules.note-qa-no-probe	modules	g10	src/Platform/SwitchTable.cs	{VAR}={v} ignored: COOP_PROBE is not 1 (QA switches act only in QA runs)	a QA switch outside a QA run
 modules.note-qa-precedence	modules	g10	src/Platform/SwitchTable.cs	COOP_QA_PACK_FAIL_AFTER={v} ignored: TC_QA_MODULE_FAIL_AFTER={v2} takes precedence	both fail-after names set, different values
 modules.note-qa-no-part	modules	g10	src/Platform/SwitchTable.cs	{VAR}={v} ignored: no module part has this name	fail-after names no Alpha2 part
@@ -51,7 +52,7 @@ modules.note-qa-fault-unattributed	modules	g10	src/Platform/FaultGate.cs;src/Pla
 modules.note-qa-fault-other-module	modules	g10	src/Platform/FaultGate.cs;src/Platform/SwitchTable.cs	TC_QA_FAULT={Part}@gate:{gate}: gate {gate2} was built during {Part2}'s call and is not armed	M1 B3 fixes round 2: once per arming, when a gate with the armed owner is constructed during another module's call (a cross-part static holder another part touches first, or that part's own gate of the same name); the fault cannot fire on it
 modules.note-qa-stall-bad	modules	g10	src/Platform/SwitchTable.cs	TC_QA_STALL={v} ignored: expected <step>:<ms> with a breadcrumb step of LastStep and 1..{max} ms	malformed TC_QA_STALL (max = LastStep.MaxStallMilliseconds, 300000)
 modules.note-qa-armed-stall	modules	g10	src/Platform/SwitchTable.cs	QA armed: TC_QA_STALL={step}:{ms} (sleeps once, at the first mark of that step)	TC_QA_STALL armed
-modules.note-retired	modules	g10	src/Platform/SwitchTable.cs	{VAR}={v} ignored (retired)	COOP_PACK_SHARED_PROXY_DISABLE, COOP_QA_OPT_T3_SYMBOLIC
+modules.note-retired	modules	g10	src/Platform/SwitchTable.cs	{VAR}={v} ignored (retired)	COOP_PACK_SHARED_PROXY_DISABLE, COOP_QA_OPT_T3_SYMBOLIC, TC_QA_SHARED_LOOT (M2 BETA1 B4)
 modules.note-version	modules	g10	src/Platform/SwitchTable.cs	COOP_LOBBY_VERSION_DISABLE=1 accepted: VERSION removed (D-M1-13)	the removed VERSION sub-feature
 # ---- HookHub (src/Platform/HookHub*.cs, src/Platform/TranspilerExpect.cs, src/Platform/PatchCounters.cs). record = "<kind> <target> <owner>::<method>", for a native hook "native <event key> <method>"
 hookhub.adopted	hookhub	g10	src/Platform/HookHub.Journal.cs	{Part} adopted {record} (installed outside HookHub during its transaction)	adoption safety net (1.4 item 8)
@@ -69,10 +70,13 @@ hookhub.unknown-slot	hookhub	g10	src/Platform/HookHub.Journal.cs	transpiler repo
 hookhub.unknown-target	hookhub	g10	src/Platform/HookHub.Journal.cs	transpiler report for unknown slot {slot} on {target}: sites={n} (ignored)	M1 B7a (gap G3-P-4): a report Matched(slot, n, original) of a transpiler with a row per target whose original is no target of a row of that transpiler (or a slot no row has)
 hookhub.no-slot	hookhub	g10	src/Platform/HookHub.cs	transpiler report without a slot: sites={n} (ignored; the build inserts the slot)	the source form Matched(n) reached run time
 hookhub.hits	hookhub	g10	src/Platform/PatchCounters.cs;src/Platform/ModuleHost.cs	hits {counts}	every 5 s from ModuleHost.Frame: changed counters "<Part>/<kind>/<target>/<method>=+n", at most 20 per line
+hookhub.mob-alias-observer	hookhub	g10	src/Platform/ModuleHost.cs	mob alias observer post-start notifications={count} generation={generation} canCertify={canCertify} channelFallbacks={channelFallbacks}	COOP_PROBE=1, every 5 s and at exit. Notifications since the first observed frame and total full lookups due to an unverified listener list.
 # ---- files written with COOP_PROBE=1 every 30 s and at process exit (coremod/logs)
 file.counters-header	file:twincells-counters.tsv	g10	src/Platform/PatchCounters.cs	# key\tslot\tsub\thits	PatchCounters.TableLines header (B2 text)
-file.counters-row	file:twincells-counters.tsv	g10	src/Platform/PatchCounters.cs	{key}\t{slot}\t{sub}\t{hits}	one counter cell; sub = -, 0 (direct), 1..n, unmatched; the last row is "unconfigured"
+file.counters-dualsense	file:twincells-counters.tsv	g10	src/Platform/ModuleHost.cs	# dualsense\t{active}\t{observed}\t{detected}\t{state}	Current, installed and detected capabilities. Bit 1 denotes triggers and bit 2 denotes motors. State records the latest installation outcome.
+file.counters-row	file:twincells-counters.tsv	g10	src/Platform/PatchCounters.cs	{key}\t{slot}\t{sub}\t{hits}	One counter cell. Sub is -, 0 (direct), 1..n or unmatched. The last counter cell is "unconfigured".
 file.install-header	file:twincells-hookhub-install.tsv	g10	src/Platform/HookHub.Journal.cs	# module\tpart\tkind\towner\ttarget\tmethod\tcounter\tstate\tflags	HookHub.InstallLines header (gap G2-B3-1 item 4: which keys are installed)
+file.install-dualsense	file:twincells-hookhub-install.tsv	g10	src/Platform/ModuleHost.cs	# dualsense\t{active}\t{observed}\t{detected}\t{state}	Same capability record as in the counter table from this snapshot.
 file.install-row	file:twincells-hookhub-install.tsv	g10	src/Platform/HookHub.Journal.cs	{NN}\t{Part}\t{kind}\t{owner}\t{target}\t{method}\t{counter}\t{state}\t{flags}	one journal record; state installed, undone, takenOver, rolledBack, rollbackFailed; flags -, late, adopted, breadcrumb (M1 B5a: HookHub's own breadcrumb patch, owner TwinCells.HookHub.Breadcrumbs), comma-joined
 # ---- FaultGate lines through a part's own sink (the part chooses the prefix; the module gate's lines are modules.frame-*)
 gate.fault	gate	g10	src/Platform/FaultGate.cs	{Owner} fault: {msg}	Fail(error): the gate's first fault (LobbyCore / Opt copies)
@@ -143,3 +147,61 @@ ignore.build-data-separator	ignore	static	src/Platform/ModuleHost.cs	", "	the se
 ignore.verify-first-separator	ignore	static	src/Startup/StartupGate.cs	" | "	the separator of {list} in msg.verify-members
 # ---- Serilog templates made only of properties (M1 B3 fixes round 1): the text of the line is the property
 serilog.line	serilog	static	src/Platform/Dccm/GameInitReceiver.cs	{Line:l}	SerilogModuleLogSink and Install(ModBase)'s host error: every [TwinCells.Modules] and [TwinCells.HookHub] line is one Serilog event whose template is "{Line:l}", the line rendered without quotes (an anchored harness match needs that)
+restart.begin	restart	static	src/Restart/RestartLog.cs	begin g={G} role={Role:l} runSeed={Seed}	Protocol 101 restart transition.
+restart.claim	restart	static	src/Restart/RestartLog.cs	claim g={G} level=PrisonStart seedSeq={SeedSeq} graphSeq={GraphSeq}	Protocol 101 restart transition.
+restart.launch	restart	static	src/Restart/RestartLog.cs	launch g={G} role={Role:l}	Protocol 101 restart transition.
+restart.applied	restart	static	src/Restart/RestartLog.cs	applied g={G} level=PrisonStart seedSeq={SeedSeq} graphSeq={GraphSeq} postRand={PostRand:R}	Protocol 101 restart transition.
+restart.commit	restart	static	src/Restart/RestartLog.cs	commit g={G} role={Role:l}	Protocol 101 restart transition.
+restart.fail	restart	static	src/Restart/RestartLog.cs	fail g={G} phase={Phase:l} reason={Reason:l}	Protocol 101 restart transition.
+restart.reject	restart	static	src/Restart/RestartLog.cs	reject g={G} reason={Reason:l}	Protocol 101 restart transition.
+diag.heartbeat	diag	offline	src/Network/ReceiveLog.cs	{hbBody} rxwait={n} rxwaitms={waitMs} rxcoal={n} rxposedrop={n} rxkeepdrop={n}	CoopDiag beat and cumulative receive admission counters; wait duration in milliseconds.
+receive.exhausted	receive	static	src/Network/ReceiveLog.cs	exhausted kind={Kind:l} count={Count} bytes={Bytes} incomingBytes={Incoming} peer={Peer} pendingRecords={Records} action=disconnect{Detail:l}	A must-keep admission failed. Decoded ANIM failures include the reason, actor, held name bytes and incoming name length.
+receive.overrun	receive	static	src/Network/ReceiveLog.cs	action overrun kind={Kind:l} ms={Elapsed:F3}	One non-preemptible game-thread action exceeded 1 ms.
+receive.wait	receive	static	src/Network/ReceiveLog.cs	capacity wait seconds={Seconds:F6} backlog={Backlog}	A transport admission yielded; excludes terminal completion and socket IO.
+receive.notice	receive	static	src/Network/ReceiveLog.cs	notice kind={Kind:l} peer={Peer} text={Notice:l}	Independent peer liveness notice.
+# M2 DualSense worker messages, delivered through the pad logger.
+msg.dualsense.device	msg	static	src/Platform/Dccm/DualSenseOutput.cs	SDL id={id} type={type}/{real} usb={wired} steamInput={steam} steamPlayStation={session} vid={vid} pid={pid} feedback={features} instance={instance} gamepad=0x{handle} shared=True path={path}	device classification and the session-wide PlayStation routing decision
+msg.dualsense.cue	msg	static	src/Platform/Dccm/DualSenseOutput.cs	id={id} cue={source} outcome={outcome} reason={reason} count={count} lastMs={last}	per-device and source outcome totals with the latest monotonic timestamp
+msg.dualsense.io-ok	msg	static	src/Platform/Dccm/DualSenseOutput.cs	id={id} {call} rc={result}	first successful send or recovery for each operation on a device
+msg.dualsense.io-error	msg	static	src/Platform/Dccm/DualSenseOutput.cs	id={id} {call} rc={result} failed error={error}	native failure with the SDL error on the worker thread
+msg.dualsense.stock-route	msg	static	src/Platform/Dccm/DualSenseOutput.cs	id={id} stock=native-original route={route} motors=SDL_RumbleGamepad	legacy haptic availability and shared gamepad motor route
+msg.dualsense.selection	msg	static	src/Platform/Dccm/DualSenseOutput.cs	selected id={id} sdlWindow=0x{window} awaiting focus	selected game window before foreground validation
+msg.dualsense.focus	msg	static	src/Platform/Dccm/DualSenseOutput.cs	focus id={id} hwnd=0x{hwnd}	acquisition or loss of the selected foreground window
+msg.dualsense.instance	msg	static	src/Platform/Dccm/DualSenseSdl.cs	DCCM SDL3 3.4.14 module={path} base=0x{address}	SDL identity included in the device classification
+ignore.dualsense-op-shared	ignore	static	src/Platform/Dccm/DualSenseOutput.cs	"SDL_OpenGamepad shared/connected"	operation name in the native result line
+ignore.dualsense-op-hid-open	ignore	static	src/Platform/Dccm/DualSenseOutput.cs	"SDL_hid_open_path triggers"	operation name in the native result line
+ignore.dualsense-op-stock	ignore	static	src/Platform/Dccm/DualSenseOutput.cs	"SDL_RumbleGamepad stock"	operation name in the native result line
+ignore.dualsense-op-custom	ignore	static	src/Platform/Dccm/DualSenseOutput.cs	"SDL_RumbleGamepad custom"	operation name in the native result line
+ignore.dualsense-op-stop	ignore	static	src/Platform/Dccm/DualSenseOutput.cs	"SDL_RumbleGamepad stop"	operation name in the native result line
+ignore.dualsense-op-arbitration	ignore	static	src/Platform/Dccm/DualSenseOutput.cs	"SDL_PlayHapticRumble arbitration"	operation name in the native result line
+ignore.dualsense-op-trigger	ignore	static	src/Platform/Dccm/DualSenseOutput.cs	(changed & stiff) == 0 ? "SDL_hid_write neutral" : "SDL_hid_write resistance"	trigger operation name in the native result line
+msg.dualsense.pin	msg	static	src/Platform/Dccm/DualSenseOutput.cs	DCCM SDL3 pin or loaded module check failed	feedback inactive after the local SDL check
+msg.dualsense.history	msg	static	src/Platform/Dccm/DualSenseOutput.cs	history flush={kind} overflow={count} | seq={seq} ms={ms} id={id} source={source} outcome={outcome} reason={reason} durationMs={duration}[ driverAtMs={started} issuedMs={issued}][ throughSeq={seq}]	completed outcomes, posting time, accepted worker write time and duration, and all displaced misses
+msg.dualsense.world	msg	static	src/Platform/Dccm/DualSenseOutput.cs	id={id} state={state} {inputs}	gameplay transitions with the hero, loaded level, actual pause and other native inputs observed by the producer
+ignore.dualsense-op-native-combat	ignore	static	src/Platform/Dccm/DualSenseOutput.cs	"SDL_PlayHapticRumble combat"	contact retriggers an active native effect for its remaining duration
+msg.dualsense.exit-timeout	msg	static	src/Platform/Dccm/DualSenseOutput.cs	exit reset unconfirmed after 600 ms	device release could not be confirmed before normal or CLR exit
+msg.dualsense.worker-error	msg	static	src/Platform/Dccm/DualSenseOutput.cs	SDL feedback stopped: {type}	worker-level failure
+msg.dualsense.cleanup-error	msg	static	src/Platform/Dccm/DualSenseOutput.cs	SDL cleanup stopped: {type}	worker cleanup exception
+msg.dualsense.worker-stopped	msg	static	src/Platform/Dccm/DualSenseOutput.cs	SDL feedback worker stopped	controller worker returned within the exit budget
+msg.dualsense.worker-close-timeout	msg	static	src/Platform/Dccm/DualSenseOutput.cs	SDL feedback worker cleanup timed out	controller worker still running at the deadline
+msg.dualsense.audio-close-timeout	msg	static	src/Platform/Dccm/DualSenseOutput.cs	USB haptics worker cleanup timed out	private USB render worker still running at the deadline
+ignore.dualsense-thread	ignore	static	src/Platform/Dccm/DualSenseOutput.cs	"Twin Cells pad feedback"	worker thread name
+ignore.dualsense-rc-ok	ignore	static	src/Platform/Dccm/DualSenseOutput.cs	"rc=1"	accepted SDL call in the cue reason field
+ignore.dualsense-rc-error	ignore	static	src/Platform/Dccm/DualSenseOutput.cs	"rc=0"	rejected SDL call in the cue reason field
+ignore.dualsense-motion-movement	ignore	static	src/Platform/Dccm/DualSenseOutput.cs	"SDL_RumbleGamepad movement"	Diagnostic field within the selected pad result or HD refusal.
+ignore.dualsense-motion-pre	ignore	static	src/Platform/Dccm/MotionWasapi.cs	"before Initialize"	Diagnostic field within the selected pad result or HD refusal.
+ignore.dualsense-motion-post	ignore	static	src/Platform/Dccm/MotionWasapi.cs	"after Initialize"	Diagnostic field within the selected pad result or HD refusal.
+ignore.dualsense-motion-new	ignore	static	src/Platform/Dccm/MotionWasapi.cs	"new session"	Diagnostic field within the selected pad result or HD refusal.
+ignore.dualsense-motion-path	ignore	static	src/Platform/Dccm/MotionWasapi.cs	"invalid physical Sony USB HID path"	Diagnostic field within the selected pad result or HD refusal.
+ignore.dualsense-motion-set	ignore	static	src/Platform/Dccm/MotionWasapi.cs	$"SetupDiCreateDeviceInfoList error={error}"	Diagnostic field within the selected pad result or HD refusal.
+ignore.dualsense-motion-interface	ignore	static	src/Platform/Dccm/MotionWasapi.cs	$"SetupDiOpenDeviceInterface error={error}"	Diagnostic field within the selected pad result or HD refusal.
+ignore.dualsense-motion-detail	ignore	static	src/Platform/Dccm/MotionWasapi.cs	$"HID detail error={error} size={required} instance={instance}"	Diagnostic field within the selected pad result or HD refusal.
+ignore.dualsense-motion-container	ignore	static	src/Platform/Dccm/MotionWasapi.cs	$"HID container property status={status} type={type} size={size}"	Diagnostic field within the selected pad result or HD refusal.
+ignore.dualsense-motion-state	ignore	static	src/Platform/Dccm/MotionWasapi.cs	"target no longer active"	Diagnostic field within the selected pad result or HD refusal.
+ignore.dualsense-motion-removed	ignore	static	src/Platform/Dccm/MotionWasapi.cs	"target removed"	Diagnostic field within the selected pad result or HD refusal.
+ignore.dualsense-motion-default	ignore	static	src/Platform/Dccm/MotionWasapi.cs	$"target became render default role={role}"	Diagnostic field within the selected pad result or HD refusal.
+ignore.dualsense-motion-properties	ignore	static	src/Platform/Dccm/MotionWasapi.cs	"target container changed"	Diagnostic field within the selected pad result or HD refusal.
+ignore.dualsense-motion-activation	ignore	static	src/Platform/Dccm/MotionWasapi.cs	"observed game audio session became active"	Diagnostic field within the selected pad result or HD refusal.
+ignore.dualsense-motion-format	ignore	static	src/Platform/Dccm/MotionWasapi.cs	"target format changed"	Endpoint format notification.
+msg.dualsense.coverage	msg	static	src/Platform/Dccm/DualSenseOutput.cs	clip coverage level={level} captured={captured} fallback={fallback} silent={silent}	One completed level, formatted by the output worker.
+ignore.dualsense-motion-default-check	ignore	static	src/Platform/Dccm/MotionWasapi.cs	$"GetDefaultAudioEndpoint(render, role={role})"	COM operation and default role for a failed endpoint query.

@@ -3,6 +3,7 @@ using dc;
 using dc.pr;
 using dc.tool;
 using dc.ui;
+using TwinCells.Difficulty;
 
 namespace DeadCellsMultiplayerMod
 {
@@ -25,6 +26,8 @@ namespace DeadCellsMultiplayerMod
                 return;
 
             Hook_TitleScreen.startNewGame += Hook_TitleScreen_startNewGame;
+            Hook_TitleScreen.close += OnClientTitleClose;
+            Hook_Main.transition += OnClientLaunchTransition;
             Hook_TitleScreen.confirmNewGame += Hook_TitleScreen_confirmNewGame;
             _launchHooksAttached = true;
         }
@@ -33,6 +36,8 @@ namespace DeadCellsMultiplayerMod
         {
             var streamEnabled = TryGetStreamEnabled(self);
             NormalizePendingNewGameLaunch(ref custom, ref streamEnabled);
+            if (!AllowHostTitleNewGame(self, custom, streamEnabled))
+                return;
             RememberPendingLaunch(PendingLaunchAction.NewGame, custom, streamEnabled, sendToRemote: _role == NetRole.Host);
             // CustomGame.close() saves customGameData_{slot}.json immediately before this hook.
             // Push that authoritative file to the client before the RunLaunch barrier / native load.
@@ -45,10 +50,22 @@ namespace DeadCellsMultiplayerMod
         {
             var streamEnabled = TryGetStreamEnabled(self);
             NormalizePendingNewGameLaunch(ref custom, ref streamEnabled);
+            if (!AllowHostTitleNewGame(self, custom, streamEnabled))
+                return;
             RememberPendingLaunch(PendingLaunchAction.NewGame, custom, streamEnabled, sendToRemote: _role == NetRole.Host);
             if (custom && _role == NetRole.Host)
                 SendCustomGameDataToRemote();
             orig(self, custom);
+        }
+
+        private static bool AllowHostTitleNewGame(TitleScreen? screen, bool custom, bool streamEnabled)
+        {
+            if (NetRef is not { IsHost: true, IsAlive: true } ||
+                PrepareHostDifficultyLaunch(PendingLaunchAction.NewGame, custom, streamEnabled))
+                return true;
+            if (screen != null)
+                ShowHostStatusMenu(screen);
+            return false;
         }
 
         internal static void RememberPendingLaunch(PendingLaunchAction action, bool custom, bool streamEnabled, bool sendToRemote, bool assignNewCoopWorld = true)
@@ -147,6 +164,7 @@ namespace DeadCellsMultiplayerMod
 
         internal static bool ResolveCurrentSaveIsCustom(TitleScreen? screen)
         {
+            if (TwinCells.Pairs.PairMode.Enabled) return TwinCells.Pairs.PairMode.Bound?.IsCustom == true;
             try
             {
                 var mainGameData = screen?.user?.mainGameData;
@@ -179,26 +197,67 @@ namespace DeadCellsMultiplayerMod
 
         internal static void ContinueHostRun(TitleScreen screen)
         {
+            if (IsMultiplayerSaveMenuOpen)
+                return;
+
+            bool custom = ResolveCurrentSaveIsCustom(screen);
+            bool streamEnabled = TryGetStreamEnabled(screen);
+            if (!PrepareHostDifficultyLaunch(PendingLaunchAction.LoadSave, custom, streamEnabled))
+                { AbortPairLaunch(); return; }
             if (!CanHostStartContinue(out var reason))
             {
                 _log?.Warning("[NetMod] Continue Coop blocked on host: {Reason}", reason);
+                AbortPairLaunch();
                 return;
             }
 
+            var head = TwinCells.Pairs.PairMode.Bound?.Store.Head?.Manifest;
+            var saved = ResolveContinueDifficulty(head, reportFallback: true);
+            if (!LobbySession.CanStartLootMode(saved.Mode))
+                { AbortPairLaunch(); return; }
+            if (NetRef is { IsHost: true } &&
+                (saved.Level != DifficultySession.Options.ContinueLevel || saved.Mode != DifficultySession.Options.ContinueMode))
+            {
+                PublishLobbyDifficulty();
+                RequestLobbyMenuRefresh();
+                AbortPairLaunch();
+                return;
+            }
             StartHostServerOnly();
+            TwinCells.Difficulty.CoopDifficultyHooks.BeginHostRun(NetRef, saved.Level, saved.Mode, "continue");
             ClearAuthoritativePendingNewGameLaunch();
             TrySendContinueLaunchPrerequisites(screen);
             RememberPendingLaunch(
                 PendingLaunchAction.LoadSave,
-                ResolveCurrentSaveIsCustom(screen),
-                TryGetStreamEnabled(screen),
+                custom,
+                streamEnabled,
                 sendToRemote: true);
+            if (NetRef is { IsHost: true } host)
+                host.AwaitingContinuedWorld = true;
             TryLaunchContinue(screen);
+        }
+
+        internal static void CaptureContinuedWorld(NetNode net, dc.pr.Game game, string levelId)
+        {
+            if (!ReferenceEquals(net, NetRef)) return;
+            if (RunLaunchCoordinator.GetPendingLaunchIntent().Action != PendingLaunchAction.LoadSave)
+            {
+                net.AwaitingContinuedWorld = false;
+                return;
+            }
+            var data = game.data;
+            if (data == null || string.IsNullOrWhiteSpace(levelId)) return;
+            if (CommitHostContinuedRun(net, data.gameSeed, levelId, ReadBossCellsForLaunch(), ResolveSaveSlotNumber(null)))
+                net.AwaitingContinuedWorld = false;
         }
 
         internal static void OpenHostCustomMode(TitleScreen screen)
         {
-            if (!AllPlayersReady())
+            if (IsMultiplayerSaveMenuOpen)
+                return;
+
+            bool streamEnabled = TryGetStreamEnabled(screen);
+            if (!PrepareHostDifficultyLaunch(PendingLaunchAction.NewGame, custom: true, streamEnabled) || !AllPlayersReady())
                 return;
 
             if (!EnsureCustomModeScreenUser(screen))
@@ -209,11 +268,11 @@ namespace DeadCellsMultiplayerMod
 
             SetAuthoritativePendingNewGameLaunch(
                 custom: true,
-                streamEnabled: TryGetStreamEnabled(screen));
+                streamEnabled);
             RememberPendingLaunch(
                 PendingLaunchAction.NewGame,
                 custom: true,
-                TryGetStreamEnabled(screen),
+                streamEnabled,
                 sendToRemote: true,
                 assignNewCoopWorld: false);
 
@@ -236,6 +295,23 @@ namespace DeadCellsMultiplayerMod
         {
             if (screen == null)
                 return false;
+
+            if (TwinCells.Pairs.PairMode.Enabled)
+            {
+                try
+                {
+                    var session = TwinCells.Pairs.PairMode.Current;
+                    session.BeginProfilePreview();
+                    try
+                    {
+                        screen.user = session.Revision == null ? new User() :
+                            Save.Class.tryLoad.Invoke() ?? throw new InvalidDataException("Pair profile load failed");
+                        return TryPrepareCustomModeUser(screen.user, out _);
+                    }
+                    finally { TwinCells.Pairs.PairNativeIO.EndProfilePreview(session); }
+                }
+                catch(Exception ex) { StorageFailure(ex,true); return false; }
+            }
 
             if (TryPrepareCustomModeUser(screen.user, out var currentUser))
             {
@@ -335,6 +411,7 @@ namespace DeadCellsMultiplayerMod
 
         internal static string GetCustomGameDataRelativePath(int? slot = null)
         {
+            if (TwinCells.Pairs.PairMode.Enabled) return TwinCells.Pairs.PairMode.Current.Prefix + TwinCells.Pairs.PairStore.Custom;
             return string.Create(
                 System.Globalization.CultureInfo.InvariantCulture,
                 $"customGameData_{ResolveSaveSlotNumber(slot)}.json");
@@ -380,6 +457,11 @@ namespace DeadCellsMultiplayerMod
             try
             {
                 var relativePath = GetCustomGameDataRelativePath();
+                if (TwinCells.Pairs.PairMode.Enabled)
+                {
+                    TwinCells.Pairs.PairMode.Current.SetRules(System.Text.Encoding.UTF8.GetBytes(json));
+                    return true;
+                }
                 var absolutePath = GetAbsoluteSavePath(relativePath);
                 var directory = System.IO.Path.GetDirectoryName(absolutePath);
                 if (!string.IsNullOrWhiteSpace(directory))
@@ -397,6 +479,7 @@ namespace DeadCellsMultiplayerMod
             catch (Exception ex)
             {
                 _log?.Warning("[NetMod] Failed to write customGameData via File API: {Message}", ex.Message);
+                if (TwinCells.Pairs.PairMode.Enabled) return false;
             }
 
             try
@@ -472,8 +555,8 @@ namespace DeadCellsMultiplayerMod
             }
 
             // Disk write must happen on the game thread-safe path before auto-start consumes it.
-            MainThreadPump.EnqueueCriticalMainThreadCoalesced(
-                "game:apply-custom-game-data",
+            MainThreadPump.EnqueueClientApplication(
+                NetRef, "game:apply-custom-game-data",
                 () =>
                 {
                     string? pending;
@@ -510,25 +593,32 @@ namespace DeadCellsMultiplayerMod
 
         internal static void StartHostRunNormalMode(TitleScreen screen)
         {
-            if (!AllPlayersReady())
+            if (IsMultiplayerSaveMenuOpen)
                 return;
+
+            bool streamEnabled = TryGetStreamEnabled(screen);
+            if (!PrepareHostDifficultyLaunch(PendingLaunchAction.NewGame, custom: false, streamEnabled) || !AllPlayersReady())
+                { AbortPairLaunch(); return; }
 
             StartHostServerOnly();
             SetAuthoritativePendingNewGameLaunch(
                 custom: false,
-                streamEnabled: TryGetStreamEnabled(screen));
+                streamEnabled);
             RememberPendingLaunch(
                 PendingLaunchAction.NewGame,
                 custom: false,
-                TryGetStreamEnabled(screen),
+                streamEnabled,
                 sendToRemote: true);
-            TryLaunchNewGame(screen, custom: false, TryGetStreamEnabled(screen));
+            TryLaunchNewGame(screen, custom: false, streamEnabled);
         }
 
         internal static void TryLaunchContinue(TitleScreen? screen)
         {
+            if (!TwinCells.Pairs.PairMode.Enabled && !TwinCells.Story.ManualStoryRuntime.CanContinue()) return;
             if (!TryBeginContinueLaunch())
                 return;
+            if (NetRef is { IsHost: false } && RunLaunchCoordinator.GetCurrentRemoteDescriptor() is { } descriptor)
+                RunLaunchCoordinator.MarkLocalLoading(descriptor.Sequence, "client_load_save");
 
             try
             {
@@ -537,19 +627,24 @@ namespace DeadCellsMultiplayerMod
                 var main = dc.Main.Class.ME;
                 if (main != null)
                 {
+                    if (NetRef is { IsHost: false, RestartPending: true }) return;
+                    Mobs.MobsSynchronization.MobsSynchronization.BeforeClientShaderLaunch();
                     main.launchGame(new LaunchMode.LoadSave(), null, 0.8);
                     return;
                 }
             }
             catch (Exception ex)
             {
+                if (TwinCells.Pairs.PairMode.Enabled) StorageFailure(ex,true);
                 _log?.Warning("[NetMod] Continue launch failed: {Message}", ex.Message);
                 ClearContinueLaunchGuard();
             }
 
+            if (TwinCells.Pairs.PairMode.Enabled) { AbortPairLaunch(); return; }
             try
             {
-                screen?.saveMenu();
+                if (NetRef is not { IsHost: false, RestartPending: true })
+                    screen?.saveMenu();
             }
             catch (Exception ex)
             {
@@ -636,10 +731,11 @@ namespace DeadCellsMultiplayerMod
             {
                 // Best-effort TitleScreen prep. Main.getGame reloads User via Save.tryLoad;
                 // GameDataSync.user_hook_new_game prepares that live instance before GameData ctor.
-                if (!EnsureCustomModeScreenUser(screen) && _role == NetRole.Host)
+                if (!EnsureCustomModeScreenUser(screen) && (_role == NetRole.Host || TwinCells.Pairs.PairMode.Enabled))
                 {
                     _log?.Warning(
                         "[NetMod] Custom Mode launch aborted: TitleScreen user/itemMeta is not ready on host");
+                    AbortPairLaunch();
                     return;
                 }
             }
@@ -652,6 +748,7 @@ namespace DeadCellsMultiplayerMod
                 if (main == null)
                 {
                     _log?.Warning("[NetMod] Custom Mode client launch aborted: Main is unavailable");
+                    AbortPairLaunch();
                     return;
                 }
 
@@ -665,11 +762,14 @@ namespace DeadCellsMultiplayerMod
                         custom,
                         streamEnabled,
                         _role);
+                    if (IsRestartInFlight(NetRef)) return;
                     main.launchGame(new LaunchMode.NewGame(custom, streamEnabled), null, 0.8);
                 }
                 catch (Exception ex)
                 {
+                    if (TwinCells.Pairs.PairMode.Enabled) StorageFailure(ex,true);
                     _log?.Warning("[NetMod] Direct custom-mode client launch failed: {Message}", ex.Message);
+                    AbortPairLaunch();
                 }
 
                 return;
@@ -688,40 +788,45 @@ namespace DeadCellsMultiplayerMod
                         custom,
                         streamEnabled,
                         _role);
+                    if (NetRef is { IsHost: false, RestartPending: true }) return;
                     screen.startNewGame(custom);
                     return;
                 }
                 catch (Exception ex)
                 {
+                    if (TwinCells.Pairs.PairMode.Enabled) { StorageFailure(ex,true); return; }
                     _log?.Warning("[NetMod] startNewGame failed, falling back to direct launch: {Message}", ex.Message);
                 }
             }
 
             var fallbackMain = dc.Main.Class.ME;
-            if (fallbackMain == null)
-                return;
+            if (fallbackMain == null) { AbortPairLaunch(); return; }
 
             try
             {
                 if (_role == NetRole.Client && _structuredLaunchExecuteSequence > 0)
                     NotifyClientLaunchQueued(_structuredLaunchExecuteSequence);
 
+                if (NetRef is { IsHost: false, RestartPending: true }) return;
                 fallbackMain.launchGame(new LaunchMode.NewGame(custom, streamEnabled), null, 0.8);
             }
             catch (Exception ex)
             {
+                if (TwinCells.Pairs.PairMode.Enabled) StorageFailure(ex,true);
                 _log?.Warning("[NetMod] Direct new-game launch failed: {Message}", ex.Message);
+                AbortPairLaunch();
             }
         }
 
-        internal static string BuildGeneratePayloadJson(LevelDescSync? levelDesc)
+        internal static string BuildGeneratePayloadJson(LevelDescSync? levelDesc) =>
+            BuildGeneratePayloadJson(levelDesc, MUser.GetCurrentCoopId() ?? string.Empty, HasLocalContinueSaveState(out _));
+
+        internal static string BuildGeneratePayloadJson(LevelDescSync? levelDesc, string coopId, bool hostHasContinueSave)
         {
             PendingLaunchAction action;
             bool custom;
             bool streamEnabled;
             bool newCoopWorldPrepared;
-            var coopId = MUser.GetCurrentCoopId() ?? string.Empty;
-            var hostHasContinueSave = HasLocalContinueSaveState(out _);
             lock (Sync)
             {
                 var intent = RunLaunchCoordinator.GetPendingLaunchIntent();
@@ -823,7 +928,7 @@ namespace DeadCellsMultiplayerMod
             RequestLobbyMenuRefresh();
         }
 
-        internal static void SendLaunchModeToRemote()
+        internal static void SendLaunchModeToRemote(DifficultyOptions? options = null)
         {
             var net = NetRef;
             if (net == null || !net.IsAlive || !net.IsHost)
@@ -844,7 +949,8 @@ namespace DeadCellsMultiplayerMod
 
             var coopId = MUser.GetCurrentCoopId() ?? string.Empty;
             var hostHasContinueSave = HasLocalContinueSaveState(out _);
-            net.SendLaunchMode((int)action, custom, streamEnabled, newCoopWorldPrepared, coopId, hostHasContinueSave);
+            int revision = TwinCells.Pairs.PairMode.Enabled ? 0 : options?.Revision ?? DifficultySession.Revision;
+            net.SendLaunchMode((int)action, custom, streamEnabled, newCoopWorldPrepared, coopId, hostHasContinueSave, options, revision);
         }
 
         /// <summary>
@@ -987,6 +1093,9 @@ namespace DeadCellsMultiplayerMod
         /// </summary>
         internal static void TryAutoStartPendingLaunch(TitleScreen? screen)
         {
+            // The profile also needs to precede a launch that wins the race with the main-thread inbox.
+            if (RunLaunchCoordinator.GetCurrentRemoteDescriptor() is { } descriptor)
+                TwinCells.Difficulty.CoopDifficultyHooks.BeginClientRun(NetRef, descriptor);
             PendingLaunchAction action;
             bool custom;
             bool streamEnabled;

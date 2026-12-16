@@ -4,6 +4,8 @@ using dc.ui;
 using DeadCellsMultiplayerMod.PortableCore;
 using DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI;
 using Serilog;
+using TwinCells.Difficulty;
+using TwinCells.Modes.SharedLoot;
 
 namespace DeadCellsMultiplayerMod;
 
@@ -43,7 +45,11 @@ internal static partial class LobbySession
         // door (BossRushDoor.bossRushType); TargetArena carries the concrete entry arena id.
         var route = string.IsNullOrWhiteSpace(bossRushType) ? string.Empty : bossRushType.Trim();
 
-        return RunLaunchCoordinator.CreateOrReuseHostDescriptor(
+        var options = HostDifficultyOptions();
+        int mode = DifficultySession.Run == CoopDifficulty.Unset ? options.Mode : DifficultySession.RunMode;
+        if (!LobbySession.CanStartLootMode(mode))
+            throw new InvalidOperationException(LobbySession.SharedLootUnavailable(russian: false));
+        var descriptor = RunLaunchCoordinator.CreateOrReuseHostDescriptor(
             seed,
             sequence,
             launchKind,
@@ -53,8 +59,12 @@ internal static partial class LobbySession
             bossCells: bossCells,
             dlcFlags: 0,
             saveSlot: ResolveSaveSlotNumber(null),
+            coopDifficulty: (int)(DifficultySession.Run == CoopDifficulty.Unset ? options.Level : DifficultySession.Run),
+            coopMode: mode,
             route: route,
             targetArena: initialLevelId);
+        CoopDifficultyHooks.BeginHostRun(NetRef, (CoopDifficulty)descriptor.CoopDifficulty, descriptor.CoopMode, "new");
+        return descriptor;
     }
 
     internal static int ReadBossCellsForLaunch()
@@ -76,10 +86,15 @@ internal static partial class LobbySession
         string launchKind,
         string? bossRushType = null)
     {
-        var descriptor = BuildHostRunLaunchDescriptor(seed, sequence, launchKind, bossRushType);
         var net = NetRef;
+        if (net is { IsHost: true, IsAlive: true } && !CanCommitHostDifficulty(net, seed, sequence, launchKind))
+            throw new InvalidOperationException("The connected players have not accepted the current launch difficulty.");
+
+        var descriptor = BuildHostRunLaunchDescriptor(seed, sequence, launchKind, bossRushType);
         if (net == null || !net.IsAlive || !net.IsHost)
             return descriptor;
+
+        ModEntry.Instance?.ObserveLevelCommit(net, "run", descriptor.InitialLevelId, descriptor.Sequence, Environment.TickCount64);
 
         // Hooks run inside Dead Cells' native launch path. Never block that main-thread path on a
         // network write: flush:true waits on the send task, which on a congested TCP link stalls the
@@ -94,6 +109,31 @@ internal static partial class LobbySession
         // client positively confirms it is launching.
         StartHostRunLaunchBeacon(descriptor.Sequence);
         return descriptor;
+    }
+
+    internal static event Action<NetNode>? ContinuedRunCommitted;
+    // LoadSave bypasses User.newGame. Read the native run after the loaded hero is ready,
+    // then publish the same identity for the client loader and future same-run restarts.
+    internal static bool CommitHostContinuedRun(NetNode net, int seed, string levelId, int bossCells, int saveSlot)
+    {
+        var options = DifficultySession.Options;
+        if (DifficultySession.Run != options.ContinueLevel || DifficultySession.RunMode != options.ContinueMode ||
+            !CanLaunchHostDifficulty(net, PendingLaunchAction.LoadSave))
+            return false;
+
+        const string kind = RunLaunchDescriptor.ContinueKind;
+        int sequence = RegisterHostRunSeed(seed, kind, "loaded_save");
+        var descriptor = RunLaunchCoordinator.CreateOrReuseHostDescriptor(seed, sequence, kind, levelId,
+            initialLevelSeed: null, difficulty: bossCells, bossCells: bossCells, dlcFlags: 0, saveSlot: saveSlot,
+            coopDifficulty: (int)CoopDifficultyRules.ResolveLevel(DifficultySource.ContinueOrdinary, DifficultySession.Run),
+            coopMode: DifficultySession.RunMode);
+        GameDataSync.Seed = seed;
+        net.SendRunLaunchCommit(descriptor);
+        net.SendRunLaunchExecute(RunLaunchCoordinator.MarkHostExecute(descriptor));
+        RunLaunchCoordinator.MarkLocalLoading(sequence, "host_loaded_save");
+        if (TwinCells.Pairs.PairMode.Enabled) ContinuedRunCommitted?.Invoke(net);
+        StartHostRunLaunchBeacon(sequence);
+        return true;
     }
 
     internal static void MarkRunLaunchLoading(int sequence, string reason)
@@ -180,11 +220,15 @@ internal static partial class LobbySession
 
         var accepted = RunLaunchCoordinator.TryAcceptRemoteDescriptor(
             descriptor,
+            localNet?.CurrentPairLink,
+            localNet == null || IsInActualRun() || localNet.MatchesPairLaunch(descriptor),
             out var ack,
-            out var isNewCommit);
+            out var isNewCommit,
+            out var resyncPair);
+        var commitTick = accepted && isNewCommit ? Environment.TickCount64 : 0;
 
         // ACK immediately from the receive path. The host waits on a worker so Steam packet polling stays alive.
-        NetRef?.SendRunLaunchAck(ack, flush: true);
+        localNet?.SendRunLaunchAck(ack, flush: true);
 
         if (!accepted)
         {
@@ -192,7 +236,21 @@ internal static partial class LobbySession
                 "[NetMod][RunLaunch] Rejected host commit seq={Sequence}: {Error}",
                 descriptor.Sequence,
                 ack.Error);
+            if (resyncPair && localNet != null && ReferenceEquals(NetRef, localNet))
+            {
+                ReturnPairToLobby(localNet);
+            }
             return;
+        }
+
+        if (isNewCommit && localNet != null)
+        {
+            MainThreadPump.EnqueueMainThreadCoalesced("game:difficulty-client-run", () =>
+            {
+                if (ReferenceEquals(NetRef, localNet) && localNet.PairWorldOpen &&
+                    descriptor.HasSameIdentity(RunLaunchCoordinator.GetCurrentRemoteDescriptor()))
+                    CoopDifficultyHooks.BeginClientRun(localNet, descriptor);
+            });
         }
 
         lock (Sync)
@@ -215,6 +273,18 @@ internal static partial class LobbySession
             }
             SignalClientLaunchProgressLocked();
             Monitor.PulseAll(Sync);
+        }
+
+        if (commitTick != 0 && localNet is { IsHost: false } && descriptor.LaunchKind != RunLaunchDescriptor.ContinueKind)
+        {
+            MainThreadPump.EnqueueCriticalMainThreadCoalesced("game:prepare-committed-level-assets", () =>
+            {
+                if (!ReferenceEquals(localNet, NetRef) || IsRestartInFlight(localNet)) return;
+                var current = RunLaunchCoordinator.GetCurrentRemoteDescriptor();
+                if (current == null || current.SessionId != descriptor.SessionId || current.RunId != descriptor.RunId ||
+                    current.Sequence != descriptor.Sequence) return;
+                ModEntry.Instance?.ObserveLevelCommit(localNet, "run", current.InitialLevelId, current.Sequence, commitTick);
+            });
         }
     }
 
@@ -248,9 +318,12 @@ internal static partial class LobbySession
 
         var descriptor = RunLaunchCoordinator.GetCurrentRemoteDescriptor();
         var scheduleInRunReconcile = false;
+        bool queueBossDoor;
         lock (Sync)
         {
             _structuredLaunchExecuteSequence = execute.Sequence;
+            queueBossDoor = _role == NetRole.Client && _inActualRun && descriptor?.BossRush == true &&
+                _remoteSeedSequence == execute.Sequence && execute.Sequence > _consumedRemoteSeedSequence;
             if (_role == NetRole.Client && descriptor != null && !descriptor.BossRush)
             {
                 if (_inActualRun)
@@ -261,14 +334,11 @@ internal static partial class LobbySession
             Monitor.PulseAll(Sync);
         }
 
-        // Protocol 17 correction: RUNQUEUED must mean "the client is now invoking the authoritative
-        // native launch", not merely "the execute message was received". The host is held until then.
-        //   * Boss Rush: sent from the door gate (TryBeginLocalBossRushLoad) when the client is at its
-        //     synchronized Boss Rush door and about to invoke the native loader.
-        //   * Fresh normal new game: sent from the auto-start when startNewGame is actually invoked.
-        //   * In-run reconcile below: the live run adopts the authoritative seed immediately, so the
-        //     launch is genuinely being invoked now and RUNQUEUED is sent here.
-        if (scheduleInRunReconcile && descriptor != null)
+        // The live client reserves this executable Boss Rush load for the host's door commit.
+        // Door readiness still gates EXITCOMMIT. Only the native launch consumes the reserved seed.
+        if (queueBossDoor)
+            NotifyClientLaunchQueued(execute.Sequence, reserveForDoor: true);
+        else if (scheduleInRunReconcile && descriptor != null)
         {
             ScheduleClientRunSeedReconcile(execute.Sequence, descriptor.RunSeed);
             NotifyClientLaunchQueued(execute.Sequence);
@@ -290,7 +360,7 @@ internal static partial class LobbySession
     /// Client: tell the host we have the authoritative launch and have committed to loading it.
     /// Sent once per sequence; requires that the launch is both committed and executed locally.
     /// </summary>
-    internal static void NotifyClientLaunchQueued(int sequence)
+    internal static void NotifyClientLaunchQueued(int sequence, bool reserveForDoor = false)
     {
         var net = NetRef;
         if (net == null || !net.IsAlive || net.IsHost || sequence <= 0)
@@ -304,12 +374,11 @@ internal static partial class LobbySession
         if (queued == null)
             return;
 
-        // The client is invoking the authoritative native loader for this sequence now.
-        // Consume it immediately so later host SEED/RUNEXEC rebroadcasts cannot schedule
-        // unconsumed_host_launch_seq_* after the world is already built.
-        MarkRemoteLaunchSequenceConsumed(sequence, "client_launch_queued");
+        // A door reservation precedes EXITCOMMIT. Leave its seed available to User.newGame.
+        if (!reserveForDoor)
+            MarkRemoteLaunchSequenceConsumed(sequence, "client_launch_queued");
 
-        net.SendRunLaunchQueued(queued, flush: true);
+        net.SendRunLaunchQueued(queued, flush: !reserveForDoor);
         _log?.Information("[NetMod][RunLaunch] Client sent RUNQUEUED seq={Sequence}", sequence);
         BossSyncDiag.Trace("launch queued role=client seq={Sequence}", sequence);
     }
@@ -359,7 +428,7 @@ internal static partial class LobbySession
         }
 
         // Ready: confirm to the host (idempotent) before we invoke newGame.
-        NotifyClientLaunchQueued(descriptor.Sequence);
+        NotifyClientLaunchQueued(descriptor.Sequence, reserveForDoor: true);
         return true;
     }
 
@@ -462,6 +531,10 @@ internal static partial class LobbySession
     }
 
 
+    private const string AllDownRestartReason = "all_players_down";
+    private const string HostPauseRestartReason = "pause_menu_restart";
+    private const string GuestPauseRestartReason = "guest_pause_restart";
+
     internal static void ReceiveRunLaunchCancelPayload(string payload)
     {
         if (!RunLaunchWireCodec.TryDecodeCancel(payload, out var cancel, out var decodeError) || cancel == null)
@@ -473,10 +546,16 @@ internal static partial class LobbySession
         if (!RunLaunchCoordinator.TryAcceptRemoteCancel(cancel))
             return;
 
+        var cancellingConnection = NetRef;
+        MainThreadPump.EnqueueCriticalMainThreadCoalesced("game:cancel-level-asset-preparation", () =>
+            ModEntry.Instance?.CancelLevelRunCommit(cancellingConnection, cancel.Sequence));
+
+        // A cancelled Boss Rush door commit resumes the live run: its seed stays the known remote seed.
+        var resumed = RunLaunchCoordinator.GetCurrentRemoteDescriptor();
         lock (Sync)
         {
-            _remoteSeed = null;
-            _remoteLaunchKind = string.Empty;
+            _remoteSeed = resumed?.RunSeed;
+            _remoteLaunchKind = resumed?.LaunchKind ?? string.Empty;
             _seedArrived = false;
             _pendingAutoStart = false;
             _autoStartTriggered = false;
@@ -484,7 +563,10 @@ internal static partial class LobbySession
             Monitor.PulseAll(Sync);
         }
 
-        MultiplayerUI.PushSystemMessage(Localize("Host cancelled the co-op run launch."));
+        if (!IsInActualRun())
+            CoopDifficultyHooks.EndRun("cancelled-launch");
+        if (cancel.Reason is not (AllDownRestartReason or HostPauseRestartReason or GuestPauseRestartReason))
+            MultiplayerUI.PushSystemMessage(Localize("Host cancelled the co-op run launch."));
     }
 
     internal static void CancelHostStructuredLaunch(int sequence, string reason)
@@ -492,8 +574,20 @@ internal static partial class LobbySession
         StopHostRunLaunchBeacon("host_launch_cancelled");
         var cancel = RunLaunchCoordinator.CancelHostLaunch(sequence, reason);
         if (cancel != null)
-            NetRef?.SendRunLaunchCancel(cancel, flush: true);
+        {
+            ModEntry.Instance?.CancelLevelRunCommit(NetRef, sequence);
+            if (!IsInActualRun())
+                CoopDifficultyHooks.EndRun("cancelled-launch");
+            NetRef?.SendRunLaunchCancel(cancel);
+        }
         NetRef?.ClearCachedHostRunLaunch(sequence);
+        // The coordinator resumed the live run this commit displaced; its seed and replay cache follow.
+        if (cancel != null && RunLaunchCoordinator.GetCurrentHostDescriptor() is { } resumed)
+        {
+            lock (Sync)
+                _serverSeed = resumed.RunSeed;
+            NetRef?.RestoreDisplacedHostRunLaunch(resumed.Sequence);
+        }
     }
 
     internal static bool CanAutoStartStructuredClientLaunchLocked()

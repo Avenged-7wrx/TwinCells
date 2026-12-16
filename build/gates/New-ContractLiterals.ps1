@@ -54,6 +54,7 @@ $Pins = @{
   'SteamInviteRuntime.cs'       = '4C6632FEE888B5B4FD4FD68B8D0E44B10B86A6117211EEE6DD02313211F62A0B'
 }
 $Excluded = [ordered]@{
+  'CoopFrameFix.PositionGate.20261110' = 'network design batch 1: NetNode owns position admission; part 07 no longer installs either position hook'
   'CoopLobby.Version.20261112' = 'D-M1-13: the Harmony id of LobbyVersion.cs, which M1 does not compile'
   'VERSION'                    = 'D-M1-13: the VERSION row of CoopLobby.cs Parts (COOP_LOBBY_VERSION_DISABLE is accepted by SwitchTable under its full name)'
   '+TwinCells-Alpha2'          = 'D-M1-13: the VERSION token of LobbyVersion.cs and LobbyVersionRules.cs'

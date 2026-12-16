@@ -12,9 +12,9 @@ using System.Reflection;
 
 [assembly: System.Reflection.AssemblyCompanyAttribute("Twin Cells contributors")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
-[assembly: System.Reflection.AssemblyFileVersionAttribute("0.3.0.0")]
+[assembly: System.Reflection.AssemblyFileVersionAttribute("0.5.0.0")]
 [assembly: System.Reflection.AssemblyProductAttribute("TwinCells")]
 [assembly: System.Reflection.AssemblyTitleAttribute("TwinCells")]
-[assembly: System.Reflection.AssemblyVersionAttribute("0.3.0.0")]
+[assembly: System.Reflection.AssemblyVersionAttribute("0.5.0.0")]
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("TwinCells.ProtocolReplay.Tests")]
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("TwinCells.Tests.Parts")]

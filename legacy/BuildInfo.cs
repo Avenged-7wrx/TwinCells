@@ -31,5 +31,6 @@ internal static class BuildInfo
     // These change how peers interpret the same exchange, so cross-version pairing is rejected.
     // Twin Cells protocol 100 = the 0.5.1 protocol 19 wire format under a new number, deliberately far from 19, so
     // 0.5.1 and Alpha2 peers refuse us on the protocol number (project plan sections 5.6 and 6).
+    // Protocol 101 adds connection-scoped restart generations and tagged PrisonStart authority.
     public const int NetworkProtocolVersion = TwinCells.Identity.Product.Protocol;
 }

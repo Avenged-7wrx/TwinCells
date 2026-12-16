@@ -112,6 +112,8 @@ internal static partial class LobbySession
 
         if (sequence <= 0)
         {
+            // An expired door commit can still displace the live run: resume it before the new commit replaces it.
+            ReleaseHostDoorLaunch("bossrush_precommit_expired");
             seed = ForceGenerateServerSeed("bossrush_door_precommit");
             sequence = RegisterHostRunSeed(seed, launchKind, "bossrush_door_precommit");
 
@@ -237,16 +239,43 @@ internal static partial class LobbySession
     }
 
     internal static void CancelPrecommittedHostRunSeed(string reason = "precommitted_launch_cancelled")
+        => CancelHostSeedIfCurrent(reason, 0, null);
+
+    internal static void CancelHostSeedIfCurrent(string reason, int expectedSequence, NetNode? expectedHost)
     {
         int sequence;
         lock (Sync)
         {
             sequence = _precommittedHostSeedSequence;
+            if (expectedHost != null && (!ReferenceEquals(NetRef, expectedHost) || sequence != expectedSequence))
+                return;
             ClearPrecommittedHostRunSeedLocked();
         }
 
         if (sequence > 0)
             CancelHostStructuredLaunch(sequence, reason);
+    }
+
+    /// <summary>
+    /// A confirmed pause-menu Restart or the all-down death restart is never a Boss Rush door launch. Release a
+    /// door commit that still displaces the live run (pending, or expired without a cancel) so the restart is
+    /// decided by the resumed run instead of consuming the Boss Rush seed.
+    /// </summary>
+    internal static void ReleaseHostDoorLaunch(string reason)
+    {
+        var displacing = RunLaunchCoordinator.GetDisplacingHostSequence();
+        int pending;
+        lock (Sync)
+        {
+            pending = _precommittedHostSeedSequence;
+            if (pending > 0 || displacing > 0)
+                ClearPrecommittedHostRunSeedLocked();
+        }
+
+        if (displacing > 0)
+            CancelHostStructuredLaunch(displacing, reason);
+        if (pending > 0 && pending != displacing)
+            CancelHostStructuredLaunch(pending, reason);
     }
 
     internal static void ClearPrecommittedHostRunSeedLocked()
@@ -331,15 +360,18 @@ internal static partial class LobbySession
 
     internal static void ScheduleClientRunSeedReconcile(int sequence, int seed)
     {
+        var expectedNet = NetRef;
+        var generation = ClientGeneration(expectedNet);
         _ = Task.Run(async () =>
         {
             await Task.Delay(RunSeedTransitionGraceMs).ConfigureAwait(false);
             MainThreadPump.EnqueueCriticalMainThreadCoalesced("game:run-seed-reconcile", () =>
             {
+                if (!CanReconcileClientLaunch(expectedNet, generation)) return;
                 var shouldRestart = false;
                 lock (Sync)
                 {
-                    if (_role == NetRole.Client &&
+                    if (_role == NetRole.Client && ReferenceEquals(NetRef, expectedNet) && !IsRestartInFlight(expectedNet) &&
                         _inActualRun &&
                         _remoteSeedSequence == sequence &&
                         _consumedRemoteSeedSequence < sequence)
@@ -352,7 +384,7 @@ internal static partial class LobbySession
                 }
 
                 if (shouldRestart)
-                    QueueClientRestartFromHostSeed(seed, $"unconsumed_host_launch_seq_{sequence}");
+                    QueueClientRestartFromHostSeed(seed, $"unconsumed_host_launch_seq_{sequence}", expectedNet, generation);
             });
         });
     }
@@ -420,7 +452,7 @@ internal static partial class LobbySession
 
     public static void RefreshRoomStatusMenuIfVisible()
     {
-        if (!_inHostStatusMenu && !_inClientWaitingMenu)
+        if (IsMultiplayerSaveMenuOpen || (!_inHostStatusMenu && !_inClientWaitingMenu))
             return;
         if ((DateTime.UtcNow - _lastRoomStatusAutoRefresh).TotalSeconds < 1.0)
             return;
@@ -428,6 +460,9 @@ internal static partial class LobbySession
 
         MainThreadPump.EnqueueMainThreadCoalesced("ui:auto-refresh-room-status", () =>
         {
+            if (IsMultiplayerSaveMenuOpen)
+                return;
+
             var screen = GetTitleScreen();
             if (screen == null)
                 return;
@@ -462,7 +497,7 @@ internal static partial class LobbySession
             return;
         MainThreadPump.EnqueueMainThreadCoalesced("ui:host-refusal-notice", () =>
         {
-            if (!_inHostStatusMenu)
+            if (!_inHostStatusMenu || IsMultiplayerSaveMenuOpen)
                 return;
             var screen = GetTitleScreen();
             if (screen != null)
@@ -477,15 +512,15 @@ internal static partial class LobbySession
         int localProtocol,
         NetRole localRole)
     {
-        var remoteLabel = string.IsNullOrWhiteSpace(remoteBuild) ? "unknown" : remoteBuild.Trim();
-        var detail = string.Create(
-            CultureInfo.InvariantCulture,
-            $"Other player: {remoteLabel} (protocol {remoteProtocol}). You: {localBuild} (protocol {localProtocol}).");
+        var russian = TwinCells.UI.GameLanguage.IsRussian();
+        var remoteLabel = string.IsNullOrWhiteSpace(remoteBuild) ? (russian ? "неизвестно" : "unknown") : remoteBuild.Trim();
+        var detail = russian
+            ? string.Create(CultureInfo.InvariantCulture, $"Другой игрок: {remoteLabel} (протокол {remoteProtocol}). Вы: {localBuild} (протокол {localProtocol}).")
+            : string.Create(CultureInfo.InvariantCulture, $"Other player: {remoteLabel} (protocol {remoteProtocol}). You: {localBuild} (protocol {localProtocol}).");
 
         // Twin Cells (M0b, project plan section 6): classify the peer and show the Twin Cells refusal text in the game's
         // language. Callers run on the main thread (NetNode.HandleLine is dispatched there), so the language read is safe.
         var kind = TwinCells.Compat.PeerCompat.Classify(remoteProtocol, remoteLabel);
-        var russian = TwinCells.UI.GameLanguage.IsRussian();
         var title = TwinCells.Compat.PeerCompat.Title(kind, russian);
         var body = TwinCells.Compat.PeerCompat.Body(kind, russian);
         _log?.Warning(

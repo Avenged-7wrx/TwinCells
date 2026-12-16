@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Reflection.Emit;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
+using System.Text;
 using Newtonsoft.Json;
 
 // Managed checks of the U11 elevator fix (PLAN-ALPHA2.md issue 4), compiled by alpha2-elevator\Test-Managed.ps1 together
@@ -44,6 +45,7 @@ public static class CoopSyncFixesElevatorRideChecks
         Rules();
         // Pins(baseDll,log);   // M1 B10a-cont: the pin section is not run (header)
         try{Csf(log);}catch(Exception e){Check(false,"csf group threw "+e.GetBaseException().GetType().Name+": "+e.GetBaseException().Message);}
+        try{HostStateSends();}catch(Exception e){Check(false,"host STATE group threw "+e.GetBaseException().GetType().Name+": "+e.GetBaseException().Message);}
         total=Total;notes=log.ToArray();return Failed.ToArray();
     }
 
@@ -235,6 +237,120 @@ public static class CoopSyncFixesElevatorRideChecks
         }
         return list;
     }
+    static void HostStateSends()
+    {
+        var csf=typeof(CoopSyncFixes);
+        Type Nested(string name)=>csf.GetNestedType(name,BindingFlags.NonPublic);
+        MethodInfo Method(string name)=>csf.GetMethod(name,S);
+        object Get(object owner,string name)=>owner.GetType().GetField(name,I).GetValue(owner);
+        void Set(object owner,string name,object value)=>owner.GetType().GetField(name,I).SetValue(owner,value);
+
+        var session=Activator.CreateInstance(Nested("ElevatorSession"),true);
+        const string floor="test-floor|512",boot="00000000000000000000000000000001";
+        const string token1="00000000000000000000000000000002",token2="00000000000000000000000000000003";
+        const string nonce1="00000000000000000000000000000004",nonce2="00000000000000000000000000000005";
+        Set(session,"Floor",floor);Set(session,"Boot",boot);Set(session,"Epoch",9L);
+        var connection1=new object();var connection2=new object();
+        var subscriber=Method("ElevatorSubscriber");var record=Method("RecordHostElevatorState");
+        var due=Method("ElevatorStateDue");var encode=Method("EncodeElevatorPeerMessage");
+        var motionType=Nested("ElevatorMotion");var messageType=Nested("ElevatorMessage");
+        object Motion(object state)=>Activator.CreateInstance(motionType,new[]{state});
+        object Subscribe(int id,object connection,string token,long serial,out bool added)
+        {
+            var sub=Activator.CreateInstance(messageType,true);
+            Set(sub,"Sender",id);Set(sub,"Floor",floor);Set(sub,"Token",token);Set(sub,"BuildSerial",serial);
+            object[] args={session,sub,connection,id==3,false};
+            var peer=subscriber.Invoke(null,args);added=(bool)args[4];return peer;
+        }
+
+        // Independent construction of the m2-int STATE layout and encode expression, including the final LF.
+        var expected=new Alpha1Message{Kind="STATE",Floor=floor,Boot=boot,Epoch=9,Track="10:13:20:30:4",
+            Left=10,Right=13,Top=20,Bottom=30,Width=4,Cx=12,Cy=20,Xr=0,Yr=1,Ty=504,MoveDir=1,Speed=2};
+        object Capture(long sequence)
+        {
+            expected.Sequence=sequence;
+            return record.Invoke(null,new object[]{session,expected.Track,sequence,
+                (expected.Left,expected.Right,expected.Top,expected.Bottom,expected.Width),
+                (expected.Cx,expected.Cy,expected.Xr,expected.Yr,expected.Ty,expected.MoveDir,expected.Dy,expected.Bdy,expected.Speed)});
+        }
+        bool Due(object peer,object state,long now)=>(bool)due.Invoke(null,new[]{peer,state,Motion(state),now});
+        int compared=0;
+        void Send(object peer,object state,long now,string nonce,string token,long serial,bool want,string name)
+        {
+            bool send=Due(peer,state,now);
+            Check(send==want,"host STATE: "+name);
+            if(!send)return;
+            expected.Token=token;expected.BuildSerial=serial;expected.ConnectionNonce=nonce;
+            Set(state,"Token",Get(peer,"Token"));
+            string line=(string)encode.Invoke(null,new[]{peer,state,nonce});
+            var json=JsonConvert.SerializeObject(expected,Formatting.None);
+            var baseline=Encoding.UTF8.GetBytes("CSFEL1|"+Convert.ToBase64String(Encoding.UTF8.GetBytes(json))+"\n");
+            Check(Encoding.UTF8.GetBytes(line).SequenceEqual(baseline),"m2-int STATE bytes: "+name);
+            compared++;
+
+            // Simulate the successful transport call. The pump saves this tuple only after ElevatorSendPeer returns true.
+            var sent=(System.Collections.IDictionary)Get(peer,"SentStates");
+            Type entry=sent.GetType().GetGenericArguments()[1];
+            sent[expected.Track]=Activator.CreateInstance(entry,Motion(state),now);
+        }
+
+        var peer1=Subscribe(2,connection1,token1,1,out bool added);
+        Check(added,"host STATE: first SUB creates a peer");
+        var idle=Capture(1);
+        Check(Due(peer1,idle,1000) && Due(peer1,idle,1100),"host STATE: failed attempt can retry on the next tick");
+        Send(peer1,idle,1000,nonce1,token1,1,true,"first idle STATE");
+        Check(ReferenceEquals(idle,Capture(7)),"host STATE: fixedUpdate reuses the track record");
+        Check(ReferenceEquals(peer1,Subscribe(2,connection1,token1,1,out added)) && !added,"host STATE: periodic SUB keeps send history");
+        Send(peer1,idle,1100,nonce1,token1,1,false,"sequence alone leaves the lift idle");
+        Send(peer1,idle,1999,nonce1,token1,1,false,"idle immediately before keepalive");
+        Send(peer1,Capture(63),2000,nonce1,token1,1,true,"idle keepalive at 1000 ms");
+        Set(idle,"ReceivedAt",1000L);
+        Check((bool)Method("FreshElevatorMessage").Invoke(null,new object[]{idle,2000L}) &&
+            !(bool)Method("FreshElevatorMessage").Invoke(null,new object[]{idle,2501L}),"host STATE: keepalive is inside the protocol freshness window");
+
+        // Isolate each motion field from the moving-lift override, including the wire's two representations of zero.
+        var motion=Motion(idle);var matches=motionType.GetMethod("Matches",I);
+        foreach(var field in new (string Name,object Value)[]{("Cx",13),("Cy",21),("Xr",0.1),("Yr",0.99),("Ty",504.1),
+            ("MoveDir",-1),("Dy",0.01),("Bdy",0.01),("Speed",2.1),("Xr",-0.0)})
+        {
+            var original=Get(idle,field.Name);Set(idle,field.Name,field.Value);
+            Check(!(bool)matches.Invoke(motion,new[]{Motion(idle)}) && Due(peer1,idle,2100),"host STATE: detects "+field.Name+" change to "+field.Value);
+            Set(idle,field.Name,original);
+        }
+        expected.Xr=-0.0;
+        Send(peer1,Capture(68),2050,nonce1,token1,1,true,"signed zero survives change detection and encoding");
+
+        var peer2=Subscribe(3,connection2,token2,5,out added);
+        Check(added && !ReferenceEquals(peer1,peer2),"host STATE: another peer gets independent history");
+        Send(peer2,Capture(70),2100,nonce2,token2,5,true,"new peer receives the idle track immediately");
+        Send(peer1,idle,2100,nonce1,token1,1,false,"first peer stays idle when the other peer subscribes");
+        Check(Subscribe(2,connection1,token2,1,out _)==null,"host STATE: same-build token change rejected");
+        var replacement=Subscribe(2,connection1,token2,2,out added);
+        Check(added && !ReferenceEquals(peer1,replacement),"host STATE: new build token replaces history");
+        Send(replacement,Capture(77),2200,nonce1,token2,2,true,"new token receives current idle state");
+        peer1=Subscribe(2,new object(),token2,2,out added);
+        Check(added && !ReferenceEquals(replacement,peer1),"host STATE: new connection replaces history even with the same token");
+        Send(peer1,Capture(83),2300,nonce1,token2,2,true,"reconnected peer receives current idle state");
+
+        var track=expected.Track;
+        expected.Track="11:13:20:30:4";expected.Left=11;
+        var other=Capture(89);
+        Check(!ReferenceEquals(idle,other),"host STATE: different track uses a different capture record");
+        Send(peer1,other,2400,nonce1,token2,2,true,"new track has independent history on the same peer");
+        expected.Track=track;expected.Left=10;
+
+        expected.Ty=744;expected.Dy=1;
+        Send(peer1,Capture(90),2400,nonce1,token2,2,true,"start at the next 100 ms tick");
+        Send(peer1,Capture(96),2500,nonce1,token2,2,true,"moving lift retains its cadence even with repeated motion tuple");
+        expected.Cy=21;expected.Yr=0.5;
+        Send(peer1,Capture(102),2600,nonce1,token2,2,true,"moving lift sends updated native position");
+        expected.Cy=30;expected.Yr=1;expected.Dy=0;expected.MoveDir=0;
+        Send(peer1,Capture(108),2700,nonce1,token2,2,true,"stop at the next tick with endpoint yr=1");
+        Send(peer1,Capture(114),2800,nonce1,token2,2,false,"settled lift returns to idle cadence");
+        Send(peer1,Capture(168),3700,nonce1,token2,2,true,"next keepalive is relative to the stop");
+        Check(compared==12,"host STATE: all 12 retained fixture messages compared to m2-int bytes");
+    }
+
     static void Csf(List<string> log)
     {
         var csf=typeof(CoopSyncFixes);
@@ -256,10 +372,15 @@ public static class CoopSyncFixesElevatorRideChecks
         {
             var now=Msg(kind);var old=new Alpha1Message();
             foreach(var f in typeof(Alpha1Message).GetFields(I))f.SetValue(old,messageType.GetField(f.Name,I).GetValue(now));
-            Check(JsonConvert.SerializeObject(now,Formatting.None)==JsonConvert.SerializeObject(old,Formatting.None),"json: "+kind+" text identical to Alpha1");
+            string oldJson=JsonConvert.SerializeObject(old,Formatting.None);
+            Check(JsonConvert.SerializeObject(now,Formatting.None)==oldJson,"json: "+kind+" text identical to Alpha1");
+            string line=(string)M("ElevatorEncode").Invoke(null,new[]{now});
+            Check(line=="CSFEL1|"+Convert.ToBase64String(Encoding.UTF8.GetBytes(oldJson))+"\n","wire: "+kind+" uses the m2-int envelope and bytes");
         }
         var ride=Msg("RIDE");messageType.GetField("Ride",I).SetValue(ride,1);messageType.GetField("Offset",I).SetValue(ride,-12.5);
         var text=JsonConvert.SerializeObject(ride,Formatting.None);var back=JsonConvert.DeserializeObject(text,messageType);
+        Check((string)M("ElevatorEncode").Invoke(null,new[]{ride})=="CSFEL1|"+Convert.ToBase64String(Encoding.UTF8.GetBytes(text))+"\n",
+            "wire: RIDE uses the m2-int encoder including optional fields");
         Check(text.Contains("\"Ride\":1") && text.Contains("\"Offset\":-12.5") && (int)messageType.GetField("Ride",I).GetValue(back)==1 && (double)messageType.GetField("Offset",I).GetValue(back)==-12.5,"json: RIDE round trip");
         var alpha1Reads=JsonConvert.DeserializeObject<Alpha1Message>(text);
         Check(alpha1Reads!=null && alpha1Reads.Kind=="RIDE","json: an Alpha1 reader ignores the RIDE fields (no exception)");
@@ -369,6 +490,9 @@ public static class CoopSyncFixesElevatorRideChecks
         bool Has(string method,params string[] uses){var u=Uses(M(method));var miss=uses.Where(x=>!u.Contains(x)).ToArray();if(miss.Length>0)log.Add("glue "+method+" misses "+string.Join(",",miss));return miss.Length==0;}
         Check(Has("BeforeElevatorPhysics","CoopSyncFixes.RecordElevatorStateError","CoopSyncFixesElevatorRide.SkipState","CoopSyncFixesElevatorRide.RiderOn","F:CoopSyncFixes.ElevatorDeadbandEnabled","F:CoopSyncFixes.ElevatorDeadbandSkips"),"glue: STATE apply measures, deadbands and uses the shared rider test");
         Check(Has("PumpElevators","CoopSyncFixesElevatorRide.HostKind","CoopSyncFixes.TryAcceptElevatorRide","CoopSyncFixes.TryPumpElevatorRide","CoopSyncFixes.TryObserveHostElevatorRide","CoopSyncFixes.ElevatorRideReady"),"glue: host dispatch by kind, client RIDE pump, host ride log");
+        Check(Has("PumpElevators","CoopSyncFixes.ElevatorSubscriber","CoopSyncFixes.ElevatorStateDue","CoopSyncFixes.ElevatorSendPeer","F:ElevatorPeer.SentStates"),"glue: host pump uses per-subscription STATE scheduling and records sends");
+        Check(Has("CaptureElevator","F:ElevatorSession.Sequence","CoopSyncFixes.RecordHostElevatorState") &&
+            Has("AfterElevatorPhysics","CoopSyncFixes.CaptureElevator") && Has("ElevatorSendPeer","CoopSyncFixes.EncodeElevatorPeerMessage"),"glue: fixedUpdate captures sequenced motion and the peer sends the tested encoding");
         Check(Has("ReadElevatorWire","CoopSyncFixesElevatorRide.HostKind","CoopSyncFixes.ElevatorRideReady"),"glue: host wire admits RIDE only while RIDE runs");
         Check(Has("FindRiddenElevator","CoopSyncFixesElevatorRide.RiderOn","CoopSyncFixes.ElevatorRideCandidates","CoopSyncFixes.LocalElevatorPlayerDowned"),"glue: one rider test for every lift, never while downed");
         Check(Has("PumpElevatorRide","CoopSyncFixes.FindRiddenElevator","CoopSyncFixesElevatorRide.SendAction","CoopSyncFixes.ElevatorSendHost","CoopSyncFixes.ObserveElevatorRideEpisode","\"RIDE"),"glue: client RIDE sender");

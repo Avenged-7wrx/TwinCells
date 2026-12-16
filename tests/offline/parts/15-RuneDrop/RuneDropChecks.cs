@@ -75,7 +75,13 @@ public static class RuneDropChecks
     }
     static bool Destroy(dc.Entity __instance)
     {DestroyCalls++;Need(__instance is ItemDrop,"Non-drop destruction");if(ThrowDestroy)throw new InvalidOperationException("fixture native destroy fault");V(__instance,"destroyed",true);if(ThrowDestroyAfter)throw new InvalidOperationException("fixture native destroy fault after commit");return false;}
-    static bool Enqueue(string __0,Action __1){Need(__0=="coop:apply-host-progress"&&__1.Method.Name=="ApplyPendingPermanentProgress","Original queue/action changed");Queued++;return false;}
+    static bool Enqueue(NetNode __0,string __1,Action __2)
+    {
+        Need(ReferenceEquals(__0,ModEntry._net) && __0!=null,"Rune progress queued for the wrong session");
+        Need(__1=="coop:apply-host-progress" && __2.Method==A.GetMethod("ApplyPendingPermanentProgress",S),"Original queue/action changed");
+        Queued++;
+        return false;
+    }
     static bool Localize(string __0,ref string __result){__result=__0;return false;}
     static bool Noop()=>false;
     static void Leaf(Harmony h,MethodInfo method,string name)
@@ -99,7 +105,7 @@ public static class RuneDropChecks
         Leaf(h,typeof(dc.Entity).GetMethod("destroy",I),nameof(Destroy));
         Leaf(h,P.GetMethod("CurrentGame",S),nameof(GetGame));Leaf(h,P.GetMethod("CurrentMain",S),nameof(GetMain));Leaf(h,P.GetMethod("Pointer",S),nameof(Ptr));
         Leaf(h,A.GetMethod("GetUser",S),nameof(GetUser));
-        var pump=typeof(ModEntry).Assembly.GetType("DeadCellsMultiplayerMod.MainThreadPump",true);Leaf(h,pump.GetMethod("EnqueueCriticalMainThreadCoalesced",S),nameof(Enqueue));
+        var pump=typeof(ModEntry).Assembly.GetType("DeadCellsMultiplayerMod.MainThreadPump",true);Leaf(h,pump.GetMethod("EnqueueClientApplication",S),nameof(Enqueue));
         Leaf(h,typeof(ModEntry).Assembly.GetType("DeadCellsMultiplayerMod.LobbySession",true).GetMethod("Localize",S,null,new[]{typeof(string)},null),nameof(Localize));
         var ui=typeof(ModEntry).Assembly.GetType("DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI",true);Leaf(h,ui.GetMethod("PushSystemMessage",S),nameof(Noop));
     }
@@ -115,7 +121,12 @@ public static class RuneDropChecks
         V(Hero,"destroyed",false);V(Hero,"life",100);V(Hero,"_level",Level);V(Level,"destroyed",false);V(Level,"map",Obj<dc.level.LevelMap>());V(Level,"game",Game);V(Level,"entitiesGC",Array());V(User,"itemMeta",Meta);V(Meta,"itemProgress",Array());V(Meta,"permanentItems",Array());
         Drop=NewDrop();Emerald=NewDrop("EmeraldKey");Sword=NewDrop("StartSword",true);V(Level,"entities",Array(Drop,Emerald,Sword));
     }
-    static void Apply(string payload="LadderKey"){Call("ReceiveRuneProgress",payload);Call("ApplyPendingPermanentProgress");}
+    static void Apply(string payload="LadderKey")
+    {
+        LobbySession.NetRef=ModEntry._net;
+        Call("ReceiveRuneProgress",payload);
+        Call("ApplyPendingPermanentProgress");
+    }
     static void OriginalAward(){Need(AddCalls==1&&Permanent.Contains("LadderKey")&&Pending.Count==0&&Queued==1,"Original native award/queue changed");}
     static void Untouched(){Need(DestroyCalls==0&&!V<bool>(Drop,"destroyed")&&!V<bool>(Emerald,"destroyed")&&!V<bool>(Sword,"destroyed"),"Unrelated or refused drop mutated");}
     static void Check(string name,Action action,bool repair=false){if(repair)Repair.Add(name);try{Reset();action();Checks[name]=true;}catch(Exception e){Checks[name]=false;Errors[name]=e.GetBaseException().ToString();}}

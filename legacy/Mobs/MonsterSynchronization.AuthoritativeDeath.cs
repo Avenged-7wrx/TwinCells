@@ -220,18 +220,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
         internal static bool RunAuthoritativeClientDeathNow(Mob mob)
         {
-            if (mob == null)
+            if (mob == null || NativeDeathCompleted(mob))
                 return true;
-
-            try
-            {
-                if (mob.destroyed)
-                    return true;
-            }
-            catch
-            {
-                return true;
-            }
 
             try
             {

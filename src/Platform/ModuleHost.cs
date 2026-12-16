@@ -49,6 +49,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
+using System.Threading;
 using TwinCells.Diagnostics;
 
 namespace TwinCells.Platform
@@ -77,6 +78,7 @@ namespace TwinCells.Platform
             public ModuleRow Row = null!;
             public ModuleState State;
             public bool Listed;
+            public volatile bool FrameEnabled = true;
             public ModuleInstance? Instance;
             public FaultGate Gate = null!;
             public HookHubCommit? Commit;
@@ -95,9 +97,14 @@ namespace TwinCells.Platform
             public bool RollbackIncomplete;
             public long NextDelta;
             public long NextTable;
+            public long? FirstFrameAliasGeneration;
             public int QaFrameRow;
             public int QaGameInitRow;
+            public volatile PadEvidence Pad = new(default, default, default, PadInstallState.None);
         }
+
+        internal enum PadInstallState { None, Pending, Ready, Failed }
+        private sealed record PadEvidence(PadFeedback Active, PadFeedback Observed, PadFeedback Detected, PadInstallState State);
 
         /// <summary>Where Install takes its inputs from (the DCCM side builds it; tests use TestOverrides).</summary>
         internal sealed class HostInputs
@@ -116,6 +123,8 @@ namespace TwinCells.Platform
 
         private static readonly object s_gate = new object();
         private static volatile Run? s_run;
+        internal static SwitchSnapshot? ActiveSwitches => s_run?.Switches;
+        internal static Func<(long Generation, bool CanCertify, long ChannelFallbacks)>? ReadAliasObserver;
         private static bool s_installed;
 
         /// <summary>The answer of EnvironmentPins.FileMatches while an InstallForTest run sets it (TestOverrides.FileMatches);
@@ -328,7 +337,8 @@ namespace TwinCells.Platform
                     }
                 }
 
-                run.FrameSlots = slots.Where(s => s.State == ModuleState.Installed && s.Row.Events == ModuleEvents.Frame && s.Instance?.Frame != null).ToArray();
+                lock (s_gate)
+                    RefreshFrameSlots(run);
                 Say(log, false, Summary(run, watch.ElapsedMilliseconds));
             }
             catch (Exception e)
@@ -511,6 +521,44 @@ namespace TwinCells.Platform
         }
 
         // ---------------------------------------------------------------- frame (D-M1-02)
+        // Hardware-dependent rows can change their membership on an edge, without adding a branch to frame dispatch.
+        internal static void SetFrameEnabled(ModuleId id, bool enabled)
+        {
+            var run = s_run;
+            if (run == null)
+                return;
+            var slot = run.Slots[(int)id - 1];
+            if (slot.FrameEnabled == enabled)
+                return;
+            slot.FrameEnabled = enabled;
+            if (slot.State == ModuleState.Installed)
+                RefreshFrameSlots(run);
+        }
+
+        internal static bool ReleaseLateHooks(ModuleId id, bool native) => HookHub.UndoLate(id, native).Complete;
+
+        internal static void SetPadCapability(PadFeedback features, PadInstallState? state = null)
+        {
+            var run = s_run;
+            if (run == null)
+                return;
+            var prior = run.Pad;
+            run.Pad = new(features, state == PadInstallState.Ready ? prior.Observed | features : prior.Observed,
+                prior.Detected | features, state ?? prior.State);
+        }
+
+        private static void RefreshFrameSlots(Run run)
+        {
+            Slot[] prior, next;
+            do
+            {
+                prior = Volatile.Read(ref run.FrameSlots);
+                next = run.Slots.Where(s => s.FrameEnabled && s.State == ModuleState.Installed &&
+                    s.Row.Events == ModuleEvents.Frame && s.Instance?.Frame != null).ToArray();
+            }
+            while (!ReferenceEquals(Interlocked.CompareExchange(ref run.FrameSlots, next, prior), prior));
+        }
+
         /// <summary>The first statement of ModEntry.OnFrameUpdate: forwards the frame to the installed frame modules (table
         /// order), then the counter cadence. A no-op before Install and after an all-off Install (M1 B3 fixes round 2: no
         /// counter line and no QA file either, as the pack did nothing, PackHost.cs:62); with nothing installed only the
@@ -520,7 +568,9 @@ namespace TwinCells.Platform
             var run = s_run;
             if (run == null || run.Switches.AllOff)
                 return;
-            var frames = run.FrameSlots;
+            var frames = Volatile.Read(ref run.FrameSlots);
+            if (run.Switches.Probe && !run.FirstFrameAliasGeneration.HasValue && ReadAliasObserver is { } read)
+                run.FirstFrameAliasGeneration = read().Generation;
             for (int i = 0; i < frames.Length; i++)
             {
                 var s = frames[i];
@@ -564,10 +614,20 @@ namespace TwinCells.Platform
             {
                 foreach (var line in PatchCounters.DeltaLines(20))
                     SayHub(run.Log, line);
+                ReportAliasObserver(run);
             }
             catch
             {
                 // counters never break a frame
+            }
+        }
+
+        private static void ReportAliasObserver(Run run)
+        {
+            if (run.FirstFrameAliasGeneration is long first && ReadAliasObserver is { } read)
+            {
+                var (current, canCertify, channelFallbacks) = read();
+                SayHub(run.Log, $"mob alias observer post-start notifications={current - first} generation={current} canCertify={canCertify} channelFallbacks={channelFallbacks}");
             }
         }
 
@@ -578,8 +638,10 @@ namespace TwinCells.Platform
                 return;
             try
             {
-                write(CountersFile, PatchCounters.TableLines());
-                write(InstallListFile, HookHub.InstallLines());
+                var pad = run.Pad;
+                string capability = $"# dualsense\t{(byte)pad.Active}\t{(byte)pad.Observed}\t{(byte)pad.Detected}\t{pad.State}";
+                write(CountersFile, PatchCounters.TableLines(capability));
+                write(InstallListFile, HookHub.InstallLines(capability));
             }
             catch
             {
@@ -587,13 +649,17 @@ namespace TwinCells.Platform
             }
         }
 
+
         /// <summary>Process exit (src/Platform/Dccm): with COOP_PROBE=1 the counter table and the install list once more
         /// (never after an all-off Install, M1 B3 fixes round 2).</summary>
         internal static void AtExit()
         {
             var run = s_run;
             if (run != null && run.Switches.Probe && !run.Switches.AllOff)
+            {
+                ReportAliasObserver(run);
                 WriteProbeFiles(run);
+            }
         }
 
         // ---------------------------------------------------------------- game init (GameInitReceiver)

@@ -27,28 +27,12 @@ public sealed partial class CoopSyncFixes
             DeadCellsMultiplayerMod.ModEntry._net.IsHost) return;
         lock (Gate)
         {
+            // The common live case has no accepted death for any actor on this connection.
+            if(!DeathIntents.TryGetValue(DeadCellsMultiplayerMod.ModEntry._net,out var ledger) || ledger.Ids.Count==0)
+            {if(!Disabled("DUPLICATES"))duplicateTwin=false;return;}
             var generation = (int)Field("s_levelIdentityToken");
             if(ConfirmedDead(generation,netId))return;
-            // The shipped DLL refuses near-equal candidates even with a batch reservation set.
-            // Distinct host IDs in a batch may safely consume interchangeable same-type locals.
-            if(!Disabled("BATCH") && reservedMobs!=null && netId>0 && double.IsFinite(x) && double.IsFinite(y))
-            {
-                var reverse=(IDictionary)Field("MobToId");var forward=(IDictionary)Field("IdToMob");
-                if(!forward.Contains(netId))
-                {
-                    var reservedPointers=new HashSet<IntPtr>();foreach(var used in reservedMobs)reservedPointers.Add(used.HashlinkPointer);
-                    Mob best=null;var distance=192.0*192.0;
-                    foreach(Mob candidate in (IEnumerable)Field("trackedMobs"))
-                    {
-                        if(candidate==null || reverse.Contains(candidate) || reservedPointers.Contains(candidate.HashlinkPointer) ||
-                            !(bool)Invoke("IsStateRebindCandidateLocked",candidate) || !(bool)Invoke("DoesMobMatchStateType",candidate,type))continue;
-                        var dx=(double)Invoke("GetWorldX",candidate)-x;var dy=(double)Invoke("GetWorldY",candidate)-y;var d=dx*dx+dy*dy;
-                        if(d<=distance){best=candidate;distance=d;}
-                    }
-                    if(best!=null)
-                    {Invoke("TryRebindTrackedMobSyncIdLocked",best,netId);bound=best;__result=true;duplicateTwin=false;return;}
-                }
-            }
+            // Only the published birth identity may select a local actor.
             if(HasDeathIntent(generation,netId))duplicateTwin=true;
             else if(!Disabled("DUPLICATES"))duplicateTwin = false;
         }

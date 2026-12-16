@@ -14,7 +14,7 @@ public sealed partial class CoopSyncFixes
     private sealed class GeneratedRouteLoadScope
     {
         public GeneratedRouteLoadScope Previous;public NetNode Net;public WorldJoin Join;public WorldHeader Header;public RouteBundle Bundle;
-        public int SourceSlot;public IntPtr Game;public bool SourceImported;public LevelMap Parent;
+        public int SourceSlot;public IntPtr Game;public bool SourceImported;public LevelMap Parent;public bool ChildSeedPinned;
     }
     private sealed class GeneratedRouteGraphScope
     {
@@ -103,6 +103,7 @@ public sealed partial class CoopSyncFixes
             Load=load,Receipt=new RouteGeneratedGraphReceipt(child.Slot,child.Sequence)};
         GeneratedRouteGraph=frame.Entered;
         Log.Information("[CoopSyncFixes] Scoped eager route graph source={Source} slot={Slot} level={Level} sequence={Sequence}",expected.Map.Level,child.Slot,child.Map.Level,child.Sequence);
+        PinGeneratedChildSeed(game,load,child);
         return frame;
         }
         catch
@@ -111,6 +112,29 @@ public sealed partial class CoopSyncFixes
             // Restore here too if inspection or logging throws during entry.
             GeneratedRouteGraph=frame.Previous;throw;
         }
+    }
+    private static void PinGeneratedChildSeed(Game game,GeneratedRouteLoadScope load,RouteGraph child)
+    {
+        // Native Game.genSecretLevel (#652, Game.hx:722) seeds the child with data.gameSeed + getUniqId(), and getUniqId (#650)
+        // returns data.uniq++. Every loadMainLevel and genSecretLevel takes one, so a late joiner, who skipped the levels the
+        // host walked through, holds a different counter and builds the Challenge with another seed than the host committed.
+        // Set the counter once per root load so the native generator computes the host's child seed that the validated route
+        // bundle carries; with the run's shared gameSeed the counter then continues as the host's did. A counter that already
+        // matches is not written. A further secret child of the same root keeps its native id; ValidateGeneratedRouteGraph
+        // still checks every scoped child.
+        if(load.ChildSeedPinned)return;
+        load.ChildSeedPinned=true;
+        var seed=child.Map.Seed;
+        if(seed!=Math.Truncate(seed) || seed<int.MinValue || seed>int.MaxValue)return;// the check after generation retires the join
+        try
+        {
+            var data=game.data;if(data==null)return;
+            int counter=unchecked((int)seed-data.gameSeed),previous=data.uniq;
+            if(previous==counter)return;
+            data.uniq=counter;
+            Log.Information("[CoopSyncFixes] Pinned eager route seed level={Level} seed={Seed} counter={Previous}->{Counter}",child.Map.Level,(int)seed,previous,counter);
+        }
+        catch(Exception error){Log.Warning(error,"[CoopSyncFixes] Cannot pin eager route seed");}
     }
     private static bool TryGetGeneratedRouteGraph(string levelId,out RouteGraph graph)
     {
@@ -131,11 +155,22 @@ public sealed partial class CoopSyncFixes
     private static void ValidateGeneratedRouteGraph(GeneratedRouteGraphFrame frame,LevelMap result)
     {
         var scope=frame.Entered;if(scope==null)return;
-        var expected=scope.Bundle.Graphs[scope.ChildSlot];
-        if(!ReferenceEquals(GeneratedRouteGraph,scope) || !TryGetGeneratedRouteGraph(expected.Map.Level,out var pinned) || !ReferenceEquals(pinned,expected) ||
-            result==null || !SameRouteMap(DescribeRouteMap(result),expected.Map) || !scope.Receipt.Accepted || !scope.Join.RouteAppliedSlots.Contains(scope.ChildSlot))
-            throw new InvalidOperationException("Committed eager Challenge graph identity/application was not verified");
-        Log.Information("[CoopSyncFixes] Eager route graph applied slot={Slot} level={Level} sequence={Sequence}",expected.Slot,expected.Map.Level,expected.Sequence);
+        // The adapter's last managed call inside native Game.genSecretLevel: an exception here unwinds into HashLink
+        // (Fatal Error). An unverified child (rejected or missing import, different native seed) retires the join
+        // through the ordinary queued world exit instead; a pending restart owns that load. The map goes back unchanged.
+        try
+        {
+            var expected=scope.Bundle.Graphs[scope.ChildSlot];
+            if(!ReferenceEquals(GeneratedRouteGraph,scope) || !TryGetGeneratedRouteGraph(expected.Map.Level,out var pinned) || !ReferenceEquals(pinned,expected) ||
+                result==null || !SameRouteMap(DescribeRouteMap(result),expected.Map) || !scope.Receipt.Accepted || !scope.Join.RouteAppliedSlots.Contains(scope.ChildSlot))
+                throw new InvalidOperationException("Committed eager Challenge graph identity/application was not verified");
+            Log.Information("[CoopSyncFixes] Eager route graph applied slot={Slot} level={Level} sequence={Sequence}",expected.Slot,expected.Map.Level,expected.Sequence);
+        }
+        catch(Exception error)
+        {
+            Log.Warning(error,"[CoopSyncFixes] Aborting incomplete world join");
+            LobbySession.AbortClientWorldSync("eager route graph not verified: Challenge");
+        }
     }
     private static void EndGeneratedRouteGraph(GeneratedRouteGraphFrame frame)=>GeneratedRouteGraph=frame.Previous;
 }

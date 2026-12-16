@@ -4,14 +4,53 @@ using DeadCellsMultiplayerMod;
 public sealed partial class NetNode
 {
     private const double HandshakeTimeoutSeconds = 8.0;
+    private const int TcpHandshakeComplete = 1, TcpHandshakeExpired = 2;
+    private int _tcpClientHandshake;
+
+    private async Task EnforceClientHandshakeTimeout(CancellationTokenSource receiveCancellation, CancellationToken token)
+    {
+        if (await WaitForClientHandshake((long)(HandshakeTimeoutSeconds * 1000), token).ConfigureAwait(false) ||
+            token.IsCancellationRequested || Interlocked.CompareExchange(ref _tcpClientHandshake, TcpHandshakeExpired, 0) != 0)
+            return;
+        _log.Warning("[NetNode] TCP join timed out waiting for compatible WELCOME and ID");
+        receiveCancellation.Cancel();
+    }
+
+    private async Task<bool> WaitForClientHandshake(long welcomeTimeoutMs, CancellationToken token)
+    {
+        var deadline = Environment.TickCount64 + welcomeTimeoutMs;
+        bool sawWelcome = false, sawBaseline = false;
+        while (!token.IsCancellationRequested)
+        {
+            lock (_sync)
+                if (_hasRemote && ID > 0) return true;
+            var now = Environment.TickCount64;
+            if (!sawWelcome && Volatile.Read(ref _firstWelcomeLine) != null)
+            {
+                // A replacement may join while the host is still building its PT3R world.
+                sawWelcome = true;
+                deadline = now + TwinCells.Restart.RestartMachine<GameDataSync.LevelGraphSync>.ClaimToLiveMs
+                    + (long)(HandshakeTimeoutSeconds * 1000);
+            }
+            if (!sawBaseline && Volatile.Read(ref _clientBaselineReceived) != 0)
+            {
+                // ACK delivery and the resulting ID get one window, even on repeated baselines.
+                sawBaseline = true;
+                deadline = now + (long)(HandshakeTimeoutSeconds * 1000);
+            }
+            if (now >= deadline) break;
+            await Task.Delay(150, token).ConfigureAwait(false);
+        }
+        return false;
+    }
 
     internal static string BuildHelloLine() => string.Create(
         CultureInfo.InvariantCulture,
-        $"HELLO|{BuildInfo.NetworkProtocolVersion}|{BuildInfo.Version}\n");
+        $"HELLO|{BuildInfo.NetworkProtocolVersion}|{TwinCells.Story.StoryProtocol.Build}\n");
 
     internal static string BuildWelcomeLine() => string.Create(
         CultureInfo.InvariantCulture,
-        $"WELCOME|{BuildInfo.NetworkProtocolVersion}|{BuildInfo.Version}\n");
+        $"WELCOME|{BuildInfo.NetworkProtocolVersion}|{TwinCells.Story.StoryProtocol.Build}\n");
 
     internal static bool TryValidateHandshakeLine(
         string line,
@@ -52,11 +91,11 @@ public sealed partial class NetNode
             return false;
         }
 
-        if (!string.Equals(remoteBuild, BuildInfo.Version, StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(remoteBuild, TwinCells.Story.StoryProtocol.Build, StringComparison.OrdinalIgnoreCase))
         {
             failure = string.Create(
                 CultureInfo.InvariantCulture,
-                $"build {remoteBuild} does not match {BuildInfo.Version}");
+                $"build {remoteBuild} does not match {TwinCells.Story.StoryProtocol.Build}");
             return false;
         }
 
@@ -74,9 +113,9 @@ public sealed partial class NetNode
             failure,
             remoteBuild,
             remoteProtocol,
-            BuildInfo.Version,
+            TwinCells.Story.StoryProtocol.Build,
             BuildInfo.NetworkProtocolVersion);
-        LobbySession.NotifyProtocolMismatch(remoteBuild, remoteProtocol, BuildInfo.Version, BuildInfo.NetworkProtocolVersion, _role);
+        LobbySession.NotifyProtocolMismatch(remoteBuild, remoteProtocol, TwinCells.Story.StoryProtocol.Build, BuildInfo.NetworkProtocolVersion, _role);
         return true;
     }
 
@@ -90,9 +129,25 @@ public sealed partial class NetNode
 
     private void NoteIncomingHandshakeLine(string line)
     {
-        if (_role != NetRole.Client || Volatile.Read(ref _firstWelcomeLine) != null || !TwinCells.Compat.PeerCompat.IsRecordableWelcome(line))
+        if (_role != NetRole.Client)
             return;
-        Interlocked.CompareExchange(ref _firstWelcomeLine, line, null);
+        if (Volatile.Read(ref _firstWelcomeLine) == null)
+        {
+            if (TwinCells.Compat.PeerCompat.IsRecordableWelcome(line))
+                Interlocked.CompareExchange(ref _firstWelcomeLine, line, null);
+            return;
+        }
+        // LAN admission counts network receipt. A guest ID framed after the baseline completes the
+        // handshake here, so a stalled game thread cannot let the watchdog discard it. Part 19 strips
+        // its stamp from this line on the game thread or rejects it and closes the connection.
+        if (_useSteamTransport || Volatile.Read(ref _tcpClientHandshake) != 0 ||
+            !line.StartsWith("ID|", StringComparison.Ordinal) || Volatile.Read(ref _clientBaselineReceived) == 0)
+            return;
+        var assigned = line.AsSpan(3);
+        int end = assigned.IndexOf('|');
+        if (end >= 0) assigned = assigned[..end];
+        if (int.TryParse(assigned, NumberStyles.Integer, CultureInfo.InvariantCulture, out var id) && id >= 2 && id <= MaxClientSlots + 1)
+            Interlocked.CompareExchange(ref _tcpClientHandshake, TcpHandshakeComplete, 0);
     }
 
     // Main thread, before NotifyRemoteDisconnected.
@@ -142,6 +197,7 @@ public sealed partial class NetNode
 
         if (!newlyCompleted)
             return;
+        ForceNextPosition();
 
         lock (_sync)
         {

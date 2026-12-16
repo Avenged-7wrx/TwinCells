@@ -14,6 +14,40 @@ namespace DeadCellsMultiplayerMod
     {
         private static readonly object _levelGraphLock = new();
         private static readonly Dictionary<string, LevelGraphSync> _remoteLevelGraphs = new(StringComparer.Ordinal);
+        // The seed hook runs inside generateGraph. A nested load of the same level owns a separate claim.
+        [ThreadStatic] private static LevelGraphLoad? _currentGraphLoad;
+        private static readonly Dictionary<(string LevelId, LevelGraphLoad? Load), LevelGraphSync> _claimedLevelGraphs = new();
+
+        internal sealed class LevelGraphLoad : IDisposable
+        {
+            private readonly LevelGraphLoad? _previous;
+            internal readonly string LevelId;
+
+            internal LevelGraphLoad(string levelId)
+            {
+                LevelId = levelId;
+                _previous = _currentGraphLoad;
+                _currentGraphLoad = this;
+            }
+
+            public void Dispose()
+            {
+                lock (_levelGraphLock)
+                    _claimedLevelGraphs.Remove((LevelId, this));
+                _currentGraphLoad = _previous;
+            }
+        }
+
+        private static (string, LevelGraphLoad?) ClaimKey(string levelId) =>
+            (levelId, _currentGraphLoad?.LevelId == levelId ? _currentGraphLoad : null);
+
+        // Read the timestamp of the exact payload pinned by the seed barrier. A
+        // newer graph arriving for the same level cannot change this trace.
+        internal static long ClaimedLevelPairReceiptTick(string levelId)
+        {
+            lock (_levelGraphLock)
+                return _claimedLevelGraphs.GetValueOrDefault(ClaimKey(levelId))?.ReceivedAtTick ?? 0;
+        }
         private static long _nextLevelGraphSequence;
         // Graph ordering is per level, not global. A challenge room/sublevel can legitimately
         // arrive after the next biome's graph (or vice versa) during late-join replay. A single
@@ -24,18 +58,23 @@ namespace DeadCellsMultiplayerMod
         private const int MaxRemoteLevelGraphPayloadChars = 1_000_000;
         private const int MaxRemoteLevelGraphNodes = 4096;
         private const int MaxCachedRemoteLevelGraphs = 8;
+        internal const int OrdinaryGraphWaitMs = 25000;
 
         internal sealed class LevelGraphSync
         {
             public int V { get; set; } = 1;
             public long Seq { get; set; }
             public string LevelId { get; set; } = string.Empty;
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+            public RemoteLevelSeedSync? GenerationSeed { get; set; }
             [JsonIgnore]
             public long ReceivedAtTick { get; set; }
             public string? RootUid { get; set; }
             public int ZLinkId { get; set; }
             public double? PostGraphRandSeed { get; set; }
             public List<LevelGraphNodeSync> Nodes { get; set; } = new();
+            // Local to this received payload, including claims and retries. Never serialized.
+            internal int DoorDiagnosticLogged;
         }
 
         internal sealed class LevelGraphNodeSync
@@ -75,12 +114,33 @@ namespace DeadCellsMultiplayerMod
 
         internal sealed class LevelGraphGenDataSync
         {
-            public string? SpecificBiome { get; set; }
-            public bool? ZDoorLock { get; set; }
-            public bool? ForcePauseTimer { get; set; }
-            public bool? ShouldBeFlipped { get; set; }
-            public int? GenSubTeleportTo { get; set; }
-            public LevelGraphZDoorTypeSync? ZDoorType { get; set; }
+            // All 23 native RoomGenData fields. Each one decides layout, loot, doors or fixtures,
+            // so the client takes every one of them from the host. Twin Cells pairs are
+            // same-build only; an absent field reads back as null, so unset fields cost nothing.
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? SpecificBiome { get; set; }
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? ZDoorLock { get; set; }
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? ForcePauseTimer { get; set; }
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? ShouldBeFlipped { get; set; }
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? GenSubTeleportTo { get; set; }
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public LevelGraphZDoorTypeSync? ZDoorType { get; set; }
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? AltarItemGroup { get; set; }
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? BrLegendaryMultiTreasure { get; set; }
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? Broken { get; set; }
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? Cells { get; set; }
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? DoorCost { get; set; }
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? DoorCurse { get; set; }
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? FlaskRefill { get; set; }
+            // MerchantType raw index; its five constructors take no parameters.
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? ForcedMerchantType { get; set; }
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? IsCliffPath { get; set; }
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? ItemInWall { get; set; }
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? ItemLevelBonus { get; set; }
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? KillsMultiTreasure { get; set; }
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? Locked { get; set; }
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? MaxPerks { get; set; }
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public double? Mins { get; set; }
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? NoHealingShop { get; set; }
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? TimedMultiTreasure { get; set; }
         }
 
         internal sealed class LevelGraphZDoorTypeSync
@@ -90,7 +150,7 @@ namespace DeadCellsMultiplayerMod
             public double? DoubleParam0 { get; set; }
         }
 
-        public static void ReceiveLevelGraph(string payload)
+        internal static void ReceiveLevelGraph(NetNode sender, string payload)
         {
             if (string.IsNullOrWhiteSpace(payload))
                 return;
@@ -115,38 +175,11 @@ namespace DeadCellsMultiplayerMod
                 }
 
                 graph.ReceivedAtTick = Environment.TickCount64;
-                lock (_levelGraphLock)
+                if (!TryPublishReceivedGraph(sender, graph, out var ignoredMessage, out var watermark))
                 {
-                    if (graph.Seq > 0)
-                    {
-                        if (_lastAppliedLevelGraphSequenceByLevelId.TryGetValue(graph.LevelId, out var appliedSeq) &&
-                            graph.Seq <= appliedSeq)
-                        {
-                            _log?.Debug(
-                                "[NetMod] Ignored already-applied level graph seq={Seq} applied={Applied} level={LevelId}",
-                                graph.Seq,
-                                appliedSeq,
-                                graph.LevelId);
-                            return;
-                        }
-
-                        if (_lastReceivedLevelGraphSequenceByLevelId.TryGetValue(graph.LevelId, out var lastSeq) &&
-                            graph.Seq <= lastSeq)
-                        {
-                            _log?.Debug(
-                                "[NetMod] Ignored stale level graph seq={Seq} last={Last} level={LevelId}",
-                                graph.Seq,
-                                lastSeq,
-                                graph.LevelId);
-                            return;
-                        }
-
-                        _lastReceivedLevelGraphSequenceByLevelId[graph.LevelId] = graph.Seq;
-                    }
-
-                    _remoteLevelGraphs[graph.LevelId] = graph;
-                    TrimRemoteLevelGraphCacheLocked();
-                    Monitor.PulseAll(_levelGraphLock);
+                    if (ignoredMessage != null)
+                        _log?.Debug(ignoredMessage, graph.Seq, watermark, graph.LevelId);
+                    return;
                 }
 
                 _log?.Information(
@@ -164,11 +197,71 @@ namespace DeadCellsMultiplayerMod
                 // change into the same coalesced reload so only one reloadAfterBossRuneModif runs.
                 if (HasPendingBossRuneReloadForLevel(graph.LevelId))
                     reason |= LevelReloadReason.BossRuneChanged;
-                ScheduleLevelReload(graph.LevelId, reason, payload);
+                ScheduleLevelReload(sender, graph.LevelId, reason, payload);
             }
             catch (Exception ex)
             {
                 _log?.Warning("[NetMod] Failed to parse level graph sync: {Message}", ex.Message);
+            }
+        }
+
+        private static bool TryPublishReceivedGraph(NetNode sender, LevelGraphSync graph, out string? ignoredMessage, out long watermark)
+        {
+            ignoredMessage = null;
+            watermark = 0;
+            lock (_levelGraphLock)
+            {
+                // Parsing may have crossed a disconnect and transient cache reset.
+                if (sender.IsSupersededNetworkSession() || graph.Seq <= _restartGraphFloor || (graph.LevelId == RestartLevel && sender.RestartPending))
+                    return false;
+                var staged = _stagedLevelSeeds.GetValueOrDefault(graph.LevelId);
+                // Older cached payloads have no embedded version. Their FIFO seed precedes the graph.
+                var seed = graph.GenerationSeed ?? staged;
+                var previous = _remoteLevelGraphs.GetValueOrDefault(graph.LevelId);
+                if (seed != null && (seed.Seq <= _restartSeedFloor || !double.IsFinite(seed.Seed) ||
+                    (staged?.Seq == seed.Seq && staged.Seed != seed.Seed) ||
+                    (previous?.GenerationSeed?.Seq == seed.Seq && previous.GenerationSeed.Seed != seed.Seed) ||
+                    seed.Seq < _lastAppliedLevelSeedSequenceByLevelId.GetValueOrDefault(graph.LevelId) ||
+                    seed.Seq < previous?.GenerationSeed?.Seq))
+                    return false;
+                if (graph.Seq > 0)
+                {
+                    if (_lastAppliedLevelGraphSequenceByLevelId.TryGetValue(graph.LevelId, out var appliedSeq) &&
+                        graph.Seq <= appliedSeq)
+                    {
+                        ignoredMessage = "[NetMod] Ignored already-applied level graph seq={Seq} applied={Applied} level={LevelId}";
+                        watermark = appliedSeq;
+                        return false;
+                    }
+                    if (_lastReceivedLevelGraphSequenceByLevelId.TryGetValue(graph.LevelId, out var lastSeq) &&
+                        (graph.Seq < lastSeq || (graph.Seq == lastSeq &&
+                            (seed == null || (previous?.Seq == lastSeq && previous.GenerationSeed != null)))))
+                    {
+                        ignoredMessage = "[NetMod] Ignored stale level graph seq={Seq} last={Last} level={LevelId}";
+                        watermark = lastSeq;
+                        return false;
+                    }
+
+                    _lastReceivedLevelGraphSequenceByLevelId[graph.LevelId] = graph.Seq;
+                }
+
+                if (seed == null)
+                {
+                    // An orphan advances the watermark but cannot displace a complete pair.
+                    if (!_remoteLevelGraphs.ContainsKey(graph.LevelId))
+                    {
+                        _remoteLevelGraphs[graph.LevelId] = graph;
+                        TrimRemoteLevelGraphCacheLocked();
+                    }
+                    return false;
+                }
+
+                if (staged != null && staged.Seq <= seed.Seq)
+                    _stagedLevelSeeds.Remove(graph.LevelId);
+                _lastReceivedLevelSeedSequenceByLevelId[graph.LevelId] = Math.Max(seed.Seq,
+                    _lastReceivedLevelSeedSequenceByLevelId.GetValueOrDefault(graph.LevelId));
+                PublishLevelPairLocked(graph.LevelId, seed, graph);
+                return true;
             }
         }
 
@@ -179,10 +272,32 @@ namespace DeadCellsMultiplayerMod
         /// took a while to reach LevelGen" into "the client generated an unrelated map with
         /// different rooms, passages and exits" - the mid-run-join and slow-client desync.
         ///
-        /// Cache pressure is therefore bounded by count (LRU) only, never by age: entries are
-        /// consumed on apply, replaced per level generation, and cleared wholesale by
-        /// <see cref="ResetTransientNetworkState"/>, so a stale entry cannot outlive its session.
+        /// Cache pressure is bounded by count (LRU) only. Entries are consumed on apply,
+        /// replaced per level generation and cleared at run and connection boundaries.
         /// </summary>
+        private static void PublishLevelPairLocked(string levelId, RemoteLevelSeedSync seed, LevelGraphSync graph)
+        {
+            graph.GenerationSeed = seed;
+            _remoteLevelGraphs[levelId] = graph;
+            _remoteLevelSeedsByLevelId[levelId] = seed;
+            TrimRemoteLevelGraphCacheLocked();
+            Monitor.PulseAll(_levelGraphLock);
+        }
+
+        internal static void PinWorldLevelPair(string levelId, RemoteLevelSeedSync seed, LevelGraphSync graph)
+        {
+            // A host snapshot may cross the next seed hook. The graph owns its original seed.
+            seed = graph.GenerationSeed ?? seed;
+            lock (_levelGraphLock)
+            {
+                // The route hook can repin the same immutable snapshot just before graph binding.
+                if (_claimedLevelGraphs.TryGetValue(ClaimKey(levelId), out var claim) && claim.Seq == graph.Seq &&
+                    claim.GenerationSeed?.Seq == seed.Seq && claim.GenerationSeed.Seed == seed.Seed)
+                    return;
+                PublishLevelPairLocked(levelId, seed, graph);
+            }
+        }
+
         private static void TrimRemoteLevelGraphCacheLocked()
         {
             while (_remoteLevelGraphs.Count > MaxCachedRemoteLevelGraphs)
@@ -202,7 +317,20 @@ namespace DeadCellsMultiplayerMod
                 if (oldestKey == null)
                     break;
                 _remoteLevelGraphs.Remove(oldestKey);
+                _claimedLevelGraphs.Remove((oldestKey, null));
+                _remoteLevelSeedsByLevelId.Remove(oldestKey);
             }
+            TrimReceivedGraphSequencesLocked();
+        }
+
+        private static void TrimReceivedGraphSequencesLocked(string? current = null)
+        {
+            // Read only managed state on the transport thread. The active load can
+            // already have consumed its pair or received a newer, seedless graph.
+            current ??= LobbySession.NetRef?.RestartPending == true ? RestartLevel : ModEntry.Instance?.levelId;
+            foreach (string key in _lastReceivedLevelGraphSequenceByLevelId.Keys)
+                if (key != current && !_remoteLevelGraphs.ContainsKey(key))
+                    _lastReceivedLevelGraphSequenceByLevelId.Remove(key);
         }
 
         internal static bool HasPendingRemoteLevelGraph(string? levelId)
@@ -212,7 +340,7 @@ namespace DeadCellsMultiplayerMod
 
             lock (_levelGraphLock)
             {
-                return _remoteLevelGraphs.ContainsKey(levelId);
+                return TryGetLevelPairGraphLocked(levelId, out _);
             }
         }
 
@@ -223,7 +351,7 @@ namespace DeadCellsMultiplayerMod
 
             lock (_levelGraphLock)
             {
-                return _remoteLevelGraphs.ContainsKey(levelId);
+                return TryGetLevelPairGraphLocked(levelId, out _);
             }
         }
 
@@ -234,6 +362,7 @@ namespace DeadCellsMultiplayerMod
                 _log?.Information("[NetMod] Skip level graph send for {LevelId}: net unavailable", levelId);
                 return;
             }
+            if (!net.PairWorldOpen) return;
 
             if (graph == null || string.IsNullOrWhiteSpace(levelId))
             {
@@ -274,8 +403,9 @@ namespace DeadCellsMultiplayerMod
                 }
 
                 sync.Seq = Interlocked.Increment(ref _nextLevelGraphSequence);
+                sync.GenerationSeed = net.GetLevelGraphSeed(levelId);
                 var json = JsonSerializer.Serialize(sync);
-                net.SendLevelGraph(levelId, json);
+                net.SendLevelGraph(levelId, json, sync.Seq, sync.PostGraphRandSeed);
                 _log?.Information("[NetNode] Sent level graph for {LevelId} ({Count} nodes, seq={Seq}, postRand={PostRand})",
                     levelId,
                     sync.Nodes.Count,
@@ -310,25 +440,14 @@ namespace DeadCellsMultiplayerMod
                 return false;
             }
 
-            var applied = ApplyLevelGraph(graph, remoteGraph, out appliedRoot, out reason);
-            if (applied && rng != null && remoteGraph.PostGraphRandSeed.HasValue)
-            {
-                try
-                {
-                    rng.seed = remoteGraph.PostGraphRandSeed.Value;
-                }
-                catch (Exception ex)
-                {
-                    applied = false;
-                    reason = "failed to apply post-graph rand seed: " + ex.Message;
-                }
-            }
+            var applied = GraphImport.TryApply(graph, remoteGraph, rng, out appliedRoot, out reason);
 
             if (applied && remoteGraph.Seq > 0)
             {
                 lock (_levelGraphLock)
                 {
-                    _lastAppliedLevelGraphSequenceByLevelId[levelId] = remoteGraph.Seq;
+                    _lastAppliedLevelGraphSequenceByLevelId[levelId] = Math.Max(remoteGraph.Seq,
+                        _lastAppliedLevelGraphSequenceByLevelId.GetValueOrDefault(levelId));
                 }
             }
 
@@ -339,7 +458,7 @@ namespace DeadCellsMultiplayerMod
             if (!applied)
                 return false;
 
-            ConsumeRemoteLevelGraph(levelId);
+            ConsumeRemoteLevelGraph(levelId, remoteGraph);
 
             // FTL / HL cast correlation: pair with host "Sent level graph" and client combat/restart logs.
             // Repro surface: client PrisonStart (or any level) with remote graph, host_restart, then dive/combat.
@@ -378,6 +497,7 @@ namespace DeadCellsMultiplayerMod
             if (string.IsNullOrWhiteSpace(levelId))
                 return false;
 
+            var connection = LobbySession.NetRef;
             var deadline = Environment.TickCount64 + Math.Max(0, timeoutMs);
             var nextRequestAt = 0L;
 
@@ -386,7 +506,8 @@ namespace DeadCellsMultiplayerMod
                 var now = Environment.TickCount64;
                 lock (_levelGraphLock)
                 {
-                    if (_remoteLevelGraphs.TryGetValue(levelId, out var found))
+                    if (!ReferenceEquals(connection, LobbySession.NetRef) || connection?.RestartPending == true) return false;
+                    if (TryGetLevelPairGraphLocked(levelId, out var found))
                     {
                         graph = found;
                         return true;
@@ -409,7 +530,8 @@ namespace DeadCellsMultiplayerMod
 
                 lock (_levelGraphLock)
                 {
-                    if (_remoteLevelGraphs.TryGetValue(levelId, out var found))
+                    if (!ReferenceEquals(connection, LobbySession.NetRef) || connection?.RestartPending == true) return false;
+                    if (TryGetLevelPairGraphLocked(levelId, out var found))
                     {
                         graph = found;
                         return true;
@@ -420,59 +542,77 @@ namespace DeadCellsMultiplayerMod
             }
         }
 
-        private static void ConsumeRemoteLevelGraph(string levelId)
+        private static bool TryGetLevelPairGraphLocked(string levelId, out LevelGraphSync? graph)
+        {
+            return _claimedLevelGraphs.TryGetValue(ClaimKey(levelId), out graph) ||
+                (_remoteLevelGraphs.TryGetValue(levelId, out graph) && graph.GenerationSeed != null);
+        }
+
+        private static void ConsumeRemoteLevelGraph(string levelId, LevelGraphSync applied)
         {
             if (string.IsNullOrWhiteSpace(levelId))
                 return;
 
             lock (_levelGraphLock)
             {
-                _remoteLevelGraphs.Remove(levelId);
+                if (_claimedLevelGraphs.GetValueOrDefault(ClaimKey(levelId)) == applied)
+                    _claimedLevelGraphs.Remove(ClaimKey(levelId));
+                if (_remoteLevelGraphs.GetValueOrDefault(levelId) == applied)
+                {
+                    _remoteLevelGraphs.Remove(levelId);
+                    _remoteLevelSeedsByLevelId.Remove(levelId);
+                    TrimReceivedGraphSequencesLocked();
+                }
             }
+        }
+
+        private static void ClearRemoteRoomAuthorityLocked()
+        {
+            _stagedLevelSeeds.Clear();
+            _claimedLevelGraphs.Clear();
+            _remoteLevelSeedsByLevelId.Clear();
+            _remoteLevelGraphs.Clear();
+            Monitor.PulseAll(_levelGraphLock);
+        }
+
+        internal static void ClearRemoteRoomAuthority(NetNode sender)
+        {
+            lock (_levelGraphLock)
+                if (ReferenceEquals(LobbySession.NetRef, sender) && !sender.IsSupersededNetworkSession())
+                    ClearRemoteRoomAuthorityLocked();
         }
 
         internal static void ResetGeneratedLevelSyncForRestart()
         {
-            // A same-run restart revisits the same level ids. Never let the client's old cached
-            // seed/graph satisfy the new generation before the host has produced the replacement.
-            lock (_levelSeedLock)
-            {
-                _remoteLevelSeedsByLevelId.Clear();
-                Monitor.PulseAll(_levelSeedLock);
-            }
-
             lock (_levelGraphLock)
-            {
-                _remoteLevelGraphs.Clear();
-                Monitor.PulseAll(_levelGraphLock);
-            }
-
+                ClearRemoteRoomAuthorityLocked();
             ResetLevelReloadState();
             ClearPendingBossRuneReloadState();
         }
 
         internal static void ResetTransientNetworkState()
         {
-            lock (_levelSeedLock)
-            {
-                _remoteLevelSeedsByLevelId.Clear();
-                _lastReceivedLevelSeedSequenceByLevelId.Clear();
-                _lastAppliedLevelSeedSequenceByLevelId.Clear();
-                Monitor.PulseAll(_levelSeedLock);
-            }
+            ClearSessionWorldState();
+            ClearRemoteSerializerState(restoreLocal: true, "transient_network_reset");
+        }
 
+        internal static void ClearSessionWorldState()
+        {
+            CancelSameRunRestart();
             lock (_levelGraphLock)
             {
-                _remoteLevelGraphs.Clear();
+                ClearRemoteRoomAuthorityLocked();
+                _restartSeedFloor = -1;
+                _lastReceivedLevelSeedSequenceByLevelId.Clear();
+                _lastAppliedLevelSeedSequenceByLevelId.Clear();
+                _restartGraphFloor = -1;
                 _lastReceivedLevelGraphSequenceByLevelId.Clear();
                 _lastAppliedLevelGraphSequenceByLevelId.Clear();
-                Monitor.PulseAll(_levelGraphLock);
             }
             Interlocked.Exchange(ref _nextLevelGraphSequence, 0);
 
             ResetLevelReloadState();
             ClearPendingBossRuneReloadState();
-            ClearRemoteSerializerState(restoreLocal: true, "transient_network_reset");
         }
     }
 }

@@ -24,9 +24,13 @@ function Invoke-ILDumps([Parameter(Mandatory)][string]$Dll, [Parameter(Mandatory
 # ---------------------------------------------------------------------------------------------------------------------
 # Moved from G-IL.ps1 (M0), unchanged.
 
-# The build stamp (commit after '+') changes with every commit and is not behaviour; it is removed in both modes.
+# Compare Twin Cells builds with either form of the informational version stamp.
+# NoCommitStamp leaves the complete product version in the same assembly metadata.
 function StampNorm([string]$s) {
-  [regex]::Replace($s, '(AssemblyInformationalVersionAttribute::\.ctor\|Void\(String\)\(String:"[^"+]*)\+[^"]*"', '${1}+<stamp>"')
+  $version = '(AssemblyInformationalVersionAttribute::\.ctor\|Void\(String\)\(String:"[^"+]*)'
+  $suffix = '\+[^"]*'
+  if ($s.StartsWith('name=TwinCells;', [StringComparison]::Ordinal)) { $suffix = "(?:$suffix)?" }
+  [regex]::Replace($s, ($version + $suffix + '"'), '${1}+<stamp>"')
 }
 # Normalisation (allowlist mode). Only the compiler ordinals that depend on the position of a method in its type are
 # replaced by '#': renumbering after an edit elsewhere is then not a difference. The ordinals that identify a closure,

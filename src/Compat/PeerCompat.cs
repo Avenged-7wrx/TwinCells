@@ -22,7 +22,7 @@ namespace TwinCells.Compat
     {
         /// <summary>Same protocol and same build: compatible.</summary>
         Same = 0,
-        /// <summary>Protocol 100 but another Twin Cells build.</summary>
+        /// <summary>An incompatible Twin Cells build or protocol revision.</summary>
         OtherTwinCellsBuild = 1,
         /// <summary>Twin Cells Alpha2 (protocol 19 with the +TwinCells-Alpha2 token).</summary>
         Alpha2 = 2,
@@ -94,7 +94,7 @@ namespace TwinCells.Compat
             var build = string.IsNullOrWhiteSpace(remoteBuild) ? string.Empty : remoteBuild.Trim();
             if (remoteProtocol == Product.Protocol)
             {
-                return string.Equals(build, Product.Build, StringComparison.OrdinalIgnoreCase)
+                return string.Equals(build, TwinCells.Story.StoryProtocol.Build, StringComparison.OrdinalIgnoreCase)
                     ? PeerKind.Same
                     : PeerKind.OtherTwinCellsBuild;
             }
@@ -102,7 +102,9 @@ namespace TwinCells.Compat
             // The Alpha2 CoopLobby "lobby is full" reject (protocol 0, CAP marker) also comes from an Alpha2 host.
             if (HasAlpha2Token(build) || (remoteProtocol == 0 && build.IndexOf(Alpha2CapMarker, StringComparison.Ordinal) >= 0))
                 return PeerKind.Alpha2;
-            if (remoteProtocol > 0 && remoteProtocol < Product.Protocol)
+            if (remoteProtocol >= 100 && build.StartsWith(Product.Name + "-", StringComparison.OrdinalIgnoreCase))
+                return PeerKind.OtherTwinCellsBuild;
+            if (remoteProtocol > 0 && remoteProtocol < 100)
                 return PeerKind.OriginalMod;
             return PeerKind.Unknown;
         }
@@ -147,10 +149,10 @@ namespace TwinCells.Compat
             return line.IndexOf(Alpha2CapMarker, StringComparison.Ordinal) < 0;
         }
 
-        /// <summary>Our own first line: "HELLO|100|TwinCells-0.3.0-alpha.0" (without the newline).</summary>
-        public static string HelloLine => "HELLO|" + ProtocolText + "|" + Product.Build;
+        /// <summary>HELLO with the build identity selected at startup (without the newline).</summary>
+        public static string HelloLine => "HELLO|" + ProtocolText + "|" + TwinCells.Story.StoryProtocol.Build;
 
-        public static string WelcomeLine => "WELCOME|" + ProtocolText + "|" + Product.Build;
+        public static string WelcomeLine => "WELCOME|" + ProtocolText + "|" + TwinCells.Story.StoryProtocol.Build;
 
         // ------------------------------------------------------------------ Steam lobby
 
@@ -206,11 +208,11 @@ namespace TwinCells.Compat
             if (!string.Equals(tcProto.Trim(), ProtocolText, StringComparison.Ordinal) ||
                 !int.TryParse(protocolRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var protocol) ||
                 protocol != Product.Protocol ||
-                !string.Equals(build, Product.Build, StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(tcBuild, Product.Build, StringComparison.OrdinalIgnoreCase))
+                !string.Equals(build, TwinCells.Story.StoryProtocol.Build, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(tcBuild, TwinCells.Story.StoryProtocol.Build, StringComparison.OrdinalIgnoreCase))
             {
                 error = LobbyRefusalTag + "kind=other-build tc_proto=" + tcProto + " tc_build=" + tcBuild +
-                        " protocol=" + protocolRaw + " build=" + build + " local=" + Product.Build;
+                        " protocol=" + protocolRaw + " build=" + build + " local=" + TwinCells.Story.StoryProtocol.Build;
                 return LobbyVerdict.RefuseOtherBuild;
             }
 
@@ -267,13 +269,15 @@ namespace TwinCells.Compat
             return string.Equals(langId.Trim(), "ru", StringComparison.OrdinalIgnoreCase);
         }
 
-        // Inside the game fonts' glyph sets: no em dash, ellipsis, NBSP or typographic quotes.
-        public const string LegacyPeerRu = "Партнёр использует Twin Cells Alpha2 или исходный мод. Обоим игрокам нужна Twin Cells 0.3 (Alpha3).";
-        public const string LegacyPeerEn = "The partner has Twin Cells Alpha2 or the original mod. Both players need Twin Cells 0.3 (Alpha3).";
+        // Inside the game fonts' glyph sets: no em dash, ellipsis, NBSP or typographic quotes. The release the legacy and
+        // unknown texts ask for is Product.Version itself (a constant expression, folded at compile time), so an identity
+        // bump cannot leave an older release name in a refusal.
+        public const string LegacyPeerRu = "Партнёр использует Twin Cells Alpha2 или исходный мод. Обоим игрокам нужна Twin Cells " + Product.Version + ".";
+        public const string LegacyPeerEn = "The partner has Twin Cells Alpha2 or the original mod. Both players need Twin Cells " + Product.Version + ".";
         public const string OtherBuildRu = "У партнёра другая сборка Twin Cells. Обоим игрокам нужна одна и та же сборка Twin Cells.";
         public const string OtherBuildEn = "The partner has another Twin Cells build. Both players need the same Twin Cells build.";
-        public const string UnknownPeerRu = "Игра партнёра несовместима. Обоим игрокам нужна Twin Cells 0.3 (Alpha3).";
-        public const string UnknownPeerEn = "The partner's game is not compatible. Both players need Twin Cells 0.3 (Alpha3).";
+        public const string UnknownPeerRu = "Игра партнёра несовместима. Обоим игрокам нужна Twin Cells " + Product.Version + ".";
+        public const string UnknownPeerEn = "The partner's game is not compatible. Both players need Twin Cells " + Product.Version + ".";
 
         public const string TitleRu = "Другая версия Twin Cells";
         public const string TitleEn = "Different Twin Cells version";

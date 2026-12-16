@@ -109,15 +109,16 @@ public static class CoopTransitionGateRules
         reason="waiting";return Verdict.Hold;
     }
 
-    // ---- partner left the level: another level id for LeftLevelMs, latched for this level instance ----
+    // ---- partner left the level: another level id for LeftLevelMs, until a confirmed return ----
     public sealed class LeftLevel
     {
         long since;public bool Latched{get;private set;}
         public void Reset(){since=0;Latched=false;}
         public bool Step(bool partnerLevelKnown,bool sameLevel,long nowMs)
         {
+            if(partnerLevelKnown&&sameLevel){Reset();return false;}
             if(Latched)return true;
-            if(!partnerLevelKnown||sameLevel){since=0;return false;}
+            if(!partnerLevelKnown){since=0;return false;}
             if(since==0)since=nowMs==0?1:nowMs;
             if(nowMs-since>=LeftLevelMs)Latched=true;
             return Latched;

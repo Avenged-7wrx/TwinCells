@@ -53,7 +53,7 @@ public sealed partial class CoopSyncFixes
             prefix:HookHub.Prefix(typeof(CoopSyncFixes),nameof(RequireCinematicPresentation),HarmonyLib.Priority.First));
         HookHub.Patch(ModuleId.SyncFixes,harmony,HookHub.Method(typeof(NetNode),nameof(NetNode.RejectIncompatiblePeer)),
             postfix:HookHub.Postfix(typeof(CoopSyncFixes),nameof(ObserveCinematicHandshake)));
-        HookHub.Patch(ModuleId.SyncFixes,harmony,HookHub.Method(typeof(ModEntry),nameof(ModEntry.OnFrameUpdate)),
+        HookHub.Patch(ModuleId.SyncFixes,harmony,HookHub.Method(typeof(ModEntry),nameof(ModEntry.PresentRemotePresence)),
             postfix:HookHub.Postfix(typeof(CoopSyncFixes),nameof(TickCinematicPresentation)));
         HookHub.Patch(ModuleId.SyncFixes,harmony,HookHub.Method(typeof(ModEntry),nameof(ModEntry.Hook_AnimManager_play)),
             postfix:HookHub.Postfix(typeof(CoopSyncFixes),nameof(SendCinematicAttackAnimation)));
@@ -155,8 +155,8 @@ public sealed partial class CoopSyncFixes
         if(sprite==null || sprite.destroyed || sprite._animManager==null || string.IsNullOrWhiteSpace(animation) || animation.Length>128 ||
             (bool)CineUnsafeAnim.Invoke(null,new object[]{animation}))return false;
         var name=animation.AsHaxeString();if(sprite.lib?.groups?.exists(name)!=true)return false;
-        if(!force && sprite.groupName?.ToString()==animation)return false;
         bool loop=(bool)typeof(ModEntry).GetMethod("ShouldLoopRemoteAnim",Flags).Invoke(null,new object[]{animation});
+        if(!force && loop && sprite.groupName?.ToString()==animation)return false;
         // Generated optional-argument signatures reference runtime CoreLib;
         // bridge nullable arguments by reflection instead of facade mixing.
         var visual=GetCineVisualManager(sprite);if(visual==null)return false;
@@ -166,26 +166,30 @@ public sealed partial class CoopSyncFixes
         CinePresentationAnimations++;return true;
     }
 
-    private static void TickCinematicPresentation()
+    private static void TickCinematicPresentation(ref bool __result)
     {
         try {
-            if(!CinematicPresentationContext(out var game,out var level)){
+            if(__result || !CinematicPresentationContext(out var game,out var level)){
                 if(ModEntry._net!=null)CineVisualQueues.Remove(ModEntry._net);CineBranchSkipped.Clear();return;
             }
+            __result=true;
             CinePresentationFrames++;var net=ModEntry._net;CinePresentedGhosts.Clear();
+            long drawTime=net.MotionNow();
             if(net.TryConsumeRemoteSnapshot(out var snapshots)){
             try {foreach(var remote in snapshots){
                 // A partner in a sub-level or secret room of this map is not presented here (issue 2).
                 if(CinematicRemoteInOtherBranch(level,remote.Id,remote.RoomLevelId,remote.RoomId,remote.HasRoom))continue;
                 var ghost=PresentationGhost(net,level,remote.Id,remote.LevelId);
                 if(ghost==null || !double.IsFinite(remote.X) || !double.IsFinite(remote.Y))continue;
-                ghost.setPosPixel(remote.X,remote.Y);ghost.dir=remote.Dir;CinePresentationPositions++;
+                ghost.setPosPixel(remote.X,remote.Y);ghost.dir=remote.Dir;
+                ModEntry.PlaceRemoteSprite(net,remote.Id,ghost,drawTime,remote.X,remote.Y,0,true);
+                CinePresentationPositions++;
                 if(remote.HasAnim)PlayPresentationSprite(ghost.spr,remote.Anim,remote.AnimQueue,remote.AnimG,false);
                 if(remote.HasHeadAnim)PlayPresentationSprite(ghost.head?.customHeadSpr,remote.HeadAnim,null,null,false);
                 CinePresentedGhosts.Add(ghost);
             }}finally {NetNode.ReleaseConsumedList(snapshots);}
             }
-            PresentCinematicHeads(game);
+            if(ModEntry.ProbeCinematicHeads)PresentCinematicHeads(game);
             // Ordered HandleLine callbacks run in the frame's network pump.
             // Apply fresh attack visuals after snapshot locomotion, so an older
             // pending idle ANIM cannot erase a newly arrived swing in this frame.

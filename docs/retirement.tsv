@@ -2,7 +2,7 @@
 # patch-target map (migration design section 6 input 7, revision 2; batch B12). Hand-kept; read by build/gen-patch-target-map.ps1.
 # Sources: project plan section 9 table (one row per part), section 9.2 (CSF sub-features), the sub-component rows of parts 7
 # and 10 (project plan section 9 rows 7 and 10), section 12 (the R-* milestones of the Alpha4 lane), and for the part-level
-# detail the inventory sheets of m1/design (parts-G1 ... parts-G8) as named in the source column.
+# detail the inventory sheets of the port review as named in the source column.
 # Rule: every (part, sub-feature) pair of build/subfeatures.tsv has exactly one row; a part without sub-feature rows
 # (part 18: its patches are made by worker code and carry no counter in M1, D-M1-24) has one row with sub-feature '-'.
 # Part 20 (Opt, batch B11) is written from port review 4 and 15.2 and from B11-pre's build/subfeatures.tsv rows
@@ -32,7 +32,7 @@
 07-Frame	tint	absorbed	M5	PLAN 9 row 7	PlayerTint becomes the colour service; the body-draw hook moves to HookHub
 07-Frame	bossPart	absorbed	M2b	PLAN 9 row 7	HotPaths become direct edits (bossPart and affect are the two HotPaths, build/subfeatures.tsv B8a note)
 07-Frame	affect	absorbed	M2b	PLAN 9 row 7	HotPaths become direct edits (with the COOP_FRAME_STATS reverse-patch stand-in)
-07-Frame	posGate	absorbed	M2a	PLAN 9 row 7	PositionGate becomes change detection in TickSend
+# NET-motion completed the part-7 posGate absorption. TickSend and the forced reset are now checked as no-patch targets.
 08-Inventory	pending-inventory-slots	absorbed	M2b	PLAN 9 row 8	direct edit of the 3 consumers (HandleLine together with T13, PLAN 9.1)
 09-Load	hook-chain-cache	kept	R-final	PLAN 9 row 9	L0 infrastructure (DCCM HookEntry patch); re-measured by spike S6, removed if there is no gain
 10-Lobby	ui	absorbed	M5	PLAN 9 row 10	UI pages: LobbyView in M5
@@ -100,3 +100,11 @@
 28-PartyHud	party-hud	absorbed	M5	PLAN 9 row 28	HUD view (layout B); M6: CPHUD1 becomes a capability
 29-ReviveCost	revive-cost	absorbed	M4	PLAN 9 row 29	the revive transaction (one flask, on confirmation)
 30-TransitionGate	transition-gate	absorbed	M4	PLAN 9 row 30	ExitRendezvous with the Q3 rules
+31-Difficulty	preset-hp	kept	R-final	difficulty design 3.2 and 8	core difficulty HP hooks are installed for the host at the start of a scaled run
+31-Difficulty	preset-damage	kept	R-final	difficulty design 3.3 and 8	the local hero damage hook is installed on both PCs for Hard
+
+# M2 DualSense
+27-Pad	dualsense-bindings	kept	R-final	M2 DualSense design	local controller feedback remains part of the input module
+27-Pad	dualsense-triggers	kept	R-final	M2 DualSense design	local controller feedback remains part of the input module
+27-Pad	dualsense-lifecycle	kept	R-final	M2 DualSense design	local controller feedback remains part of the input module
+27-Pad	dualsense-vibration	kept	R-final	M2 DualSense design	local controller feedback remains part of the input module

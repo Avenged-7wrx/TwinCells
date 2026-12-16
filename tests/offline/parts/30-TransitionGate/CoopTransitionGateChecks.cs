@@ -93,7 +93,8 @@ public static class CoopTransitionGateChecks
         Check("left-starts",!left.Step(true,false,1000));
         Check("left-before-3s",!left.Step(true,false,3999));
         Check("left-at-3s",left.Step(true,false,4000)&&left.Latched);
-        Check("left-latched-after-return",left.Step(true,true,5000));
+        Check("left-latched-while-unknown",left.Step(false,false,4500)&&left.Latched);
+        Check("left-clears-on-confirmed-return",!left.Step(true,true,5000)&&!left.Latched);
         left.Reset();Check("left-reset",!left.Latched&&!left.Step(true,true,6000));
         var left2=new R.LeftLevel();left2.Step(true,false,1000);left2.Step(true,true,2000);
         Check("left-flicker-restarts",!left2.Step(true,false,2500)&&!left2.Step(true,false,5499)&&left2.Step(true,false,5500));

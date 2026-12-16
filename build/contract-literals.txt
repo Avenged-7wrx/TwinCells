@@ -41,7 +41,7 @@ check	partSwitch	exact	main	6	platform	CoopFlintFix.switch	pack/PartTable.g.cs	-
 check	harmonyId	exact	main	7	07-Frame	CoopFrameFix.harmonyIds	CoopFrameFix/CallbackFinalization.cs	-	CoopFrameFix.CallbackFinalization.20261110
 check	harmonyId	exact	main	7	07-Frame	CoopFrameFix.harmonyIds	-	-	CoopFrameFix.HotPaths.20261110.BossPart
 check	harmonyId	exact	main	7	07-Frame	CoopFrameFix.harmonyIds	-	-	CoopFrameFix.HotPaths.20261110.Affect
-check	harmonyId	exact	main	7	07-Frame	CoopFrameFix.harmonyIds	CoopFrameFix/PositionGate.cs	-	CoopFrameFix.PositionGate.20261110
+excluded	harmonyId	exact	main	7	07-Frame	CoopFrameFix.harmonyIds	CoopFrameFix/PositionGate.cs	network design batch 1: NetNode owns position admission; part 07 no longer installs either position hook	CoopFrameFix.PositionGate.20261110
 check	switch	exact	main	7	07-Frame	CoopFrameFix.switches	CoopFrameFix/CallbackFinalization.cs	-	COOP_FRAME_CALLBACK_DISABLE
 check	switch	exact	main	7	07-Frame	CoopFrameFix.switches	CoopFrameFix/PlayerTint.cs	-	COOP_FRAME_TINT_DISABLE
 check	switch	exact	main	7	07-Frame	CoopFrameFix.switches	CoopFrameFix/HotPaths.cs	-	COOP_FRAME_BOSSPART_DISABLE

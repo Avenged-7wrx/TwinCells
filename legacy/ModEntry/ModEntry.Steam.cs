@@ -58,21 +58,22 @@ namespace DeadCellsMultiplayerMod
                     s_steamOverlayCallbackRetryCount);
             }
 
-            try
+            lock (s_steamCallbackPumpLock)
             {
-                // Callback<T>.Create throws when Steamworks was never initialized, which is the
-                // normal state on a machine with no Steam client. Treat that as "Steam features
-                // off" rather than letting it escape into the per-frame update path.
-                s_steamOverlayJoinCallback = Callback<GameLobbyJoinRequested_t>.Create(OnGameLobbyJoinRequested);
-                s_steamRichPresenceJoinCallback = Callback<GameRichPresenceJoinRequested_t>.Create(OnGameRichPresenceJoinRequested);
-            }
-            catch (Exception ex)
-            {
-                s_steamOverlayJoinCallback = null;
-                s_steamRichPresenceJoinCallback = null;
-                s_steamOverlayCallbackPending = false;
-                MarkSteamUnavailable($"overlay callback registration threw: {ex.GetType().Name}");
-                return;
+                if (Volatile.Read(ref s_steamCallbackShutdown) != 0) return;
+                try
+                {
+                    s_steamOverlayJoinCallback = Callback<GameLobbyJoinRequested_t>.Create(OnGameLobbyJoinRequested);
+                    s_steamRichPresenceJoinCallback = Callback<GameRichPresenceJoinRequested_t>.Create(OnGameRichPresenceJoinRequested);
+                }
+                catch (Exception ex)
+                {
+                    try { ReleaseSteamOverlayCallbacks(); }
+                    catch (Exception cleanup) { Instance?.Logger.Warning(cleanup, "[NetMod][Steam] Callback release failed"); }
+                    s_steamOverlayCallbackPending = false;
+                    MarkSteamUnavailable($"overlay callback registration threw: {ex.GetType().Name}");
+                    return;
+                }
             }
 
             s_steamOverlayCallbackPending = false;
@@ -172,6 +173,7 @@ namespace DeadCellsMultiplayerMod
 
             try
             {
+                if (Volatile.Read(ref s_steamCallbackShutdown) != 0) return false;
                 SteamAPI.RunCallbacks();
                 return true;
             }
@@ -331,8 +333,6 @@ namespace DeadCellsMultiplayerMod
             if (Volatile.Read(ref s_steamCallbackShutdown) != 0)
                 return;
 
-            EnsureSteamProcessExitHook();
-
             // Never call SteamAPI.RunCallbacks from a ThreadPool timer. Dead Cells can invalidate its
             // Steam pipe during level/main-menu teardown while that timer is still alive; the native
             // ManualDispatch call then raises an uncatchable 0xC0000005. Boot/Hero/menu hooks already
@@ -372,51 +372,46 @@ namespace DeadCellsMultiplayerMod
 
             try
             {
-                var node = LobbySession.NetRef ?? _net;
-                LobbySession.NetRef = null;
-                _net = null;
-                node?.Dispose();
-            }
-            catch
-            {
-                // Never let shutdown cleanup throw out of a ProcessExit handler.
-            }
-
-            try { MainThreadPump.ClearPendingNetworkMainThreadActions(); } catch { }
-
-            try
-            {
+                Interlocked.Exchange(ref s_steamCallbackShutdown, 1);
+                Interlocked.Exchange(ref s_steamCallbackPumpTimer, null)?.Dispose();
+                LobbySession.EndNetworkSession(LobbySession.SessionExit.ProcessExit);
+                // A disconnected in-run pair deliberately keeps its store while play continues.
+                // The process has no next world. Drain its writer and release its file lease.
+                var pairClosed = Task.Run(() => {
+                    TwinCells.Pairs.PairMode.Leave();
+                    return TwinCells.Pairs.PairMode.Retiring;
+                });
+                var transports = NetNode.RetiringTransports;
+                var cleanup = Task.WhenAll(pairClosed, transports).ContinueWith(drained => {
+                    // Finish using the Steam pipe before unregistering the overlays. A native
+                    // call already in progress keeps its wrappers until its owner returns.
+                    try { lock (s_steamCallbackPumpLock) ReleaseSteamOverlayCallbacks(); }
+                    finally { drained.GetAwaiter().GetResult(); }
+                }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+                if (!cleanup.Wait(TimeSpan.FromSeconds(2)))
+                {
+                    Instance?.Logger.Warning("[NetMod][Session] multiplayer shutdown timed out ({Reason}) transport={Transport} pair={Pair} callbacks={Callbacks}",
+                        reason, transports.Status, pairClosed.Status, cleanup.Status);
+                    return;
+                }
                 Instance?.Logger.Information("[NetMod][Session] multiplayer shutdown complete ({Reason})", reason);
             }
-            catch
+            catch (Exception ex)
             {
+                Instance?.Logger.Warning(ex, "[NetMod][Session] multiplayer shutdown failed ({Reason})", reason);
             }
         }
 
         private static int s_multiplayerShutdownStarted;
 
-        private static void OnSteamProcessExit(object? sender, EventArgs e)
+        // The callback pump, registration and release share the same lock.
+        private static void ReleaseSteamOverlayCallbacks()
         {
-            Interlocked.Exchange(ref s_steamCallbackShutdown, 1);
-            var timer = Interlocked.Exchange(ref s_steamCallbackPumpTimer, null);
-            try { timer?.Dispose(); } catch { }
-
-            // Tear the network node down BEFORE the Steam callback wrappers are released.
-            // Without this the receive/keep-alive tasks were still live when the runtime began
-            // unloading: they could call into a disposed Steam pipe or a destroyed game object,
-            // which on Linux/Proton surfaces as a crash report on an otherwise normal exit.
-            ShutdownMultiplayerForProcessExit("process_exit");
-
-            // Do not dispose callback wrappers while another timer/game-thread pump is inside
-            // SteamAPI.RunCallbacks. That shutdown race can execute managed callback code after
-            // the runtime has started tearing down.
-            lock (s_steamCallbackPumpLock)
-            {
-                try { s_steamOverlayJoinCallback?.Dispose(); } catch { }
-                try { s_steamRichPresenceJoinCallback?.Dispose(); } catch { }
-                s_steamOverlayJoinCallback = null;
-                s_steamRichPresenceJoinCallback = null;
-            }
+            try { Interlocked.Exchange(ref s_steamOverlayJoinCallback, null)?.Dispose(); }
+            finally { Interlocked.Exchange(ref s_steamRichPresenceJoinCallback, null)?.Dispose(); }
         }
+
+        private static void OnSteamProcessExit(object? sender, EventArgs e) =>
+            ShutdownMultiplayerForProcessExit("process_exit");
     }
 }

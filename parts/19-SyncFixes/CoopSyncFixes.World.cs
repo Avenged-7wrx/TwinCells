@@ -33,10 +33,12 @@ public sealed partial class CoopSyncFixes : IOnFrameUpdate
         public Guid SessionId;public long RunId;public int Sequence;
         public long Epoch,GraphSequence,MobRevision,TransferId;public double Seed;public int Generation,Cx,Cy;public bool SubLevel;
         public int RouteVersion;public string RouteHash;
+        [JsonProperty(DefaultValueHandling=DefaultValueHandling.Ignore)] public bool CheckpointLayout;
     }
     private sealed class WorldJoin
     {
         public WorldHeader Header;public string Graph;public MobManifest Manifest;public long NextRequest,Started;
+        internal long LoadSyncHeaderTick;
         public bool Routed,GraphApplied,ManifestApplied,Accepted,SpawnApplied,Complete,Finalizing;
         public int AnchorX,AnchorY;
         public bool ActivationOnly;public ActivationRequest Request;public IntPtr LocalPointer;public int LocalBuild;
@@ -122,7 +124,7 @@ public sealed partial class CoopSyncFixes : IOnFrameUpdate
         {epoch.Epoch++;epoch.Pointer=level.HashlinkPointer;epoch.BuildGeneration=build;}
         return epoch;
     }
-    private static WorldHeader CaptureWorld(NetNode net,JoinContext context,out string graph,out string mobs)
+    private static WorldHeader CaptureWorld(NetNode net,JoinContext context,ActivationRequest activation,out string graph,out string mobs)
     {
         graph=null;mobs=null;
         if(!context.Matches(Coordinator.GetMethod("GetCurrentHostDescriptor",Flags).Invoke(null,null)))return null;
@@ -144,15 +146,30 @@ public sealed partial class CoopSyncFixes : IOnFrameUpdate
         }
         else lock(NetField(net,"_hostCacheSync"))
         {graph=((IDictionary)NetField(net,"_cachedHostLevelGraphsByLevelId"))[id] as string;seedPayload=((IDictionary)NetField(net,"_cachedHostLevelSeedsByLevelId"))[id] as string;}
-        if(string.IsNullOrEmpty(graph) || string.IsNullOrEmpty(seedPayload))return null;
-        var graphInfo=JObject.Parse(capturedRoute==null?graph:capturedRoute.Graphs[capturedRoute.Graphs.Count-1].Json);
-        if((string)graphInfo["LevelId"]!=id)return null;
+        long graphSequence=0;
+        string layoutHash;
+        bool checkpointLayout=string.IsNullOrEmpty(graph) || string.IsNullOrEmpty(seedPayload);
+        if (checkpointLayout)
+        {
+            // A full mid-floor save restores both maps without running graph generation.
+            // Only already-loaded partners can substitute their common verified checkpoint.
+            if (level.isSubLevel || level.isSecret || activation?.RestoredCheckpoint is not { } checkpoint ||
+                checkpoint != TwinCells.Pairs.PairNativeIO.RestoredCheckpoint(level)) return null;
+            layoutHash=checkpoint;
+        }
+        else
+        {
+            var graphInfo=JObject.Parse(capturedRoute==null?graph:capturedRoute.Graphs[capturedRoute.Graphs.Count-1].Json);
+            if((string)graphInfo["LevelId"]!=id)return null;
+            graphSequence=(long)graphInfo["Seq"];
+            layoutHash=HashText(graph);
+        }
         var epoch=EnsureHostEpoch(net,level);
         mobs=BuildManifestSnapshot(net,epoch.Epoch,out var revision);
         if(mobs==null)return null;
         var header=new WorldHeader {Nonce=context.Nonce,SessionId=context.SessionId,RunId=context.RunId,Sequence=context.Sequence,
-            Level=id,Seed=seed,Generation=generation,Epoch=epoch.Epoch,GraphSequence=(long)graphInfo["Seq"],
-            GraphHash=HashText(graph),SeedPayload=seedPayload,MobHash=HashText(mobs),MobRevision=revision,Cx=hero.cx,Cy=hero.cy,SubLevel=level.isSubLevel};
+            Level=id,Seed=seed,Generation=generation,Epoch=epoch.Epoch,GraphSequence=graphSequence,
+            GraphHash=layoutHash,CheckpointLayout=checkpointLayout,SeedPayload=seedPayload,MobHash=HashText(mobs),MobRevision=revision,Cx=hero.cx,Cy=hero.cy,SubLevel=level.isSubLevel};
         if(level.isSubLevel || level.isSecret)
         {
             header.RouteVersion=1;header.RouteHash=HashText(JsonConvert.SerializeObject(capturedRoute.Steps));
@@ -182,8 +199,8 @@ public sealed partial class CoopSyncFixes : IOnFrameUpdate
         const int chunkSize=96000;var count=(bytes.Length+chunkSize-1)/chunkSize;
         var nonce=TransferNonce(header,context.Nonce);
         var lines=new List<string> {$"CSFJLEVEL|{nonce}|{header.Epoch}|"+JsonConvert.SerializeObject(header)};
-        if(header.RouteVersion==0)lines.Add($"CSFJGRAPH|{nonce}|{header.Epoch}|"+graph);
-        else
+        if(header.RouteVersion==0 && !header.CheckpointLayout)lines.Add($"CSFJGRAPH|{nonce}|{header.Epoch}|"+graph);
+        else if(header.RouteVersion!=0)
         {
             var graphs=Encoding.UTF8.GetBytes(graph);if(graphs.Length>16*1024*1024)throw new InvalidOperationException("Route bundle capacity exceeded");
             var blocks=(graphs.Length+chunkSize-1)/chunkSize;
@@ -236,7 +253,7 @@ public sealed partial class CoopSyncFixes : IOnFrameUpdate
                 {AcknowledgeIssuedFinish(__instance,connection,parts);return false;}
                 if(parts[0]=="CSFJGET" && WorldTransfers.TryGetValue(connection,out var busy) && Volatile.Read(ref busy.Sending)!=0)
                 {Interlocked.Increment(ref busy.Coalesced);return false;}
-                var header=CaptureWorld(__instance,effective,out var graph,out var mobs);if(header==null)return false;
+                var header=CaptureWorld(__instance,effective,activation,out var graph,out var mobs);if(header==null)return false;
                 if(activation!=null)
                 {if(!ActivationTargetMatches(activation,header))return false;header.ActivationOnly=true;header.RequestToken=activation.Token;}
                 var nonce=TransferNonce(header,context.Nonce);
@@ -266,6 +283,7 @@ public sealed partial class CoopSyncFixes : IOnFrameUpdate
             var epochValue=long.Parse(parts[2],CultureInfo.InvariantCulture);
             if(parts[0]=="CSFJLEVEL")
             {
+                var headerTick=ModEntry.TraceLevelLoads?Environment.TickCount64:0;
                 var header=JsonConvert.DeserializeObject<WorldHeader>(parts[3]);
                 var identity=state.ActivationOnly?ActivationContext(client,state.Request):client;
                 if(header==null || header.Nonce!=client.Nonce || header.ActivationOnly!=state.ActivationOnly ||
@@ -274,6 +292,9 @@ public sealed partial class CoopSyncFixes : IOnFrameUpdate
                     header.Sequence!=identity.Sequence || header.Epoch!=epochValue || string.IsNullOrWhiteSpace(header.Level) || header.Level.Length>128 ||
                     header.Generation<=0 || header.Epoch<=0 || header.TransferId<=0 || !double.IsFinite(header.Seed))throw new InvalidOperationException("Invalid world identity");
                 if(!ValidWireHeader(__instance,header))return false;
+                if (header.CheckpointLayout && (!state.ActivationOnly || header.SubLevel || header.RouteVersion!=0 ||
+                    header.GraphHash==null || header.GraphHash!=state.Request.RestoredCheckpoint ||
+                    header.GraphHash!=TwinCells.Pairs.PairNativeIO.RestoredCheckpoint(Game.Class.ME?.hero?._level))) return false;
                 if(header.RouteVersion!=0 && header.RouteVersion!=1 || header.SubLevel && header.RouteVersion!=1 || header.RouteVersion==1 && (header.RouteHash?.Length!=64))throw new InvalidOperationException("Missing supported sublevel route");
                 if(state.Header!=null && state.Header.Epoch>header.Epoch)return false;
                 if(!Disabled("TRANSFERS") && state.Header?.Epoch==header.Epoch && (state.Header.MobRevision>header.MobRevision || state.Header.GraphSequence>header.GraphSequence || state.Header.TransferId>header.TransferId))return false;
@@ -282,11 +303,12 @@ public sealed partial class CoopSyncFixes : IOnFrameUpdate
                 if(state.Header==null || state.Header.Epoch!=header.Epoch || state.Header.GraphHash!=header.GraphHash)
                 {
                     state.Header=header;state.Graph=null;state.Route=null;state.RouteCursor=-1;state.RouteExpected=IntPtr.Zero;state.RoutePortal=null;state.RouteRootApplied=false;state.RouteLoadingSlot=0;state.RouteAppliedSlots.Clear();state.GraphParts.Clear();state.GraphPartCount=state.GraphPartBytes=0;
-                    state.Manifest=null;state.MobParts.Clear();state.MobPartCount=0;state.MobPartBytes=0;state.ManifestApplied=false;state.Routed=false;state.GraphApplied=false;state.Accepted=false;state.SpawnApplied=false;
+                    state.Manifest=null;state.MobParts.Clear();state.MobPartCount=0;state.MobPartBytes=0;state.ManifestApplied=false;state.Routed=false;state.GraphApplied=header.CheckpointLayout;state.Accepted=false;state.SpawnApplied=false;
                     Log.Information("[CoopSyncFixes] Join target level={Level} seed={Seed} epoch={Epoch}",header.Level,header.Seed,header.Epoch);
                 }
                 else if(Disabled("TRANSFERS")?state.Header.MobRevision!=header.MobRevision:state.Header.TransferId!=header.TransferId)
                 {state.Header=header;state.GraphParts.Clear();state.GraphPartCount=state.GraphPartBytes=0;state.Manifest=null;state.MobParts.Clear();state.MobPartCount=0;state.MobPartBytes=0;state.ManifestApplied=false;state.Accepted=false;state.SpawnApplied=false;}
+                if(headerTick!=0 && ReferenceEquals(state.Header,header))state.LoadSyncHeaderTick=headerTick;
             }
             else if(parts[0]=="CSFJGRAPHPART" && state.Header?.Epoch==epochValue && state.Header.RouteVersion==1)
             {
@@ -343,6 +365,7 @@ public sealed partial class CoopSyncFixes : IOnFrameUpdate
                 if(!MatchesWorldTransfer(state.Header,(int)accepted["generation"],(long)accepted["revision"],(long)accepted["transfer"],(string)accepted["hash"]))return false;
                 if((string)accepted["level"]!=state.Header.Level)throw new InvalidOperationException("Approved spawn world mismatch");
                 state.AnchorX=(int)accepted["x"];state.AnchorY=(int)accepted["y"];
+                if(!state.Accepted)state.NextRequest=0;
                 state.Accepted=true;state.Finalizing=true;
             }
             else if(parts[0]=="CSFJFINISH" && state.Header?.Epoch==epochValue && state.SpawnApplied && AtWorldTarget(state.Header))
@@ -350,8 +373,18 @@ public sealed partial class CoopSyncFixes : IOnFrameUpdate
                 var finished=JObject.Parse(parts[3]);
                 if(!MatchesWorldTransfer(state.Header,(int)finished["generation"],(long)finished["revision"],(long)finished["transfer"],(string)finished["hash"]))return false;
                 if(!OpenClientWire(__instance,state))return false;
-                state.Complete=true;state.LocalPointer=(Field("currentLevel") as Level).HashlinkPointer;state.LocalBuild=ClientBuild(__instance);
-                if(!state.ActivationOnly)Lobby.GetMethod("SendRunReadyFromHero",Flags).Invoke(null,null);
+                state.Complete=true;state.LocalPointer=dc.pr.Game.Class.ME.hero._level.HashlinkPointer;state.LocalBuild=ClientBuild(__instance);
+                if(ModEntry.TraceLevelLoads && state.LoadSyncHeaderTick!=0)
+                {
+                    var headerTick=state.LoadSyncHeaderTick;
+                    state.LoadSyncHeaderTick=0;
+                    ModEntry.RecordLevelSnapshot(__instance,state.Header.Level,state.Header.TransferId,headerTick);
+                }
+                if(!state.ActivationOnly)
+                {
+                    __instance.LevelAssetReadAheadAllowed=true;
+                    Lobby.GetMethod("SendRunReadyFromHero",Flags).Invoke(null,null);
+                }
                 SendRequest(__instance,$"CSFJFINISHACK|{TransferNonce(state.Header,client.Nonce)}|{state.Header.Epoch}|{state.Header.Generation},{state.Header.MobRevision},{state.Header.TransferId}");
                 Log.Information("[CoopSyncFixes] World join completed level={Level} epoch={Epoch}",state.Header.Level,state.Header.Epoch);
             }
@@ -373,17 +406,16 @@ public sealed partial class CoopSyncFixes : IOnFrameUpdate
     {
         var seedParts=seedPayload.Split('|');
         if(seedParts.Length!=3 || seedParts[0]!=level)throw new InvalidOperationException("World seed identity mismatch");
-        var seedType=WorldData.GetNestedType("RemoteLevelSeedSync",BindingFlags.NonPublic);
-        var seed=Activator.CreateInstance(seedType,true);
-        seedType.GetProperty("Seed").SetValue(seed,double.Parse(seedParts[2],CultureInfo.InvariantCulture));
-        seedType.GetProperty("Seq").SetValue(seed,long.Parse(seedParts[1],CultureInfo.InvariantCulture));
-        lock(WorldField("_levelSeedLock"))
-        {((IDictionary)WorldField("_remoteLevelSeedsByLevelId"))[level]=seed;Monitor.PulseAll(WorldField("_levelSeedLock"));}
-        var graphType=WorldData.GetNestedType("LevelGraphSync",BindingFlags.NonPublic);
-        var graph=JsonConvert.DeserializeObject(graphText,graphType);
-        graphType.GetProperty("ReceivedAtTick").SetValue(graph,Environment.TickCount64);
-        lock(WorldField("_levelGraphLock"))
-        {((IDictionary)WorldField("_remoteLevelGraphs"))[level]=graph;Monitor.PulseAll(WorldField("_levelGraphLock"));}
+        var seed = new GameDataSync.RemoteLevelSeedSync
+        {
+            Seed = double.Parse(seedParts[2], CultureInfo.InvariantCulture),
+            Seq = long.Parse(seedParts[1], CultureInfo.InvariantCulture)
+        };
+        var graph = JsonConvert.DeserializeObject<GameDataSync.LevelGraphSync>(graphText);
+        if (graph == null || graph.LevelId != level)
+            throw new InvalidOperationException("World graph identity mismatch");
+        graph.ReceivedAtTick = Environment.TickCount64;
+        GameDataSync.PinWorldLevelPair(level, seed, graph);
     }
     private static bool AtWorldTarget(WorldHeader header)
     {
@@ -391,13 +423,17 @@ public sealed partial class CoopSyncFixes : IOnFrameUpdate
         if(header.RouteVersion==1 && (!WorldJoins.TryGetValue(ModEntry._net,out routed) || routed.Header!=header || routed.Route==null ||
             !routed.ActivationOnly && (routed.RouteCursor!=routed.Route.Steps.Count || routed.RouteExpected!=IntPtr.Zero)))return false;
         var level=dc.pr.Game.Class.ME?.hero?._level;
-        var tracked=Field("currentLevel") as Level;
         return level?.map!=null && SecretSnapshotSafe(dc.pr.Game.Class.ME,level.map) && level.isSubLevel==header.SubLevel &&
             (header.RouteVersion!=1 || SameRouteMap(DescribeRouteMap(level.map),routed.Route.Target)) &&
             level.map.id?.ToString()==header.Level && BitConverter.DoubleToInt64Bits(level.map.seed)==BitConverter.DoubleToInt64Bits(header.Seed) &&
-            tracked?.HashlinkPointer==level.HashlinkPointer && (bool)Field("s_levelIdentityReady") &&
-            (int)Field("s_levelIdentityToken")==header.Generation && (int)Invoke("ComputeLevelIdentityToken",level)==header.Generation;
+            CsfMobCalls.LevelToken(level)==header.Generation &&
+            (CsfMobLive.LevelIdentityReady() && CsfMobLive.CurrentLevel()?.HashlinkPointer==level.HashlinkPointer &&
+                CsfMobLive.LevelIdentityToken()==header.Generation || !MS.MobSyncActive);
     }
+    // The local option clears the mob registry. World joins still authenticate the
+    // physical hero branch, map seed, generation and run ticket before applying rewards.
+    private static bool WorldRegistryReady(Level level)=>CsfMobLive.LevelIdentityReady() &&
+        CsfMobLive.CurrentLevel()?.HashlinkPointer==level.HashlinkPointer || !MS.MobSyncActive;
     private static Delegate WorldLoadHook;
     private static void RegisterJoinLevelSeedHook()
     {
@@ -444,6 +480,12 @@ public sealed partial class CoopSyncFixes : IOnFrameUpdate
         ObserveCommittedSecretRoot();
         TickNativeRoutes(net);
         TickWireNotices(net);
+        if(net!=null && !net.IsHost && net.IsAlive && WireStates.TryGetValue(net,out var wire))
+        {
+            bool off=!MS.MobSyncActive;
+            if(Volatile.Read(ref wire.RetiredStoryReceipts)!=null || off && Volatile.Read(ref wire.ClientOpen))
+                ConsumeStoryReceipts(net,wire,close:false,includeOpen:off);
+        }
         EnsureClientActivation(net);
         TickHostJoinLeases(net);
         TickNativeTransitionGates();
@@ -473,23 +515,34 @@ public sealed partial class CoopSyncFixes : IOnFrameUpdate
                     Log.Information("[CoopSyncFixes] Applied epoch-approved join spawn at {X}:{Y} in {Level}",state.AnchorX,state.AnchorY,state.Header.Level);
                     }
                 }
-                if(now>=state.NextRequest)
+                if(state.SpawnApplied && now>=state.NextRequest)
                 {
                     state.NextRequest=now+1000;
                     var context=ClientConnections.GetValue(net,_=>throw new InvalidOperationException("Missing connection context"));
-                    SendRequest(net,state.SpawnApplied?$"CSFJDONE|{TransferNonce(state.Header,context.Nonce)}|{state.Header.Epoch}|{state.Header.Generation},{state.Header.MobRevision},{state.Header.TransferId}":GetWorldRequest(context,state));
+                    SendRequest(net,$"CSFJDONE|{TransferNonce(state.Header,context.Nonce)}|{state.Header.Epoch}|{state.Header.Generation},{state.Header.MobRevision},{state.Header.TransferId}");
                 }
                 return;
             }
+            if(state.Header!=null && state.GraphApplied && state.Manifest!=null && !state.ManifestApplied &&
+                AtWorldTarget(state.Header) && ValidWireHeader(net,state.Header))
+            {
+                lock(Gate)CurrentIntents().BeforeManifest(state.Header);
+                ApplyJoinManifest(state);
+                if(state.ManifestApplied)state.NextRequest=0;
+            }
             if(now>=state.NextRequest)
             {
-                state.NextRequest=now+1000;
-                var context=ClientConnections.GetValue(net,_=>throw new InvalidOperationException("Missing connection context"));
-                if(state.Header!=null && state.GraphApplied && state.ManifestApplied && AtWorldTarget(state.Header))
-                    SendRequest(net,$"CSFJREADY|{TransferNonce(state.Header,context.Nonce)}|{state.Header.Epoch}|{state.Header.Generation},{state.Header.MobRevision},{state.Header.TransferId}");
-                else if(state.Header==null || state.Graph==null || state.Manifest==null)SendRequest(net,GetWorldRequest(context,state));
+                var ready=state.GraphApplied && state.ManifestApplied && state.Header!=null && AtWorldTarget(state.Header)
+                    ?state.Header:null;
+                if(ready!=null || state.Header==null || state.Graph==null && !state.GraphApplied || state.Manifest==null)
+                {
+                    state.NextRequest=now+1000;
+                    var context=ClientConnections.GetValue(net,_=>throw new InvalidOperationException("Missing connection context"));
+                    SendRequest(net,ready!=null
+                        ?$"CSFJREADY|{TransferNonce(ready,context.Nonce)}|{ready.Epoch}|{ready.Generation},{ready.MobRevision},{ready.TransferId}"
+                        :GetWorldRequest(context,state));
+                }
             }
-            if(state.Header!=null && state.GraphApplied && state.Manifest!=null && !state.ManifestApplied && AtWorldTarget(state.Header))ApplyJoinManifest(state);
             if(state.ActivationOnly)return;
             var game=dc.pr.Game.Class.ME;var hero=game?.hero;
             if(state.Header==null || state.Graph==null || state.Routed || hero?._level?.map==null || hero.destroyed || hero.life<=0 || game.curCine!=null)return;
@@ -501,8 +554,12 @@ public sealed partial class CoopSyncFixes : IOnFrameUpdate
         }
         catch(Exception error)
         {
+            // Each transfer aborts once: a level activation is retired, a late join starts over. A pending
+            // restart replaces the departing world: the guarded exit declines, the connection keeps its next world.
+            if(state.ActivationOnly)state.Complete=true;else WorldJoins.Remove(net);
             Log.Warning(error,"[CoopSyncFixes] Aborting incomplete world join");
-            RejectedConnections.GetValue(net,_=>new object());ModEntry.Instance.StopNetworkFromMenu();
+            LobbySession.AbortClientWorldSync(error.Message, net,
+                static retired => RejectedConnections.GetValue(retired, static _ => new object()));
         }
     }
 }

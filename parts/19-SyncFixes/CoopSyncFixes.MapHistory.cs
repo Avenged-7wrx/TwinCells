@@ -8,7 +8,11 @@ using DeadCellsMultiplayerMod;
 
 public sealed partial class CoopSyncFixes
 {
-    private sealed class NativeBirth {public dc.en.Mob Native;public MobBirth Birth;public int Uid;}
+    private sealed class NativeBirth : DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization.IClientBirthHistory
+    {
+        public dc.en.Mob Native;public MobBirth Birth;public int Uid;
+        public void Adopt(dc.en.Mob mob){Native=mob;Uid=mob?.__uid ?? 0;}
+    }
     private sealed class MapHistory
     {
         public LevelMap Map;public MobManifest Manifest;
@@ -59,9 +63,9 @@ public sealed partial class CoopSyncFixes
     private static readonly ConditionalWeakTable<NetNode,ClientBirthStore> ClientBirths=new();
     private static ClientBirthMap CurrentClientBirthMap()
     {
-        var net=ModEntry._net;var level=Field("currentLevel") as dc.pr.Level;
+        var net=ModEntry._net;var level=CsfMobLive.CurrentLevel();
         if(net==null || net.IsHost || level?.map==null)return null;
-        var descriptor=Coordinator.GetMethod("GetCurrentRemoteDescriptor",Flags).Invoke(null,null);
+        var descriptor=CsfRun.RemoteDescriptor();
         if(descriptor==null)return null;
         var run=Property(descriptor,"SessionId")+":"+Property(descriptor,"RunId")+":"+Property(descriptor,"Sequence");
         var store=ClientBirths.GetValue(net,_=>new ClientBirthStore());
@@ -85,21 +89,24 @@ public sealed partial class CoopSyncFixes
             foreach(var id in remove)map.Births.Remove(id);
         }
     }
-    private static dc.en.Mob FindVerifiedClientBirth(MobBirth item,HashSet<dc.en.Mob> reserved)
+    private static dc.en.Mob FindVerifiedClientBirth(ClientBirthMap map,MobBirth item,HashSet<dc.en.Mob> reserved)
     {
-        if(Disabled("EXACTBIRTH") || item.Dead)return null;
-        var map=CurrentClientBirthMap();if(map==null || !map.Births.TryGetValue(item.BirthId,out var record))return null;
+        if(Disabled("EXACTBIRTH") || item.Dead ||
+            DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization.AmbiguousBirth(item.Id))return null;
+        if(map==null || !map.Births.TryGetValue(item.BirthId,out var record))return null;
+        if(item.Spawn.Known && record.Birth.Spawn.Known && item.Spawn!=record.Birth.Spawn)return null;
         var mob=record.Native;var active=Field("currentLevel") as dc.pr.Level;
         if(mob==null || mob.destroyed || mob.life<=0 || mob.__uid!=record.Uid || reserved.Contains(mob) ||
             mob._level?.HashlinkPointer!=active?.HashlinkPointer || mob._level?.map?.HashlinkPointer!=map.Map.HashlinkPointer ||
             (string)Invoke("BuildMobStateTypeSignature",mob)!=item.Type)return null;
         return mob;
     }
-    private static void RememberVerifiedClientBirth(MobBirth item,dc.en.Mob mob)
+    private static void RememberVerifiedClientBirth(ClientBirthMap map,MobBirth item,dc.en.Mob mob)
     {
-        var map=CurrentClientBirthMap();if(map==null)return;
         if(item.Dead){map.Births.Remove(item.BirthId);return;}
         if(map.Births.Count>=8192 && !map.Births.ContainsKey(item.BirthId))throw new InvalidOperationException("Client birth history capacity exceeded");
-        map.Births[item.BirthId]=new NativeBirth {Native=mob,Birth=item,Uid=mob.__uid};
+        var record=new NativeBirth {Native=mob,Birth=item,Uid=mob?.__uid ?? 0};
+        map.Births[item.BirthId]=record;
+        DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization.RememberBirthHistory(item.Id,record);
     }
 }

@@ -347,6 +347,7 @@ namespace DeadCellsMultiplayerMod
                         Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * BossHeroTeleportEchoSuppressSeconds);
                     localHero.cancelVelocities();
                     localHero.setPosPixel(teleport.X, teleport.Y - BossHeroTeleportYOffsetPx);
+                    net.MarkPositionTeleport();
                     localHero.dir = teleport.Dir;
                 }
             }
@@ -1117,6 +1118,8 @@ namespace DeadCellsMultiplayerMod
             if (ShouldSuppressRemoteBossDeathCineConstruction())
             {
                 SuppressRemoteBossDeathCineState(e);
+                // Throne.onActivate stopped the camera before this cine; only its tween re-tracks.
+                RestoreViewportToLocalHero();
                 return;
             }
 
@@ -1173,6 +1176,10 @@ namespace DeadCellsMultiplayerMod
                 SuppressRemoteBossDeathCineState(e);
                 return;
             }
+            // Richter.onDie builds this cine directly. Its HeroDeathBase part is skipped for a
+            // local co-op death, so the rest of this constructor would use a half-built cine.
+            if (SuppressVanillaHeroDeathCinematic(lostBody, e))
+                return;
 
             orig(e, lostBody, titleLib);
         }

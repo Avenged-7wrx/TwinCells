@@ -205,46 +205,6 @@ public class SettingsUI :
             Ref<bool>.From(ref enabledNow),
             widgetParent);
 
-        double mobsHpValue = MultiplayerSettingsStorage.MobsHpMultiplier;
-        double mobsHpStep = 0.10;
-        bool mobsHpPercentDisplay = false;
-        bool mobsHpRawDisplay = true;
-        double mobsHpMin = 0.25;
-        double mobsHpMax = 8.00;
-
-        self.addSliderWidget(
-            LobbySession.Localize("Mobs HP multiplier").AsHaxeString(),
-            new HlAction<double>(OnMobsHpSliderChanged),
-            mobsHpValue,
-            Ref<double>.From(ref mobsHpStep),
-            widgetParent,
-            Ref<bool>.From(ref mobsHpPercentDisplay),
-            Ref<bool>.From(ref mobsHpRawDisplay),
-            Ref<double>.From(ref mobsHpMin),
-            Ref<double>.From(ref mobsHpMax),
-            null,
-            Ref<int>.Null);
-
-        double bossesHpValue = MultiplayerSettingsStorage.BossesHpMultiplier;
-        double bossesHpStep = 0.10;
-        bool bossesHpPercentDisplay = false;
-        bool bossesHpRawDisplay = true;
-        double bossesHpMin = 0.25;
-        double bossesHpMax = 8.00;
-
-        self.addSliderWidget(
-            LobbySession.Localize("Bosses HP multiplier").AsHaxeString(),
-            new HlAction<double>(OnBossesHpSliderChanged),
-            bossesHpValue,
-            Ref<double>.From(ref bossesHpStep),
-            widgetParent,
-            Ref<bool>.From(ref bossesHpPercentDisplay),
-            Ref<bool>.From(ref bossesHpRawDisplay),
-            Ref<double>.From(ref bossesHpMin),
-            Ref<double>.From(ref bossesHpMax),
-            null,
-            Ref<int>.Null);
-
         bool verticalSyncNow = MultiplayerSettingsStorage.SyncVerticalPosition;
         self.addToggleWidget(
             LobbySession.Localize("Sync vertical position").AsHaxeString(),
@@ -489,12 +449,9 @@ public class SettingsUI :
     {
         bool enabled = !MultiplayerSettingsStorage.EnableMobsSync;
         MultiplayerSettingsStorage.EnableMobsSync = enabled;
+        TwinCells.Difficulty.CoopDifficultyHooks.HostMobSyncChanged(enabled);
 
-        if (!enabled)
-        {
-            MobsSynchronization.ClearTrackingForLevelChange();
-            try { LobbySession.NetRef?.ClearMobSyncQueues(); } catch { }
-        }
+        MobsSynchronization.ClearTrackingForLevelChange();
 
         return enabled;
     }
@@ -548,15 +505,5 @@ public class SettingsUI :
         return enabled;
     }
 
-    private static void OnMobsHpSliderChanged(double value)
-    {
-        MultiplayerSettingsStorage.MobsHpMultiplier = value;
-        ModEntry._net?.SendHpMultipliers();
-    }
 
-    private static void OnBossesHpSliderChanged(double value)
-    {
-        MultiplayerSettingsStorage.BossesHpMultiplier = value;
-        ModEntry._net?.SendHpMultipliers();
-    }
 }

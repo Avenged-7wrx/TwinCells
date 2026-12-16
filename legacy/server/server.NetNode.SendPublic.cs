@@ -1,17 +1,44 @@
+using DeadCellsMultiplayerMod.Interaction;
 using System.Globalization;
 using DeadCellsMultiplayerMod;
 using DeadCellsMultiplayerMod.Mobs.MobsSynchronization;
+using DeadCellsMultiplayerMod.Network;
 using DeadCellsMultiplayerMod.PortableCore;
+using TwinCells.Difficulty;
+using TwinCells.Restart;
 
 public sealed partial class NetNode
 {
     public void TickSend(double cx, double cy, int dir, string? levelId = null)
     {
-        if (!HasAnyConnection()) return;
-        if (ID <= 0) return;
-        var positionSequence = Interlocked.Increment(ref _nextPositionSequence);
-        var line = BuildPosLine(ID, cx, cy, dir, levelId, positionSequence);
-        _ = SendLineSafe(line);
+        long generation = PairedPositionGeneration;
+        if (ID <= 0 || generation < 0 || RestartPending || !PairWorldOpen || !HasAnyConnection()) return;
+        long now = MotionNow();
+        if (Interlocked.Exchange(ref _forcePosition, 0) != 0) _positionProducer.Force();
+        var pose = new TwinCells.Presence.PositionPose(cx, cy, dir, levelId);
+        // Level generation can announce the destination while the hero still samples the old map.
+        long segment = _sentPositionLevel == null || levelId == _sentPositionLevel ? _positionSegment : _previousLevelSegment;
+        bool positionSent = false;
+        if (_positionProducer.Offer(pose, now, LimitPositionOffers,
+            Interlocked.Read(ref _failedPositionWrite) == _lastPositionAttempt && _lastPositionAttempt != 0))
+        {
+            long seq = Interlocked.Increment(ref _nextPositionSequence);
+            _lastPositionAttempt = seq;
+            var line = BuildPosLine(ID, cx, cy, dir, levelId, seq, segment, 0, generation,
+                TwinCells.Presence.PositionHistory.Stamp(_positionProducer.TimeSinceStart(now)));
+            positionSent = TryWritePosition(line, seq);
+            _positionProducer.Finish(positionSent, now);
+        }
+        if (LimitPositionOffers && _horizontalEdges.Observe(now, pose, segment, generation, out var onset, out var speed, positionSent))
+        {
+            // Fix-2 peers use seven-field starts, speed changes and stops. A newer peer
+            // uses the measured X below even if the corresponding POS is lost.
+            if (_horizontalEdges.LegacyOnset >= 0)
+                SendRaw(BuildMotionEdge(ID, segment, 0, generation,
+                    TwinCells.Presence.PositionHistory.Stamp(_positionProducer.TimeSinceStart(_horizontalEdges.LegacyOnset)), speed, null));
+            SendRaw(BuildMotionEdge(ID, segment, 0, generation,
+                TwinCells.Presence.PositionHistory.Stamp(_positionProducer.TimeSinceStart(onset)), speed, speed == 0 ? null : cx));
+        }
     }
 
 
@@ -21,20 +48,32 @@ public sealed partial class NetNode
             return;
 
         var payload = RunLaunchWireCodec.EncodeCommitPayload(descriptor);
+        var line = $"{RunLaunchWireCodec.CommitTag}|{payload}";
         if (_role == NetRole.Host)
         {
+            Task sent;
             lock (_hostCacheSync)
             {
+                if (!PairWorldOpen) return;
                 var sequenceChanged = !_cachedHostRunLaunchSequence.HasValue ||
                                       _cachedHostRunLaunchSequence.Value != descriptor.Sequence;
+                if (sequenceChanged)
+                    _displacedHostRun = (_cachedHostRunLaunchSequence ?? 0, _cachedHostRunCommitPayload, _cachedHostRunExecutePayload,
+                        _cachedHostRunReadyPayload, _cachedHostSeed, _cachedHostRunSeedSequence, _cachedHostLaunchKind);
                 _cachedHostRunCommitPayload = payload;
+                FenceStoryLaunch(descriptor);
                 if (sequenceChanged)
                 {
+                    if (!TwinCells.Pairs.PairMode.Enabled && descriptor.LaunchKind == RunLaunchDescriptor.NewGameKind)
+                        ClearHostRoomAuthorityLocked();
                     _cachedHostRunExecutePayload = null;
                     _cachedHostRunReadyPayload = null;
                 }
                 _cachedHostRunLaunchSequence = descriptor.Sequence;
+                sent = PublishHostWorldLocked(line + "\n");
             }
+            if (flush && !_useSteamTransport) WaitControlWrite(sent, line, 500);
+            return;
         }
 
         if (!HasAnyConnection())
@@ -45,7 +84,6 @@ public sealed partial class NetNode
             return;
         }
 
-        var line = $"{RunLaunchWireCodec.CommitTag}|{payload}";
         if (flush)
             SendControlAndFlush(line, 500);
         else
@@ -84,19 +122,24 @@ public sealed partial class NetNode
             return;
 
         var payload = RunLaunchWireCodec.EncodeExecutePayload(execute);
+        var line = $"{RunLaunchWireCodec.ExecuteTag}|{payload}";
         if (_role == NetRole.Host)
         {
+            Task sent;
             lock (_hostCacheSync)
             {
+                if (!PairWorldOpen) return;
                 _cachedHostRunExecutePayload = payload;
                 _cachedHostRunLaunchSequence = execute.Sequence;
+                sent = PublishHostWorldLocked(line + "\n");
             }
+            if (flush && !_useSteamTransport) WaitControlWrite(sent, line, 500);
+            return;
         }
 
         if (!HasAnyConnection())
             return;
 
-        var line = $"{RunLaunchWireCodec.ExecuteTag}|{payload}";
         if (flush)
             SendControlAndFlush(line, 500);
         else
@@ -113,13 +156,21 @@ public sealed partial class NetNode
         {
             lock (_hostCacheSync)
             {
+                if (!PairWorldOpen) return;
                 _cachedHostRunReadyPayload = payload;
                 _cachedHostRunLaunchSequence = ready.Sequence;
+                _ = PublishHostWorldLocked($"{RunLaunchWireCodec.ReadyTag}|{payload}\n");
+                return;
             }
         }
 
         if (HasAnyConnection())
-            SendRaw($"{RunLaunchWireCodec.ReadyTag}|{payload}");
+        {
+            if (_role == NetRole.Client)
+                StartClientWorldReady(ready.Sequence, $"{RunLaunchWireCodec.ReadyTag}|{payload}\n");
+            else
+                SendRaw($"{RunLaunchWireCodec.ReadyTag}|{payload}");
+        }
     }
 
     internal void SendRunLaunchCancel(RunLaunchCancel cancel, bool flush = false)
@@ -127,15 +178,54 @@ public sealed partial class NetNode
         if (cancel == null)
             return;
 
-        ClearCachedHostRunLaunch(cancel.Sequence);
+        var line = RunLaunchWireCodec.BuildCancelLine(cancel);
+        if (_role == NetRole.Host)
+        {
+            Task sent;
+            lock (_hostCacheSync)
+            {
+                if (!PairWorldOpen) return;
+                ClearCachedHostRunLaunch(cancel.Sequence);
+                sent = PublishHostWorldLocked(line + "\n");
+            }
+            if (flush && !_useSteamTransport) WaitControlWrite(sent, line, 500);
+            return;
+        }
         if (!HasAnyConnection())
             return;
 
-        var line = RunLaunchWireCodec.BuildCancelLine(cancel);
         if (flush)
             SendControlAndFlush(line, 500);
         else
             SendRaw(line);
+    }
+
+    // The coordinator resumed the run a cancelled door commit displaced. Its replay entries come back when nothing
+    // newer was cached since, so joiners and restart boundaries keep that run. Nothing is sent: the connected
+    // peers already hold them.
+    internal void RestoreDisplacedHostRunLaunch(int sequence)
+    {
+        if (_role != NetRole.Host || sequence <= 0)
+            return;
+
+        lock (_hostCacheSync)
+        {
+            var run = _displacedHostRun;
+            if (run.Sequence != sequence || _cachedHostRunLaunchSequence.HasValue)
+                return;
+
+            _displacedHostRun = default;
+            _cachedHostRunLaunchSequence = run.Sequence;
+            _cachedHostRunCommitPayload = run.Commit;
+            _cachedHostRunExecutePayload = run.Execute;
+            _cachedHostRunReadyPayload = run.Ready;
+            if (!_cachedHostRunSeedSequence.HasValue)
+            {
+                _cachedHostSeed = run.Seed;
+                _cachedHostRunSeedSequence = run.SeedSequence;
+                _cachedHostLaunchKind = run.LaunchKind;
+            }
+        }
     }
 
     internal void ClearCachedHostRunLaunch(int sequence)
@@ -172,13 +262,16 @@ public sealed partial class NetNode
             .Replace("|", "/", StringComparison.Ordinal)
             .Replace("\r", string.Empty, StringComparison.Ordinal)
             .Replace("\n", string.Empty, StringComparison.Ordinal);
+        var line = $"SEED|{sequence}|{seed}|{safeLaunchKind}\n";
         if (_role == NetRole.Host)
         {
             lock (_hostCacheSync)
             {
+                if (!PairWorldOpen) return;
                 _cachedHostSeed = seed;
                 _cachedHostRunSeedSequence = sequence;
                 _cachedHostLaunchKind = safeLaunchKind;
+                _ = PublishHostWorldLocked(line);
             }
         }
 
@@ -187,19 +280,14 @@ public sealed partial class NetNode
             _log.Information("[NetNode] Cached run seed seq={Sequence} seed={Seed}: no connected client", sequence, seed);
             return;
         }
-        var line = $"SEED|{sequence}|{seed}|{safeLaunchKind}\n";
-        _ = SendLineSafe(line);
+        if (_role != NetRole.Host) _ = SendLineSafe(line);
         _log.Information("[NetNode] Sent run seed seq={Sequence} seed={Seed} launch={LaunchKind}", sequence, seed, safeLaunchKind);
     }
 
     public void SendRunRestart(int seed)
     {
-        if (!HasAnyConnection())
-            return;
-
-        var line = string.Create(CultureInfo.InvariantCulture, $"RESTART|{seed}\n");
-        _ = SendLineSafe(line);
-        _log.Information("[NetNode] Sent same-run restart seed {Seed}", seed);
+        if (_role == NetRole.Host && !RestartPending)
+            LobbySession.QueueHostRestart(this, seed);
     }
 
     public void SendSerializerSync(int seq, int uid)
@@ -208,16 +296,11 @@ public sealed partial class NetNode
             return;
         lock (_hostCacheSync)
         {
+            if (!PairWorldOpen) return;
             _cachedHostSerializerSeq = seq;
             _cachedHostSerializerUid = uid;
+            _ = PublishHostWorldLocked(string.Create(CultureInfo.InvariantCulture, $"HXSYNC|{seq}|{uid}\n"));
         }
-        if (!HasAnyConnection())
-            return;
-
-        var line = string.Create(
-            CultureInfo.InvariantCulture,
-            $"HXSYNC|{seq}|{uid}\n");
-        _ = SendLineSafe(line);
     }
 
     public void SendUsername(string username)
@@ -244,51 +327,81 @@ public sealed partial class NetNode
         if (!HasAnyConnection())
             return;
 
-        _ = SendLineSafe(BuildReadyLine(ID, ready));
+        string line = BuildReadyLine(ID, ready);
+        if (_role == NetRole.Client)
+        {
+            if (!ready)
+            {
+                if (_pairLink is { } link && LobbySession.SharedLootOptionsEnabled &&
+                    _remoteDifficulty.AcknowledgedOptions is { HasSharedLoot: true } withdrawn)
+                    link.WithdrawnQaReadyRevision = withdrawn.Revision;
+                _remoteDifficulty.RevokeRemoteAck();
+            }
+            else if (_remoteDifficulty.AcknowledgedOptions is { } options &&
+                (!options.HasSharedLoot || LobbySession.SharedLootOptionsEnabled))
+                line = CoopDifficultyRules.EncodeAck(options.Revision) + "\n" + line;
+            else
+                return;
+        }
+        _ = SendLineSafe(line);
     }
 
     public void SendCoopState(string? coopId, bool hasContinueSave)
     {
         var safeCoopId = SanitizeProtocolToken(coopId, 128);
+        var line = ID > 0
+            ? BuildCoopStateLine(ID, safeCoopId, hasContinueSave)
+            : $"COOPID|{safeCoopId}|{(hasContinueSave ? 1 : 0)}\n";
         if (_role == NetRole.Host)
         {
             lock (_hostCacheSync)
             {
+                if (!PairWorldOpen) return;
                 _cachedHostCoopId = safeCoopId;
                 _cachedHostHasContinueSave = hasContinueSave;
+                _ = PublishHostWorldLocked(line);
             }
         }
 
         if (!HasAnyConnection())
             return;
 
-        var line = ID > 0
-            ? BuildCoopStateLine(ID, safeCoopId, hasContinueSave)
-            : $"COOPID|{safeCoopId}|{(hasContinueSave ? 1 : 0)}\n";
-        _ = SendLineSafe(line);
+        if (_role != NetRole.Host) _ = SendLineSafe(line);
         _log.Information(
             "[NetNode] Sent coop id state hasId={HasId} hasContinue={HasContinue}",
             !string.IsNullOrWhiteSpace(safeCoopId),
             hasContinueSave);
     }
 
-    public void SendLaunchMode(
+    internal void SendLaunchMode(
         int action,
         bool custom,
         bool streamEnabled,
         bool newCoopWorldPrepared,
         string? coopId,
-        bool hostHasContinueSave)
+        bool hostHasContinueSave,
+        DifficultyOptions? options,
+        int revision)
     {
         if (_role != NetRole.Host)
             return;
+        // A superseding Normal launch can also be selected while the host is alone.
+        if (!custom)
+        {
+            lock (_hostCacheSync) _cachedHostCustomGameDataPayload = null;
+        }
         if (!HasAnyConnection())
             return;
 
         var safeCoopId = SanitizeProtocolToken(coopId, 128);
         var line = string.Create(
             CultureInfo.InvariantCulture,
-            $"LAUNCHMODE|{action}|{(custom ? 1 : 0)}|{(streamEnabled ? 1 : 0)}|{(newCoopWorldPrepared ? 1 : 0)}|{safeCoopId}|{(hostHasContinueSave ? 1 : 0)}\n");
+            $"LAUNCHMODE|{action}|{(custom ? 1 : 0)}|{(streamEnabled ? 1 : 0)}|{(newCoopWorldPrepared ? 1 : 0)}|{safeCoopId}|{(hostHasContinueSave ? 1 : 0)}");
+        if (revision > 0)
+            line += "|rev=" + revision.ToString(CultureInfo.InvariantCulture);
+        line += "\n";
+        if (options is { } offered)
+            line += CoopDifficultyRules.EncodeOptions(offered) + "\n";
         _ = SendLineSafe(line);
     }
 
@@ -298,7 +411,10 @@ public sealed partial class NetNode
         {
             lock (_hostCacheSync)
             {
+                if (!PairWorldOpen) return;
                 _cachedHostBossRune = bossRune;
+                _ = PublishHostWorldLocked($"BOSSRUNE|{bossRune.ToString(CultureInfo.InvariantCulture)}\n");
+                return;
             }
         }
 
@@ -313,29 +429,6 @@ public sealed partial class NetNode
         // _log.Information("[NetNode] Sent boss rune {BossRune}", bossRune);
     }
 
-    public void SendHpMultipliers()
-    {
-        var mobsMult = MultiplayerSettingsStorage.MobsHpMultiplier;
-        var bossesMult = MultiplayerSettingsStorage.BossesHpMultiplier;
-        if (_role == NetRole.Host)
-        {
-            lock (_hostCacheSync)
-            {
-                _cachedHostMobsHpMult = mobsMult;
-                _cachedHostBossesHpMult = bossesMult;
-            }
-        }
-
-        if (!HasAnyConnection())
-        {
-            _log.Information("[NetNode] Skip sending HP multipliers: no connected client");
-            return;
-        }
-
-        var payload = $"{mobsMult.ToString(CultureInfo.InvariantCulture)}|{bossesMult.ToString(CultureInfo.InvariantCulture)}";
-        SendRaw("HPMULT|" + payload);
-    }
-
     public void SendLevelDesc(string json)
     {
         var safeJson = (json ?? string.Empty).Replace("\r", string.Empty).Replace("\n", string.Empty);
@@ -343,7 +436,9 @@ public sealed partial class NetNode
         {
             lock (_hostCacheSync)
             {
+                if (!PairWorldOpen) return;
                 _cachedHostLevelDescPayload = string.IsNullOrWhiteSpace(safeJson) ? null : safeJson;
+                if (_cachedHostLevelDescPayload != null) _ = PublishHostWorldLocked("LDESC|" + safeJson + "\n");
             }
         }
 
@@ -356,25 +451,33 @@ public sealed partial class NetNode
             return;
         }
 
-        SendRaw("LDESC|" + safeJson);
+        if (_role != NetRole.Host) SendRaw("LDESC|" + safeJson);
         _log.Information("[NetNode] Sent LevelDesc payload");
     }
 
     /// <summary>Drops the oldest entry once a per-level cache exceeds its bound.</summary>
-    private static void TrimHostLevelPayloadCacheLocked(Dictionary<string, string> cache)
+    private void TrimHostLevelPayloadCacheLocked(Dictionary<string, string> cache, string written)
     {
+        // Dictionary reuses removed slots. Revisiting a level keeps its original insertion stamp.
+        var insertions = cache == _cachedHostLevelSeedsByLevelId
+            ? _hostSeedInsertions ??= new(StringComparer.Ordinal)
+            : _hostGraphInsertions ??= new(StringComparer.Ordinal);
+        insertions.TryAdd(written, ++_nextHostLevelInsertion);
         while (cache.Count > MaxCachedHostLevelPayloads)
         {
-            var oldest = default(string);
-            foreach (var key in cache.Keys)
+            string? oldest = null;
+            long first = long.MaxValue;
+            foreach (var (key, stamp) in insertions)
             {
+                if (stamp >= first || key == written) continue;
+                first = stamp;
                 oldest = key;
-                break;
             }
 
             if (oldest == null)
                 break;
             cache.Remove(oldest);
+            insertions.Remove(oldest);
         }
     }
 
@@ -387,28 +490,75 @@ public sealed partial class NetNode
 
         // Same level ids are revisited on restart and nested/sublevel flows. A monotonic sequence
         // prevents a delayed previous LSEED from being consumed by the new generation.
-        var sequence = _role == NetRole.Host ? Interlocked.Increment(ref _nextHostLevelSeedSequence) : 0L;
-        var payload = sequence > 0
-            ? $"{safeId}|{sequence.ToString(CultureInfo.InvariantCulture)}|{safeSeed}"
-            : $"{safeId}|{safeSeed}";
-
+        HostRestart? boundary = null;
         if (_role == NetRole.Host)
         {
             lock (_hostCacheSync)
             {
-                _cachedHostLevelSeedsByLevelId[safeId] = payload;
-                TrimHostLevelPayloadCacheLocked(_cachedHostLevelSeedsByLevelId);
+                if (!PairWorldOpen) return;
+                var sequence = Interlocked.Increment(ref _nextHostLevelSeedSequence);
+                var payload = $"{safeId}|{sequence.ToString(CultureInfo.InvariantCulture)}|{safeSeed}";
+                var restart = _hostRestart;
+                if (safeId == RestartWire.Level && restart != null && !restart.Live.Task.IsCompleted)
+                {
+                    if (restart.Seed != null || sequence <= restart.SeedFloor || !double.IsFinite(seed))
+                        return;
+                    restart.ReplaySeed = payload;
+                    _cachedRestartSeedIsCurrent = true;
+                    restart.SeedSequence = sequence;
+                    restart.Seed = RestartWire.Seed(restart.Generation, sequence, seed);
+                    boundary = restart;
+                }
+                else
+                {
+                    if (safeId == RestartWire.Level && restart != null)
+                    {
+                        // The seed hook opens the next native level generation. Established
+                        // peers need its seed now. Snapshot readers still need the last pair.
+                        restart.NextOrdinarySeed = payload;
+                        _ = PublishHostWorldLocked("LSEED|" + payload + "\n", includeReplay: false);
+                        return;
+                    }
+                    _cachedHostLevelSeedsByLevelId[safeId] = payload;
+                    TrimHostLevelPayloadCacheLocked(_cachedHostLevelSeedsByLevelId, safeId);
+                    PublishHostWorldLocked("LSEED|" + payload + "\n");
+                    return;
+                }
             }
+        }
+        if (boundary != null)
+        {
+            SendToBoundary(boundary, boundary.Seed!);
+            return;
         }
 
         if (!HasAnyConnection())
         {
-            _log.Information("[NetNode] Cached level seed seq={Sequence} for {LevelId}: no connected client", sequence, safeId);
+            _log.Information("[NetNode] Cached level seed seq={Sequence} for {LevelId}: no connected client", 0L, safeId);
             return;
         }
 
-        SendRaw($"LSEED|{payload}");
-        _log.Information("[NetNode] Sent level seed seq={Sequence} for {LevelId}", sequence, safeId);
+        SendRaw($"LSEED|{safeId}|{safeSeed}");
+        _log.Information("[NetNode] Sent level seed seq={Sequence} for {LevelId}", 0L, safeId);
+    }
+
+    internal GameDataSync.RemoteLevelSeedSync? GetLevelGraphSeed(string levelId)
+    {
+        string? payload;
+        lock (_hostCacheSync)
+        {
+            var restart = levelId == RestartWire.Level ? _hostRestart : null;
+            payload = restart?.NextOrdinarySeed ?? (restart != null && !restart.Live.Task.IsCompleted
+                ? restart.ReplaySeed : _cachedHostLevelSeedsByLevelId.GetValueOrDefault(levelId));
+        }
+        if (payload == null)
+            return null;
+        var parts = payload.Split('|');
+        if (parts.Length != 3 ||
+            !long.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var sequence) ||
+            !double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var seed))
+            return null;
+        return new GameDataSync.RemoteLevelSeedSync { Seq = sequence, Seed = seed };
     }
 
     public void RequestLevelSeed(string levelId)
@@ -435,60 +585,121 @@ public sealed partial class NetNode
         SendRaw("LGRAPHREQ|" + safeId);
     }
 
-    private void ResendCachedLevelSeed(string levelId)
+    private void ResendOrdinaryLevel(string levelId, int? senderId, bool seed)
     {
-        if (_role != NetRole.Host || string.IsNullOrWhiteSpace(levelId))
+        if (_role != NetRole.Host || !senderId.HasValue || !IsCurrentNetworkSession())
             return;
-
-        string? payload = null;
+        lock (_clientsLock)
         lock (_hostCacheSync)
-            _cachedHostLevelSeedsByLevelId.TryGetValue(levelId, out payload);
-
-        if (!string.IsNullOrWhiteSpace(payload))
         {
-            SendRaw("LSEED|" + payload);
-            _log.Debug("[NetNode][LevelSync] Re-sent cached level seed for {LevelId}", levelId);
+            object? peer = _useSteamTransport ? _steamClients.GetValueOrDefault(senderId.Value) : _clients.GetValueOrDefault(senderId.Value);
+            if (peer == null)
+                return;
+            // A snapshot already carries each cached component. A newer publication is queued
+            // behind it. An ordinary retry must not jump in front of the remaining snapshot.
+            if (!_worldReplayed.Contains(peer) || _replayingWorld.ContainsKey(peer))
+                return;
+            var restart = _hostRestart;
+            if (restart != null && levelId == RestartWire.Level)
+            {
+                if (restart.Peers.Contains(peer))
+                {
+                    // This peer may still be collecting after the host commits. A delayed
+                    // ordinary request must never deliver the pinned pair as ordinary authority.
+                    var tagged = seed ? restart.Seed : restart.Graph;
+                    if (tagged != null && (seed ? _cachedRestartSeedIsCurrent : _cachedRestartGraphIsCurrent))
+                    {
+                        _ = QueuePeerWriteLocked(peer, tagged + "\n");
+                        return;
+                    }
+                }
+                if (!restart.Live.Task.IsCompleted)
+                    return;
+            }
+            var cache = seed ? _cachedHostLevelSeedsByLevelId : _cachedHostLevelGraphsByLevelId;
+            if (cache.TryGetValue(levelId, out var payload))
+                _ = QueuePeerWriteLocked(peer, (seed ? "LSEED|" : "LGRAPH|") + payload + "\n");
         }
     }
 
-    private void ResendCachedLevelGraph(string levelId)
+    private void ClearHostLevelPayloadsLocked()
     {
-        if (_role != NetRole.Host || string.IsNullOrWhiteSpace(levelId))
-            return;
-
-        string? payload = null;
-        lock (_hostCacheSync)
-            _cachedHostLevelGraphsByLevelId.TryGetValue(levelId, out payload);
-
-        if (!string.IsNullOrWhiteSpace(payload))
-        {
-            SendRaw("LGRAPH|" + payload);
-            _log.Debug("[NetNode][LevelSync] Re-sent cached level graph for {LevelId}", levelId);
-        }
+        _cachedHostLevelSeedsByLevelId.Clear();
+        _cachedHostLevelGraphsByLevelId.Clear();
+        _hostSeedInsertions?.Clear();
+        _hostGraphInsertions?.Clear();
     }
 
-    internal void ClearCachedGeneratedLevelStateForRestart()
+    private void ClearHostRoomAuthorityLocked()
     {
-        if (_role != NetRole.Host)
-            return;
+        ClearHostLevelPayloadsLocked();
+        if (_hostRestart is not { } restart || !restart.Live.Task.IsCompleted) return;
 
-        lock (_hostCacheSync)
-        {
-            _cachedHostLevelSeedsByLevelId.Clear();
-            _cachedHostLevelGraphsByLevelId.Clear();
-        }
+        // The completed restart shares this link's generation and sequence floors.
+        // Its old room payloads and recipients no longer belong to the replay cache.
+        restart.Peers.Clear();
+        restart.Seed = restart.Graph = restart.ReplaySeed = restart.ReplayGraph = restart.NextOrdinarySeed = null;
+        _cachedRestartSeedIsCurrent = _cachedRestartGraphIsCurrent = false;
     }
 
-    public void SendLevelGraph(string levelId, string json)
+    public void SendLevelGraph(string levelId, string json) => SendLevelGraph(levelId, json, 0, null);
+
+    internal void SendLevelGraph(string levelId, string json, long sequence, double? postRand)
     {
+        HostRestart? boundary = null;
         var safeId = (levelId ?? string.Empty).Replace("|", "/").Replace("\r", string.Empty).Replace("\n", string.Empty);
         if (!string.IsNullOrWhiteSpace(json) && !string.IsNullOrWhiteSpace(safeId))
         {
             lock (_hostCacheSync)
             {
-                _cachedHostLevelGraphsByLevelId[safeId] = json;
-                TrimHostLevelPayloadCacheLocked(_cachedHostLevelGraphsByLevelId);
+                if (!PairWorldOpen) return;
+                var restart = _hostRestart;
+                if (safeId == RestartWire.Level && restart != null && !restart.Live.Task.IsCompleted)
+                {
+                    if (restart.Graph != null || sequence <= restart.GraphFloor || !postRand.HasValue || !double.IsFinite(postRand.Value))
+                        return;
+                    restart.ReplayGraph = json;
+                    _cachedRestartGraphIsCurrent = true;
+                    restart.GraphSequence = sequence;
+                    restart.PostRand = postRand.Value;
+                    restart.Graph = RestartWire.Graph(restart.Generation, sequence, json);
+                    boundary = restart;
+                }
+                else
+                {
+                    if (safeId == RestartWire.Level && restart != null)
+                    {
+                        if (sequence > 0 && sequence <= restart.LastOrdinaryGraphSequence)
+                            return;
+                        restart.LastOrdinaryGraphSequence = Math.Max(sequence, restart.LastOrdinaryGraphSequence);
+                        if (restart.NextOrdinarySeed == null)
+                        {
+                            _ = PublishHostWorldLocked("LGRAPH|" + json + "\n", includeReplay: false);
+                            return;
+                        }
+
+                        // A join may have consumed the previous complete pair between these
+                        // hooks. Publish both new components in order before releasing the cache.
+                        _cachedHostLevelSeedsByLevelId[safeId] = restart.NextOrdinarySeed;
+                        TrimHostLevelPayloadCacheLocked(_cachedHostLevelSeedsByLevelId, safeId);
+                        _ = PublishHostWorldLocked("LSEED|" + restart.NextOrdinarySeed + "\n");
+                        restart.NextOrdinarySeed = null;
+                        _cachedRestartSeedIsCurrent = _cachedRestartGraphIsCurrent = false;
+                    }
+                    _cachedHostLevelGraphsByLevelId[safeId] = json;
+                    TrimHostLevelPayloadCacheLocked(_cachedHostLevelGraphsByLevelId, safeId);
+                    if (_role == NetRole.Host)
+                    {
+                        PublishHostWorldLocked("LGRAPH|" + json + "\n");
+                        return;
+                    }
+                }
             }
+        }
+        if (boundary != null)
+        {
+            SendToBoundary(boundary, boundary.Graph!);
+            return;
         }
 
         if (!HasAnyConnection())
@@ -511,7 +722,9 @@ public sealed partial class NetNode
         {
             lock (_hostCacheSync)
             {
+                if (!PairWorldOpen) return;
                 _cachedHostGeneratePayload = string.IsNullOrWhiteSpace(safeJson) ? null : safeJson;
+                if (_cachedHostGeneratePayload != null) _ = PublishHostWorldLocked("GEN|" + safeJson + "\n");
             }
         }
 
@@ -524,66 +737,49 @@ public sealed partial class NetNode
             return;
         }
 
-        SendRaw("GEN|" + safeJson);
+        if (_role != NetRole.Host) SendRaw("GEN|" + safeJson);
         _log.Information("[NetNode][RunLaunch] Sent Generate payload ({Length} bytes)", safeJson.Length);
     }
 
-    /// <summary>
-    /// Re-publishes the cached authoritative launch (GEN, boss rune, custom-mode data, RUNCOMMIT,
-    /// SEED, RUNEXEC) to every connected client. Driven by the host launch beacon so a launch that
-    /// was lost, arrived before the receiver was ready, or was rejected by a transient state race
-    /// is repaired by the next beat instead of stranding the client in the lobby.
-    /// Returns false when there is nothing committed to replay.
-    /// </summary>
-    internal bool TryResendCachedHostRunLaunch(out int sequence)
+    // A peer still receiving its initial world gets the launch in snapshot/catch-up order.
+    // A subsequent beat can repair packet loss once replay finishes. A reused slot is a new recipient.
+    internal bool TryResendCachedHostRunLaunch(int sequence, out bool allConfirmed)
     {
-        sequence = 0;
-        if (_role != NetRole.Host)
-            return false;
-
-        string? generatePayload;
-        int? bossRune;
-        string? customGameData;
-        string? commitPayload;
-        string? executePayload;
-        int? seed;
-        int? seedSequence;
-        string? launchKind;
+        allConfirmed = false;
+        lock (_clientsLock)
         lock (_hostCacheSync)
         {
-            generatePayload = _cachedHostGeneratePayload;
-            bossRune = _cachedHostBossRune;
-            customGameData = _cachedHostCustomGameDataPayload;
-            commitPayload = _cachedHostRunCommitPayload;
-            executePayload = _cachedHostRunExecutePayload;
-            seed = _cachedHostSeed;
-            seedSequence = _cachedHostRunSeedSequence;
-            launchKind = _cachedHostLaunchKind;
-            sequence = _cachedHostRunLaunchSequence ?? 0;
-        }
+            if (_role != NetRole.Host || !PairWorldOpen || _cachedHostRunLaunchSequence != sequence ||
+                (_hostRestart != null && !_hostRestart.Live.Task.IsCompleted) || string.IsNullOrWhiteSpace(_cachedHostRunCommitPayload))
+                return false;
 
-        if (string.IsNullOrWhiteSpace(commitPayload))
-            return false;
-        if (!HasAnyConnection())
+            int confirmed = 0;
+            foreach (var peer in _worldReplayed)
+            {
+                if (!IsCurrentPeerLocked(peer) || _replayingWorld.ContainsKey(peer))
+                    continue;
+                var writes = peer is ClientConnection tcp ? tcp.WorldWrites : ((SteamClientConnection)peer).WorldWrites;
+                if (writes.ConfirmedLaunchSequence == sequence)
+                {
+                    confirmed++;
+                    continue;
+                }
+
+                if (_cachedHostBossRune.HasValue)
+                    _ = QueuePeerWriteLocked(peer, $"BOSSRUNE|{_cachedHostBossRune.Value.ToString(CultureInfo.InvariantCulture)}\n");
+                if (!string.IsNullOrWhiteSpace(_cachedHostGeneratePayload))
+                    _ = QueuePeerWriteLocked(peer, "GEN|" + _cachedHostGeneratePayload + "\n");
+                if (!string.IsNullOrWhiteSpace(_cachedHostCustomGameDataPayload))
+                    _ = QueuePeerWriteLocked(peer, "CGDATA|" + _cachedHostCustomGameDataPayload + "\n");
+                _ = QueuePeerWriteLocked(peer, $"{RunLaunchWireCodec.CommitTag}|{_cachedHostRunCommitPayload}\n");
+                if (_cachedHostSeed.HasValue && _cachedHostRunSeedSequence.HasValue)
+                    _ = QueuePeerWriteLocked(peer, $"SEED|{_cachedHostRunSeedSequence.Value}|{_cachedHostSeed.Value}|{_cachedHostLaunchKind ?? string.Empty}\n");
+                if (!string.IsNullOrWhiteSpace(_cachedHostRunExecutePayload))
+                    _ = QueuePeerWriteLocked(peer, $"{RunLaunchWireCodec.ExecuteTag}|{_cachedHostRunExecutePayload}\n");
+            }
+            allConfirmed = confirmed > 0 && confirmed == _clients.Count + _steamClients.Count;
             return true;
-
-        // Order matches the host's own first-time send order (GEN announces the launch mode, then
-        // CGDATA delivers the rules that mode needs), so replaying it can only move the client
-        // forward. Sending CGDATA first would let the GEN handler clear the custom-mode readiness
-        // flag that the CGDATA handler had just satisfied, and the client would never arm.
-        if (bossRune.HasValue)
-            SendRaw($"BOSSRUNE|{bossRune.Value.ToString(CultureInfo.InvariantCulture)}");
-        if (!string.IsNullOrWhiteSpace(generatePayload))
-            SendRaw("GEN|" + generatePayload);
-        if (!string.IsNullOrWhiteSpace(customGameData))
-            SendRaw("CGDATA|" + customGameData);
-        SendRaw($"{RunLaunchWireCodec.CommitTag}|{commitPayload}");
-        if (seed.HasValue && seedSequence.HasValue)
-            SendRaw($"SEED|{seedSequence.Value}|{seed.Value}|{launchKind ?? string.Empty}");
-        if (!string.IsNullOrWhiteSpace(executePayload))
-            SendRaw($"{RunLaunchWireCodec.ExecuteTag}|{executePayload}");
-
-        return true;
+        }
     }
 
     public void SendCustomGameData(string json)
@@ -591,18 +787,19 @@ public sealed partial class NetNode
         if (string.IsNullOrWhiteSpace(json))
             return;
 
-        if (!HasAnyConnection())
-        {
-            _log.Information("[NetNode] Skip sending customGameData: no connected client");
-            return;
-        }
-
+        // A later connection's snapshot and launch beacon both read this cache.
         var encoded = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(json));
         lock (_hostCacheSync)
+        {
+            if (!PairWorldOpen) return;
             _cachedHostCustomGameDataPayload = encoded;
+            if (_role == NetRole.Host) _ = PublishHostWorldLocked("CGDATA|" + encoded + "\n");
+        }
+
+        if (!HasAnyConnection()) return;
 
         // Base64 keeps the payload on a single protocol line (game JSON is indented).
-        SendRaw("CGDATA|" + encoded);
+        if (_role != NetRole.Host) SendRaw("CGDATA|" + encoded);
         _log.Information("[NetNode] Sent customGameData ({Length} chars, {Encoded} encoded)", json.Length, encoded.Length);
     }
 
@@ -635,38 +832,102 @@ public sealed partial class NetNode
         }
 
         var safe = levelId.Replace("|", "/").Replace("\r", string.Empty).Replace("\n", string.Empty);
-        SendRaw($"LEVEL|{senderId}|{safe}");
+        long world = PairedPositionGeneration;
+        if (world < 0)
+        {
+            SendRaw($"LEVEL|{senderId}|{safe}");
+            return;
+        }
+        if (_sentPositionLevel != levelId)
+        {
+            _sentPositionLevel = levelId;
+            _previousLevelSegment = _positionSegment++;
+        }
+        // Keep the original three-field LEVEL for older readers. Both lines travel in one reliable write.
+        SendRaw(string.Create(CultureInfo.InvariantCulture,
+            $"LEVELEPOCH|{senderId}|{world}|{_positionSegment}|{safe}\nLEVEL|{senderId}|{safe}"));
     }
 
     public void SendRoomTarget(string levelId, int roomId)
     {
-        if (!HasAnyConnection())
-            return;
         if (ID <= 0 || roomId < 0)
             return;
 
-        var safe = (levelId ?? string.Empty)
-            .Replace("|", "/", StringComparison.Ordinal)
-            .Replace("\r", string.Empty, StringComparison.Ordinal)
-            .Replace("\n", string.Empty, StringComparison.Ordinal);
-        if (string.IsNullOrWhiteSpace(safe))
+        if (string.IsNullOrWhiteSpace(levelId)) return;
+        var line = BuildRoomLine(ID,levelId,roomId,true);
+        if (!HasAnyConnection())
+        {
+            if (IsHost) _ownRoomLine = line; // a later join replays this actual room
             return;
-
-        SendRaw($"ZROOM|{ID}|{safe}|{roomId}");
+        }
+        _ownRoomLine = line;
+        SendRaw(line);
     }
+
+    // A menu stop owns one final record and one bounded off-thread drain.
+    private const int FinalDrainMs = 1000;
+    private Task? _finalControlWrite;
 
     public void SendControlAndFlush(string payload, int timeoutMs = 250)
     {
-        if (!HasAnyConnection())
-            return;
-
-        if (string.IsNullOrWhiteSpace(payload))
-            return;
-
+        if (string.IsNullOrWhiteSpace(payload)) return;
         var line = payload.EndsWith('\n') ? payload : payload + "\n";
+        if (line is "BYE\n" or "KICK\n" or "BYE\r\n" or "KICK\r\n")
+        {
+            lock (_clientsLock)
+            {
+                if (_disposed || _finalControlWrite != null) return;
+                if (_steamBridge is { } bridge)
+                    _finalControlWrite = _role == NetRole.Client && !Volatile.Read(ref _hasRemote)
+                        ? Task.CompletedTask : SendFinalSteamControl(bridge, line);
+                else
+                    _finalControlWrite = HasAnyConnection() ? SendLineSafe(line) : Task.CompletedTask;
+            }
+            return;
+        }
+        if (!HasAnyConnection()) return;
+        var sent = SendLineSafe(line);
+        if (!_useSteamTransport) WaitControlWrite(sent, payload, timeoutMs);
+    }
+
+    private Task SendFinalSteamControl(ISteamP2PBridge bridge, string line)
+    {
+        var packet = ProtocolWire.Encode(line, MaxProtocolLineChars).Bytes;
+        Task<bool>[] receipts;
+        if (_role == NetRole.Host)
+        {
+            // SendControlAndFlush holds the registration lock through FIFO admission.
+            receipts = new Task<bool>[_steamClients.Count];
+            int i = 0;
+            foreach (var peer in _steamClients.Values)
+                receipts[i++] = SendFinal(bridge, peer.SteamId.m_SteamID, SteamP2PChannelHostToClient, packet);
+        }
+        else
+            receipts = new[] { SendFinal(bridge, _steamHostId.m_SteamID, SteamP2PChannelClientToHost, packet) };
+        NetTrafficDiagnostics.RecordSent(packet.Length);
+        return AwaitFinalSteamWrites(receipts, _log, line);
+    }
+
+    private static Task<bool> SendFinal(ISteamP2PBridge bridge, ulong peer, int channel, byte[] packet)
+    {
+        var write = bridge.SendTrackedAsync(peer, Steamworks.EP2PSend.k_EP2PSendReliable, channel, packet);
+        return bridge is SteamP2PWorkerBridge worker
+            ? ConfirmFinalWrite(write, worker.ConfirmWritesAsync(peer, FinalDrainMs)) : write;
+    }
+
+    private static async Task AwaitFinalSteamWrites(Task<bool>[] receipts, Serilog.ILogger log, string line)
+    {
+        if (Array.IndexOf(await Task.WhenAll(receipts).ConfigureAwait(false), false) >= 0)
+            log.Warning("[NetNode] Final Steam control write failed: {Line}", line.TrimEnd());
+    }
+
+    private static async Task<bool> ConfirmFinalWrite(Task<bool> written, Task<bool> confirmed) =>
+        await written.ConfigureAwait(false) && await confirmed.ConfigureAwait(false);
+
+    private void WaitControlWrite(Task task, string payload, int timeoutMs)
+    {
         try
         {
-            var task = SendLineSafe(line);
             if (!task.Wait(timeoutMs))
                 _log.Warning("[NetNode] Timed out sending control line \"{Payload}\"", payload);
         }
@@ -920,7 +1181,8 @@ public sealed partial class NetNode
         if (ID <= 0)
             return;
 
-        var line = MobWireCodec.BuildMobDieLine(new MobDie(ID, mobIndex, x, y, generation, type));
+        var line = MobWireCodec.BuildMobDieLine(new MobDie(ID, mobIndex, x, y, generation, type,
+            DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization.StoryFinisher(mobIndex, generation)));
         _ = SendLineSafe(line);
     }
 
@@ -977,7 +1239,8 @@ public sealed partial class NetNode
         if (ID <= 0)
             return;
 
-        var state = new ExitReadyState(ID, doorCx, doorCy, pressed, insideCircle, isOutOfGame, isOnScreen, levelId);
+        var state = new ExitReadyState(ID, doorCx, doorCy, pressed, insideCircle, isOutOfGame, isOnScreen, levelId)
+            { Branch = pressed && insideCircle ? LocalExitBranch(levelId) : null };
         var line = BuildExitReadyLine(state);
         _ = SendLineSafe(line);
     }
@@ -1017,6 +1280,9 @@ public sealed partial class NetNode
 
     /// <summary>Host only: publish the authoritative decision to run one level transition.</summary>
     public void SendExitTransitionCommit(long sequence, int doorCx, int doorCy, string? fromLevelId, string? destinationLevelId)
+        => SendExitCommitForRoom(sequence, doorCx, doorCy, fromLevelId, destinationLevelId, LocalExitBranch(fromLevelId));
+
+    internal void SendExitCommitForRoom(long sequence, int doorCx, int doorCy, string? fromLevelId, string? destinationLevelId, int? branch)
     {
         if (_role != NetRole.Host)
             return;
@@ -1025,7 +1291,8 @@ public sealed partial class NetNode
         if (sequence <= 0)
             return;
 
-        var commit = new ExitTransitionCommit(sequence, doorCx, doorCy, fromLevelId, destinationLevelId);
+        var commit = new ExitTransitionCommit(sequence, doorCx, doorCy, fromLevelId, destinationLevelId)
+            { Branch = branch };
         _ = SendLineSafe(BuildExitCommitLine(commit));
         _log.Information(
             "[NetNode][ExitSync] Sent transition commit seq={Sequence} door={DoorCx}:{DoorCy} from={From} to={To}",
@@ -1061,7 +1328,10 @@ public sealed partial class NetNode
             $"BOSSHEROTELE|{ID.ToString(CultureInfo.InvariantCulture)}|{x.ToString(CultureInfo.InvariantCulture)}|{y.ToString(CultureInfo.InvariantCulture)}|{dir.ToString(CultureInfo.InvariantCulture)}");
     }
 
-    public void SendInterDoor(int userId, double x, double y, string action, bool broken, string levelId)
+    public void SendInterDoor(int userId, double x, double y, string action, bool broken, string levelId) =>
+        SendInterDoor(userId, x, y, action, broken, AddressInteraction(levelId));
+
+    internal void SendInterDoor(int userId, double x, double y, string action, bool broken, InteractionRoom room)
     {
         if (!HasAnyConnection())
             return;
@@ -1070,8 +1340,8 @@ public sealed partial class NetNode
         if (string.IsNullOrWhiteSpace(action))
             return;
 
-        var safeLevel = (levelId ?? string.Empty).Replace("|", "/").Replace("\r", string.Empty).Replace("\n", string.Empty);
-        SendRaw($"INTERDOOR|{userId}|{x.ToString(CultureInfo.InvariantCulture)}|{y.ToString(CultureInfo.InvariantCulture)}|{action}|{(broken ? 1 : 0)}|{safeLevel}");
+        if (room.Wire is not { } safeLevel) return;
+        SendRaw(FixtureFrame(safeLevel, x, y, userId, action, broken));
     }
 
     public void SendInterElevator(double x, double y)
@@ -1081,17 +1351,27 @@ public sealed partial class NetNode
         if (ID <= 0)
             return;
 
+        var room = AddressInteraction(ModEntry.me?._level);
+        if (room.Wire == null) return;
+        if (room.Wire.Contains("|b=", StringComparison.Ordinal))
+        {
+            SendInterElevator(ID, x, y, 0, room);
+            return;
+        }
         SendRaw($"INTERELEV|{x.ToString(CultureInfo.InvariantCulture)}|{y.ToString(CultureInfo.InvariantCulture)}");
     }
 
-    public void SendInterElevator(int userId, double x, double y, long sequence, string levelId)
+    public void SendInterElevator(int userId, double x, double y, long sequence, string levelId) =>
+        SendInterElevator(userId, x, y, sequence, AddressInteraction(levelId));
+
+    internal void SendInterElevator(int userId, double x, double y, long sequence, InteractionRoom room)
     {
         if (!HasAnyConnection())
             return;
         if (userId <= 0)
             return;
 
-        var safeLevel = (levelId ?? string.Empty).Replace("|", "/").Replace("\r", string.Empty).Replace("\n", string.Empty);
+        if (room.Wire is not { } safeLevel) return;
         SendRaw(
             $"INTERELEV|{userId.ToString(CultureInfo.InvariantCulture)}|{x.ToString(CultureInfo.InvariantCulture)}|{y.ToString(CultureInfo.InvariantCulture)}|{sequence.ToString(CultureInfo.InvariantCulture)}|{safeLevel}");
     }
@@ -1104,86 +1384,118 @@ public sealed partial class NetNode
         double platformX,
         double platformY,
         bool moving,
-        string levelId)
+        string levelId) =>
+        SendInterElevatorState(userId, anchorX, anchorY, sequence, platformX, platformY, moving, AddressInteraction(levelId));
+
+    internal void SendInterElevatorState(
+        int userId,
+        double anchorX,
+        double anchorY,
+        long sequence,
+        double platformX,
+        double platformY,
+        bool moving,
+        InteractionRoom room)
     {
         if (!HasAnyConnection())
             return;
         if (userId <= 0)
             return;
 
-        var safeLevel = (levelId ?? string.Empty).Replace("|", "/").Replace("\r", string.Empty).Replace("\n", string.Empty);
+        if (room.Wire is not { } safeLevel) return;
         SendRaw(
             $"INTERELEVSTATE|{userId.ToString(CultureInfo.InvariantCulture)}|{anchorX.ToString(CultureInfo.InvariantCulture)}|{anchorY.ToString(CultureInfo.InvariantCulture)}|{sequence.ToString(CultureInfo.InvariantCulture)}|{platformX.ToString(CultureInfo.InvariantCulture)}|{platformY.ToString(CultureInfo.InvariantCulture)}|{(moving ? 1 : 0)}|{safeLevel}");
     }
 
-    public void SendInterPressurePlate(int userId, double x, double y, long sequence, string levelId)
+    public void SendInterPressurePlate(int userId, double x, double y, long sequence, string levelId) =>
+        SendInterPressurePlate(userId, x, y, sequence, AddressInteraction(levelId));
+
+    internal void SendInterPressurePlate(int userId, double x, double y, long sequence, InteractionRoom room)
     {
         if (!HasAnyConnection())
             return;
         if (userId <= 0)
             return;
 
-        var safeLevel = (levelId ?? string.Empty).Replace("|", "/").Replace("\r", string.Empty).Replace("\n", string.Empty);
+        if (room.Wire is not { } safeLevel) return;
         SendRaw(
             $"INTERPLATE|{userId.ToString(CultureInfo.InvariantCulture)}|{x.ToString(CultureInfo.InvariantCulture)}|{y.ToString(CultureInfo.InvariantCulture)}|{sequence.ToString(CultureInfo.InvariantCulture)}|{safeLevel}");
     }
 
-    public void SendInterTreasureChest(double x, double y, string levelId = "")
+    public void SendInterTreasureChest(double x, double y, string levelId = "") =>
+        SendInterTreasureChest(x, y, AddressInteraction(levelId));
+
+    internal void SendInterTreasureChest(double x, double y, InteractionRoom room)
     {
         if (!HasAnyConnection())
             return;
         if (ID <= 0)
             return;
 
-        var safeLevel = (levelId ?? string.Empty).Replace("|", "/").Replace("\r", string.Empty).Replace("\n", string.Empty);
-        SendRaw($"INTERCHEST|{x.ToString(CultureInfo.InvariantCulture)}|{y.ToString(CultureInfo.InvariantCulture)}|{safeLevel}");
+        if (room.Wire is not { } safeLevel) return;
+        SendRaw(FixtureFrame(safeLevel, x, y, 0, string.Empty, false));
     }
 
-    public void SendInterVineLadder(double x, double y, string levelId = "")
+    public void SendInterVineLadder(double x, double y, string levelId = "") =>
+        SendInterVineLadder(x, y, AddressInteraction(levelId));
+
+    internal void SendInterVineLadder(double x, double y, InteractionRoom room)
     {
         if (!HasAnyConnection())
             return;
         if (ID <= 0)
             return;
 
-        var safeLevel = (levelId ?? string.Empty).Replace("|", "/").Replace("\r", string.Empty).Replace("\n", string.Empty);
+        if (room.Wire is not { } safeLevel) return;
         SendRaw($"INTERVINELADDER|{x.ToString(CultureInfo.InvariantCulture)}|{y.ToString(CultureInfo.InvariantCulture)}|{safeLevel}");
     }
 
-    public void SendInterTeleport(double x, double y, string levelId = "")
+    public void SendInterTeleport(double x, double y, string levelId = "") =>
+        SendInterTeleport(x, y, AddressInteraction(levelId));
+
+    internal void SendInterTeleport(double x, double y, InteractionRoom room)
     {
         if (!HasAnyConnection())
             return;
         if (ID <= 0)
             return;
 
-        var safeLevel = (levelId ?? string.Empty).Replace("|", "/").Replace("\r", string.Empty).Replace("\n", string.Empty);
+        if (room.Wire is not { } safeLevel) return;
         SendRaw($"INTERTELEPORT|{x.ToString(CultureInfo.InvariantCulture)}|{y.ToString(CultureInfo.InvariantCulture)}|{safeLevel}");
     }
 
-    public void SendInterBreakableGround(double x, double y, string levelId = "")
+    public void SendInterBreakableGround(double x, double y, string levelId = "") =>
+        SendInterBreakableGround(x, y, AddressInteraction(levelId));
+
+    internal void SendInterBreakableGround(double x, double y, InteractionRoom room)
     {
         if (!HasAnyConnection())
             return;
         if (ID <= 0)
             return;
 
-        var safeLevel = (levelId ?? string.Empty).Replace("|", "/").Replace("\r", string.Empty).Replace("\n", string.Empty);
+        if (room.Wire is not { } safeLevel) return;
         SendRaw($"INTERBREAK|{x.ToString(CultureInfo.InvariantCulture)}|{y.ToString(CultureInfo.InvariantCulture)}|{safeLevel}");
     }
 
-    public void SendInterBossRuneUpdateCells(double x, double y, bool add, string levelId = "")
+    public void SendInterBossRuneUpdateCells(double x, double y, bool add, string levelId = "") =>
+        SendInterBossRuneUpdateCells(x, y, add, AddressInteraction(levelId));
+
+    internal void SendInterBossRuneUpdateCells(double x, double y, bool add, InteractionRoom room)
     {
         if (!HasAnyConnection())
             return;
         if (ID <= 0)
             return;
 
-        var safeLevel = (levelId ?? string.Empty).Replace("|", "/").Replace("\r", string.Empty).Replace("\n", string.Empty);
+        if (room.Wire is not { } safeLevel) return;
         SendRaw($"BOSSRUNE_UPDATE_CELLS|{x.ToString(CultureInfo.InvariantCulture)}|{y.ToString(CultureInfo.InvariantCulture)}|{(add ? 1 : 0)}|{safeLevel}");
     }
 
-    public void SendInterPortal(double x, double y, string action, string levelId = "")
+    public void SendInterPortal(double x, double y, string action, string levelId = "") =>
+        SendInterPortal(x, y, action, AddressInteraction(levelId));
+
+    internal void SendInterPortal(double x, double y, string action, InteractionRoom room)
     {
         if (!HasAnyConnection())
             return;
@@ -1192,7 +1504,7 @@ public sealed partial class NetNode
         if (string.IsNullOrWhiteSpace(action))
             return;
 
-        var safeLevel = (levelId ?? string.Empty).Replace("|", "/").Replace("\r", string.Empty).Replace("\n", string.Empty);
+        if (room.Wire is not { } safeLevel) return;
         SendRaw($"INTERPORTAL|{action}|{x.ToString(CultureInfo.InvariantCulture)}|{y.ToString(CultureInfo.InvariantCulture)}|{safeLevel}");
     }
 
@@ -1218,7 +1530,11 @@ public sealed partial class NetNode
         if (_role == NetRole.Host)
         {
             lock (_hostCacheSync)
+            {
+                if (!PairWorldOpen) return;
                 _cachedHostRuneProgressPayload = safe;
+                _ = PublishHostWorldLocked("RUNEPROG|" + safe + "\n");
+            }
         }
 
         // Cache even before a friend finishes connecting. Initial-state replay then puts the
@@ -1226,12 +1542,11 @@ public sealed partial class NetNode
         if (!HasAnyConnection())
             return;
 
-        SendRaw($"RUNEPROG|{safe}");
+        if (_role != NetRole.Host) SendRaw($"RUNEPROG|{safe}");
     }
 
     private void SendRaw(string payload)
     {
-        var line = payload.EndsWith('\n') ? payload : payload + "\n";
-        _ = SendLineSafe(line);
+        _ = SendLineSafe(payload.Length == 0 ? "\n" : payload);
     }
 }

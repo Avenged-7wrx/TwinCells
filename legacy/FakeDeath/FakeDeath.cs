@@ -406,6 +406,7 @@ namespace DeadCellsMultiplayerMod
                     existing.HasHeadAnim = state.HasHeadAnim;
                     existing.HeadAnim = state.HasHeadAnim ? (state.HeadAnim ?? string.Empty) : string.Empty;
                     existing.LevelId = state.LevelId ?? string.Empty;
+                    existing.ReceivedAtTicks = state.ReceivedAtTicks;
                     existing.UpdatedAtTicks = Stopwatch.GetTimestamp();
 
                     if (TryGetClientIndex(localId, state.UserId, out var downedIdx))
@@ -504,10 +505,9 @@ namespace DeadCellsMultiplayerMod
             if (net == null || reviverId <= 0 || _localDeadCine == null)
                 return false;
 
-            // Position validation is intentionally best-effort. A missing snapshot should not make
-            // a legitimate revive impossible, but a known cross-level or far-away reviver is rejected.
+            // A new world or connection needs its first authoritative pose before it can revive.
             if (!net.TryGetRemotePosition(reviverId, out var reviverX, out var reviverY, out var reviverLevelId))
-                return true;
+                return false;
 
             var localLevelId = GetCurrentLevelId();
             if (!string.IsNullOrWhiteSpace(localLevelId) &&
@@ -612,8 +612,10 @@ namespace DeadCellsMultiplayerMod
                 if (!_remoteDowned.TryGetValue(id, out var downed))
                     return true;
 
-                // If teammate is tracked as downed on another level, treat them as alive.
-                if (!string.Equals(localLevelId, downed.LevelId, StringComparison.Ordinal))
+                // Split parties still resend PDOWN. A dragged partner resets on level change
+                // without sending UP, so only trust a different map's report while fresh.
+                if (!string.Equals(localLevelId, downed.LevelId, StringComparison.Ordinal) &&
+                    Stopwatch.GetTimestamp() - downed.UpdatedAtTicks > (long)(Stopwatch.Frequency * 1.5))
                     return true;
             }
 
@@ -1303,8 +1305,7 @@ namespace DeadCellsMultiplayerMod
             if (_allDownedRestartAtTicks != 0 && now < _allDownedRestartAtTicks)
                 return;
 
-            _allDownedRestartQueued = true;
-            LobbySession.QueueHostRestartFromDeath("all_players_downed");
+            _allDownedRestartQueued = LobbySession.QueueHostRestartFromDeath();
         }
 
         private void ShowAllDownedGameOverLogo()

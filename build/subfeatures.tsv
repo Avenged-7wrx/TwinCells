@@ -45,7 +45,7 @@
 14-Revive	parts	ReviveDamageBoundary::Invoke	downed-damage-boundary	the probe of the native Hook_Entity.applyAttackResult handler (SRC CoopReviveFix.cs:51, 113-121: the DynamicMethod handler calls it; build/partspass-rules.tsv addevent-probe row)
 # M1 B6a: parts 4, 6, 8 and 9. Each part is one sub-feature (port review 3.2, 5.2; port review 4.2, 5.2); part 8's three
 # transpilers serve one repair (both slots of the remote inventory), each counted through its helper (build/transpilers.tsv slots 2-4).
-04-DialogPresence	parts	DialogPresencePatch::AfterFrame	live-partner-in-dialog	the postfix (Last) on ModEntry.OnFrameUpdate: applies the partner's coordinates during an admitted dialog cinematic and advances the partner heads (SRC DialogPresencePatch.cs:113, 130-178)
+04-DialogPresence	parts	DialogPresencePatch::AfterFrame	live-partner-in-dialog	the postfix (Last) on ModEntry.PresentRemotePresence: applies the partner's coordinates during an admitted dialog cinematic and advances the partner heads (SRC DialogPresencePatch.cs:113, 130-178)
 06-Flint	parts	CoopFlintFix::RecognizeNativeKind	behemoth-hammer-visual-replay	the prefix on KingWeaponSupport.RequiresVisualOnlyRemoteReplay(string, Weapon, out string): BehemothHammer takes the visual-only replay path (SRC CoopFlintFix.cs:52, 64-68)
 08-Inventory	parts	InventorySlotPatch::CommitTranspiler	pending-inventory-slots	the transpiler on NetNode.HandleLine: records each committed INV slot (SRC InventorySlotPatch.cs:79, 110-117); counted through its helper Committed (build/transpilers.tsv slot 2)
 08-Inventory	parts	InventorySlotPatch::ConsumeTranspiler	pending-inventory-slots	the transpiler on NetNode.TryConsumeRemoteWeaponSnapshots: emits both pending slots in arrival order (SRC InventorySlotPatch.cs:80, 118-128); counted through its helper AppendCommitted (slot 3)
@@ -112,11 +112,9 @@
 # COOP_FRAME_STATS reverse patch of the affect payload is a stand-in, no row), posGate (COOP_FRAME_POSGATE_DISABLE).
 07-Frame	parts	CallbackFinalization::BeforeNativePointer	callback	the prefix (First) on Hashlink.Wrapper.Callbacks.HlCallback.get_NativePointer: re-registers the finalizer before a thunk is allocated (SRC CallbackFinalization.cs:101, 141-155)
 07-Frame	parts	CallbackFinalization::AfterOrigClosure	callback	the postfix (Last) on the DCCM-internal ModCore.Hooks.HookOrigClosure constructor: suppresses the finalizer of a fresh hook-orig callback (SRC CallbackFinalization.cs:102, 129-139)
-07-Frame	parts	PlayerTint::BeforeRender	tint	the native dc.Hook_Boot.render handler (a DynamicMethod: BeforeRender, then orig, AfterRender in a finally): the player colours multiplied once per frame (SRC PlayerTint.cs:90-100, 167-181)
+07-Frame	parts	PlayerTint::BeforeRender	tint	the native dc.Hook_Boot.render handler (a DynamicMethod with BeforeRender and AfterRender): brackets mob drawing and applies player colours once per frame when tinting
 07-Frame	parts	HotPaths::BeforeBossPart	bossPart	the prefix on MobsSynchronization.IsBossOwnedTransientPart: the per-mob boss-part verdict memo (SRC HotPaths.cs:87, 127-161)
 07-Frame	parts	HotPaths::BeforeAffectPayload	affect	the replacing prefix on MobsSynchronization.BuildMobAffectPresencePayload: the statically typed payload with raw HashLink reads (SRC HotPaths.cs:115, 163-215, 364-384)
-07-Frame	parts	PositionGate::AfterForcedReset	posGate	the postfix on ModEntry.ResetLocalHeroPositionSendCache: the next position line is forced (SRC PositionGate.cs:69, 82)
-07-Frame	parts	PositionGate::BeforeTickSend	posGate	the prefix on NetNode.TickSend: an unchanged position line is skipped, except the trailing repeats, the 100 ms refresh and a forced send (SRC PositionGate.cs:70, 84-104)
 # M1 B8a: part 10. Five sub-features, its five sub-parts with their own switches and fault gates (port review 1.2, 1.3, 1.8;
 # migration design 2.2 row 10: "one module, five internal gates"): ui (COOP_LOBBY_UI_DISABLE; the render adapter counts through its probe
 # LobbyUi.BeforeRender), pages (COOP_LOBBY_PAGES_DISABLE, an optional step inside UI), cap (COOP_LOBBY_CAP_DISABLE), refresh
@@ -290,7 +288,7 @@
 19-SyncFixes	parts	CoopSyncFixes::AdvertiseCinematicPresentation	28-cinematic-presentation	postfix NetNode::BuildHelloLine; postfix NetNode::BuildWelcomeLine (SRC CoopSyncFixes.CinematicPresentation.cs:50-61)
 19-SyncFixes	parts	CoopSyncFixes::RequireCinematicPresentation	28-cinematic-presentation	prefix NetNode::TryValidateHandshakeLine (SRC CoopSyncFixes.CinematicPresentation.cs:50-61)
 19-SyncFixes	parts	CoopSyncFixes::ObserveCinematicHandshake	28-cinematic-presentation	postfix NetNode::RejectIncompatiblePeer (SRC CoopSyncFixes.CinematicPresentation.cs:50-61)
-19-SyncFixes	parts	CoopSyncFixes::TickCinematicPresentation	28-cinematic-presentation	postfix ModEntry::OnFrameUpdate (SRC CoopSyncFixes.CinematicPresentation.cs:50-61)
+19-SyncFixes	parts	CoopSyncFixes::TickCinematicPresentation	28-cinematic-presentation	postfix ModEntry::PresentRemotePresence (SRC CoopSyncFixes.CinematicPresentation.cs:50-61)
 19-SyncFixes	parts	CoopSyncFixes::SendCinematicAttackAnimation	28-cinematic-presentation	postfix ModEntry::Hook_AnimManager_play (SRC CoopSyncFixes.CinematicPresentation.cs:50-61)
 19-SyncFixes	parts	CoopSyncFixes::ReadCinematicAttackAnimation	28-cinematic-presentation	prefix NetNode::HandleLine (SRC CoopSyncFixes.CinematicPresentation.cs:50-61)
 19-SyncFixes	parts	CoopSyncFixes::ObserveReceivedLineAge	29-elevators	prefix NetNode::TryHandleFastPathLine (SRC CoopSyncFixes.ReceiveAge.cs:30-32 (installed once, by 28 or else by 29)); M1 B12a: filed under 29, the sub-feature that outlives 28: CSF 28 is deleted in M2a and CSF 29 still needs the receive-age bridge (port review risk R21, B12-pre review)
@@ -332,3 +330,80 @@
 20-Opt	parts	OptClient::AfterPreUpdate	client	the finalizer on the same target: judges a sampled call's probe (SRC OptClient.cs:109, 143-146)
 20-Opt	parts	OptMinimap::BeforeTrack	minimap	the prefix (First) on ModEntry.Hook_MiniMap_track: bumps the tracker counter of the negative memo (SRC OptMinimap.cs:130, 268)
 20-Opt	parts	OptMinimap::BeforePostUpdate	minimap	the prefix (Last) on Minimapreveal.Hook_MiniMap_postUpdate: the marker loop without the per-tracker dynamic scan (SRC OptMinimap.cs:132, 273-291)
+31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::OnMobLifeInitialized	preset-hp	absolute rewrites after vanilla initLife
+31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::OnMobInitialized	preset-hp	initial health after construction and team assignment
+31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::OnMobSkillsInitialized	preset-hp	clone skill reads native baseline before it splits
+31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::AroundGardenerInitGfx	preset-hp	Gardener maximum derived from its vanilla baseline
+31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::AfterEntityUnserialize	preset-hp	preserve saved effective HP
+31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::AroundBossRushRegister	preset-hp	Boss Rush modifier reads native baseline
+31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::AroundVacuumUpgrade	preset-hp	Vacuum upgrade reads native baseline
+31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::AfterScreamerInitSkills	preset-hp	bind Screamer promotion to its native baseline
+31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::AroundMobRevive	preset-hp	temporary death revive reads native baseline
+31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::AroundInfectionSpawn	preset-hp	scale the infected elite after its last initialization
+31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::AroundCreateSidekick	preset-hp	wait for sidekick ownership and final team
+31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::OnMushroomInitialized	preset-hp	matching summon health on both peers
+31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::ScaleDamage	preset-damage	local hero enemy damage on Hard
+
+# M2 DualSense: new part 27 feedback hooks.
+27-Pad	parts	DualSenseHooks::AfterControllerConfig	dualsense-bindings	M2 DualSense Hook_Options.configController
+27-Pad	parts	DualSenseHooks::AfterProfile	dualsense-bindings	M2 DualSense Hook_ControllerAccess.setUseCustomBindings
+27-Pad	parts	DualSenseHooks::AfterBootInit	dualsense-lifecycle	M2 DualSense Hook_Boot.init
+27-Pad	parts	DualSenseHooks::AfterPadEnabled	dualsense-lifecycle	M2 DualSense Hook_Controller.onAnyPadEnabled
+27-Pad	parts	DualSenseHooks::AroundPadDisabled	dualsense-lifecycle	M2 DualSense Hook_Controller.onAnyPadDisabled
+27-Pad	parts	DualSenseHooks::AfterSkillUse	dualsense-triggers	M2 DualSense Hook_HeroActiveSkillsManager.onActiveSkill
+27-Pad	parts	DualSenseHooks::AfterEquip	dualsense-triggers	M2 DualSense Hook_HeroActiveSkillsManager.onEquippedItemsUpdated
+27-Pad	parts	DualSenseHooks::AfterTransform	dualsense-triggers	M2 DualSense Hook_HeroActiveSkillsManager.onItemTransformDone
+27-Pad	parts	DualSenseHooks::AfterCooldownRestore	dualsense-triggers	M2 DualSense Hook_HeroActiveSkillsManager.restoreItemCooldowns
+27-Pad	parts	DualSenseHooks::AfterHudCooldown	dualsense-triggers	M2 DualSense Hook_Skill.onCooldownReady
+27-Pad	parts	DualSenseHooks::BeforeMap	dualsense-lifecycle	M2 DualSense Hook_MiniMap.fullscreen
+27-Pad	parts	DualSenseHooks::AfterMap	dualsense-lifecycle	M2 DualSense Hook_MiniMap.restore
+27-Pad	parts	DualSenseHooks::BeforePause	dualsense-lifecycle	M2 DualSense Hook_Game.pause
+27-Pad	parts	DualSenseHooks::BeforeLevel	dualsense-lifecycle	M2 DualSense Hook_Game.loadMainLevel
+27-Pad	parts	DualSenseHooks::BeforeGameDispose	dualsense-lifecycle	M2 DualSense Hook_Game.onDispose
+27-Pad	parts	DualSenseHooks::AroundExit	dualsense-lifecycle	M2 DualSense Hook_Boot.onExit
+27-Pad	parts	DualSenseHooks::BeforeMobDeathCheck	dualsense-vibration	M2 DualSense Hook_Mob.beforeTryToPreventDeath
+27-Pad	parts	DualSenseHooks::AroundHeroHit	dualsense-vibration	M2 DualSense Hook_Hero.applyAttackResult
+27-Pad	parts	DualSenseHooks::AfterRunStep	dualsense-vibration	M2 local running animation footfall
+27-Pad	parts	DualSenseHooks::AroundLanding	dualsense-vibration	M2 local landing, including nested footstep suppression
+27-Pad	parts	DualSenseHooks::BeforeMovementDeath	dualsense-vibration	M2 retire movement at local hero death
+27-Pad	parts	DualSenseHooks::AroundHurtFeedback	dualsense-vibration	M2 DualSense Hook_Hero.damageFeedback
+27-Pad	parts	DualSenseHooks::FilterStockRumble	dualsense-vibration	M2 DualSense Hook_GamePad.rumble
+27-Pad	parts	DualSenseHooks::AfterNativeRumble	dualsense-vibration	M2 DualSense Hook_GameController.rumble result
+27-Pad	parts	DualSenseHooks::AroundOptionsValidate	dualsense-vibration	M2 DualSense Options vibration toggle
+27-Pad	parts	DualSenseHooks::AfterBowStart	dualsense-vibration	M2 DualSense Hook_BaseBow.onBowChargeStart
+27-Pad	parts	DualSenseHooks::AroundBowExecute	dualsense-vibration	M2 DualSense Hook_BaseBow.onExecute
+27-Pad	parts	DualSenseHooks::AfterProjectile	dualsense-vibration	M2 DualSense Hook_Bullet.shootFromWeapon
+27-Pad	parts	DualSenseHooks::AfterBowInterrupt	dualsense-vibration	M2 DualSense Hook_BaseBow.interrupt
+27-Pad	parts	DualSenseHooks::AfterSkillInterrupt	dualsense-vibration	M2 DualSense Hook_OldSkill.interrupt
+27-Pad	parts	DualSenseHooks::AfterDowned	dualsense-vibration	M2 DualSense ModEntry.EnterLocalFakeDeath
+27-Pad	parts	DualSenseHooks::AfterRevived	dualsense-vibration	M2 DualSense ModEntry.ReviveLocalPlayer
+27-Pad	parts	DualSenseHooks::AfterFill	dualsense-vibration	M2 sound-driven HD feedback
+27-Pad	parts	DualSenseHooks::AfterSoundRequest	dualsense-vibration	M2 sound-driven HD feedback
+27-Pad	parts	DualSenseHooks::AroundGrenade	dualsense-vibration	M2 sound-driven HD feedback
+27-Pad	parts	DualSenseHooks::AfterWorldSound	dualsense-vibration	M2 sound-driven HD feedback
+27-Pad	parts	DualSenseHooks::AroundSoundBatch	dualsense-vibration	M2 sound-driven HD feedback
+27-Pad	parts	DualSenseHooks::AfterGroup	dualsense-vibration	M2 sound-driven HD feedback
+27-Pad	parts	DualSenseHooks::AfterAdmission	dualsense-vibration	M2 sound-driven HD feedback
+27-Pad	parts	DualSenseHooks::AfterSoundPlay	dualsense-vibration	M2 sound-driven HD feedback
+27-Pad	parts	DualSenseHooks::AroundJump	dualsense-vibration	M2 local catalogue feedback at JumpBeheaded.normalJump
+27-Pad	parts	DualSenseHooks::AroundRichterJump	dualsense-vibration	M2 local catalogue feedback at JumpCastlevania.normalJump
+27-Pad	parts	DualSenseHooks::AroundAirJump	dualsense-vibration	M2 local catalogue feedback at AirJumpBeheaded.onStart
+27-Pad	parts	DualSenseHooks::AroundUppercut	dualsense-vibration	M2 local catalogue feedback at AirJumpUppercut.onStart
+27-Pad	parts	DualSenseHooks::AroundBackflip	dualsense-vibration	M2 local catalogue feedback at AirJumpBackflip.onStart
+27-Pad	parts	DualSenseHooks::AroundRoll	dualsense-vibration	M2 local catalogue feedback at DodgeRoll.onStart
+27-Pad	parts	DualSenseHooks::AfterGrabContact	dualsense-vibration	M2 local catalogue feedback at Hero.commonCliffGrabEffect
+27-Pad	parts	DualSenseHooks::AroundDoorOpen	dualsense-vibration	Local door action at dc.en.inter.Hook_Door.onActivate
+27-Pad	parts	DualSenseHooks::AroundDoorKick	dualsense-vibration	Local door action at dc.en.inter.Hook_Door.openWithAKick
+27-Pad	parts	DualSenseHooks::AroundDoorAttack	dualsense-vibration	Local door action at dc.Hook_Entity.applyAttackResult
+27-Pad	parts	DualSenseHooks::AroundDoorKill	dualsense-vibration	Local door action at dc.Hook_Entity.kill
+27-Pad	parts	DualSenseHooks::AroundDoorDamage	dualsense-vibration	Local door action at dc.en.inter.Hook_Door.onDamage
+27-Pad	parts	DualSenseHooks::AroundDoorDeath	dualsense-vibration	Local door action at dc.en.inter.Hook_Door.onDie
+27-Pad	parts	DualSenseHooks::AfterDoorResource	dualsense-vibration	Tag the break resource returned to the local door before sound playback
+27-Pad	parts	DualSenseHooks::AroundSimpleLift	dualsense-vibration	M2 local lift feedback at SimpleElevator.onActivate
+27-Pad	parts	DualSenseHooks::AroundMultiLift	dualsense-vibration	M2 local lift feedback at MultiFloorElevator.onActivate
+27-Pad	parts	DualSenseHooks::AroundPurpleLift	dualsense-vibration	M2 local lift feedback at PurpleElevator.onActivate
+27-Pad	parts	DualSenseHooks::AroundLiftTick	dualsense-vibration	M2 local lift feedback at Elevator.fixedUpdate
+27-Pad	parts	DualSenseHooks::AroundLiftArrival	dualsense-vibration	M2 local lift feedback at Elevator.onArrival
+27-Pad	parts	DualSenseHooks::AfterLiftSound	dualsense-vibration	M2 local lift feedback at LevelAudio.playEventOn
+27-Pad	parts	DualSenseHooks::AroundTeleport	dualsense-vibration	M2 local Teleport.startTeleport feedback
+27-Pad	parts	DualSenseHooks::AroundChest	dualsense-vibration	M2 local TreasureChest.open feedback

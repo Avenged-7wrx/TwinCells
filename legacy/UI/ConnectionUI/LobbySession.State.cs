@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using dc.pr;
 using dc.ui;
+using DeadCellsMultiplayerMod.Mobs.MobsSynchronization;
 using DeadCellsMultiplayerMod.MultiplayerModUI.Connection;
 using DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI;
 using ModCore.Modules;
@@ -19,10 +20,23 @@ namespace DeadCellsMultiplayerMod
         internal static bool _inActualRun;
         internal static int? _serverSeed;
         internal static int? _remoteSeed;
-        internal static int? _pendingClientRestartSeed;
-        internal static string _pendingClientRestartReason = string.Empty;
         internal const int MaxSeed = 999_999;
-        public static NetNode? NetRef { get; set; }
+        internal static readonly object NetworkOwnerLock = new();
+        public static NetNode? NetRef
+        {
+            get; // preserve the getter and backing field observed by OptClient
+            set
+            {
+                NetNode? previous;
+                lock (NetworkOwnerLock) previous = Interlocked.Exchange(ref field, value);
+                if (!ReferenceEquals(previous, value))
+                {
+                    TrackedMobAliasCache.Reset();
+                    previous?.RetireClientReceive();
+                    MobsSynchronization.ShaderSessionChanged();
+                }
+            }
+        }
 
         internal static bool _menuHooksAttached;
         internal static bool _addMenuHookRegistered;
@@ -62,6 +76,8 @@ namespace DeadCellsMultiplayerMod
         internal static bool _mainMenuButtonAdded;
         internal static bool _suppressAutoButton;
         internal static bool _worldExitHandled;
+        // The retiring client's world can still autosave during the countdown or native title transition.
+        internal static bool ClosingClientWorld;
         internal static bool _hostDisconnectCountdownActive;
         internal static WeakReference<dc.pr.Game>? _hostDisconnectCountdownGameRef;
         internal static DateTime _hostDisconnectCountdownUntil = DateTime.MinValue;

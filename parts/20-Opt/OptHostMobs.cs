@@ -197,7 +197,7 @@ public static partial class OptHost
     }
     static bool FastSyncMob(Mob mob,IntPtr p)
     {
-        if(!MultiplayerSettingsStorage.EnableMobsSync)return false;      // IL_0000, read first and outside the try, as in the release
+        if(!MS.MobSyncActive)return false;
         try
         {
             var verdict=SyncFromSlots(mob.destroyed,p);

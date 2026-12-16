@@ -2,6 +2,8 @@ namespace DeadCellsMultiplayerMod
 {
     internal sealed class WorkerCommand
     {
+        [Newtonsoft.Json.JsonProperty(DefaultValueHandling = Newtonsoft.Json.DefaultValueHandling.Ignore)]
+        public long ReplayReceipt { get; set; }
         public string Type { get; set; } = string.Empty;
         public ulong SteamId { get; set; }
         public int Channel { get; set; }
@@ -27,6 +29,7 @@ namespace DeadCellsMultiplayerMod
     internal static class WorkerCommandTypes
     {
         public const string Send = "send";
+        public const string ConfirmWrites = "confirmWrites";
         public const string ClosePeer = "closePeer";
         public const string SetRichPresence = "setRichPresence";
         public const string ClearRichPresence = "clearRichPresence";
@@ -35,8 +38,12 @@ namespace DeadCellsMultiplayerMod
 
     internal static class WorkerEventTypes
     {
+        public const string ReliableWriteFailed = "reliableWriteFailed";
+        public const string WritesConfirmed = "writesConfirmed";
+        public const string ReplayProgress = "replayProgress";
         public const string Ready = "ready";
         public const string Packet = "packet";
+        public const string PeerClosed = "peerClosed";
         public const string SessionFail = "sessionFail";
         public const string Warning = "warn";
         public const string Error = "error";

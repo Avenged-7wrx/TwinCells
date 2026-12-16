@@ -121,11 +121,45 @@ public partial class InteractionSync :
 
     private long _nextPressurePlateSequence;
 
+    private NetNode? _sequenceConnection;
+
+    private void UseSequenceConnection(NetNode? net)
+    {
+        if (ReferenceEquals(_sequenceConnection, net)) return;
+        _sequenceConnection = net;
+        _elevatorLastAppliedSequence.Clear();
+        _pressurePlateLastAppliedSequence.Clear();
+    }
+
     public InteractionSync(ModEntry entry)
     {
         _log = entry.Logger;
+        _ = WatchChestMapWrites.Value;
         EventSystem.AddReceiver(this);
     }
+
+    // Native layout writers are bracketed below. Managed setters can also change the address
+    // or turn a retained sublevel into a second main room without replacing the collection.
+    private static readonly Lazy<bool> WatchChestMapWrites = new(() =>
+    {
+        try
+        {
+            var changed = new HarmonyLib.HarmonyMethod(typeof(NetNode), nameof(NetNode.InvalidateChestLayout));
+            var harmony = new HarmonyLib.Harmony("TwinCells.interaction.level-map");
+            foreach (var property in new[] { typeof(Level).GetProperty(nameof(Level.map)),
+                typeof(Level).GetProperty(nameof(Level.isSubLevel)), typeof(Level).GetProperty(nameof(Level.isSecret)),
+                typeof(dc.level.LevelMap).GetProperty(nameof(dc.level.LevelMap.id)) })
+                harmony.Patch(property!.GetSetMethod(true)!, postfix: changed);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log.Debug(ex, "[InteractionSync] Using live retained maps for chest routing");
+            return false;
+        }
+    });
+
+    internal static bool ChestMapWritesObserved => WatchChestMapWrites.IsValueCreated && WatchChestMapWrites.Value;
 
     void IOnAdvancedModuleInitializing.OnAdvancedModuleInitializing(ModEntry entry)
     {
@@ -142,6 +176,7 @@ public partial class InteractionSync :
         // activation edges are detected in PollLocalButtonActivations from IOnHeroUpdate instead.
         // Don't hook executeOn - it fires every frame when standing, causing infinite event flood
         Hook_TreasureChest.open += Hook_TreasureChest_open;
+        RegisterChestLayoutHooks();
         Hook_VineLadder.activate += Hook_VineLadder_activate;
         Hook_Teleport.open += Hook_Teleport_open;
         Hook_Portal.show += Hook_Portal_show;
@@ -154,16 +189,42 @@ public partial class InteractionSync :
 
     private static (double x, double y) GetEntityPixelPos(Entity e)
     {
-        if (e?.spr == null)
-            return (0, 0);
         try
         {
-            return (e.spr.x, e.spr.y);
+            var sprite = e?.spr;
+            return sprite == null ? (0, 0) : (sprite.x, sprite.y);
         }
         catch
         {
             return (0, 0);
         }
+    }
+
+    private static void RegisterChestLayoutHooks()
+    {
+        // These writers can change an already published map without replacing the sublevel array.
+        Hook_Level.init += static (orig, level) => { using var edit = new NetNode.ChestLayoutEdit(); orig(level); };
+        Hook_Level.onDispose += static (orig, level) => { using var edit = new NetNode.ChestLayoutEdit(); orig(level); };
+        Hook_Level.unserializeInit += static (orig, level) => { using var edit = new NetNode.ChestLayoutEdit(); orig(level); };
+        Hook_Level.unserialize += static (orig, level, data) => { using var edit = new NetNode.ChestLayoutEdit(); orig(level, data); };
+        dc.level.Hook_LevelMap.set_infos += static (orig, map, info) => { using var edit = new NetNode.ChestLayoutEdit(); return orig(map, info); };
+        dc.level.Hook_LevelMap.init += static (orig, map) => { using var edit = new NetNode.ChestLayoutEdit(); orig(map); };
+        dc.level.Hook_LevelMap.unserializeInit += static (orig, map) => { using var edit = new NetNode.ChestLayoutEdit(); orig(map); };
+        dc.level.Hook_LevelMap.unserialize += static (orig, map, data) => { using var edit = new NetNode.ChestLayoutEdit(); orig(map, data); };
+        dc.level.Hook_Room.unserialize += ChestRoomUnserialize;
+        dc.level.Hook_LevelGen.buildData += static (orig, gen, user, info, seed, plan, random) =>
+        {
+            using var edit = new NetNode.ChestLayoutEdit();
+            return orig(gen, user, info, seed, plan, random);
+        };
+        dc.level.gen.Hook_MapBuilder.buildMap += static (orig, builder) => { using var edit = new NetNode.ChestLayoutEdit(); return orig(builder); };
+        dc.level.gen.mapbuilder.Hook_TumulusMapBuilder.buildMap += static (orig, builder) => { using var edit = new NetNode.ChestLayoutEdit(); return orig(builder); };
+    }
+
+    private static void ChestRoomUnserialize(dc.level.Hook_Room.orig_unserialize orig, dc.level.Room room, dc.hxbit.Serializer data)
+    {
+        using var edit = new NetNode.ChestLayoutEdit();
+        orig(room, data);
     }
 
     private static bool IsFinitePosition(double x, double y)
@@ -171,41 +232,29 @@ public partial class InteractionSync :
         return double.IsFinite(x) && double.IsFinite(y);
     }
 
-    private static string GetCurrentInteractionLevelId()
-    {
-        try
-        {
-            return ModEntry.me?._level?.map?.id?.ToString() ?? string.Empty;
-        }
-        catch
-        {
-            return string.Empty;
-        }
-    }
-
-    private static bool IsInteractionEventForCurrentLevel(string? eventLevelId)
-    {
-        if (string.IsNullOrWhiteSpace(eventLevelId))
-            return true; // Backwards compatibility with older interaction packets.
-
-        var currentLevelId = GetCurrentInteractionLevelId();
-        return !string.IsNullOrWhiteSpace(currentLevelId) &&
-               string.Equals(currentLevelId, eventLevelId.Trim(), StringComparison.Ordinal);
-    }
+    private static bool IsInteractionEventForCurrentLevel(string? id, int? branch) =>
+        LobbySession.NetRef?.MatchesInteraction(ModEntry.me?._level,id,branch) == true;
 
     private static T SafeRead<T>(Func<T> fn, T fallback)
     {
         return NativeCall.Read(fn, fallback);
     }
 
+    [ThreadStatic] internal static bool InRemoteHapticAction;
+    // In a negotiated session the client sends ACT instead of calling the native activation.
+    internal static Action<Elevator, dc.en.Hero>? LocalLiftRequested;
+
     private static void ApplyAndRelease<T>(List<T> events, Action<List<T>> apply)
     {
+        bool previous = InRemoteHapticAction;
+        InRemoteHapticAction = true;
         try
         {
             apply(events);
         }
         finally
         {
+            InRemoteHapticAction = previous;
             NetNode.ReleaseConsumedList(events);
         }
     }
@@ -287,6 +336,14 @@ public partial class InteractionSync :
             return;
 
         _interactionRuntimeLevel = level;
+        try
+        {
+            if (level != null) LobbySession.NetRef?.AddressChest(level);
+        }
+        catch (Exception ex)
+        {
+            _log.Debug(ex, "[InteractionSync] Chest room is not ready yet");
+        }
 
         // Door.init runs before the first hero update in a new biome. Preserve entries that already
         // belong to the new level, otherwise we would erase the original autoClose value immediately

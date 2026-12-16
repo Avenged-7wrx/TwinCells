@@ -28,6 +28,7 @@ namespace DeadCellsMultiplayerMod
         internal static bool _multiplayerSaveHooksAttached;
         internal static bool _multiplayerSaveMenuOpening;
         internal static MultiplayerSaveMenuKind _multiplayerSaveMenuKind = MultiplayerSaveMenuKind.None;
+        private static bool IsMultiplayerSaveMenuOpen => _multiplayerSaveMenuKind != MultiplayerSaveMenuKind.None;
         internal static NetRole _multiplayerSaveMenuReturnRole = NetRole.None;
         internal static int? _multiplayerSaveImportTargetSlot;
         internal static int? _preferredMultiplayerSaveSlot;
@@ -44,6 +45,7 @@ namespace DeadCellsMultiplayerMod
                 return;
 
             Hook__Save.fileName += Hook__Save_fileName;
+            Hook__Save.delete += HookStoryDelete;
             Hook_TitleScreen.onLeavingSaveMenu += Hook_TitleScreen_onLeavingSaveMenu;
             Hook__SaveChoice.__constructor__ += Hook__SaveChoice___constructor__;
             Hook_SaveChoice.onCopy += Hook_SaveChoice_onCopy;
@@ -63,6 +65,8 @@ namespace DeadCellsMultiplayerMod
 
         internal static void OpenMultiplayerSlotMenu(TitleScreen screen)
         {
+            if (!TwinCells.Pairs.PairMode.Enabled && NetRef is { HasPairOffer: true } net)
+                net.DeclinePair();
             var state = ReadSessionSnapshot();
             _multiplayerSaveMenuReturnRole = state.InHostStatusMenu
                 ? NetRole.Host
@@ -80,6 +84,7 @@ namespace DeadCellsMultiplayerMod
 
         internal static void OpenSaveMenu(TitleScreen screen, MultiplayerSaveMenuKind kind)
         {
+            if (TwinCells.Pairs.PairMode.Enabled) throw new InvalidOperationException("Leave the pair before selecting a manual slot");
             _multiplayerSaveMenuKind = kind;
             _multiplayerSaveMenuOpening = true;
             _multiplayerSaveImportControlLabel = null;
@@ -181,6 +186,7 @@ namespace DeadCellsMultiplayerMod
                 if (_multiplayerSaveMenuKind == MultiplayerSaveMenuKind.MultiplayerSlots &&
                     TryGetSelectedSaveSlot(self, out var selectedSlot))
                 {
+                    TwinCells.Story.ManualStoryRuntime.BeforeSwitch(selectedSlot);
                     _preferredMultiplayerSaveSlot = selectedSlot;
                     selectedMultiplayerSlot = selectedSlot;
                 }
@@ -203,9 +209,10 @@ namespace DeadCellsMultiplayerMod
 
             _preferredMultiplayerSaveSlot = _multiplayerSaveImportTargetSlot.Value;
             SetCurrentSaveSlot(_multiplayerSaveImportTargetSlot.Value);
-            NotifyMultiplayerSaveSlotChanged();
             _multiplayerSaveImportTargetSlot = null;
             SwitchSaveChoiceStore(self, MultiplayerSaveMenuKind.MultiplayerSlots);
+            // The cosmetics reload resolves Save.fileName synchronously for the destination slot.
+            NotifyMultiplayerSaveSlotChanged();
         }
 
         internal static void Hook_SaveChoice_onCancel(Hook_SaveChoice.orig_onCancel orig, SaveChoice self)
@@ -249,7 +256,9 @@ namespace DeadCellsMultiplayerMod
             }
             finally
             {
+                _multiplayerSaveMenuKind = MultiplayerSaveMenuKind.None;
                 _multiplayerSaveMenuOpening = false;
+                _multiplayerSaveImportTargetSlot = null;
                 _multiplayerSaveImportControlLabel = null;
                 _pendingSaveChoiceReflow = false;
                 _pendingSaveChoiceReflowKind = MultiplayerSaveMenuKind.None;
@@ -279,23 +288,36 @@ namespace DeadCellsMultiplayerMod
 
         internal static dc.String Hook__Save_fileName(Hook__Save.orig_fileName orig, int? slot)
         {
-            if (!ShouldUseMultiplayerSaveStore())
-                return orig(slot);
-
             try
             {
+                if (TwinCells.Pairs.PairMode.Enabled || ClosingClientWorld) return MakeHLString(GetMultiplayerSaveRelativeFilePath(slot));
+                if (!ShouldUseMultiplayerSaveStore()) return orig(slot);
+                TwinCells.Story.ManualStoryRuntime.Cold(ResolveSaveSlotNumber(slot));
                 EnsureMultiplayerSaveFolderExists();
                 return MakeHLString(GetMultiplayerSaveRelativeFilePath(slot));
             }
             catch (Exception ex)
             {
-                _log?.Warning("[NetMod] Failed to resolve multiplayer save path: {Message}", ex.Message);
-                return orig(slot);
+                StorageFailure(ex);
+                return MakeHLString(TwinCells.Pairs.PairNativeIO.RefusedPath);
             }
+        }
+
+        private static void HookStoryDelete(Hook__Save.orig_delete orig, int? slot)
+        {
+            try
+            {
+                if (TwinCells.Pairs.PairMode.Enabled) throw new InvalidOperationException("Cannot delete pair progress through slot API");
+                if (!ShouldUseMultiplayerSaveStore()) { orig(slot); return; }
+                lock (TwinCells.Story.ManualStoryRuntime.Gate)
+                    if (!TwinCells.Story.ManualStoryRuntime.Replaced(ResolveSaveSlotNumber(slot), null)) orig(slot);
+            }
+            catch(Exception ex) { StorageFailure(ex); }
         }
 
         internal static bool ShouldUseMultiplayerSaveStore()
         {
+            if (ClosingClientWorld) return true;
             if (_multiplayerSaveMenuKind == MultiplayerSaveMenuKind.OriginalSourceSelection)
                 return false;
 
@@ -304,6 +326,7 @@ namespace DeadCellsMultiplayerMod
 
         internal static int ResolveSaveSlotNumber(int? slot)
         {
+            if (TwinCells.Pairs.PairMode.Enabled) return 0;
             if (slot.HasValue && slot.Value >= 0)
                 return slot.Value;
 
@@ -349,6 +372,7 @@ namespace DeadCellsMultiplayerMod
 
         internal static string GetMultiplayerSaveRelativeFilePath(int? slot)
         {
+            if (TwinCells.Pairs.PairMode.Enabled) return TwinCells.Pairs.PairMode.Current.Prefix + TwinCells.Pairs.PairStore.World;
             return $"{MultiplayerSaveFolderName}/user_{ResolveSaveSlotNumber(slot)}.dat";
         }
 
@@ -493,6 +517,7 @@ namespace DeadCellsMultiplayerMod
             if (targetSlot < 0)
                 targetSlot = 0;
 
+            TwinCells.Story.ManualStoryRuntime.BeforeSwitch(targetSlot);
             _multiplayerSaveImportTargetSlot = targetSlot;
             _preferredMultiplayerSaveSlot = targetSlot;
             SwitchSaveChoiceStore(self, MultiplayerSaveMenuKind.OriginalSourceSelection);
@@ -901,6 +926,7 @@ namespace DeadCellsMultiplayerMod
 
         internal static bool CopyOriginalSaveIntoMultiplayerSlot(int sourceSlot, int targetSlot)
         {
+            if (TwinCells.Pairs.PairMode.Enabled) return false;
             try
             {
                 var sourceRelativePath = GetOriginalSaveRelativeFilePath(sourceSlot);
@@ -919,7 +945,9 @@ namespace DeadCellsMultiplayerMod
 
                 EnsureMultiplayerSaveFolderExists();
                 var targetRelativePath = GetMultiplayerSaveRelativeFilePath(targetSlot);
-                dc.tool.File.Class.saveBytes.Invoke(MakeHLString(targetRelativePath), sourceBytes);
+                lock (TwinCells.Story.ManualStoryRuntime.Gate)
+                    if (!TwinCells.Story.ManualStoryRuntime.Replaced(targetSlot, TwinCells.Story.V35StoryUsers.Copy(sourceBytes)))
+                        dc.tool.File.Class.saveBytes.Invoke(MakeHLString(targetRelativePath), sourceBytes);
                 MUser.ClearCoopId(targetSlot);
                 return true;
             }
@@ -932,8 +960,10 @@ namespace DeadCellsMultiplayerMod
 
         internal static void SetCurrentSaveSlot(int slot)
         {
+            if (TwinCells.Pairs.PairMode.Enabled) return;
             try
             {
+                TwinCells.Story.ManualStoryRuntime.BeforeSwitch(slot);
                 var options = dc.Main.Class.ME?.options;
                 if (options == null)
                     return;

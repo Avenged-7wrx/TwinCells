@@ -43,3 +43,5 @@ src/Platform/Parts/ModuleTable.Parts.cs	CoopSyncFixes	the entry type of part 19 
 # D-pad marker may still lie; it is read only (PadMarkerRoot). src/Platform is compiled without src/Compat by the platform suites, so
 # LegacyNames.Pack cannot be named there; the value equals LegacyNames.Pack, so the #US heap holds no new string.
 src/Platform/ModuleContext.cs	CoopPack	the Alpha2 pack's data folder name in ModuleContext.OldPadRoots: part 27's D-pad marker coremod\data\CoopPack\CoopPadFix.state is read (never written) when TwinCells' own is absent (D-M1-16; migration design 1.3 ModuleContext)
+legacy/server/server.NetNode.Story.cs	CoopSyncFixes	Story admission reads the immutable part 19 ticket for this exact connection and world.
+src/Modes/SharedLoot/SharedLootRun.cs	CoopSyncFixes	SL4 reads the in-assembly CSF ticket through its typed read-only adapter for the admitted PAIR world.

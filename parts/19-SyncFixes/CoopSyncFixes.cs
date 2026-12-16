@@ -48,7 +48,13 @@ public sealed partial class CoopSyncFixes : IRollbackAware// M1 ENTRY (migration
         //
         //
         var harmony = new Harmony("local.deadcells.syncfixes.1");
-        if (!Disabled("IDENTITY")) Patch(harmony, typeof(MS), nameof(MS.AreLikelySameNativeMobProxy), nameof(NativeIdentity));// M1 HELPER (D-M1-23 b): typeof/nameof in place of the run-time Type field and the name string
+        if (!Disabled("IDENTITY"))
+        {
+            DeadCellsMultiplayerMod.Mobs.MobsSynchronization.TrackedMobAliasCache.Configure(
+                typeof(CoopSyncFixes).GetMethod(nameof(NativeIdentity), Flags),
+                typeof(CoopSyncFixes).GetMethod(nameof(MatchTrackedNativeLevel), Flags), harmony.Id);
+            Patch(harmony, typeof(MS), nameof(MS.AreLikelySameNativeMobProxy), nameof(NativeIdentity));
+        }
         if (!Disabled("HEALTH")) Patch(harmony, typeof(MS), nameof(MS.ApplyIncomingHostMobStates), null, nameof(MergeReliableHealth));
         if (!Disabled("DEATH"))
         {
@@ -93,6 +99,10 @@ public sealed partial class CoopSyncFixes : IRollbackAware// M1 ENTRY (migration
         if (ReferenceEquals(left, right)) { __result = true; return false; }
         try
         {
+            // Reject only proven mismatches. Re-read matching addresses after the native
+            // checks so a wrapper detached by either check still fails the comparison.
+            if (DeadCellsMultiplayerMod.Mobs.MobsSynchronization.TrackedMobAliasCache.DistinctAddresses(left, right))
+                return false;
             if (left.destroyed || right.destroyed ||
                 !CsfMobs.LevelMatches(left._level) ||
                 !CsfMobs.LevelMatches(right._level)) return false;

@@ -19,6 +19,27 @@ public sealed class LaunchProtocolReplayTests
             error);
         Assert.NotNull(decoded);
         Assert.Equal(descriptor, decoded);
+        Assert.Equal(3, decoded!.CoopDifficulty);
+        Assert.Equal(0, decoded.CoopMode);
+        Assert.False((descriptor with { CoopDifficulty = 0 }).TryValidate(out _));
+        Assert.False((descriptor with { CoopDifficulty = 4 }).TryValidate(out _));
+        Assert.False((descriptor with { CoopMode = 2 }).TryValidate(out _));
+
+        var sharedLoot = descriptor with { CoopMode = 1, ProtocolVersion = 105 };
+        var sharedLine = RunLaunchWireCodec.BuildCommitLine(sharedLoot);
+        Assert.True(RunLaunchWireCodec.TryDecodeCommit(sharedLine["RUNCOMMIT|".Length..], out var sharedDecoded, out var sharedError), sharedError);
+        Assert.Equal(sharedLoot, sharedDecoded);
+        Assert.Equal(descriptor.Modifiers, sharedDecoded!.Modifiers);
+        Assert.True(sharedDecoded.TryValidate(out _));
+        Assert.False((sharedLoot with { ProtocolVersion = 104 }).TryValidate(out _));
+
+        var update = typeof(RunLaunchCoordinator).GetMethod("ValidateDescriptorUpdateLocked",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        Assert.Equal("", (string)update.Invoke(null, new object[] { descriptor, descriptor })!);
+        Assert.Contains("immutable", (string)update.Invoke(null, new object[] { descriptor, descriptor with { CoopDifficulty = 1 } })!,
+            StringComparison.Ordinal);
+        Assert.Contains("immutable", (string)update.Invoke(null, new object[] { descriptor, descriptor with { CoopMode = 1 } })!,
+            StringComparison.Ordinal);
     }
 
     [Fact]
@@ -111,7 +132,7 @@ public sealed class LaunchProtocolReplayTests
             Guid.Parse("11111111-1111-1111-1111-111111111111"),
             RunId: 7,
             Sequence: 3,
-            ProtocolVersion: 17,
+            ProtocolVersion: 103,
             RunSeed: 12345,
             LaunchKind: "normal",
             InitialLevelId: "PrisonStart",
@@ -127,6 +148,8 @@ public sealed class LaunchProtocolReplayTests
             Route: string.Empty,
             BossSequence: string.Empty,
             Modifiers: 0,
-            TargetArena: "PrisonStart");
+            TargetArena: "PrisonStart",
+            CoopDifficulty: 3,
+            CoopMode: 0);
     }
 }

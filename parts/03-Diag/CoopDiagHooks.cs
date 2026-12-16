@@ -171,7 +171,7 @@ public static class CoopDiagHooks
             Faults=(int)FrameGate.Faults+(int)ReadyGate.Faults+(int)BossGate.Faults+(int)CoopDiagTimers.Gate.Faults+(int)CoopDiagWatchdog.Gate.Faults};
         CoopDiagSnapshot.Fill(b);
         LastBeat=b;
-        CoopDiagLog.Info(R.FormatHeartbeat(b));
+        CoopDiagLog.Info(TwinCells.Network.ReceiveLog.Heartbeat(R.FormatHeartbeat(b)));
         if(TimingOn){var flush=CoopDiagTimers.TakeFlushWindow(window);if(flush!=null)CoopDiagLog.Info(flush);}
         if(!contentLogged||b.DlcMask!=lastMask||b.DlcDirty!=lastDirty)
         {

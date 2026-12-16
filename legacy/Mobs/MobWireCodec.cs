@@ -85,6 +85,35 @@ internal static class MobWireCodec
             $"MOBATTACK|{attack.Index},{encodedSkill},{(attack.RequiresTargetInArea ? 1 : 0)},{hasData},{data},{attack.X},{attack.Y},{attack.TargetUserId},{attack.Dir},{attack.Generation}\n");
     }
 
+    // SendMobEvents serializes synchronously before transport admission. As with SingleEvent,
+    // borrow a thread-local entry until it returns. Only diagnostic consumers request a string.
+    internal sealed class ClientHitEvent : IReadOnlyList<string>
+    {
+        [ThreadStatic] private static ClientHitEvent? current;
+        private int life;
+        private double hint;
+        private string? source;
+        internal static ClientHitEvent Borrow(int life, double hint, string? source = null)
+        {
+            var hit = current ??= new ClientHitEvent();
+            hit.life = life;
+            hit.hint = hint;
+            hit.source = source;
+            return hit;
+        }
+        internal void AppendTo(StringBuilder destination)
+        {
+            destination.Append(CultureInfo.InvariantCulture, $"hit|{life}|{hint:R}");
+            if (source != null) destination.Append('|').Append(source);
+        }
+        public int Count => 1;
+        public string this[int index] => index != 0 ? throw new ArgumentOutOfRangeException(nameof(index)) :
+            source == null ? string.Create(CultureInfo.InvariantCulture, $"hit|{life}|{hint:R}") :
+            string.Create(CultureInfo.InvariantCulture, $"hit|{life}|{hint:R}|{source}");
+        public IEnumerator<string> GetEnumerator() { yield return this[0]; }
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     public static string BuildMobEventsLine(IReadOnlyList<NetNode.MobEventUpdate> updates)
     {
         var sb = MobLineBuilder.Value!;
@@ -113,7 +142,12 @@ internal static class MobWireCodec
                     sb.Append(u.Type);
                 }
 
-                if (u.Events != null && u.Events.Count > 0)
+                if (u.Events is ClientHitEvent hit)
+                {
+                    sb.Append(EventSep);
+                    hit.AppendTo(sb);
+                }
+                else if (u.Events != null && u.Events.Count > 0)
                 {
                     for (int j = 0; j < u.Events.Count; j++)
                     {
@@ -198,6 +232,30 @@ internal static class MobWireCodec
                 AppendInvariant(sb, e.X);
                 sb.Append(',');
                 AppendInvariant(sb, e.Y);
+                var spawn = e.Spawn;
+                if (e.BossOwner != 0)
+                {
+                    sb.Append(',').Append(e.BossOwner.ToString(CultureInfo.InvariantCulture));
+                    if (e.BossSlot != 0 || e.HurtParent != 0) AppendInvariant(sb.Append(','), e.BossSlot);
+                    if (e.HurtParent != 0) sb.Append(',').Append(e.HurtParent.ToString("R", CultureInfo.InvariantCulture));
+                    // This trailer belongs to the preceding row in the same reliable message.
+                    // Protocol 109 readers without activation support skip its nonnumeric ID.
+                    if (e.Activation is { } state)
+                    {
+                        AppendInvariant(sb.Append(";A,"), state.AttackTier);
+                        AppendInvariant(sb.Append(','), state.LifeTier);
+                        sb.Append(state.Visible ? ",1" : ",0");
+                    }
+                }
+                else if (spawn.Known || spawn.Flags == 32)
+                {
+                    AppendInvariant(sb.Append(','), spawn.Room);
+                    AppendInvariant(sb.Append(','), spawn.X);
+                    AppendInvariant(sb.Append(','), spawn.Y);
+                    AppendInvariant(sb.Append(','), spawn.Flags);
+                    sb.Append(',').Append(Uri.EscapeDataString(spawn.Kind ?? string.Empty));
+                    sb.Append(',').Append(Uri.EscapeDataString(spawn.Rune ?? string.Empty));
+                }
             }
         }
         sb.Append('\n');
@@ -209,9 +267,10 @@ internal static class MobWireCodec
         var encodedType = string.IsNullOrWhiteSpace(die.Type)
             ? string.Empty
             : Convert.ToBase64String(Encoding.UTF8.GetBytes(die.Type));
+        var reward = die.StoryReward is 'T' or 'W' or 'C' or 'V' ? "|" + die.StoryReward : "";
         return string.Create(
             CultureInfo.InvariantCulture,
-            $"MOBDIE|{die.UserId}|{die.MobIndex}|{die.X}|{die.Y}|{die.Generation}|{encodedType}\n");
+            $"MOBDIE|{die.UserId}|{die.MobIndex}|{die.X}|{die.Y}|{die.Generation}|{encodedType}{reward}\n");
     }
 
     private static void AppendJoinedStates(StringBuilder sb, IReadOnlyList<NetNode.MobStateSnapshot>? states)
@@ -408,6 +467,13 @@ internal static class MobWireBinary
                 offset += 8;
                 dy = BitConverter.ToDouble(raw.Slice(offset, 8));
                 offset += 8;
+            }
+
+            if (!NetNode.IsWireCoord(x) || !NetNode.IsWireCoord(y) || !NetNode.IsWireCoord(time) ||
+                !NetNode.IsWireCoord(dx) || !NetNode.IsWireCoord(dy))
+            {
+                destination.Clear();
+                return false;
             }
 
             if (!TryReadUtf8Segment(raw, ref offset, out var anim) ||

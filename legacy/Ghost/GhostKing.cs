@@ -37,6 +37,28 @@ namespace DeadCellsMultiplayerMod.Ghost.GhostBase
         private long _lastRemoteDiveStartTicks;
         private long _lastRemoteDiveLandTicks;
         private bool _networkTransitionRetired;
+        internal readonly Func<int,int,bool>? MotionSolid;
+        internal long MotionTransition;
+        internal IntPtr MotionSprite;
+        internal SpriteFade MotionFade;
+
+        // A ghost belongs to the level that created it. Hold the managed array wrapper,
+        // never a native address across frames. No map lookup or allocation on a draw.
+        private static Func<int,int,bool>? CollisionReader(Level level)
+        {
+            var map = level?.map;
+            var flags = map?.collisions;
+            if (map == null || flags == null) return null;
+            int width = map.wid, height = map.hei;
+            long cells = (long)width * height;
+            if (width <= 0 || height <= 0 || cells > int.MaxValue / 4 || flags.length < cells) return null;
+            return (cx, cy) =>
+            {
+                var bytes = flags.bytes;
+                return (uint)cx >= (uint)width || (uint)cy >= (uint)height || bytes == IntPtr.Zero ||
+                    (System.Runtime.InteropServices.Marshal.ReadInt32(bytes, (cy * width + cx) * 4) & 3) != 0;
+            };
+        }
 
         private const double RemoteDiveReplayMinSeconds = 0.08;
         private const int DiveAttackCooldownKey = 729808896;
@@ -52,6 +74,7 @@ namespace DeadCellsMultiplayerMod.Ghost.GhostBase
 
         public GhostKing(Level lvl, int x, int y) : base(lvl, x, y)
         {
+            MotionSolid = CollisionReader(lvl);
         }
         object IHxbitSerializable<object>.GetData()
         {

@@ -1,8 +1,29 @@
 using System;
 using DeadCellsMultiplayerMod;
+using DeadCellsMultiplayerMod.PortableCore;
 
 public sealed partial class NetNode
 {
+    private const string RunCommitPrefix = RunLaunchWireCodec.CommitTag + "|";
+    private int _framedRunSequence;
+
+    private void ObserveRunRoomBoundary(string line)
+    {
+        bool paired = TwinCells.Pairs.PairMode.Enabled;
+        if (_role != NetRole.Client || Volatile.Read(ref _clientBaselineReceived) == 0 ||
+            (paired && !TwinCells.Story.StoryProtocol.Enabled) ||
+            !RunLaunchWireCodec.TryDecodeCommit(line[RunCommitPrefix.Length..], out var descriptor, out _) ||
+            descriptor == null || descriptor.Sequence <= _framedRunSequence ||
+            descriptor.ProtocolVersion != BuildInfo.NetworkProtocolVersion || !descriptor.TryValidate(out _) ||
+            !LobbySession.CanStartLootMode(descriptor.CoopMode))
+            return;
+
+        Volatile.Write(ref _framedRunSequence, descriptor.Sequence);
+        FenceStoryLaunch(descriptor);
+        if (!paired && descriptor.LaunchKind == RunLaunchDescriptor.NewGameKind)
+            GameDataSync.ClearRemoteRoomAuthority(this);
+    }
+
     private enum FastPathRole
     {
         Host,
@@ -51,7 +72,7 @@ public sealed partial class NetNode
         return false;
     }
 
-    private bool TryHandleHostFastPathLine(string line)
+    private bool TryHandleHostFastPathLine(string line, int? senderId)
     {
         if (!TryGetFastPathRegistration(line, FastPathRole.Host, out var registration))
             return false;
@@ -62,7 +83,7 @@ public sealed partial class NetNode
             {
                 var levelId = ClampProtocolText(line[registration.Prefix.Length..], MaxIdentityFieldChars);
                 if (!string.IsNullOrWhiteSpace(levelId))
-                    ResendCachedLevelSeed(levelId);
+                    ResendOrdinaryLevel(levelId, senderId, seed: true);
                 return true;
             }
 
@@ -70,7 +91,7 @@ public sealed partial class NetNode
             {
                 var levelId = ClampProtocolText(line[registration.Prefix.Length..], MaxIdentityFieldChars);
                 if (!string.IsNullOrWhiteSpace(levelId))
-                    ResendCachedLevelGraph(levelId);
+                    ResendOrdinaryLevel(levelId, senderId, seed: false);
                 return true;
             }
         }
@@ -90,17 +111,17 @@ public sealed partial class NetNode
             {
                 case FastPathKind.SerializerSync:
                     lock (_sync) _hasRemote = true;
-                    GameDataSync.ReceiveSerializerSync(payload);
+                    GameDataSync.ReceiveSerializerSync(this, payload);
                     return true;
 
                 case FastPathKind.LevelSeed:
                     lock (_sync) _hasRemote = true;
-                    GameDataSync.ReceiveLevelSeed(payload);
+                    GameDataSync.ReceiveLevelSeed(this, payload);
                     return true;
 
                 case FastPathKind.LevelGraph:
                     lock (_sync) _hasRemote = true;
-                    GameDataSync.ReceiveLevelGraph(payload);
+                    GameDataSync.ReceiveLevelGraph(this, payload);
                     return true;
             }
         }

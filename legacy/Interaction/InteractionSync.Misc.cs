@@ -67,7 +67,7 @@ public partial class InteractionSync
         try
         {
             var (x, y) = GetEntityPixelPos(self);
-            net.SendInterBossRuneUpdateCells(x, y, add, GetCurrentInteractionLevelId());
+            net.SendInterBossRuneUpdateCells(x, y, add, LobbySession.NetRef!.AddressInteraction(self._level));
             var user = self?._level?.game?.user ?? dc.Main.Class.ME?.user;
             if (user != null)
                 GameDataSync.SendBossRune(user, net);
@@ -80,14 +80,24 @@ public partial class InteractionSync
 
     private void Hook_TreasureChest_open(Hook_TreasureChest.orig_open orig, TreasureChest self, Hero by)
     {
-        orig(self, by);
+        using (TwinCells.Modes.SharedLoot.SharedLootRun.Chest(self)) orig(self, by);
         if (!_applyingRemoteChestEvents)
             TrySendTreasureChestEvent(self);
     }
 
     private void TrySendTreasureChestEvent(TreasureChest self)
     {
-        TrySendInteractEvent(self, (x, y) => LobbySession.NetRef!.SendInterTreasureChest(x, y, GetCurrentInteractionLevelId()), "TreasureChest");
+        var net = LobbySession.NetRef;
+        if (!IsNetReadyForSend(net)) return;
+        try
+        {
+            var (x, y) = GetEntityPixelPos(self);
+            net!.SendInterTreasureChest(x, y, net.AddressChest(self._level));
+        }
+        catch (Exception ex)
+        {
+            _log.Warning(ex, "[InteractionSync] TreasureChest send failed");
+        }
     }
 
     private void Hook_VineLadder_activate(Hook_VineLadder.orig_activate orig, VineLadder self)
@@ -102,7 +112,7 @@ public partial class InteractionSync
     {
         if (_applyingRemoteVineLadderEvents)
             return;
-        TrySendInteractEvent(self, (x, y) => LobbySession.NetRef!.SendInterVineLadder(x, y, GetCurrentInteractionLevelId()), "VineLadder");
+        TrySendInteractEvent(self, (x, y) => LobbySession.NetRef!.SendInterVineLadder(x, y, LobbySession.NetRef!.AddressInteraction(self._level)), "VineLadder");
     }
 
     private void Hook_Teleport_open(Hook_Teleport.orig_open orig, Teleport self)
@@ -122,7 +132,7 @@ public partial class InteractionSync
             return;
         try
         {
-            net!.SendInterBreakableGround(x, y, GetCurrentInteractionLevelId());
+            net!.SendInterBreakableGround(x, y, LobbySession.NetRef!.AddressInteraction(self._level));
         }
         catch (Exception ex)
         {
@@ -134,7 +144,7 @@ public partial class InteractionSync
     {
         if (_applyingRemoteTeleportEvents)
             return;
-        TrySendInteractEvent(self, (x, y) => LobbySession.NetRef!.SendInterTeleport(x, y, GetCurrentInteractionLevelId()), "Teleport");
+        TrySendInteractEvent(self, (x, y) => LobbySession.NetRef!.SendInterTeleport(x, y, LobbySession.NetRef!.AddressInteraction(self._level)), "Teleport");
     }
 
     private void Hook_Portal_show(Hook_Portal.orig_show orig, Portal self)
@@ -158,7 +168,7 @@ public partial class InteractionSync
         try
         {
             var (x, y) = GetEntityPixelPos(self);
-            LobbySession.NetRef!.SendInterPortal(x, y, action, GetCurrentInteractionLevelId());
+            LobbySession.NetRef!.SendInterPortal(x, y, action, LobbySession.NetRef!.AddressInteraction(self._level));
         }
         catch (Exception ex)
         {
@@ -174,7 +184,7 @@ public partial class InteractionSync
 
         foreach (var ev in events)
         {
-            if (!IsInteractionEventForCurrentLevel(ev.LevelId))
+            if (!IsInteractionEventForCurrentLevel(ev.LevelId, ev.Branch))
                 continue;
 
             var altar = FindSwitchBossRuneByPos(level, ev.X, ev.Y);
@@ -221,7 +231,7 @@ public partial class InteractionSync
         {
             foreach (var ev in events)
             {
-                if (!IsInteractionEventForCurrentLevel(ev.LevelId))
+                if (!IsInteractionEventForCurrentLevel(ev.LevelId, ev.Branch))
                     continue;
 
                 var vineLadder = FindVineLadderByPos(level, ev.X, ev.Y);
@@ -260,7 +270,7 @@ public partial class InteractionSync
         {
             foreach (var ev in events)
             {
-                if (!IsInteractionEventForCurrentLevel(ev.LevelId))
+                if (!IsInteractionEventForCurrentLevel(ev.LevelId, ev.Branch))
                     continue;
 
                 var portal = FindPortalByPos(level, ev.X, ev.Y);
@@ -297,7 +307,7 @@ public partial class InteractionSync
         {
             foreach (var ev in events)
             {
-                if (!IsInteractionEventForCurrentLevel(ev.LevelId))
+                if (!IsInteractionEventForCurrentLevel(ev.LevelId, ev.Branch))
                     continue;
 
                 var teleport = FindTeleportByPos(level, ev.X, ev.Y);
@@ -338,7 +348,7 @@ public partial class InteractionSync
             _scratchAppliedBreakableGround.Clear();
             foreach (var ev in events)
             {
-                if (!IsInteractionEventForCurrentLevel(ev.LevelId))
+                if (!IsInteractionEventForCurrentLevel(ev.LevelId, ev.Branch))
                     continue;
 
                 var alreadyNearby = false;
@@ -439,7 +449,7 @@ public partial class InteractionSync
         {
             foreach (var ev in events)
             {
-                if (!IsInteractionEventForCurrentLevel(ev.LevelId))
+                if (!IsInteractionEventForCurrentLevel(ev.LevelId, ev.Branch))
                     continue;
 
                 var chest = FindTreasureChestByPos(level, ev.X, ev.Y);

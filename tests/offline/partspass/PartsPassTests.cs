@@ -93,7 +93,7 @@ namespace TwinCells.Tests.Offline
                 {
                     public static readonly List<string> Log = new List<string>();
                     public static void Hit(int slot) { Log.Add(slot.ToString()); }
-                    public static void Hit(int slot, MethodBase original) { Log.Add(slot + ":" + (original == null ? "direct" : original.Name)); }
+                    public static void Hit(int slot, int sub) { Log.Add(slot + ":" + sub); }
                 }
             }
             // review round 4 (findings R17/R18): stand-ins of the native install routes of ModCore and HaxeProxy
@@ -204,7 +204,7 @@ namespace TwinCells.Tests.Offline
                 }
                 public static void DirectCall() { Before(); }
                 static void Before() { }
-                static void Reuse(MethodBase __originalMethod) { _ = __originalMethod; }
+                static void Reuse(ref int __result) { __result++; }
             }
             """;
         const string MultiSubs = "02-DeadCamera\tparts\tCameraPatch::Before\tcam\n02-DeadCamera\tparts\tCameraPatch::Reuse\tcam\n";
@@ -477,13 +477,19 @@ namespace TwinCells.Tests.Offline
             TestContext.Equal(2, r.Report.MultiTargetMethods, "multi-target methods");
             TestContext.Equal(6, r.Report.SubSlots, "sub-slots (2 targets + direct, twice)");
             var text = Text(r, "Camera.cs");
-            Contains(text, "static void Before(global::System.Reflection.MethodBase __originalMethod = null!) { global::TwinCells.Platform.PatchCounters.Hit(1, __originalMethod); }", "parameter added, keyed hit");
-            Contains(text, "static void Reuse(MethodBase __originalMethod) { global::TwinCells.Platform.PatchCounters.Hit(2, __originalMethod); _ = __originalMethod; }", "existing parameter reused");
+            Contains(text, "static void Before(int __tcCounterSub = 0) { global::TwinCells.Platform.PatchCounters.Hit(1, __tcCounterSub); }", "shared body takes a sub-slot");
+            Contains(text, "__tcCounter_Reuse_2(ref int __result) => Reuse(ref __result, 2);", "target entry forwards by-ref result and its sub-slot");
             var a = Load(r);
             var t = a.GetType("CameraPatch", true);
             t.GetMethod("DirectCall", All).Invoke(null, null);
-            t.GetMethod("Reuse", All).Invoke(null, new object[] { a.GetType("Legacy.Target", true).GetMethod("Bar") });
-            TestContext.Equal("1:direct,2:Bar", string.Join(",", Log(a)), "direct calls pass null, Harmony's __originalMethod names the target");
+            t.GetMethod("__tcCounter_Before_1", All).Invoke(null, null);
+            t.GetMethod("__tcCounter_Before_2", All).Invoke(null, null);
+            var result = new object[] { 7 };
+            t.GetMethod("__tcCounter_Reuse_2", All).Invoke(null, result);
+            TestContext.Equal(8, (int)result[0], "the entry writes through the original ref parameter");
+            TestContext.Equal("1:0,1:1,1:2,2:2", string.Join(",", Log(a)), "the direct call and each entry count exactly once");
+            HasError(Run(ctx, new[] { new Part("02-DeadCamera", "Camera.cs", Multi.Replace("static void Before()", "static void Before(MethodBase __originalMethod = null)")) }, "", MultiSubs),
+                "requests __originalMethod on every call");
 
             var bad = Multi.Replace("public static void DirectCall() { Before(); }",
                 "public static void DirectCall() { Before(); var m = typeof(CameraPatch).GetMethod(nameof(Before)); var n = typeof(CameraPatch).GetMethod(\"Reuse\"); Action d = Before; }");
@@ -497,8 +503,7 @@ namespace TwinCells.Tests.Offline
             HasError(Run(ctx, new[] { new Part("02-DeadCamera", "Camera.cs", viaConst) }, "", MultiSubs), "names multi-target method CameraPatch::Reuse");
         }
 
-        // review finding: the added `__originalMethod = null!` raises no CS8625 under TwinCells' nullable-enabled options
-        // and carries the same metadata as `= null`
+        // The generated entry and optional sub-slot compile under TwinCells' nullable-enabled options.
         public static void TestCounterParameterAddsNoNullableWarning(TestContext ctx)
         {
             var input = Input(ctx, new[] { new Part("02-DeadCamera", "Camera.cs", Multi) }, "", MultiSubs);
@@ -867,7 +872,7 @@ namespace TwinCells.Tests.Offline
             TestContext.Equal(3, r.Report.HelperExpansions, "one expansion per helper call site");
             TestContext.Equal(3, r.Report.HelperSites.Count, "one helper-site line per call site");
             TestContext.Equal(5, r.PatchTargets.Count, "three prefixes and two finalizers: " + string.Join(" | ", r.PatchTargets));
-            Contains(Text(r, "Timers.cs"), "static void TimePre(global::System.Reflection.MethodBase __originalMethod = null!)", "the parameter is added");
+            Contains(Text(r, "Timers.cs"), "static void TimePre(int __tcCounterSub = 0)", "the shared body receives a sub-slot");
             Load(r);
             // the same nameof is no designator use when the helper also passes the parameter to a reflective lookup
             var leaks = DiagTimers.Replace("        HookHub.Patch(ModuleId.Diag, harmony,", "        _ = typeof(DiagTimers).GetMethod(pre ?? \"None\");\n        HookHub.Patch(ModuleId.Diag, harmony,");

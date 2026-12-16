@@ -75,7 +75,7 @@ internal static partial class LobbySession
             return;
         }
 
-        if (_pendingClientRestartSeed.HasValue)
+        if (IsRestartInFlight(NetRef))
         {
             SetClientLaunchPhaseLocked(ClientLaunchPhase.RestartPending);
             return;
@@ -109,9 +109,7 @@ internal static partial class LobbySession
             return;
         }
 
-        // Fresh NewGame still requires the structured commit/execute barrier.
-        if (RunLaunchCoordinator.GetPendingLaunchIntent().Action != PendingLaunchAction.LoadSave &&
-            !CanAutoStartStructuredClientLaunchLocked())
+        if (!CanAutoStartStructuredClientLaunchLocked())
         {
             SetClientLaunchPhaseLocked(ClientLaunchPhase.AwaitingPrereqs);
             return;
@@ -125,9 +123,11 @@ internal static partial class LobbySession
     /// </summary>
     internal static bool TryClaimClientAutoStartLocked()
     {
+        // Keep Armed intact. TickMenu rechecks the selected slot and prerequisites on the next tick.
         if (_role != NetRole.Client ||
             _inActualRun ||
-            _pendingClientRestartSeed.HasValue ||
+            IsMultiplayerSaveMenuOpen ||
+            IsRestartInFlight(NetRef) ||
             !_pendingAutoStart ||
             _autoStartTriggered ||
             !IsPendingLaunchReadyForAutoStartLocked())
@@ -135,8 +135,7 @@ internal static partial class LobbySession
             return false;
         }
 
-        if (RunLaunchCoordinator.GetPendingLaunchIntent().Action != PendingLaunchAction.LoadSave &&
-            !CanAutoStartStructuredClientLaunchLocked())
+        if (!CanAutoStartStructuredClientLaunchLocked())
         {
             return false;
         }

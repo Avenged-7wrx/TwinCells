@@ -59,6 +59,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             // replayed / out-of-order boss attacks deterministically via a high-water mark.
             var attackSeq = NextHostBossAttackSeq(mob);
             var attackEvent = $"attack|{encodedSkill}|0|0|{reqTarget}|{dataVal}|{targetUserId}|{dir}|{attackSeq}";
+            if (mob is dc.en.mob.boss.giant.HandBase hand && IsGiantGridSkill(skillId) && hand.shootGrid is { } grid)
+                attackEvent += "|" + EncodeGiantGrid(grid);
             var mobType = BuildMobStateTypeSignature(mob);
             var update = new NetNode.MobEventUpdate(mobSyncId, x, y, dir, SingleEvent(attackEvent), mobType, identityToken);
             MobSyncTrace.LogSendMobEvents(MobSyncNetRoleForTrace(net), SingleUpdate(update));
@@ -859,9 +861,11 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 return null;
 
             var localId = net!.id;
-            var localHero = ModEntry.me ?? ModCore.Modules.Game.Instance?.HeroInstance;
             if (userId == localId)
+            {
+                var localHero = ModEntry.me ?? ModCore.Modules.Game.Instance?.HeroInstance;
                 return localHero != null && IsPreservablePlayerCombatTargetEntity(localHero) ? localHero : null;
+            }
 
             if (!ModEntry.TryGetClientIndex(localId, userId, out var index))
                 return null;

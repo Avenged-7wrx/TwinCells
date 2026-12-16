@@ -124,7 +124,7 @@ try {
   $Grammar = Join-Path $RepoRoot 'docs\log-grammar.tsv'
   $Shared = Join-Path $RepoRoot 'build\lib\LogGrammar.cs'
   # M1 B3 fixes round 1: the DCCM event system (gameinit-receiver-order) and the reviewed scenario list
-  $DccmRefs = @('ModCore.Common.dll', 'ModCore.dll', 'Serilog.dll') | ForEach-Object { Join-Path $RefDir $_ }
+  $DccmRefs = @('ModCore.Common.dll', 'ModCore.dll', 'Serilog.dll', 'HashlinkSharp.dll', 'HaxeProxy.dll') | ForEach-Object { Join-Path $RefDir $_ }
   if (-not $ScenarioList) { $ScenarioList = Join-Path $GateDir 'scenarios.txt' }
   $ScenarioList = [IO.Path]::GetFullPath($ScenarioList)
   Refuse-Audit '-ScenarioList' $ScenarioList
@@ -154,7 +154,12 @@ try {
   $absent = Join-Path $ReportDir 'absent\TwinCells.G10.Absent.dll'
   Compile-Exact 'TwinCells.G10.Absent' @($absentSrc) @() $absent
   $image = Join-Path $ReportDir "harness\$Exact.dll"
-  Compile-Exact $Exact ([string[]]@($sources + $Shared)) ([string[]]@(@($Dll, $Harmony, $absent) + $DccmRefs)) $image
+  # The live feedback fixture calls the generated delegates. Use the same compile-time retarget as build.ps1.
+  $proxyRef = Join-Path $ReportDir 'harness/GameProxy.compile.dll'
+  [void][IO.Directory]::CreateDirectory((Split-Path $proxyRef -Parent))
+  & (Join-Path $RepoRoot 'build/retarget-gameproxy.ps1') -In (Join-Path $RefDir 'GameProxy.dll') -Out $proxyRef | Out-Null
+  try { Compile-Exact $Exact ([string[]]@($sources + $Shared)) ([string[]]@(@($Dll, $Harmony, $absent, $proxyRef) + $DccmRefs)) $image }
+  finally { Remove-Item -LiteralPath $proxyRef }
   $result = Join-Path $ReportDir 'result.json'
   $spec = [ordered]@{ harness = $image; dll = $Dll; harmony = $Harmony; refDir = $RefDir; grammar = $Grammar; result = $result; only = $OnlyIds }
   # M1 B11b (gap G10-B11-2): transpiler-chain-csf takes CoopSyncFixes' transpiler owner and part 16's after from the build data:
@@ -184,6 +189,28 @@ try {
   $proc.WaitForExit()
   [IO.File]::WriteAllText((Join-Path $ReportDir 'child.stdout.txt'), $so.GetAwaiter().GetResult(), [Text.UTF8Encoding]::new($false))
   [IO.File]::WriteAllText((Join-Path $ReportDir 'child.stderr.txt'), $se.GetAwaiter().GetResult(), [Text.UTF8Encoding]::new($false))
+  $shutdownFailed = $false
+  if ($IsWindows -and ($OnlyIds -ccontains 'dualsense-boundaries' -or
+      ($OnlyIds.Count -eq 0 -and $pinned -ccontains 'dualsense-boundaries'))) {
+    foreach ($hold in 'acknowledged', 'before-dispatch', 'queued', 'direct', 'permanent', 'stalled') {
+      $trace = Join-Path $ReportDir "clr-shutdown-$hold.log"
+      foreach ($arg in '-ExitShutdownTrace', $trace, '-ExitShutdownHold', $hold) { $psi.ArgumentList.Add($arg) }
+      $shutdown = [Diagnostics.Process]::Start($psi)
+      for ($i = 0; $i -lt 4; $i++) { $psi.ArgumentList.RemoveAt($psi.ArgumentList.Count - 1) }
+      $shutdownOut = $shutdown.StandardOutput.ReadToEndAsync()
+      $shutdownErr = $shutdown.StandardError.ReadToEndAsync()
+      $timedOut = !$shutdown.WaitForExit(15000)
+      if ($timedOut) { $shutdown.Kill($true); $shutdown.WaitForExit() }
+      [IO.File]::WriteAllText((Join-Path $ReportDir "clr-child-$hold.stdout.txt"), $shutdownOut.GetAwaiter().GetResult())
+      [IO.File]::WriteAllText((Join-Path $ReportDir "clr-child-$hold.stderr.txt"), $shutdownErr.GetAwaiter().GetResult())
+      $lines = @(if (Test-Path -LiteralPath $trace) { [IO.File]::ReadAllLines($trace) })
+      $passed = !$timedOut -and $shutdown.ExitCode -eq 0 -and ($lines[-1] -cmatch '^shutdown_observer pass=True ')
+      if (!$passed) { $shutdownFailed = $true }
+      $resultWord = if ($passed) { 'PASS' } else { 'FAIL' }
+      Say "G10 dualsense CLR shutdown ${hold}: $resultWord (see clr-shutdown-$hold.log)"
+      $shutdown.Dispose()
+    }
+  }
   # M1 B11 fixes round 1: nothing may have been created, changed or removed in DCCM's default data folders next to RefDir (G9's
   # check); decided before the result is read, so a child that errors still reports what it wrote
   $dccmAfter = Get-DccmDataState $DccmRoot
@@ -209,6 +236,7 @@ try {
   # M1 B11 fixes round 1: the DCCM data folders (the FAIL line was printed above, after the child)
   if ($dccmFailed) { $failed++ }
   else { Say "G10 dccm data folders: unchanged (default root $DccmRoot; $(@($dccmBefore.Values | Where-Object { $_ -ne '-' }).Count) entries)" }
+  if ($shutdownFailed) { $failed++ }
   # M1 B3 fixes round 1: the ran ids against the reviewed list (a dropped, renamed, duplicated or unlisted scenario fails)
   $listSha = (Get-FileHash -LiteralPath $ScenarioList -Algorithm SHA256).Hash
   if ($OnlyIds.Count -eq 0) {

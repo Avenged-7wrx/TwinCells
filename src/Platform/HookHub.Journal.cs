@@ -381,6 +381,35 @@ namespace TwinCells.Platform
                 records = j.Records.ToList();
             }
 
+            return Undo(module, records);
+        }
+
+        /// <summary>Undo the committed module's late installs, retaining its startup hooks and ability to reattach.</summary>
+        internal static HookHubRollback UndoLate(ModuleId module, bool native)
+        {
+            CheckModule(module);
+            List<Record> records;
+            lock (s_gate)
+            {
+                records = s_journals.TryGetValue(module, out var j) && j.State == JournalState.Committed
+                    ? j.Records.Where(r => r.Late && r.State == RecordState.Installed &&
+                        (r.Kind == RecordKind.Native) == native).ToList()
+                    : new List<Record>();
+            }
+            var result = Undo(module, records);
+            lock (s_gate)
+            {
+                if (s_journals.TryGetValue(module, out var journal))
+                    journal.Records.RemoveAll(r => r.Late && r.State == RecordState.RolledBack);
+                s_all.RemoveAll(r => r.Module == module && r.Late && r.State == RecordState.RolledBack);
+            }
+            return result;
+        }
+
+        static partial void TrackPadEvent(Delegate? handler);
+
+        private static HookHubRollback Undo(ModuleId module, List<Record> records)
+        {
             records.Reverse();
             int done = 0;
             string? first = null;
@@ -459,7 +488,9 @@ namespace TwinCells.Platform
 
         /// <summary>The install list of this run (twincells-hookhub-install.tsv): a header, then one line per journal record
         /// in install order: module, part, kind, owner, target, method, counter key ('-' = none), state, flags.</summary>
-        public static IReadOnlyList<string> InstallLines()
+        public static IReadOnlyList<string> InstallLines() => InstallLines(null);
+
+        internal static IReadOnlyList<string> InstallLines(string? capability)
         {
             var lines = new List<string> { "# module\tpart\tkind\towner\ttarget\tmethod\tcounter\tstate\tflags" };
             lock (s_gate)
@@ -479,6 +510,8 @@ namespace TwinCells.Platform
                 }
             }
 
+            if (capability != null)
+                lines.Add(capability);
             return lines;
         }
 
@@ -523,13 +556,16 @@ namespace TwinCells.Platform
                 }
             }
 
+            var boundPrefix = BindCounterEntry(module, targetKey, "prefix", prefix);
+            var boundPostfix = BindCounterEntry(module, targetKey, "postfix", postfix);
+            var boundFinalizer = BindCounterEntry(module, targetKey, "finalizer", finalizer);
             var calls = t_calls ??= new List<PatchCall>();
             var call = new PatchCall { Module = module, Slot = slot };
             calls.Add(call);
             ExceptionDispatchInfo? error = null;
             try
             {
-                harmony.Patch(target, prefix: prefix, postfix: postfix, transpiler: transpiler, finalizer: finalizer, ilmanipulator: null);
+                harmony.Patch(target, prefix: boundPrefix, postfix: boundPostfix, transpiler: transpiler, finalizer: boundFinalizer, ilmanipulator: null);
             }
             catch (Exception e)
             {
@@ -546,7 +582,8 @@ namespace TwinCells.Platform
             lock (s_gate)
             {
                 var j = JournalFor(module, "Patch", out bool late);
-                foreach (var (kind, hm) in new[] { ("prefix", prefix), ("postfix", postfix), ("transpiler", transpiler), ("finalizer", finalizer) })
+                foreach (var (kind, logical, hm) in new[] { ("prefix", prefix, boundPrefix), ("postfix", postfix, boundPostfix),
+                             ("transpiler", transpiler, transpiler), ("finalizer", finalizer, boundFinalizer) })
                 {
                     if (hm?.method == null || info == null)
                         continue;
@@ -558,7 +595,7 @@ namespace TwinCells.Platform
                     var rec = new Record
                     {
                         Seq = ++s_seq, Module = module, Kind = RecordKind.Harmony, PatchKind = kind, Harmony = harmony, Owner = harmony.Id, Target = target,
-                        PatchMethod = hm.method, TargetKey = targetKey, MethodKey = MethodKey(hm.method), Late = late,
+                        PatchMethod = hm.method, TargetKey = targetKey, MethodKey = MethodKey(logical!.method), Late = late,
                     };
                     j.Records.Add(rec);
                     s_all.Add(rec);
@@ -610,11 +647,59 @@ namespace TwinCells.Platform
             InstallBreadcrumbs(module, target, targetKey);
         }
 
+        private static HarmonyMethod? BindCounterEntry(ModuleId module, string targetKey, string kind, HarmonyMethod? patch)
+        {
+            var body = patch?.method;
+            if (body == null || !HasCounterEntry(body))
+                return patch;
+
+            var methodKey = MethodKey(body);
+            var key = PatchCounters.Layout.Find(Folder(module), kind, methodKey, targetKey);
+            if (key == null || key.Sub <= 0)
+                throw new InvalidOperationException(methodKey + ": no counter sub-slot for " + kind + " on " + targetKey);
+
+            // Preserve priority, before/after, and the rest of Harmony's descriptor. A caller can reuse it for several targets.
+            var bound = patch!.Clone();
+            bound.method = CounterEntry(body, key.Sub);
+            return bound;
+        }
+
+        private static bool HasCounterEntry(MethodInfo method)
+        {
+            var parameters = method.GetParameters();
+            return parameters.Length != 0 && parameters[^1].Name == "__tcCounterSub" && parameters[^1].ParameterType == typeof(int);
+        }
+
+        private static MethodInfo CounterEntry(MethodInfo method, int sub)
+        {
+            string name = "__tcCounter_" + method.Name + "_" + sub.ToString(CultureInfo.InvariantCulture);
+            return method.DeclaringType!.GetMethod(name, Declared | BindingFlags.Static)
+                ?? throw new MissingMethodException(TypeKey(method.DeclaringType), name);
+        }
+
+        private static MethodInfo CounterEntryForUnpatch(MethodBase original, MethodInfo patch)
+        {
+            if (!HasCounterEntry(patch))
+                return patch;
+
+            string targetKey = TargetKey(original);
+            string methodKey = MethodKey(patch);
+            var key = PatchCounters.Layout.Keys.SingleOrDefault(k => k.Sub > 0 && k.Method == methodKey && k.Target == targetKey);
+            return key == null ? patch : CounterEntry(patch, key.Sub);
+        }
+
         private static void InstallEvent(ModuleId module, EventInfo ev, Delegate handler, MethodBase? probe)
         {
+            bool track;
             lock (s_gate)
-                JournalFor(module, "AddEvent", out _);
-            ev.AddEventHandler(null, handler);
+            {
+                JournalFor(module, "AddEvent", out bool late);
+                track = late && module == ModuleId.Pad;
+            }
+            if (track)
+                TrackPadEvent(handler);
+            try { ev.AddEventHandler(null, handler); }
+            finally { if (track) TrackPadEvent(null); }
             Record rec;
             lock (s_gate)
             {
@@ -887,11 +972,11 @@ namespace TwinCells.Platform
         // ---------------------------------------------------------------- small helpers
         private static void CheckModule(ModuleId module)
         {
-            if (!ModuleTable.IsDefined(module))
+            if (module != ModuleId.Difficulty && !ModuleTable.IsDefined(module))
                 throw new ArgumentOutOfRangeException(nameof(module), (int)module, "not a module");
         }
 
-        private static string Folder(ModuleId module) => ModuleTable.Row(module).Folder;
+        private static string Folder(ModuleId module) => module == ModuleId.Difficulty ? SwitchTable.DifficultyFolder : ModuleTable.Row(module).Folder;
 
         // M1 B4b (D-M1-24): a transpiler record of this module that a selfAsserted row of build/transpilers.tsv names: same
         // part folder, same target key, and the row's Type::Method equal to the patch method's declaring type name (the simple
@@ -903,7 +988,12 @@ namespace TwinCells.Platform
             return s_selfAsserted.Contains(InstallKey(Folder(module), r.PatchMethod.DeclaringType.Name + "::" + r.PatchMethod.Name, r.TargetKey));
         }
 
-        private static string Name(ModuleId module) => ModuleTable.IsDefined(module) ? ModuleTable.Row(module).Name : "module " + ((int)module).ToString(CultureInfo.InvariantCulture);
+        private static string Name(ModuleId module)
+        {
+            if (module == ModuleId.Difficulty)
+                return nameof(ModuleId.Difficulty);
+            return ModuleTable.IsDefined(module) ? ModuleTable.Row(module).Name : "module " + ((int)module).ToString(CultureInfo.InvariantCulture);
+        }
 
         private static bool SameMethod(MethodBase? a, MethodBase? b)
         {

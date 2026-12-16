@@ -17,6 +17,7 @@ How Twin Cells uses it:
   `35901f6b8e0522cb152fdcba92f9c20182b8abb513521802d0f1d567d891a551`). Its 9 entries are the translation files of
   `legacy/Resourcefile/lang/` at 57af5cf, under the root `DeadCellsMultiplayerModLang/`. It carries the upstream MIT
   notice above.
+- `tests/offline/CompatTests.cs` copies two upstream functions (`TryValidateHandshakeLine` and `IsTransientJoinWorkerError`) so that the offline tests can compare against them. The file marks them and the same MIT notice applies.
 
 
 ## 2. Dead Cells Core Modding (DCCM)
@@ -32,23 +33,28 @@ Fresh installation uses the official archive, supplied by the player or download
 
 The DCCM archive is distributed by the DCCM project. Its [upstream licence](licenses/third-party/DCCM.txt) is included here for reference.
 
-## 3. Valve Steamworks API
+## 3. Valve Steamworks API and SDL
 
 The Twin Cells Steam worker uses Valve's Steam Client API. The installer copies the native DLL from the verified DCCM tree at coremod/core/native/win-x64/steam_api64.dll. Its SHA-256 is EB17909A76668CF9AE0B92A618A34A50F6C73D3A6787CB4DD8CE36A8B10BFB75. Valve's [Steamworks SDK terms](https://partner.steamgames.com/documentation/sdk_access) apply to that DLL.
 
+The DualSense support (`src/Platform/Dccm/`, `src/Platform/Haptics/` and `parts/27-Pad/`) is Twin Cells code. It calls functions exported by the `SDL3.dll` (SDL 3.4.14) that DCCM loads into the game, and checks that file's SHA-256 (`src/Startup/EnvironmentPins.cs`). SDL is not included in this repository or in the Twin Cells kit. SDL is under the Zlib licence: see [SDL3.txt](licenses/third-party/SDL3.txt) and the HIDAPI texts next to it.
+
 ## 4. Compiler references and earlier Twin Cells code
 
-The sources in `src/` use the libraries below through the reference set of a DCCM 35.13.5 installation (see `build/refs-manifest.tsv`). They come with DCCM. None of them is included in this repository.
+The sources in `src/`, `parts/` and `legacy/` use the libraries below through the reference set of a DCCM 35.13.5 installation (see `build/refs-manifest.tsv`). They come with DCCM. None of them is included in this repository.
 
 | Library | Used for | Version in DCCM 35.13.5 | Licence | Project |
 |---|---|---|---|---|
 | HarmonyX (`0Harmony.dll`) | Patching game and base-mod methods at run time | 2.16.1 | MIT | <https://github.com/BepInEx/HarmonyX> |
-| Mono.Cecil | Reading `GameProxy.dll` for the fingerprint checks | 0.11.6 | MIT | <https://github.com/jbevain/cecil> |
-| Json.NET (`Newtonsoft.Json.dll`) | JSON data in CoopSyncFixes | 13.0.4 | MIT | <https://github.com/JamesNK/Newtonsoft.Json> |
+| Mono.Cecil | Reading `GameProxy.dll` for the fingerprint checks; IL edits in `legacy/Mobs/` | 0.11.6 | MIT | <https://github.com/jbevain/cecil> |
+| MonoMod (`MonoMod.Core`, `MonoMod.RuntimeDetour`, `MonoMod.Utils`) | Detour bookkeeping and IL instrumentation for the mob alias cache and shader link in `legacy/Mobs/` | 1.3.6, 25.3.6, 25.0.14 | MIT | <https://github.com/MonoMod/MonoMod> |
+| Json.NET (`Newtonsoft.Json.dll`) | JSON data, for example in CoopSyncFixes and the settings import | 13.0.4 | MIT | <https://github.com/JamesNK/Newtonsoft.Json> |
 | Serilog | Logging | 4.4.0 | Apache-2.0 | <https://github.com/serilog/serilog> |
 | Steamworks.NET | Steam lobby calls in CoopLobby | 2025.164.1 | MIT | <https://github.com/rlabrecque/Steamworks.NET> |
 
 Steamworks.NET wraps Valve's Steamworks API, which is covered by Valve's Steamworks SDK terms.
+
+The build also passes DCCM's own assemblies (ModCore, ModCore.Common, ModCore.Native, HaxeProxy, HashlinkSharp, GameRes.Core; section 2), Mono.Cecil.Rocks (part of Mono.Cecil 0.11.6), MonoMod.Backports 1.1.2, MonoMod.ILHelpers, SDL3-CS 3.4.14 (Zlib), StbImageSharp 2.30.16 and StbImageWriteSharp 1.16.7 (MIT or Unlicense) to the compiler. The Twin Cells sources do not call SDL3-CS or the Stb libraries. The licence texts of all these libraries are in [licenses/third-party/](licenses/third-party/README.md).
 
 ### Earlier Twin Cells releases
 
@@ -64,10 +70,11 @@ The permission notice and disclaimer are the same MIT text as in [LICENSE](LICEN
 
 Dead Cells and its assets belong to their rights holders (Motion Twin / Evil Empire). Twin Cells is not affiliated with or endorsed by them.
 
-This repository contains no game files, game executables, extracted game bytecode or saves. Each player needs their own copy of Dead Cells on Steam. The sources refer to some of the game's types and methods by name, for example in the GameProxy fingerprint lists in `build/`, to check that they run against the expected game version.
+This repository contains no game files, game executables, extracted game bytecode or saves. Each player needs their own copy of Dead Cells on Steam. The sources refer to some of the game's types and methods by name, for example in the GameProxy fingerprint lists in `build/`, to check that they run against the expected game version. `docs/story-route-pins.tsv` lists game function indexes and opcode numbers with SHA-256 hashes of the decoded instructions; the decoded text is not included.
 
-## 6. Alpha3 installer payload
+## 6. Beta 1 installer payload
 
-- Twin Cells and its Steam worker are built from this project's source. The mod also includes the translation archive credited in section 1.
+- Twin Cells (`TwinCells.dll`) and its Steam worker (`TwinCells.SteamWorker.dll`) are built from this project's source. The mod also includes the translation archive credited in section 1.
 - LocalSaveIsolation 1.0.0 is the local-save guard from the Alpha1 installer. Copyright (c) 2026 Local Dead Cells Sync Fixes contributors. The [guard source](licenses/LocalSaveIsolation/LocalSaveIsolation.cs) and [original MIT notice](licenses/LocalSaveIsolation/LICENSE) accompany the release.
-- The kit uses the player's copy of Dead Cells and separately obtained DCCM 35.13.5. All of the native Steamworks files come from that DCCM installation. The [licence index](licenses/third-party/README.md) lists relevant upstream notices.
+- The kit uses the player's copy of Dead Cells and separately obtained DCCM 35.13.5. All of the native Steamworks files and SDL come from that DCCM installation. The [licence index](licenses/third-party/README.md) lists relevant upstream notices.
+- The Twin Cells Launcher, which carries the kit, is a separate program. Its source is not in this repository.

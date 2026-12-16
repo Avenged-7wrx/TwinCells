@@ -23,21 +23,28 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 return;
 
             // Bind NetIds from the host spawn table before applying state/move/die packets.
+            if (s_runtimeCandidates)
+                lock (Sync) RetirePublishedReplicasLocked();
+            FinishEncounterRegistrations();
+            BossPartRoster.OwnerBindingsReady();
             ConsumeIncomingMobRegistry(net);
             ConsumeIncomingHostMobStates(net);
             ConsumeIncomingHostMobMoves(net);
-            ConsumeIncomingHostMobAttacks(net);
             RetryPendingClientBossAttacks();
+            ConsumeIncomingHostMobAttacks(net);
             ConsumeIncomingMobDies(net);
             ConsumeIncomingMobHits(net);
+            RetryDeferredOwnedReplicas(net);
+            FlushClientBirthWork(net);
 
             // After all authoritative packets for this frame have been applied, complete any boss
             // death the packets alone could not finish (unresolved MOBDIE, stranded zero-life boss).
             ProcessClientBossDeathWatchdog();
+            if (s_reconcileCompletedDoors) ReconcileCompletedBossDoors();
 
-            lock (Sync)
+            if (MobSyncTrace.ClientDiagProbeEnabled)
             {
-                FlushClientDiagPerfLocked();
+                lock (Sync) FlushClientDiagPerfLocked();
             }
         }
     }

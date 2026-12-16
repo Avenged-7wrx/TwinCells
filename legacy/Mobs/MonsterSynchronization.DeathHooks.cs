@@ -35,12 +35,17 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             var lifecycleNetId = -1;
             var authoritativeClientDeath = false;
             if (self != null && IsClient(LobbySession.NetRef) &&
-                System.Threading.Volatile.Read(ref authoritativeClientMobDieDepth) > 0 &&
+                ClientDeathAuthorized(self) &&
                 TryGetMobSyncId(self, out lifecycleNetId) &&
                 TryGetCurrentLevelIdentityToken(out lifecycleGeneration))
             {
                 lock (Sync)
                 {
+                    if (WaitForPlannedNativeDeathLocked(lifecycleNetId))
+                    {
+                        AcceptClientDeathLocked(lifecycleNetId);
+                        return;
+                    }
                     if (s_clientMobLifecycle.IsDead(lifecycleGeneration, lifecycleNetId))
                         return;
                 }
@@ -56,6 +61,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             }
 
             var shouldSendDie = false;
+            var deathGeneration = 0;
             var dieSyncId = -1;
             var dieX = 0.0;
             var dieY = 0.0;
@@ -63,17 +69,15 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             NetNode? dieNet = null;
             var isClient = false;
             var isBossDeathCandidate = false;
-            if (self != null && suppressMobDieSendDepth <= 0)
+            if (self != null)
             {
                 dieNet = LobbySession.NetRef;
                 isClient = IsClient(dieNet);
                 isBossDeathCandidate = BossSyncHelpers.IsBossMob(self);
 
-                // Client is not authoritative for mob death; wait for host confirmation. The
-                // authoritative depth is set only while applying a host-confirmed death, allowing
-                // vanilla onDie to run exactly once for normal mobs, elites and bosses.
+                // A confirmed actor may enter native death and retire its own attached parts.
                 if (isClient && IsSyncMob(self) &&
-                    System.Threading.Volatile.Read(ref authoritativeClientMobDieDepth) <= 0)
+                    !ClientDeathAuthorized(self))
                 {
                     MarkSuppressedClientMobDie(self);
                     try
@@ -88,10 +92,10 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     return;
                 }
 
-                if (dieNet != null &&
+                if (suppressMobDieSendDepth <= 0 && dieNet != null &&
                     dieNet.IsAlive &&
                     dieNet.IsHost &&
-                    TryGetMobSyncId(self, out dieSyncId))
+                    TryGetMobSyncId(self, out dieSyncId) && TryGetCurrentLevelIdentityToken(out deathGeneration))
                 {
                     shouldSendDie = true;
                     dieX = GetSyncX(self);
@@ -100,67 +104,38 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 }
             }
 
-            orig(self);
+            var runtimeBirth = authoritativeClientDeath ? RuntimeDeathOwner(self) : null;
+            using (TwinCells.Modes.SharedLoot.SharedLootRun.Mob(authoritativeClientDeath ? lifecycleNetId : shouldSendDie ? dieSyncId : -1)) orig(self);
 
             if (self == null)
                 return;
 
+            CompleteRuntimeDeath(runtimeBirth, self);
             ClearSuppressedClientBossDie(self);
 
             if (authoritativeClientDeath)
             {
                 var stillAlive = false;
-                try { stillAlive = !self.destroyed && self.life > 0; } catch { }
+                try { stillAlive = !self.destroyed && !self.onDieDone && self.life > 0; } catch { }
                 if (!stillAlive)
                 {
                     lock (Sync)
-                        s_clientMobLifecycle.MarkDead(lifecycleGeneration, lifecycleNetId);
-                }
-            }
-
-            // Some multi-phase bosses route a depleted phase through onDie(), then rebuild the
-            // same encounter with positive life.  That is not a victory.  Keep its authoritative
-            // mapping and immediately publish the rebuilt phase instead of sending a death packet,
-            // removing tracking, or reviving players early.
-            if (shouldSendDie && isBossDeathCandidate)
-            {
-                var bossContinues = false;
-                try { bossContinues = !self.destroyed && self.life > 0; } catch { }
-                if (bossContinues)
-                {
-                    QueueHostMobDirty(self, HostMobDirtyFlags.State | HostMobDirtyFlags.ForceState);
-                    return;
-                }
-
-                // Some phase transitions destroy the depleted native object outright and rebuild
-                // the encounter behind a new one, so "!destroyed" alone misreads them as a real
-                // death. If a different living Level.boss carries the same stable identity, this
-                // is a hand-off: publish the rebuilt phase immediately instead of a death packet.
-                if (TryGetHostBossPhaseSuccessor(self, out var phaseSuccessor))
-                {
-                    QueueHostMobDirty(phaseSuccessor, HostMobDirtyFlags.State | HostMobDirtyFlags.ForceState);
-                    return;
-                }
-            }
-
-            if (shouldSendDie && dieNet != null && dieNet.IsAlive && dieSyncId >= 0)
-            {
-                if (TryGetCurrentLevelIdentityToken(out var identityToken))
-                {
-                    lock (Sync)
                     {
-                        RememberHostDeathTombstoneLocked(self, dieSyncId, dieX, dieY, identityToken);
+                        s_clientMobLifecycle.MarkDead(lifecycleGeneration, lifecycleNetId);
+                        if (isBossDeathCandidate && ReferenceEquals(s_storyRewardSession, dieNet) &&
+                            s_birthById.TryGetValue(lifecycleNetId, out var birth) && !birth.Ambiguous && birth.Spawn.Known)
+                            s_completedStoryBirths.Add((lifecycleGeneration, lifecycleNetId, birth.Type, birth.Spawn));
                     }
-
-                    // Authoritative death: one reliable MOBDIE path (no dual MOBEVENT|die).
-                    dieNet.SendMobDie(dieSyncId, dieX, dieY, identityToken, dieType);
                 }
             }
 
-            lock (Sync)
+            if (shouldSendDie)
             {
-                RemoveTrackedMobLocked(self, "on_die");
+                if (BossPartRoster.IsPart(self)) MarkHostMobRegistryDirtyForRuntimeSpawn();
+                PublishCompletedMobDeath(self, dieNet, dieSyncId, dieX, dieY, dieType, deathGeneration, isBossDeathCandidate);
+                return;
             }
+            lock (Sync) RemoveTrackedMobLocked(self, "on_die");
         }
 
         private static void RunWithSuppressedMobDieSend(Action action)

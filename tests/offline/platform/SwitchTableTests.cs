@@ -61,6 +61,15 @@ namespace TwinCells.Tests.Offline
 
         private static int[] OffRows(SwitchSnapshot s) => Enumerable.Range(1, 30).Where(s.IsOff).ToArray();
 
+        public static void TestDifficultySwitches(TestContext ctx)
+        {
+            string off = SwitchTable.DifficultyOffName;
+            TestContext.True(!Read().DifficultyOff, "default enables presets");
+            TestContext.True(!Read(off, "true").DifficultyOff, "disable requires the value 1");
+            TestContext.True(Read(off, "1").DifficultyOff, "difficulty kill switch");
+            TestContext.True(Read(SwitchTable.AllCanonical, "1").DifficultyOff, "global module control uses legacy HP");
+        }
+
         private static void NoteContains(SwitchSnapshot s, string fragment) =>
             TestContext.True(s.Notes.Any(n => n.Contains(fragment, StringComparison.Ordinal)), "expected a note containing '" + fragment + "', got: [" + string.Join(" | ", s.Notes) + "]");
 
@@ -112,7 +121,8 @@ namespace TwinCells.Tests.Offline
             TestContext.True(!rows.Any(c => string.Equals(c[2], "TC_CORPSE_MODE", StringComparison.OrdinalIgnoreCase)), "no name is TC_CORPSE_MODE (M4)");
             TestContext.True(rows.Any(c => c[0] == "internal" && c[1] == "18" && c[2] == "COOP_STEAM_INVITE_NONCE"), "COOP_STEAM_INVITE_NONCE declared (row 18)");
             string Count(string kind) => kind + "=" + rows.Count(c => c[0] == kind);
-            TestContext.Equal("canonical=32 alias=34 inner=109 innerPrefix=4 qa=4 internal=2 retired=2",
+            // M2 BETA1 B4: + canonical TC_SHARED_LOOT_DISABLE; TC_QA_SHARED_LOOT moved from qa to retired
+            TestContext.Equal("canonical=34 alias=34 inner=109 innerPrefix=4 qa=4 internal=2 retired=3",
                 string.Join(" ", new[] { "canonical", "alias", "inner", "innerPrefix", "qa", "internal", "retired" }.Select(Count)), "Describe() counts");
             // every name a row reads but does not declare is declared by another row
             foreach (var r in SwitchTable.Rows)
@@ -121,7 +131,8 @@ namespace TwinCells.Tests.Offline
             // the global, QA, counter and retired names of 1.6
             foreach (var want in new[] { "canonical\tall\tTC_MODULES_DISABLE", "alias\tall\tCOOP_PACK_DISABLE", "qa\t-\tTC_QA_MODULE_FAIL_AFTER", "qa\t-\tCOOP_QA_PACK_FAIL_AFTER",
                                          "qa\t-\tTC_QA_FAULT", "qa\t-\tTC_QA_STALL", "canonical\t-\tTC_PATCH_COUNTERS_DISABLE", "internal\t-\tCOOP_PROBE",
-                                         "retired\t-\tCOOP_PACK_SHARED_PROXY_DISABLE", "retired\t-\tCOOP_QA_OPT_T3_SYMBOLIC", "inner\t10\tCOOP_LOBBY_VERSION_DISABLE",
+                                         "canonical\t-\tTC_DIFFICULTY_DISABLE", "canonical\t-\tTC_SHARED_LOOT_DISABLE",
+                                         "retired\t-\tCOOP_PACK_SHARED_PROXY_DISABLE", "retired\t-\tCOOP_QA_OPT_T3_SYMBOLIC", "retired\t-\tTC_QA_SHARED_LOOT", "inner\t10\tCOOP_LOBBY_VERSION_DISABLE",
                                          "inner\t19\tCOOP_SYNC_DISABLE_COLORS", "inner\t19\tCOOP_SYNC_DISABLE_BRANCHES", "innerPrefix\t19\tCOOP_SYNC_DISABLE_" })
                 TestContext.True(lines.Contains(want), "Describe() has " + want.Replace("\t", "<TAB>"));
             TestContext.Equal(43, SwitchTable.Rows[18].Inner.Count(n => n.StartsWith("COOP_SYNC_DISABLE_", StringComparison.Ordinal)), "CSF's 43 COOP_SYNC_DISABLE_* names (1.6 row 19)");
@@ -235,7 +246,81 @@ namespace TwinCells.Tests.Offline
                 TestContext.True(!Read("COOP_LOBBY_VERSION_DISABLE", v).Notes.Any(n => n.Contains("VERSION removed", StringComparison.Ordinal)), "COOP_LOBBY_VERSION_DISABLE='" + v + "' gives no VERSION note");
         }
 
+        // ---------------------------------------------------------------- Shared Loot (M2 BETA1 B4)
+        // A player beta: on by default; off only with TC_SHARED_LOOT_DISABLE=1 or all modules off; never tied to COOP_PROBE.
+        // The retired QA switch TC_QA_SHARED_LOOT changes nothing and is reported "ignored (retired)".
+        public static void TestSharedLootBetaSwitch(TestContext ctx)
+        {
+            var s = Read();
+            TestContext.True(s.SharedLootLobby && s.SharedLootOffBy == null && s.Notes.Count == 0, "on by default, no note");
+            foreach (var probe in new[] { null, "0", "1" })
+                foreach (var qa in new[] { null, "0", "1" })
+                {
+                    var pairs = new List<string>();
+                    if (probe != null) pairs.AddRange(new[] { "COOP_PROBE", probe });
+                    if (qa != null) pairs.AddRange(new[] { "TC_QA_SHARED_LOOT", qa });
+                    string where = " with COOP_PROBE=" + (probe ?? "<unset>") + " TC_QA_SHARED_LOOT=" + (qa ?? "<unset>");
+                    var p = Read(pairs.ToArray());
+                    TestContext.True(p.SharedLootLobby && p.SharedLootOffBy == null, "offered" + where);
+                    TestContext.Equal(qa == null ? "" : "TC_QA_SHARED_LOOT=" + qa + " ignored (retired)", string.Join(" | ", p.Notes), "notes" + where);
+                    var k = Read(pairs.Concat(new[] { "TC_SHARED_LOOT_DISABLE", "1" }).ToArray());
+                    TestContext.True(!k.SharedLootLobby && k.SharedLootOffBy == "TC_SHARED_LOOT_DISABLE", "kill switch wins" + where);
+                    TestContext.Equal(p.Notes.Count, k.Notes.Count, "the kill switch adds no note" + where);
+                }
+
+            // only the exact value 1; any other value is reported
+            foreach (var v in new[] { "0", "true", "yes", "01", " 1", "1 ", "2", "on" })
+            {
+                var e = Read("TC_SHARED_LOOT_DISABLE", v);
+                TestContext.True(e.SharedLootLobby && e.SharedLootOffBy == null, "value '" + v + "' keeps Shared Loot on");
+                TestContext.Equal("TC_SHARED_LOOT_DISABLE=" + v + " ignored: only the value 1 switches Shared Loot off", string.Join(" | ", e.Notes), "the note for '" + v + "'");
+            }
+
+            // all modules off: Shared Loot too, named by the all-off switch; the kill switch is named before it
+            var all = Read("COOP_PACK_DISABLE", "1");
+            TestContext.True(!all.SharedLootLobby && all.SharedLootOffBy == "COOP_PACK_DISABLE", "all modules off");
+            var both = Read("TC_MODULES_DISABLE", "1", "TC_SHARED_LOOT_DISABLE", "1");
+            TestContext.True(!both.SharedLootLobby && both.SharedLootOffBy == "TC_SHARED_LOOT_DISABLE", "kill switch named first");
+            // the kill switch is no module switch and leaves Difficulty alone
+            var kill = Read("TC_SHARED_LOOT_DISABLE", "1");
+            TestContext.True(OffRows(kill).Length == 0 && !kill.AllOff && !kill.DifficultyOff && !kill.Probe, "the kill switch switches nothing else");
+        }
+
+        // M2 BETA1 B4: the 1.0.2 launcher (its launch profiles) strips these names from the game's
+        // environment (its Strip pattern, IgnoreCase; RuntimeOverrides strips CORECLR_/COR_/COMPlus_/DOTNET_ unless fixed).
+        // Every switch table name is checked against both: the kill switch and every canonical name must reach the game,
+        // COOP_PROBE and the retired QA name must not, so a player launch offers Shared Loot.
+        internal const string LauncherStrip = "^(DCCM_|CORE_ROOT$|CORE_NATIVE_ROOT$|CORE_CURRENT_NATIVE_ROOT$|GAME_ROOT$|SAVE_ROOT$|CORE_(LOGS|CONFIG|CACHE|DATA|MODS|PLUGINS)$|ModRoot_|DOTNET_(STARTUP_HOOKS|ADDITIONAL_DEPS)$|COOP_(PROBE|AUDIT|QA_|STEAM_INVITE_|NATURAL_RUNE_|SYNC_DISABLE_)|COOP_.*_QA$|COOP_STEAM_BOOTSTRAP_QA$|COOP_SESSION_RECORD$|TC_.*QA|TC_PATCH_COUNTERS_DISABLE$)";
+        internal const string LauncherRuntimeOverrides = "^(CORECLR_|COR_|COMPlus_|DOTNET_)";
+
+        public static void TestSharedLootSurvivesLauncherStrip(TestContext ctx)
+        {
+            var strip = new Regex(LauncherStrip, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            var runtime = new Regex(LauncherRuntimeOverrides, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            bool Reaches(string name) => !strip.IsMatch(name) && !runtime.IsMatch(name);
+            TestContext.True(Reaches("TC_SHARED_LOOT_DISABLE"), "the kill switch reaches the game");
+            TestContext.True(!Reaches("COOP_PROBE") && !Reaches("TC_QA_SHARED_LOOT"), "COOP_PROBE and TC_QA_SHARED_LOOT are stripped");
+            foreach (var line in SwitchTable.Describe())
+            {
+                var c = line.Split('\t');
+                if (c[0] == "canonical" && c[2] != "TC_PATCH_COUNTERS_DISABLE")
+                    TestContext.True(Reaches(c[2]), "canonical " + c[2] + " reaches the game");
+                if (c[0] == "qa")
+                    TestContext.True(!Reaches(c[2]), "QA name " + c[2] + " is stripped");
+            }
+
+            // a player environment: every declared name set to 1 except the kill switch, then the launcher's strip
+            var env = SwitchTable.Describe().Select(l => l.Split('\t')).Where(c => c[0] != "innerPrefix" && c[0] != "canonical" && c[0] != "alias")
+                .ToDictionary(c => c[2], c => "1", StringComparer.Ordinal);
+            var player = SwitchTable.Read(n => env.TryGetValue(n, out var v) && Reaches(n) ? v : null);
+            TestContext.True(player.SharedLootLobby && !player.Probe, "the launcher environment offers Shared Loot without COOP_PROBE");
+            env["TC_SHARED_LOOT_DISABLE"] = "1";
+            var off = SwitchTable.Read(n => env.TryGetValue(n, out var v) && Reaches(n) ? v : null);
+            TestContext.True(!off.SharedLootLobby && off.SharedLootOffBy == "TC_SHARED_LOOT_DISABLE", "the kill switch survives the launcher");
+        }
+
         // ---------------------------------------------------------------- QA switches (D-M1-10)
+
         public static void TestQaActsOnlyWithProbe(TestContext ctx)
         {
             var qa = new[] { "TC_QA_MODULE_FAIL_AFTER", "CoopSyncFixes", "TC_QA_FAULT", "CoopBossOutroFix@frame", "TC_QA_STALL", "p2.select.enter:4000" };

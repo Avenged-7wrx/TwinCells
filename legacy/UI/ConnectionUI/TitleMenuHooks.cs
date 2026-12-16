@@ -1,4 +1,4 @@
-﻿using System.Reflection;
+using System.Reflection;
 using dc.pr;
 using Hashlink.Virtuals;
 using HaxeProxy.Runtime;
@@ -46,13 +46,18 @@ namespace DeadCellsMultiplayerMod
 
         internal static void MainMenuHook(Hook_TitleScreen.orig_mainMenu orig, TitleScreen self)
         {
-            ModEntry.PumpSteamCallbacksForOverlay();
+            ModEntry.PumpTitlePresence();
             if (!_addMenuHookRegistered)
             {
                 Hook_TitleScreen.addMenu += AddMenuHook;
                 _addMenuHookRegistered = true;
             }
             TryDisconnectWhenReturningToMainMenu();
+            var phase = RunLaunchCoordinator.GetSessionSnapshot().Phase;
+            if (!_continueLaunchInProgress && phase is not (PortableCore.CoopSessionPhase.LaunchCommitted
+                or PortableCore.CoopSessionPhase.LoadingLevel or PortableCore.CoopSessionPhase.TransitionCommitted))
+                TwinCells.Difficulty.CoopDifficultyHooks.EndRun("title");
+            Mobs.MobsSynchronization.MobsSynchronization.ShaderTitleReached();
             StoreTitleScreen(self);
             _mainMenuButtonAdded = false;
             // Ensure a live ConnectionUI before any visibility toggle: returning mid-run
@@ -64,6 +69,11 @@ namespace DeadCellsMultiplayerMod
 
             try { _ConnectionUI.RememberLocalHeroSkinFromUser(self.user, "titleScreen.mainMenu"); } catch { }
 
+            if (TwinCells.Pairs.PairMode.Enabled && NetRef != null)
+            {
+                _menuSelection = CurrentRole;
+                ShowPairOptions(self);
+            }
             EnsureMainMenuMultiplayerButton(self);
             ProcessPendingOverlayJoinRequest(self);
         }
@@ -71,6 +81,7 @@ namespace DeadCellsMultiplayerMod
         internal static void ResetOriginalMainMenuUiState()
         {
             ResetHostDisconnectCountdown();
+            ClosingClientWorld = false;
             _inHostStatusMenu = false;
             _inClientWaitingMenu = false;
             _menuSelection = NetRole.None;
@@ -89,7 +100,16 @@ namespace DeadCellsMultiplayerMod
         internal static void TryDisconnectWhenReturningToMainMenu()
         {
             if (_role == NetRole.None)
+            {
+                LeavePairSelection();
                 return;
+            }
+            if (TwinCells.Pairs.PairMode.Enabled && NetRef != null && _inActualRun)
+            {
+                lock (Sync) _inActualRun = false;
+                ReturnPairToLobby(NetRef);
+                return;
+            }
             if (!_inActualRun)
                 return;
             _log?.Information("[NetMod] Main menu opened during run; stopping network");
@@ -105,8 +125,7 @@ namespace DeadCellsMultiplayerMod
             bool? isEnable,
             Ref<int> color)
         {
-            ModEntry.PumpSteamCallbacksForOverlay();
-            MainThreadPump.ProcessMainThreadQueue();
+            ModEntry.PumpTitlePresence();
             var wrappedCb = WrapQuitCallbackIfNeeded(str, cb);
             var ret = orig(self, str, wrappedCb ?? cb, help, isEnable, color);
 

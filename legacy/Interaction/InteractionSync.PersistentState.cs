@@ -106,14 +106,11 @@ public partial class InteractionSync
             return false;
 
         var now = System.Environment.TickCount64;
-        if (_lastPersistentInteractionApplyTickMs.TryGetValue(entity, out var last) &&
-            now - last < PersistentInteractionRetriggerGuardMs)
-        {
-            return false;
-        }
-
+        // Slide on every observation. Only a gap in the heartbeat permits another activation.
+        var repeat = _lastPersistentInteractionApplyTickMs.TryGetValue(entity, out var last) &&
+                     now - last < PersistentInteractionRetriggerGuardMs;
         _lastPersistentInteractionApplyTickMs[entity] = now;
-        return true;
+        return !repeat;
     }
 
     /// <summary>
@@ -137,15 +134,15 @@ public partial class InteractionSync
         }
         _lastPersistentInteractionHeartbeatMs = now;
 
-        var levelId = GetCurrentInteractionLevelId();
-        if (string.IsNullOrWhiteSpace(levelId))
+        var room = net.AddressInteraction(level);
+        if (room.Wire == null)
             return;
 
         var cache = GetInteractionCache(level);
-        BroadcastLatchedButtons(net, level, cache.Buttons, levelId);
-        BroadcastLatchedButtons(net, level, cache.TriggerButtons, levelId);
-        BroadcastLatchedVineLadders(net, level, levelId);
-        BroadcastLatchedTeleports(net, level, levelId);
+        BroadcastLatchedButtons(net, level, cache.Buttons, room);
+        BroadcastLatchedButtons(net, level, cache.TriggerButtons, room);
+        BroadcastLatchedVineLadders(net, level, room);
+        BroadcastLatchedTeleports(net, level, room);
     }
 
     /// <summary>
@@ -179,7 +176,7 @@ public partial class InteractionSync
         NetNode net,
         Level level,
         IReadOnlyList<dc.en.inter.button.Button> buttons,
-        string levelId)
+        InteractionRoom room)
     {
         for (var i = 0; i < buttons.Count; i++)
         {
@@ -197,12 +194,12 @@ public partial class InteractionSync
             // peers agree and only does work while they genuinely disagree.
             TrySendInteractEvent(
                 button,
-                (x, y) => net.SendInterPressurePlate(net.id, x, y, ++_nextPressurePlateSequence, levelId),
+                (x, y) => net.SendInterPressurePlate(net.id, x, y, ++_nextPressurePlateSequence, room),
                 "ButtonStateHeartbeat");
         }
     }
 
-    private void BroadcastLatchedVineLadders(NetNode net, Level level, string levelId)
+    private void BroadcastLatchedVineLadders(NetNode net, Level level, InteractionRoom room)
     {
         if (_hostActivatedVineLadders.Count == 0)
             return;
@@ -218,12 +215,12 @@ public partial class InteractionSync
 
             TrySendInteractEvent(
                 vineLadder,
-                (x, y) => net.SendInterVineLadder(x, y, levelId),
+                (x, y) => net.SendInterVineLadder(x, y, room),
                 "VineLadderStateHeartbeat");
         }
     }
 
-    private void BroadcastLatchedTeleports(NetNode net, Level level, string levelId)
+    private void BroadcastLatchedTeleports(NetNode net, Level level, InteractionRoom room)
     {
         if (_hostOpenedTeleports.Count == 0)
             return;
@@ -239,7 +236,7 @@ public partial class InteractionSync
 
             TrySendInteractEvent(
                 teleport,
-                (x, y) => net.SendInterTeleport(x, y, levelId),
+                (x, y) => net.SendInterTeleport(x, y, room),
                 "TeleportStateHeartbeat");
         }
     }

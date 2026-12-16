@@ -8,6 +8,7 @@ public readonly struct InterDoorEvent
     public readonly string Action;
     public readonly bool Broken;
     public readonly string LevelId;
+    public int? Branch { get; init; }
 
     public InterDoorEvent(int userId, double x, double y, string action, bool broken, string levelId = "")
     {
@@ -27,6 +28,7 @@ public readonly struct InterElevatorEvent
     public readonly double Y;
     public readonly long Sequence;
     public readonly string LevelId;
+    public int? Branch { get; init; }
 
     public InterElevatorEvent(int userId, double x, double y, long sequence, string levelId = "")
     {
@@ -48,6 +50,7 @@ public readonly struct InterElevatorStateEvent
     public readonly double PlatformY;
     public readonly bool Moving;
     public readonly string LevelId;
+    public int? Branch { get; init; }
 
     public InterElevatorStateEvent(
         int userId,
@@ -77,6 +80,7 @@ public readonly struct InterPressurePlateEvent
     public readonly double Y;
     public readonly long Sequence;
     public readonly string LevelId;
+    public int? Branch { get; init; }
 
     public InterPressurePlateEvent(int userId, double x, double y, long sequence, string levelId = "")
     {
@@ -93,6 +97,7 @@ public readonly struct InterTreasureChestEvent
     public readonly double X;
     public readonly double Y;
     public readonly string LevelId;
+    public int? Branch { get; init; }
 
     public InterTreasureChestEvent(double x, double y, string levelId = "")
     {
@@ -107,6 +112,7 @@ public readonly struct InterVineLadderEvent
     public readonly double X;
     public readonly double Y;
     public readonly string LevelId;
+    public int? Branch { get; init; }
 
     public InterVineLadderEvent(double x, double y, string levelId = "")
     {
@@ -121,6 +127,7 @@ public readonly struct InterTeleportEvent
     public readonly double X;
     public readonly double Y;
     public readonly string LevelId;
+    public int? Branch { get; init; }
 
     public InterTeleportEvent(double x, double y, string levelId = "")
     {
@@ -151,6 +158,7 @@ public readonly struct InterBreakableGroundEvent
     public readonly double X;
     public readonly double Y;
     public readonly string LevelId;
+    public int? Branch { get; init; }
 
     public InterBreakableGroundEvent(double x, double y, string levelId = "")
     {
@@ -166,6 +174,7 @@ public readonly struct InterBossRuneUpdateCellsEvent
     public readonly double Y;
     public readonly bool Add;
     public readonly string LevelId;
+    public int? Branch { get; init; }
 
     public InterBossRuneUpdateCellsEvent(double x, double y, bool add, string levelId = "")
     {
@@ -182,6 +191,7 @@ public readonly struct InterPortalEvent
     public readonly double Y;
     public readonly string Action;
     public readonly string LevelId;
+    public int? Branch { get; init; }
 
     public InterPortalEvent(double x, double y, string action, string levelId = "")
     {

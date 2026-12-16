@@ -24,9 +24,6 @@ internal static class RunLaunchFlow
     public static void ReceiveHostRunSeed(int sequence, int seed, string launchKind)
         => LobbySession.ReceiveHostRunSeed(sequence, seed, launchKind);
 
-    public static void ReceiveHostRunRestart(int seed)
-        => LobbySession.ReceiveHostRunRestart(seed);
-
     public static void ReceiveLaunchMode(
         int actionValue,
         bool launchCustom,

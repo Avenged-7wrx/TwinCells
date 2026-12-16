@@ -16,7 +16,7 @@
 //      matched instructions must be consistent, step 4), the ldc.i4 slot operand of PatchCounters::Hit and
 //      HookHub::Matched replaced by '<slot>' (found by a stack walk back from the call);
 //   3. matching: types by name, members by normalised key; a signature map pairs methods whose key M1 changes:
-//      (a) COUNTER: C key = R key + a trailing System.Reflection.MethodBase for the multi-target methods of
+//      (a) COUNTER: C key = R key + a trailing Int32 sub-slot for the multi-target methods of
 //      build/patch-methods.tsv (sub '0' rows); (b) parity-sigmap.tsv rows (HELPER and others, R key -> C key);
 //      (c) ENTRY: R .ctor(ModInfo) -> C .ctor(). The map is applied to call operands of R bodies too;
 //   4. per method: LCS over the normalised instruction texts, hunks = runs of removed (R) and added (C) instructions;
@@ -1360,7 +1360,7 @@ namespace TwinCells.Gates
                 Check = CheckBreadcrumb },
             new ClassRule { Name = "COUNTER", NeutralRemoved = false, NeutralAdded = false, NeutralRule = false,
                 AddedRole = (x, c) => x.Text == "ldc.i4 <slot>" || IsLdc(x) || x.Op.StartsWith("ldarg", StringComparison.Ordinal) || x.Op == "ldnull" ||
-                                      x.Text == IlParse.HitPrefix + ")" || x.Text == IlParse.HitPrefix + ",System.Reflection.MethodBase)" ? Role.Anchor : Role.None,
+                                      x.Text == IlParse.HitPrefix + ")" || x.Text == IlParse.HitPrefix + ",Int32)" ? Role.Anchor : Role.None,
                 Check = CheckCounter },
             // review round 3: the count is a local, an Int32 field, ldlen or a listed Count/Length getter (no I/O getter)
             // M1 B3a (gap G-B3-2): the field a count may be read from is a hoisted local of the reporting iterator's own state
@@ -2551,7 +2551,7 @@ namespace TwinCells.Gates
             }
             return null;
         }
-        static int ArgIndex(IlInstr x)
+        internal static int ArgIndex(IlInstr x)
         {
             var m = Regex.Match(x.Op, @"^(ldarg|ldarga|starg)(\.([0-3]))?(\.s)?$");
             if (!m.Success) return -1;
@@ -3804,11 +3804,11 @@ namespace TwinCells.Gates
         {
             if (h.Removed.Count > 0) return "removes instructions";
             var a = h.Added;
-            if (a.Count == 1 && a[0].Op == "ldnull")
+            if (a.Count == 1 && IlParse.LdcValue(a[0]) == 0)
             {
                 var next = c?.C != null && h.CEnd < c.C.Body.Count ? c.C.Body[h.CEnd] : null;
                 if (next != null && (next.Op == "call" || next.Op == "callvirt" || next.Op == "newobj") && c.MultiTargetKeys.Contains(next.Operand)) return null;
-                return "an added ldnull that is not the __originalMethod argument of a direct call of a multi-target method";
+                return "an added zero that is not the direct sub-slot argument of a multi-target method";
             }
             // M1 B9a: or right after the compiler's closure prologue (ClosurePrologue), which comes before the first statement
             if (h.CStart != 0 && !ClosurePrologue(c?.C, h.CStart)) return "not at method entry";
@@ -3821,20 +3821,18 @@ namespace TwinCells.Gates
                 return "a counter at the entry of " + c.C.Key + ", which is not the one counted method " + key + " of build/patch-methods.tsv (the name is overloaded, or this is another overload)";
             bool one = a.Count == 2 && IlParse.LdcValue(a[0]).HasValue && a[1].Text == "call TwinCells.Platform.PatchCounters::Hit|Void(Int32)";
             bool two = a.Count == 3 && IlParse.LdcValue(a[0]).HasValue && a[1].Op.StartsWith("ldarg", StringComparison.Ordinal) &&
-                       a[2].Text == "call TwinCells.Platform.PatchCounters::Hit|Void(Int32,System.Reflection.MethodBase)";
-            if (two && c?.C != null && !c.C.Sig.EndsWith(",System.Reflection.MethodBase)", StringComparison.Ordinal) && !c.C.Sig.EndsWith("(System.Reflection.MethodBase)", StringComparison.Ordinal))
-                return "Hit(slot, __originalMethod) in a method without a trailing MethodBase parameter";
-            // review round 5 (minor finding R5-COUNTER-1): the second argument is the trailing MethodBase parameter
-            // (__originalMethod), not another one (__instance); counted patch methods are static, an instance method has `this`
-            // as argument 0
+                       a[2].Text == "call TwinCells.Platform.PatchCounters::Hit|Void(Int32,Int32)";
+            if (two && !c.MultiTargetKeys.Contains(c.C.Key))
+                return "Hit(slot, sub) outside the shared body of a multi-target method";
+            // The second argument must be the trailing sub-slot parameter.
             if (two && c?.C != null)
             {
                 int n = IlParse.ParamCount("M::M|" + c.C.Sig);
                 bool instance = !string.IsNullOrEmpty(c.C.Meta) && c.C.Meta.Contains("flags=") && !Regex.IsMatch(c.C.Meta, @"(^|;)flags=[^;]*\bStatic\b");
                 int want = n - 1 + (instance ? 1 : 0);
-                if (ArgIndex(a[1]) != want) return "Hit(slot, " + a[1].Text + ") does not pass the trailing MethodBase parameter (__originalMethod, argument " + want + ")";
+                if (ArgIndex(a[1]) != want) return "Hit(slot, " + a[1].Text + ") does not pass the trailing counter sub-slot (argument " + want + ")";
             }
-            return one || two ? null : "not 'ldc <slot>; [ldarg __originalMethod]; call PatchCounters::Hit' at method entry";
+            return one || two ? null : "not 'ldc <slot>; [ldarg __tcCounterSub]; call PatchCounters::Hit' at method entry";
         }
         static string CheckReport(Hunk h, ClassContext c)
         {
@@ -4274,8 +4272,8 @@ namespace TwinCells.Gates
             }
             if (mapping == "COUNTER")
             {
-                cCore = Regex.Replace(cCore, @"(;sig=[0-9A-F]{2}:[^(]*\()(.*?)(,?)System\.Reflection\.MethodBase\)", m => m.Groups[1].Value + m.Groups[2].Value + ")");
-                cCore = Regex.Replace(cCore, @",?\d+:__originalMethod:[^\]]*?(?=,\d+:|\])", "");
+                cCore = Regex.Replace(cCore, @"(;sig=[0-9A-F]{2}:[^(]*\([^;]*?)(?:,|(?<=\())Int32\)(?=;)", "$1)");
+                cCore = Regex.Replace(cCore, @",?\d+:__tcCounterSub:[^\]]*?(?=,\d+:|\])", "");
                 cCore = cCore.Replace("params=[,", "params=[");
                 parts.Add("COUNTER");
             }
@@ -4546,6 +4544,7 @@ namespace TwinCells.Gates
             }
             // multi-target methods: patch-methods.tsv rows with sub 0 (columns slot, sub, part, kind, method, target)
             var multi = new HashSet<string>(StringComparer.Ordinal);
+            var counterEntries = new Dictionary<string, List<int>>(StringComparer.Ordinal);
             // review round 4: every counted method (COUNTER only at the entry of one of them) and every reported transpiler
             // (REPORT only inside one of them, build/transpilers.tsv columns slot, part, transpiler, target, expected, mode)
             var counted = new HashSet<string>(StringComparer.Ordinal);
@@ -4556,6 +4555,11 @@ namespace TwinCells.Gates
                 if (string.IsNullOrWhiteSpace(l) || l.StartsWith("#", StringComparison.Ordinal)) continue;
                 var c = l.Split('\t');
                 if (c.Length >= 5 && c[1] == "0") multi.Add(c[4]);
+                if (c.Length >= 5 && int.TryParse(c[1], NumberStyles.None, CultureInfo.InvariantCulture, out int sub) && sub > 0)
+                {
+                    if (!counterEntries.TryGetValue(c[4], out var subs)) counterEntries[c[4]] = subs = new List<int>();
+                    subs.Add(sub);
+                }
                 if (c.Length >= 5 && c[0] != "slot") counted.Add(c[4]);
                 if (c.Length >= 5 && c[3] == "probe" && c[2].Length >= 2 && int.TryParse(c[2].Substring(0, 2), NumberStyles.None, CultureInfo.InvariantCulture, out int pn)) probes[c[4]] = pn;
             }
@@ -4685,6 +4689,12 @@ namespace TwinCells.Gates
                 foreach (var t in both)
                 {
                     input.R.TypeMeta.TryGetValue(t, out var rm); input.C.TypeMeta.TryGetValue(t, out var cm);
+                    // Normalisation drops the closure's method ordinal. A generated entry can change the sort
+                    // order of the raw ordinals, so compare the exact multiset of metadata for that key.
+                    if (rm != cm && rm != null && cm != null && t.Contains("/<>c__DisplayClass#_", StringComparison.Ordinal) &&
+                        rm.Split("\n#\n").OrderBy(x => x, StringComparer.Ordinal)
+                            .SequenceEqual(cm.Split("\n#\n").OrderBy(x => x, StringComparer.Ordinal)))
+                        continue;
                     var cls = IlClassify.ClassifyTypeMeta(rm ?? "", cm ?? "", rules);
                     if (cls == "ENTRY") { Count("ENTRY"); entryTypes.Add(t); }
                     else if (cls == null) Explain("type-meta", t, cm, rm, "type metadata changed", row => StructuralRow("type-meta", t, rm, row.Classes, rules));
@@ -4716,12 +4726,26 @@ namespace TwinCells.Gates
                 var map = new Dictionary<string, (string c, string cls)>(StringComparer.Ordinal);
                 foreach (var s in sig.Where(s => s[0] == nn && !IsTypeBinding(s) && s[1] != "REFL" && !IsTargetBinding(s))) map[IlNorm.Name(s[2])] = (IlNorm.Name(s[3]), s[1]);
                 var multiKeys = new HashSet<string>(StringComparer.Ordinal);
+                var entries = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var ck in input.C.Methods.Keys.Where(k => bothSet.Contains(IlSide.TypeOfKey(k))))
                 {
-                    var tm = IlSide.TypeOfKey(ck) + "::" + ck.Substring(ck.IndexOf("::", StringComparison.Ordinal) + 2).Split('|')[0];
+                    var type = IlSide.TypeOfKey(ck);
+                    var name = ck.Substring(ck.IndexOf("::", StringComparison.Ordinal) + 2).Split('|')[0];
+                    var tm = type + "::" + name;
                     if (!multi.Contains(tm.Replace('/', '.')) && !multi.Contains(tm)) continue;
-                    var rk = Regex.Replace(ck, @"(,?)System\.Reflection\.MethodBase\)$", ")");
-                    if (rk != ck && input.R.Methods.ContainsKey(rk) && !input.C.Methods.ContainsKey(rk)) { map[rk] = (ck, "COUNTER"); multiKeys.Add(ck); }
+                    var rk = Regex.Replace(ck, @"(?:,|(?<=\())Int32\)$", ")");
+                    if (rk == ck || !input.R.Methods.ContainsKey(rk) || input.C.Methods.ContainsKey(rk)) continue;
+                    map[rk] = (ck, "COUNTER");
+                    multiKeys.Add(ck);
+                    if (!counterEntries.TryGetValue(tm, out var subs) && !counterEntries.TryGetValue(tm.Replace('/', '.'), out subs)) continue;
+                    string sigText = rk.Substring(rk.IndexOf('|'));
+                    foreach (int sub in subs)
+                    {
+                        string entry = type + "::__tcCounter_" + name + "_" + sub.ToString(CultureInfo.InvariantCulture) + sigText;
+                        if (input.C.Methods.TryGetValue(entry, out var ec) && ec.Count == 1 && !input.R.Methods.ContainsKey(entry) &&
+                            IsCounterEntry(ec[0], ck, sub, IlParse.ParamCount(rk)))
+                            entries.Add(entry);
+                    }
                 }
                 // M1 B5b: a method whose signature names an old gate type (a lambda over gates, CoopDiagHooks.Counters) is the method
                 // of the retyped key (IlClassify.Retype); its body is compared under GATE
@@ -4789,7 +4813,11 @@ namespace TwinCells.Gates
                     }
                 }
                 foreach (var ck in cKeys.Where(k => !matchedC.Contains(k)).OrderBy(k => k, StringComparer.Ordinal))
+                {
+                    // Entries have no R counterpart. Keep the method tally scoped to compared gameplay bodies.
+                    if (entries.Contains(ck)) { Count("COUNTER"); continue; }
                     foreach (var m in input.C.Methods[ck]) Explain("method-added", ck, m.Content(), null, "method added", row => StructuralRow("method-added", ck, null, row.Classes, rules));
+                }
                 totalUnexplained += unexplained;
                 var countText = string.Join(" ", counts.Select(kv => kv.Key + "=" + kv.Value));
                 res.Summary.Add("G-PARITY " + nn + " " + (alpha2 ?? folder) + ": methods=" + methods + " identical=" + identical + " explained=" + explained + " (" + countText + ") unexplained=" + unexplained);
@@ -4816,6 +4844,16 @@ namespace TwinCells.Gates
             // review round 4 (minor findings): a FAIL caused by list errors says so on the verdict line (PASS grammar unchanged)
             if (res.Errors.Count > 0) res.Verdict += " errors=" + res.Errors.Count;
             return res;
+        }
+
+        // Recognize only the entry for this exact TSV sub-slot and signature. The shared body still goes through normal parity.
+        static bool IsCounterEntry(IlMethod method, string sharedBody, int sub, int args)
+        {
+            var il = method.Body;
+            return method.Eh.Count == 0 && il.Count == args + 3 &&
+                   Regex.IsMatch(method.Meta, @"(^|;)flags=[^;]*\bStatic\b") &&
+                   Enumerable.Range(0, args).All(i => il[i].Op.StartsWith("ldarg", StringComparison.Ordinal) && IlClassify.ArgIndex(il[i]) == i) &&
+                   IlParse.LdcValue(il[args]) == sub && il[args + 1].Text == "call " + sharedBody && il[args + 2].Op == "ret";
         }
 
         /// <summary>Review round 4 (finding "allowlist rows for structural differences accept any class label"): the class
@@ -5074,7 +5112,7 @@ namespace TwinCells.Gates
         /// DeadCameraPatch.SelectTarget, ReviveDamageBoundary.Invoke): the build's counter statement and the part's first
         /// statement (a breadcrumb mark) are both new at the method entry, so the LCS gives them one hunk, which no single
         /// class owns. A body hunk at C index 0 that starts with the exact counter statement (`ldc.i4 &lt;slot&gt;; call
-        /// PatchCounters::Hit(Int32)`, or the multi-target form with `ldarg &lt;__originalMethod&gt;`) and holds more is split
+        /// PatchCounters::Hit(Int32)`, or the multi-target form with `ldarg &lt;__tcCounterSub&gt;`) and holds more is split
         /// after it: the counter becomes a hunk of its own (COUNTER checks it at the method entry) and the rest is classified
         /// alone. Splitting never relaxes a rule: both pieces must be explained.</summary>
         static void SplitEntryCounter(MethodDiff d, IlMethod c)
@@ -5084,7 +5122,7 @@ namespace TwinCells.Gates
             int k = 0;
             if (h.Added[0].Text == "ldc.i4 <slot>" && h.Added[1].Text == IlParse.HitPrefix + ")") k = 2;
             else if (h.Added.Count >= 4 && h.Added[0].Text == "ldc.i4 <slot>" && h.Added[1].Op.StartsWith("ldarg", StringComparison.Ordinal) &&
-                     h.Added[2].Text == IlParse.HitPrefix + ",System.Reflection.MethodBase)") k = 3;
+                     h.Added[2].Text == IlParse.HitPrefix + ",Int32)") k = 3;
             if (k == 0 || h.Added.Count + h.Removed.Count <= k) return;
             var counter = new Hunk { RStart = h.RStart, REnd = h.RStart, CStart = h.CStart, CEnd = h.CStart + k };
             counter.Added.AddRange(h.Added.Take(k));

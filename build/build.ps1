@@ -327,6 +327,14 @@ foreach ($e in $order.Compiled) {
   $ps.Number = [int]$e.Folder.Substring(0, 2); $ps.ModuleId = $e.Folder.Substring(3)
   $ppIn.Parts.Add($ps)
 }
+# Difficulty is core code. Its optional native events use the same install extraction and counters as the ports.
+foreach ($difficultyHooks in 'src/Difficulty/CoopDifficultyHooks.cs','src/Difficulty/CoopDifficultyHealth.cs','src/Difficulty/CoopDifficultyDispatch.cs') {
+  if (!$treeByRel.ContainsKey($difficultyHooks)) { continue }
+  $ps = [TwinCells.Build.PartSource]::new()
+  $ps.Tree = $treeByRel[$difficultyHooks]; $ps.RelPath = $difficultyHooks
+  $ps.Folder = '31-Difficulty'; $ps.Number = 31; $ps.ModuleId = 'Difficulty'
+  $ppIn.Parts.Add($ps)
+}
 foreach ($l in (Read-LinesIfPresent (Join-Path $BuildDir 'transpilers.tsv'))) { $ppIn.TranspilerLines.Add($l) }
 foreach ($l in (Read-LinesIfPresent (Join-Path $BuildDir 'subfeatures.tsv'))) { $ppIn.SubfeatureLines.Add($l) }
 # M1 B1 review round 3: the reviewed HookHub API and HarmonyLib/MonoMod lists (required by the pass when parts/ has sources)
@@ -412,9 +420,11 @@ function Get-MemberListBytes([string[]]$lines) { [Text.UTF8Encoding]::new($false
 $transpilersPath = Join-Path $BuildDir 'transpilers.tsv'
 $transpilerBytes = [Text.UTF8Encoding]::new($false).GetBytes($(if (Test-Path -LiteralPath $transpilersPath) { ([IO.File]::ReadAllText($transpilersPath)) -replace "`r`n", "`n" } else { '' }))
 $patchMethodBytes = Get-MemberListBytes ([string[]]@(@('# columns: slot, sub, part, kind, method, target (the parts pass rows of build/patch-methods.tsv)') + @($pp.PatchMethods)))
+$shaderCatalog = [IO.File]::ReadAllText((Join-Path $RepoRoot 'legacy/Mobs/MobShaderKeys.tsv')).Replace("`r`n", "`n")
+$shaderBytes = [Text.Encoding]::UTF8.GetBytes($shaderCatalog)
 function Emit-Once([byte[]]$memberBytes) {
   $peMs = [IO.MemoryStream]::new(); $pdbMs = [IO.MemoryStream]::new()
-  $resDesc = [TwinCellsBuildResources]::Make([string[]]@($MemberResource, $TranspilersResource, $PatchMethodsResource), [byte[][]]@($memberBytes, $transpilerBytes, $patchMethodBytes))
+  $resDesc = [TwinCellsBuildResources]::Make([string[]]@($MemberResource, $TranspilersResource, $PatchMethodsResource, 'TwinCells.MobShaderKeys.tsv'), [byte[][]]@($memberBytes, $transpilerBytes, $patchMethodBytes, $shaderBytes))
   $r = $comp.Emit($peMs, $pdbMs, $null, $null, $resDesc, $eo, $null, $null, $embedded, $null, [Threading.CancellationToken]::None)
   @{ result = $r; pe = $peMs.ToArray(); pdb = $pdbMs.ToArray() }
 }

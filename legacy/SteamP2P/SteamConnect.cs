@@ -410,61 +410,7 @@ namespace DeadCellsMultiplayerMod
                    error.IndexOf("callback timeout", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
-        internal static void StopHostLobbyWorker()
-        {
-            Process? worker;
-            string? stopSignalPath;
-
-            lock (HostWorkerSync)
-            {
-                worker = _hostWorkerProcess;
-                stopSignalPath = _hostWorkerStopSignalPath;
-                _hostWorkerProcess = null;
-                _hostWorkerStopSignalPath = null;
-            }
-
-            if (!string.IsNullOrWhiteSpace(stopSignalPath))
-            {
-                try
-                {
-                    File.WriteAllText(stopSignalPath, "stop");
-                }
-                catch
-                {
-                }
-            }
-
-            if (worker != null)
-            {
-                try
-                {
-                    if (!worker.HasExited && !worker.WaitForExit(2000))
-                    {
-                        try { worker.Kill(true); } catch { }
-                        try { worker.WaitForExit(1000); } catch { }
-                    }
-                }
-                catch
-                {
-                }
-                finally
-                {
-                    worker.Dispose();
-                }
-            }
-
-            if (!string.IsNullOrWhiteSpace(stopSignalPath))
-            {
-                try
-                {
-                    if (File.Exists(stopSignalPath))
-                        File.Delete(stopSignalPath);
-                }
-                catch
-                {
-                }
-            }
-        }
+        internal static void StopHostLobbyWorker() => TakeHostLobbyWorker()?.Invoke();
 
         internal static void JoinLobbyBestEffort(ulong lobbyId)
         {
@@ -1171,12 +1117,12 @@ namespace DeadCellsMultiplayerMod
             // Twin Cells keys first, then the legacy dccm_* keys (project plan section 3): a joiner treats a lobby with the
             // Twin Cells marker but no tc_proto yet as still propagating.
             SteamMatchmaking.SetLobbyData(lobby, TwinCells.Compat.PeerCompat.LobbyTcProtoKey, TwinCells.Compat.PeerCompat.ProtocolText);
-            SteamMatchmaking.SetLobbyData(lobby, TwinCells.Compat.PeerCompat.LobbyTcBuildKey, BuildInfo.Version);
+            SteamMatchmaking.SetLobbyData(lobby, TwinCells.Compat.PeerCompat.LobbyTcBuildKey, TwinCells.Story.StoryProtocol.Build);
             SteamMatchmaking.SetLobbyData(
                 lobby,
                 ProtocolLobbyKey,
                 BuildInfo.NetworkProtocolVersion.ToString(CultureInfo.InvariantCulture));
-            SteamMatchmaking.SetLobbyData(lobby, BuildLobbyKey, BuildInfo.Version);
+            SteamMatchmaking.SetLobbyData(lobby, BuildLobbyKey, TwinCells.Story.StoryProtocol.Build);
             SteamMatchmaking.SetLobbyData(lobby, JoinableLobbyKey, "1");
 
             try
@@ -1919,6 +1865,67 @@ namespace DeadCellsMultiplayerMod
                     catch
                     {
                     }
+                }
+            }
+        }
+
+        internal static Action? TakeHostLobbyWorker()
+        {
+            Process? worker;
+            string? stopSignalPath;
+
+            lock (HostWorkerSync)
+            {
+                worker = _hostWorkerProcess;
+                stopSignalPath = _hostWorkerStopSignalPath;
+                _hostWorkerProcess = null;
+                _hostWorkerStopSignalPath = null;
+            }
+            return worker == null && string.IsNullOrWhiteSpace(stopSignalPath) ? null :
+                () => StopDetachedHostWorker(worker, stopSignalPath);
+        }
+
+        private static void StopDetachedHostWorker(Process? worker, string? stopSignalPath)
+        {
+            if (!string.IsNullOrWhiteSpace(stopSignalPath))
+            {
+                try
+                {
+                    File.WriteAllText(stopSignalPath, "stop");
+                }
+                catch
+                {
+                }
+            }
+
+            if (worker != null)
+            {
+                try
+                {
+                    if (!worker.HasExited && !worker.WaitForExit(2000))
+                    {
+                        try { worker.Kill(true); } catch { }
+                        try { worker.WaitForExit(1000); } catch { }
+                    }
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    worker.Dispose();
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(stopSignalPath))
+            {
+                try
+                {
+                    if (File.Exists(stopSignalPath))
+                        File.Delete(stopSignalPath);
+                }
+                catch
+                {
                 }
             }
         }

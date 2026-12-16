@@ -273,6 +273,21 @@ public static class CoopTransitionGatePatch
         LevelId=levelId;Entries.Clear();Left.Reset();ResendMs=0;
     }
 
+    // Observe the peer before consuming DONE so a LEVEL and its gate key can arrive in the same frame.
+    static bool UpdatePartner(NetNode net,string localLevel,long now)
+    {
+        int partner=0;
+        string announced=null;
+        if(net.HasRemote)net.TryGetPrimaryRemotePresence(out partner,out announced);
+        if(partner!=PartnerId){PartnerId=partner;PartnerSeenMs=0;PartnerDone.Clear();PartnerLevel=null;Left.Reset();}
+        if(partner==0||string.IsNullOrWhiteSpace(localLevel))return false;
+        if(!string.Equals(announced,PartnerLevel,StringComparison.Ordinal)){PartnerLevel=announced;PartnerDone.Clear();}
+        bool known=!string.IsNullOrWhiteSpace(announced);
+        bool wasLeft=Left.Latched;
+        Left.Step(known,string.Equals(announced,localLevel,StringComparison.Ordinal),now);
+        return !wasLeft&&Left.Latched;
+    }
+
     // ---- frame tick ----
     static void AfterFrame()
     {
@@ -284,9 +299,11 @@ public static class CoopTransitionGatePatch
             if(net==null||!net.IsAlive){if(Session!=null){EnsureSession(null);}CoopTransitionGateWire.Clear();return;}
             EnsureSession(net);
             long now=Environment.TickCount64;
-            int partner=0;
-            if(net.HasRemote&&net.TryGetRemote(out var id,out _,out _))partner=id;
-            if(partner!=PartnerId){PartnerId=partner;PartnerSeenMs=0;PartnerDone.Clear();PartnerLevel=null;Left.Reset();}
+            var hero=Game.Class.ME?.hero;var level=hero?._level;
+            var localLevel=level?.map?.id?.ToString();
+            EnsureLevel(localLevel);
+            if(UpdatePartner(net,localLevel,now))
+                Info("left:"+level.HashlinkPointer.ToInt64(),60000,"Partner {Partner} left the level ({Level})",PartnerId,PartnerLevel);
             while(CoopTransitionGateWire.Dequeue(out var m))
             {
                 if(m.Sender!=PartnerId||PartnerId<=0)continue;
@@ -296,18 +313,6 @@ public static class CoopTransitionGatePatch
                     PartnerDone.Add(m.Key);PartnerDoneCount++;
                     Info("pdone:"+m.Key,60000,"Partner {Partner} done at {Gate}",PartnerId,m.Key.ToString());
                 }
-            }
-            var hero=Game.Class.ME?.hero;var level=hero?._level;
-            if(level?.map!=null)EnsureLevel(level.map.id?.ToString());
-            if(PartnerId>0&&level?.map!=null)
-            {
-                string partnerLevel=null;
-                if(net.TryGetRemotePosition(PartnerId,out _,out _,out var pl))partnerLevel=pl;
-                if(!string.Equals(partnerLevel,PartnerLevel,StringComparison.Ordinal)){PartnerLevel=partnerLevel;PartnerDone.Clear();}
-                bool known=!string.IsNullOrWhiteSpace(partnerLevel);
-                bool wasLeft=Left.Latched;
-                Left.Step(known,known&&string.Equals(partnerLevel,level.map.id?.ToString(),StringComparison.Ordinal),now);
-                if(!wasLeft&&Left.Latched)Info("left:"+level.HashlinkPointer.ToInt64(),60000,"Partner {Partner} left the level ({Level})",PartnerId,partnerLevel??"?");
             }
             bool run=false;try{run=InActualRun();}catch{}
             if(run&&PartnerId>0)

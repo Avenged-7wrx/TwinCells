@@ -12,7 +12,7 @@ using HarmonyLib;
 
 namespace TwinCells.Tests.Offline
 {
-    public static class NativeMobIdentityScanTests
+    public static partial class NativeMobIdentityScanTests
     {
         private const BindingFlags Static = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
         private const BindingFlags Instance = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
@@ -28,7 +28,11 @@ namespace TwinCells.Tests.Offline
         private static int s_foreignCalls;
         private static Action<object>? s_afterLevelCheck;
 
-        public static void TestRegistryScanMatchesUnfilteredSelection(TestContext context)
+        public static void TestRegistryScanMatchesUnfilteredSelection(TestContext context) => Replay(context, null);
+        // Run-MobAliasReplay loads the supplied DLL in a fresh process for each side.
+        public static void ReplayEnsure(TestContext context, bool optimized) => Replay(context, optimized);
+
+        private static void Replay(TestContext context, bool? optimized)
         {
             var refDir = context.Need("RefDir");
             var build = context.Need("Build");
@@ -39,11 +43,11 @@ namespace TwinCells.Tests.Offline
             }
 
             AssemblyLoadContext.Default.Resolving += Resolve;
-            try { CheckRegistryScan(context, refDir, build); }
+            try { CheckRegistryScan(context, refDir, build, optimized); }
             finally { AssemblyLoadContext.Default.Resolving -= Resolve; }
         }
 
-        private static void CheckRegistryScan(TestContext context, string refDir, string build)
+        private static void CheckRegistryScan(TestContext context, string refDir, string build, bool? optimized)
         {
             var tc = Assembly.LoadFrom(Path.Combine(build, "mod", "TwinCells", "TwinCells.dll"));
             var proxy = Assembly.LoadFrom(Path.Combine(refDir, "GameProxy.dll"));
@@ -103,7 +107,7 @@ namespace TwinCells.Tests.Offline
                 return (Count("NativeIdentity"), Count("MatchTrackedNativeLevel"));
             }
 
-            object Wrapper(Type type, int address)
+            object Wrapper(Type type, IntPtr address)
             {
                 var wrapper = RuntimeHelpers.GetUninitializedObject(type);
                 var obj = RuntimeHelpers.GetUninitializedObject(objectType);
@@ -228,6 +232,22 @@ namespace TwinCells.Tests.Offline
                 native.Patch(hub.GetMethod("AddEvent", Static)!, prefix: Patch(nameof(SkipNativeEvent)));
                 native.Patch(csf.GetMethod("Disabled", Static)!, prefix: Patch(nameof(DisableUnrelatedFeatures)));
                 native.Patch(ms.GetMethod("IsSyncMob", Static)!, prefix: Patch(nameof(IsSyncMob)));
+                if (optimized.HasValue)
+                {
+                    var earlierListener = context.Settings.ContainsKey("ThrowingTrace") ?
+                        MonoMod.Logs.DebugLog.Subscribe(MonoMod.Logs.LogLevelFilter.Trace, ThrowOnSelectedWrite) : null;
+                    void RemoveEarlierListener() { earlierListener?.Dispose(); earlierListener = null; }
+                    try
+                    {
+                        using var preinstalled = context.Settings.ContainsKey("PreinstalledRaw") ?
+                            InstallRawPrefix(csf.GetMethod("NativeIdentity", Static)!) : null;
+                        Install(disabled: false);
+                        CheckEnsure(context, optimized.Value, ms, csf, hashlink, mobType, levelType, active, wrongLevel,
+                            Wrapper, Counts, native, foreign, () => { Rollback(); Install(disabled: false); }, RemoveEarlierListener);
+                    }
+                    finally { RemoveEarlierListener(); }
+                    return;
+                }
                 native.Patch(entity.GetProperty("destroyed", Instance)!.GetMethod!, prefix: Patch(nameof(Destroyed)));
                 native.Patch(entity.GetProperty("_level", Instance)!.GetMethod!, prefix: Patch(nameof(Level)));
                 native.Patch(ms.GetMethod("GetMobRuntimeClassKeySafe", Static)!, prefix: Patch(nameof(ClassKey)));
@@ -374,10 +394,19 @@ namespace TwinCells.Tests.Offline
             if (ReferenceEquals(__instance, s_repatchOnRead))
             {
                 s_repatchOnRead = null;
-                Task.Run(s_repatch!).WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+                PatchOnWorker(s_repatch!);
             }
             if (ReferenceEquals(__instance, s_throwOnRead) && ++s_pointerReads == 1)
                 throw new InvalidOperationException("injected first pointer read failure");
+        }
+
+        private static void PatchOnWorker(Action action)
+        {
+            // The native getter waits for this foreign patch before it returns. Give
+            // it its own worker, independent of the test host's available pool slots.
+            Task.Factory.StartNew(action, System.Threading.CancellationToken.None,
+                TaskCreationOptions.LongRunning, TaskScheduler.Default)
+                .WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
         }
     }
 }

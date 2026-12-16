@@ -34,7 +34,7 @@ public static class LobbyUi
     static LobbyUiView _view;
     static ConnectionUI _ui;                 // the instance whose panel we hid
     static dc.h2d.Object _hidden;            // the _panelRoot we hid (restored on gate exit / trip)
-    static List<LobbyUiButton> _buttons=new();static bool _hostBar,_captured,_barDirty,_pollSoon;static string _modeLabel,_exitLabel;
+    static List<LobbyUiButton> _buttons=new();static bool _hostBar,_allReady,_captured,_barDirty,_pollSoon;static string _modeLabel,_difficultyLabel,_continueDifficulty,_difficultyNotice,_pairHead,_exitLabel;
     static double _lastPoll,_lastTick;static int _clickDepth;
 
     static double Now=>Stopwatch.GetTimestamp()/(double)Stopwatch.Frequency;
@@ -210,7 +210,7 @@ public static class LobbyUi
         if(!_renderHooked)AddRender();                       // P4 only while a view exists; retried here if it threw
         _view.Show();
         // never rebuild the bar from inside one of its own click callbacks; the next frame does it
-        if(_barDirty&&_clickDepth==0){_view.SetButtons(_buttons,_hostBar,_modeLabel,_exitLabel);_barDirty=false;}   // stays dirty (retried) if it threw
+        if(_barDirty&&_clickDepth==0){_view.SetStatus(_statusLines);_view.SetButtons(_buttons,_hostBar,_allReady,_modeLabel,_difficultyLabel,_continueDifficulty,_difficultyNotice,_pairHead,_exitLabel);_barDirty=false;}   // stays dirty (retried) if it threw
         double now=Now;
         if(created||_pollSoon||(frame&&now-_lastPoll>=0.1))
         {
@@ -220,6 +220,7 @@ public static class LobbyUi
         }
         if(frame)_view.Tick(dt);
     }
+    static string[] _statusLines = Array.Empty<string>();
     static void Capture()
     {
         var list=LobbyUiNative.PendingButtons.GetValue(null) as IList;
@@ -231,11 +232,26 @@ public static class LobbyUi
             bs.Add(new LobbyUiButton{Label=(string)LobbyUiNative.BLabel.GetValue(b)??"",Help=(string)LobbyUiNative.BHelp.GetValue(b)??"",
                 Enabled=(bool)LobbyUiNative.BEnabled.GetValue(b),Color=(int)LobbyUiNative.BColor.GetValue(b),OnClick=LobbyUiNative.BOnClick.GetValue(b) as Action});
         }
-        string mode=null;
-        if(infos!=null)foreach(var i in infos){var m=i==null?null:LobbyUiRules.SelectedMode(LobbyUiNative.IText.GetValue(i) as string);if(m!=null){mode=m;break;}}
+        string mode=null,difficulty=null,continueDifficulty=null,notice=null,pairHead=null;
+        var status = new List<string>();
+        if(infos!=null)foreach(var i in infos)
+        {
+            if(i==null)continue;
+            var info=LobbyUiNative.IText.GetValue(i) as string;
+            if(i is ConnectionUI.PendingInfo { PairHead: true }) pairHead=info;
+            if(i is ConnectionUI.PendingInfo { LobbyStatus: true } && info != null &&
+                LobbyUiRules.SelectedDifficulty(info)==null && LobbyUiRules.ContinueDifficulty(info)==null &&
+                LobbyUiRules.DifficultyNotice(info)==null) status.Add(info);
+            mode??=LobbyUiRules.SelectedMode(info);
+            difficulty??=LobbyUiRules.SelectedDifficulty(info);
+            continueDifficulty??=LobbyUiRules.ContinueDifficulty(info);
+            notice??=LobbyUiRules.DifficultyNotice(info);
+        }
         bool host=LobbyUiNative.HostScreen;
+        _allReady=host&&DeadCellsMultiplayerMod.LobbySession.AllPlayersReady();
         // the exit button's label is the mod's GetString("Back") / ("Disconnect") in the language of this capture
-        _buttons=bs;_hostBar=host;_modeLabel=mode;_exitLabel=LobbyUiNative.ModString(host?"Back":"Disconnect");_captured=true;_barDirty=true;
+        _statusLines=status.ToArray();
+        _buttons=bs;_hostBar=host;_modeLabel=mode;_difficultyLabel=difficulty;_continueDifficulty=continueDifficulty;_difficultyNotice=notice;_pairHead=pairHead;_exitLabel=LobbyUiNative.ModString(host?"Back":"Disconnect");_captured=true;_barDirty=true;
     }
     static void HidePanel(ConnectionUI ui)
     {
@@ -351,7 +367,7 @@ public static class LobbyUi
     internal static void RenderOff(){if(_view==null&&!LobbyUiPages.HasView)UnhookRender();}
     public static void Fault(Exception e){if(Gate.Fail(e))Shutdown();}
     // Trip: back to exactly the original UI for the rest of the session. The Harmony postfixes stay as no-ops (unpatching
-    // a method from inside its own postfix is avoided); the render hook is removed as CoopFrameFix PlayerTint does.
+    // a method from inside its own postfix is avoided). Shutdown removes the lobby render hook.
     static void Shutdown()
     {
         try{LobbyUiPages.Shutdown(true);}catch{}              // the whole UI part goes: the pages too

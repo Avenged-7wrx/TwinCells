@@ -55,6 +55,24 @@ internal static class RunLaunchCoordinator
     private static int _localReadySequence;
     private static int _remoteReadySequence;
 
+    // A Boss Rush door commits its launch from inside a live run (Playing/LoadingLevel -> TransitionCommitted)
+    // and replaces the run's descriptor until the native load starts. When that commit is cancelled instead
+    // (the follow is abandoned, the gate times out, a restart releases it), both peers are still in the live
+    // run, so it is resumed exactly as the commit found it.
+    private sealed class DisplacedRun(RunLaunchDescriptor descriptor, CoopSessionPhase phase, int executedSequence,
+        int localReadySequence, int remoteReadySequence, int localQueuedSequence)
+    {
+        internal readonly RunLaunchDescriptor Descriptor = descriptor;
+        internal readonly CoopSessionPhase Phase = phase;
+        internal readonly int ExecutedSequence = executedSequence;
+        internal readonly int LocalReadySequence = localReadySequence;
+        internal readonly int RemoteReadySequence = remoteReadySequence;
+        internal readonly int LocalQueuedSequence = localQueuedSequence;
+    }
+
+    private static DisplacedRun? _displacedRun;
+    private static int _displacingSequence;
+
     internal static void Initialize(ILogger logger)
     {
         lock (Sync)
@@ -161,6 +179,8 @@ internal static class RunLaunchCoordinator
         int bossCells,
         ulong dlcFlags,
         int saveSlot,
+        int coopDifficulty,
+        int coopMode,
         int bossRushSeed = 0,
         int levelGenSeed = 0,
         int bossRushTier = 0,
@@ -191,6 +211,7 @@ internal static class RunLaunchCoordinator
                 return _hostDescriptor;
             }
 
+            var displaced = CaptureDisplacedRunLocked(_hostDescriptor, _hostExecutedSequence);
             EnsureLobbyLocked("host_create_launch");
             if (!CommitLaunchStateLocked("host_launch_commit"))
             {
@@ -229,12 +250,15 @@ internal static class RunLaunchCoordinator
                 route ?? string.Empty,
                 bossSequence ?? string.Empty,
                 modifiers,
-                targetArena ?? string.Empty);
+                targetArena ?? string.Empty,
+                coopDifficulty,
+                coopMode);
 
             if (!descriptor.TryValidate(out var validationError))
                 throw new InvalidOperationException("Invalid host run descriptor: " + validationError);
 
             _hostDescriptor = descriptor;
+            KeepDisplacedRunLocked(displaced, descriptor.Sequence);
             _hostExecutedSequence = 0;
             _localReadySequence = 0;
             _remoteReadySequence = 0;
@@ -259,15 +283,26 @@ internal static class RunLaunchCoordinator
 
     internal static bool TryAcceptRemoteDescriptor(
         RunLaunchDescriptor descriptor,
+        NetNode.PairLink? pair,
+        bool matchesPairLaunch,
         out RunLaunchAck ack,
-        out bool isNewCommit)
+        out bool isNewCommit,
+        out bool resyncPair)
     {
         lock (Sync)
         {
             isNewCommit = false;
-            var error = ValidateRemoteDescriptorLocked(descriptor);
+            resyncPair = false;
+            var error = pair != null && pair.RetiredSessionId == descriptor.SessionId && descriptor.RunId <= pair.RetiredRunId
+                ? "pair launch already retired"
+                : ValidateRemoteDescriptorLocked(descriptor, matchesPairLaunch, out resyncPair);
             if (!string.IsNullOrEmpty(error))
             {
+                if (resyncPair && pair != null)
+                {
+                    pair.RetiredSessionId = descriptor.SessionId;
+                    pair.RetiredRunId = descriptor.RunId;
+                }
                 ack = new RunLaunchAck(
                     descriptor.SessionId,
                     descriptor.RunId,
@@ -326,6 +361,7 @@ internal static class RunLaunchCoordinator
                 return false;
             }
 
+            var displaced = CaptureDisplacedRunLocked(_remoteDescriptor, _remoteExecutedSequence);
             EnsureLobbyLocked("client_receive_launch");
             if (!CommitLaunchStateLocked("client_launch_commit"))
             {
@@ -340,6 +376,7 @@ internal static class RunLaunchCoordinator
             }
 
             _remoteDescriptor = descriptor;
+            KeepDisplacedRunLocked(displaced, descriptor.Sequence);
             _remoteExecutedSequence = 0;
             _localReadySequence = 0;
             _remoteReadySequence = 0;
@@ -501,25 +538,6 @@ internal static class RunLaunchCoordinator
     {
         lock (Sync)
             return sequence > 0 && _queuedSequence == sequence && _queuedAccepted;
-    }
-
-    /// <summary>
-    /// Host side: has the remote peer positively committed to this launch? Only RUNQUEUED ("I am
-    /// invoking the native loader now") and RUNREADY ("I am in the level") count. A bare RUNACK is
-    /// deliberately excluded: the client can accept a commit and still never arm its auto-start,
-    /// which is precisely the failure the launch beacon exists to repair.
-    /// </summary>
-    internal static bool IsRemoteLaunchConfirmed(int sequence)
-    {
-        if (sequence <= 0)
-            return false;
-
-        lock (Sync)
-        {
-            if (_queuedSequence == sequence && _queuedAccepted)
-                return true;
-            return _remoteReadySequence >= sequence;
-        }
     }
 
     /// <summary>Single-line host launch state for beacon diagnostics; no per-frame use.</summary>
@@ -692,7 +710,7 @@ internal static class RunLaunchCoordinator
                                  CoopSessionPhase.Playing))
             {
                 seed = descriptor.RunSeed;
-                return seed > 0;
+                return true;
             }
 
             seed = 0;
@@ -767,8 +785,17 @@ internal static class RunLaunchCoordinator
                 return;
             }
 
-            TryTransitionLocked(CoopSessionPhase.LoadingLevel, reason);
+            // The native load now owns the commit; a displaced live run can no longer come back.
+            if (TryTransitionLocked(CoopSessionPhase.LoadingLevel, reason))
+                KeepDisplacedRunLocked(null, 0);
         }
+    }
+
+    internal static void RearmLocalReadyAfterRestart()
+    {
+        // A same-run restart keeps the run descriptor and its sequence. The replacement
+        // world's hero has to publish its own terminal signal through SendRunReadyFromHero.
+        lock (Sync) _localReadySequence = 0;
     }
 
     internal static RunLevelReady? MarkLocalPlaying(string levelId)
@@ -845,10 +872,12 @@ internal static class RunLaunchCoordinator
                 _hostDescriptor.Sequence,
                 reason ?? string.Empty);
 
-            _hostDescriptor = null;
-            _hostExecutedSequence = 0;
+            var resumed = ResumeDisplacedRunLocked(sequence, "host_launch_cancelled_resume_run");
+            _hostDescriptor = resumed?.Descriptor;
+            _hostExecutedSequence = resumed?.ExecutedSequence ?? 0;
             ClearAckLocked();
-            ReturnToLobbyLocked("host_launch_cancelled");
+            if (resumed == null)
+                ReturnToLobbyLocked("host_launch_cancelled");
             Monitor.PulseAll(Sync);
             return cancel;
         }
@@ -867,10 +896,12 @@ internal static class RunLaunchCoordinator
                 return false;
             }
 
-            _remoteDescriptor = null;
-            _remoteExecutedSequence = 0;
+            var resumed = ResumeDisplacedRunLocked(cancel.Sequence, "remote_launch_cancelled_resume_run");
+            _remoteDescriptor = resumed?.Descriptor;
+            _remoteExecutedSequence = resumed?.ExecutedSequence ?? 0;
             _consumedRemoteSequence = Math.Min(_consumedRemoteSequence, cancel.Sequence - 1);
-            ReturnToLobbyLocked("remote_launch_cancelled");
+            if (resumed == null)
+                ReturnToLobbyLocked("remote_launch_cancelled");
             Monitor.PulseAll(Sync);
             _log?.Warning(
                 "[NetMod][RunLaunch] Host cancelled seq={Sequence}: {Reason}",
@@ -880,8 +911,9 @@ internal static class RunLaunchCoordinator
         }
     }
 
-    private static string ValidateRemoteDescriptorLocked(RunLaunchDescriptor descriptor)
+    private static string ValidateRemoteDescriptorLocked(RunLaunchDescriptor descriptor, bool matchesPairLaunch, out bool resyncPair)
     {
+        resyncPair = false;
         if (_role != NetRole.Client)
             return "local peer is not a client";
         if (!descriptor.TryValidate(out var validationError))
@@ -890,6 +922,13 @@ internal static class RunLaunchCoordinator
         {
             return $"launch protocol {descriptor.ProtocolVersion} does not match {BuildInfo.NetworkProtocolVersion}";
         }
+        if (!matchesPairLaunch)
+        {
+            resyncPair = true;
+            return "run commit does not match the accepted pair launch";
+        }
+        if (!LobbySession.CanStartLootMode(descriptor.CoopMode))
+            return LobbySession.SharedLootUnavailable(russian: false);
         if (_remoteDescriptor != null &&
             descriptor.Sequence == _remoteDescriptor.Sequence &&
             !_remoteDescriptor.HasSameIdentity(descriptor))
@@ -908,6 +947,8 @@ internal static class RunLaunchCoordinator
             current.RunSeed != incoming.RunSeed ||
             !string.Equals(current.LaunchKind, incoming.LaunchKind, StringComparison.Ordinal) ||
             current.Difficulty != incoming.Difficulty ||
+            current.CoopDifficulty != incoming.CoopDifficulty ||
+            current.CoopMode != incoming.CoopMode ||
             current.BossCells != incoming.BossCells ||
             current.BossRush != incoming.BossRush ||
             current.DlcFlags != incoming.DlcFlags ||
@@ -941,6 +982,27 @@ internal static class RunLaunchCoordinator
         return string.Empty;
     }
 
+    // Without a link (the partner already left) there is no connection to remember the retired run on.
+    internal static int RetirePairLaunch(NetNode.PairLink? pair)
+    {
+        lock (Sync)
+        {
+            int hostSequence = _hostDescriptor?.Sequence ?? 0;
+            if (pair != null && _remoteDescriptor is { } descriptor &&
+                (pair.RetiredSessionId != descriptor.SessionId || descriptor.RunId > pair.RetiredRunId))
+            {
+                pair.RetiredSessionId = descriptor.SessionId;
+                pair.RetiredRunId = descriptor.RunId;
+            }
+            ClearLaunchLocked();
+            if (_state.Phase == CoopSessionPhase.Playing)
+                TryTransitionLocked(CoopSessionPhase.RunEnded, "pair_save_quit");
+            ReturnToLobbyLocked("pair_title");
+            Monitor.PulseAll(Sync);
+            return hostSequence;
+        }
+    }
+
     private static void ResetLocked(NetRole role, string reason)
     {
         _role = role;
@@ -948,6 +1010,16 @@ internal static class RunLaunchCoordinator
         _stateSequence = 0;
         _hostSessionId = role == NetRole.Host ? Guid.NewGuid() : Guid.Empty;
         _nextRunId = 0;
+        ClearLaunchLocked();
+
+        if (role != NetRole.None)
+            TryTransitionLocked(CoopSessionPhase.Lobby, reason);
+
+        Monitor.PulseAll(Sync);
+    }
+
+    private static void ClearLaunchLocked()
+    {
         _pendingLaunchIntent = new PendingLaunchIntent(PendingLaunchAction.NewGame, false, false);
         _hostDescriptor = null;
         _remoteDescriptor = null;
@@ -957,13 +1029,10 @@ internal static class RunLaunchCoordinator
         _localReadySequence = 0;
         _remoteReadySequence = 0;
         _localQueuedSequence = 0;
+        KeepDisplacedRunLocked(null, 0);
         ClearAckLocked();
         ClearQueuedLocked();
 
-        if (role != NetRole.None)
-            TryTransitionLocked(CoopSessionPhase.Lobby, reason);
-
-        Monitor.PulseAll(Sync);
     }
 
     private static void EnsureLobbyLocked(string reason)
@@ -1013,6 +1082,89 @@ internal static class RunLaunchCoordinator
             default:
                 return false;
         }
+    }
+
+    /// <summary>
+    /// Host: the sequence of a commit that displaced the live run and has not started its native load
+    /// (a pending or expired Boss Rush door commit), or 0.
+    /// </summary>
+    internal static int GetDisplacingHostSequence()
+    {
+        lock (Sync)
+        {
+            return _role == NetRole.Host && _displacedRun != null &&
+                   _state.Phase == CoopSessionPhase.TransitionCommitted &&
+                   _hostDescriptor?.Sequence == _displacingSequence
+                ? _displacingSequence
+                : 0;
+        }
+    }
+
+    internal static int GetPlayingRunSequence()
+    {
+        lock (Sync)
+        {
+            if (_state.Phase == CoopSessionPhase.TransitionCommitted)
+                return _displacedRun?.Descriptor.Sequence ?? 0;
+            if (_state.Phase is not (CoopSessionPhase.Playing or CoopSessionPhase.LoadingLevel)) return 0;
+            return (_role == NetRole.Host ? _hostDescriptor : _remoteDescriptor)?.Sequence ?? 0;
+        }
+    }
+
+    // Read before a commit changes the phase. A commit from a live run displaces that run; a commit that
+    // replaces a still-pending transition keeps the run the first one displaced; a lobby commit displaces none.
+    private static DisplacedRun? CaptureDisplacedRunLocked(RunLaunchDescriptor? current, int executedSequence)
+    {
+        if (_state.Phase == CoopSessionPhase.TransitionCommitted)
+            return _displacedRun;
+        if (current == null || _state.Phase is not (CoopSessionPhase.Playing or CoopSessionPhase.LoadingLevel))
+            return null;
+        return new DisplacedRun(current, _state.Phase, executedSequence, _localReadySequence, _remoteReadySequence,
+            _localQueuedSequence);
+    }
+
+    private static void KeepDisplacedRunLocked(DisplacedRun? run, int displacingSequence)
+    {
+        _displacedRun = run;
+        _displacingSequence = run == null ? 0 : displacingSequence;
+    }
+
+    // The commit that displaced a live run was cancelled before its load. The caller restores the descriptor and
+    // executed sequence of its role. TransitionCommitted never armed or disarmed the save guard, so the phase
+    // goes back without the guard notification and its file I/O.
+    private static DisplacedRun? ResumeDisplacedRunLocked(int cancelledSequence, string reason)
+    {
+        var run = _displacedRun;
+        if (run == null || cancelledSequence != _displacingSequence ||
+            _state.Phase != CoopSessionPhase.TransitionCommitted)
+        {
+            KeepDisplacedRunLocked(null, 0);
+            return null;
+        }
+
+        var stateSequence = ++_stateSequence;
+        if (!_state.TryTransition(run.Phase, stateSequence, reason, out var error))
+        {
+            _log?.Warning(
+                "[NetMod][RunLaunch] Could not resume seq={Sequence} after cancelled seq={Cancelled}: {Error}",
+                run.Descriptor.Sequence,
+                cancelledSequence,
+                error);
+            KeepDisplacedRunLocked(null, 0);
+            return null;
+        }
+
+        KeepDisplacedRunLocked(null, 0);
+        _localReadySequence = run.LocalReadySequence;
+        _remoteReadySequence = run.RemoteReadySequence;
+        _localQueuedSequence = run.LocalQueuedSequence;
+        _log?.Information(
+            "[NetMod][RunLaunch] Resumed run seq={Sequence} seed={Seed} phase={Phase} after cancelled seq={Cancelled}",
+            run.Descriptor.Sequence,
+            run.Descriptor.RunSeed,
+            run.Phase,
+            cancelledSequence);
+        return run;
     }
 
     private static void ReturnToLobbyLocked(string reason)

@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using dc.pr;
@@ -7,8 +7,10 @@ using HaxeProxy.Runtime;
 using Newtonsoft.Json;
 using ModCore.Utilities;
 using Microsoft.Win32;
+using DeadCellsMultiplayerMod.Mobs.MobsSynchronization;
 using DeadCellsMultiplayerMod.MultiplayerModUI.Connection;
 using DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI;
+using DeadCellsMultiplayerMod.PortableCore;
 using ModCore.Modules;
 
 namespace DeadCellsMultiplayerMod
@@ -35,17 +37,31 @@ namespace DeadCellsMultiplayerMod
             return SteamConnect.TryCopyLobbyCodeToClipboard(code);
         }
 
-        internal static void AbortClientWorldSync(string reason)
+        internal static void AbortClientWorldSync(string reason, NetNode? expectedNet = null, Action<NetNode>? onRetired = null)
         {
             if (CurrentRole != NetRole.Client)
                 return;
 
+            expectedNet ??= NetRef;
+            if (expectedNet == null) return;
+            long generation;
+            lock (expectedNet.RestartSync)
+            {
+                if (!ReferenceEquals(NetRef, expectedNet) || expectedNet.RestartPending) return;
+                generation = expectedNet.Restart.Generation;
+            }
+            QueueOrdinaryWorldExit(expectedNet, generation, reason, onRetired);
+        }
+
+        private static void QueueOrdinaryWorldExit(NetNode expectedNet, long generation, string reason, Action<NetNode>? onRetired = null)
+        {
             var safeReason = string.IsNullOrWhiteSpace(reason) ? "authoritative world sync failed" : reason.Trim();
             MainThreadPump.EnqueueCriticalMainThreadCoalesced("game:abort-world-desync", () =>
             {
-                if (CurrentRole != NetRole.Client)
+                if (CurrentRole != NetRole.Client || !expectedNet.TryRetireOrdinaryWorld(generation))
                     return;
 
+                onRetired?.Invoke(expectedNet);
                 _log?.Error("[NetMod][LevelSync] Aborting client session instead of continuing a divergent world: {Reason}", safeReason);
                 try
                 {
@@ -67,12 +83,19 @@ namespace DeadCellsMultiplayerMod
 
         internal static void ForceExitToMainMenu()
         {
+            if (ClosingClientWorld && _pendingClientLoad is { Creating: true } load)
+            {
+                load.ReturnAfterCreation = true;
+                return;
+            }
             try
             {
                 var boot = dc.Boot.Class?.ME;
                 if (boot != null)
                 {
-                    boot.returnToMainMenu();
+                    _returningFromClientLoad = ClosingClientWorld;
+                    try { boot.returnToMainMenu(); }
+                    finally { _returningFromClientLoad = false; }
                     return;
                 }
             }
@@ -121,24 +144,42 @@ namespace DeadCellsMultiplayerMod
                 screen.clearMenu();
 
                 UiBegin();
+                PublishLobbyDifficulty();
+                if (DrawPairPanel(screen, true)) return;
                 if (_menuTransport == ConnectionTransport.Steam)
                     UiInfo(Localize("Steam lobby — invite friends, then launch when everyone is Ready."), 0x9098A8);
                 else
                     UiInfo(Localize("LAN lobby — waiting for players. Launch unlocks when everyone is Ready."), 0x9098A8);
                 if (!string.IsNullOrEmpty(_hostRefusalNotice))
                     UiInfo(_hostRefusalNotice, 0xFF9090);
-                var multiplayerSaveLabel = GetMultiplayerSaveButtonLabel();
+                if (_pairNotice != null) PairInfo(_pairNotice, 0xFFD080);
+                var waitingText = HostPairWaitingText();
+                if (waitingText != null) PairInfo(waitingText, 0xFFD080);
                 var continueLabel = GetContinueButtonLabel(screen);
                 var startLabel = GetStartNormalModeButtonLabel();
-                var canLaunch = AllPlayersReady();
+                var canLaunch = AllPlayersReady() && waitingText == null;
                 var continueCompatible = IsHostContinueCompatible(out var continueBlockReason);
-                var canContinue = canLaunch && continueCompatible;
-                var disabledContinueReason = canLaunch ? continueBlockReason : "Not all players ready";
+                var canSelect = waitingText == null && CanChangeDifficulty();
+                var canContinue = continueCompatible && (canLaunch || (canSelect &&
+                    !IsSelectedHostLaunch(PendingLaunchAction.LoadSave, ResolveCurrentSaveIsCustom(screen))));
+                var disabledContinueReason = waitingText ?? (continueCompatible ? "Not all players ready" : continueBlockReason);
+                if (!continueCompatible && continueBlockReason == "Client has no continue save")
+                {
+                    disabledContinueReason = PairText("Guest has no matching slot save. Start in Pair progress to continue together.",
+                        "У гостя нет сохранения слота. Чтобы продолжить вдвоём, начните в режиме «Прогресс пары».");
+                    PairInfo(disabledContinueReason, 0xFFD080);
+                }
+                UiInfo($"Selected mode: {GetPendingLaunchSummaryLabel()}", 0xE0E0E0);
                 UiButton(continueLabel, () => ContinueHostRun(screen), canContinue ? Localize("Continue the selected multiplayer save") : Localize(disabledContinueReason), canContinue);
-                UiButton(startLabel, () => StartHostRunNormalMode(screen), GetText.Instance.GetString("Launch game"), canLaunch, 0x59D5FF);
-                UiButton("Custom Mode", () => OpenHostCustomMode(screen), Localize("Configure and launch multiplayer custom mode"), canLaunch);
+                UiButton(startLabel, () => StartHostRunNormalMode(screen), GetText.Instance.GetString("Launch game"),
+                    canLaunch || (canSelect && !IsSelectedHostLaunch(PendingLaunchAction.NewGame, custom: false)), 0x59D5FF);
+                UiButton("Custom Mode", () => OpenHostCustomMode(screen), Localize("Configure and launch multiplayer custom mode"),
+                    canLaunch || (canSelect && !IsSelectedHostLaunch(PendingLaunchAction.NewGame, custom: true)));
+                DrawHostDifficulty(screen, pair: false);
                 UiButton(GetReadyButtonLabel(), () => ToggleLocalReadyFromMenu(screen), Localize("Toggle your ready state"));
-                UiButton(multiplayerSaveLabel, () => OpenMultiplayerSlotMenu(screen), Localize("Choose multiplayer save slot"));
+                UiButton(GetMultiplayerSaveButtonLabel(), () => OpenMultiplayerSlotMenu(screen), Localize("Choose multiplayer save slot"));
+                DrawPairOfferNotice();
+                UiButton(PairMenuLabel, () => ShowPairOptions(screen), PairMenuLabel);
                 if (_menuTransport == ConnectionTransport.Steam && _steamLobbyId != 0UL)
                 {
                     UiButton(
@@ -150,7 +191,6 @@ namespace DeadCellsMultiplayerMod
                 {
                     var transport = _menuTransport;
                     StopNetworkFromMenu();
-                    SetRole(NetRole.None);
                     _menuSelection = NetRole.None;
                     // Return to the setup screen that led here — never hide ConnectionUI after Show*.
                     if (transport == ConnectionTransport.Lan)
@@ -204,15 +244,20 @@ namespace DeadCellsMultiplayerMod
                 screen.clearMenu();
 
                 UiBegin();
+                if (DrawPairPanel(screen, false)) return;
                 UiInfo(Localize("Connected — ready up and wait for the host to launch."), 0x9098A8);
-                UiInfo($"Selected mode: {GetPendingLaunchSummaryLabel(screen)}", 0xE0E0E0);
+                if (_pairNotice != null) PairInfo(_pairNotice, 0xFFD080);
+                UiInfo($"Selected mode: {GetPendingLaunchSummaryLabel()}", 0xE0E0E0);
+                int revision = DrawClientDifficulty(pair: false);
                 if (_menuTransport == ConnectionTransport.Steam)
                     UiInfo(Localize("Transport: Steam"), 0x8A93A6);
                 else
                     UiInfo(Localize("Transport: LAN"), 0x8A93A6);
-                UiButton(GetReadyButtonLabel(), () => ToggleLocalReadyFromMenu(screen), Localize("Toggle your ready state"));
-                var multiplayerSaveLabel = GetMultiplayerSaveButtonLabel();
-                UiButton(multiplayerSaveLabel, () => OpenMultiplayerSlotMenu(screen), Localize("Choose multiplayer save slot"));
+                UiButton(GetReadyButtonLabel(), () => ToggleLocalReadyFromMenu(screen, revision),
+                    Localize("Toggle your ready state"), revision > 0);
+                UiButton(GetMultiplayerSaveButtonLabel(), () => OpenMultiplayerSlotMenu(screen), Localize("Choose multiplayer save slot"));
+                DrawPairOfferNotice();
+                UiButton(PairMenuLabel, () => ShowPairOptions(screen), PairMenuLabel);
                 UiButton(
                     GetText.Instance.GetString("Disconnect"),
                     () =>
@@ -280,9 +325,9 @@ namespace DeadCellsMultiplayerMod
         internal static void DisconnectFromMenu(TitleScreen screen, bool restoreTitle = true)
         {
             StopNetworkFromMenu();
-            ResetClientConnectState();
+            LeavePairSelection();
+            _pairNotice = null;
             _menuSelection = NetRole.None;
-            ResetSteamState();
             _inHostStatusMenu = false;
             _inClientWaitingMenu = false;
             if (restoreTitle)
@@ -301,22 +346,64 @@ namespace DeadCellsMultiplayerMod
             }
         }
 
-        internal static void StopNetworkFromMenu()
+        internal enum SessionExit { Menu, RemoteDisconnect, WorldExit, Replacement, ProcessExit }
+
+        internal static void StopNetworkFromMenu() => EndNetworkSession(SessionExit.Menu);
+
+        internal static void EndNetworkSession(SessionExit exit)
         {
-            _hostRefusalNotice = null;
-            ResetHostDisconnectCountdown();
-            try
-            {
-                ModEntry.Instance?.StopNetworkFromMenu();
-            }
-            catch { }
+            var node = NetRef ?? ModEntry._net;
+            bool processExit = exit == SessionExit.ProcessExit;
             lock (Sync)
             {
+                if (_role == NetRole.Client && (_inActualRun || ClientLoadingLocked() || exit == SessionExit.WorldExit))
+                    ClosingClientWorld = true;
+            }
+            try
+            {
+                if (exit == SessionExit.Menu || (exit == SessionExit.WorldExit && node?.IsHost == true))
+                {
+                    NotifyPairBeforeExit();
+                    if (node != null)
+                    {
+                        _log?.Information(node.IsHost ? "[NetMod] Disposing host server..." : "[NetMod] Disconnecting client from host...");
+                        node.SendControlAndFlush(node.IsHost ? "KICK" : "BYE", exit == SessionExit.WorldExit ? 320 : 500);
+                    }
+                }
+            }
+            catch (Exception ex) { _log?.Warning("[NetMod] Session exit notification failed: {Message}", ex.Message); }
+
+            // The co-op run (difficulty and Shared Loot) ends once here, after the pair notice and before the node is
+            // released. A menu stop is "stop-network" and a world exit is "world-exit". A replacement or a start failure
+            // follows the caller's own EndRun("start-network"/"start-host"); losing the host keeps the client's run until
+            // the title ends it; process exit must not touch hooks or native loot.
+            if (exit is SessionExit.Menu or SessionExit.WorldExit)
+            {
+                try { TwinCells.Difficulty.CoopDifficultyHooks.EndRun(exit == SessionExit.WorldExit ? "world-exit" : "stop-network"); }
+                catch (Exception ex) { _log?.Warning("[NetMod] Session cleanup failed: {Message}", ex.Message); }
+            }
+
+            try { ModEntry.ReleaseSessionOwner(processExit); }
+            catch (Exception ex) { _log?.Warning("[NetMod] Session cleanup failed: {Message}", ex.Message); }
+            lock (Sync)
+            {
+                _serverSeed = _remoteSeed = null;
+                _remoteSeedSequence = 0;
+                _consumedRemoteSeedSequence = 0;
+                _remoteLaunchKind = string.Empty;
+                ClearPrecommittedHostRunSeedLocked();
+                ClearClientRestartPending();
+                ClearAuthoritativePendingNewGameLaunch();
+                InvalidateGeneratePayloadCacheLocked();
+                _cachedLevelDescSync = null;
                 ResetLobbyLaunchStateLocked();
                 ResetRemoteCoopStateLocked();
+                ResetLobbyReadyStateLocked();
             }
-            ResetLobbyReadyState();
-            ResetSteamState();
+            _hostRefusalNotice = null;
+            ResetHostDisconnectCountdown();
+            // Replacement already has the transport selection and request of its next join.
+            if (!processExit && exit != SessionExit.Replacement) ResetSteamState();
         }
 
         internal static void EditUsername(TitleScreen screen)
@@ -334,6 +421,13 @@ namespace DeadCellsMultiplayerMod
         public static void NotifyRemoteConnected(NetRole role)
         {
             ResetHostDisconnectCountdown();
+            if (TwinCells.Pairs.PairMode.Enabled) NetRef?.StartPair();
+            if (role == NetRole.Host)
+            {
+                if (TwinCells.Pairs.PairMode.Enabled && NetRef is { PairPlayPending: false, PairPlaying: false })
+                    DifficultySession.TryReviseSharedLootOffer(DifficultySession.Revision);
+                PublishLobbyDifficulty(resend: true);
+            }
             SendUsernameToRemote();
             SendLocalReadyState();
             SendCoopStateToRemote();
@@ -350,7 +444,7 @@ namespace DeadCellsMultiplayerMod
                 }
                 ConnectionUI.NotifyConnectionsChanged();
 
-                if (_menuSelection == NetRole.Host)
+                if (_menuSelection == NetRole.Host && !IsMultiplayerSaveMenuOpen)
                 {
                     var ts = GetTitleScreen();
                     if (ts != null) ShowHostStatusMenu(ts);
@@ -359,7 +453,7 @@ namespace DeadCellsMultiplayerMod
             else if (role == NetRole.Client)
             {
                 ConnectionUI.NotifyConnectionsChanged();
-                if (_menuSelection == NetRole.Client)
+                if (_menuSelection == NetRole.Client && !IsMultiplayerSaveMenuOpen)
                 {
                     var ts = GetTitleScreen();
                     if (ts != null) ShowClientWaitingMenu(ts);
@@ -391,7 +485,7 @@ namespace DeadCellsMultiplayerMod
 
         internal static void NotifyClientConnectAttempt(int attempt)
         {
-            if (_menuSelection == NetRole.Client)
+            if (_menuSelection == NetRole.Client && !IsMultiplayerSaveMenuOpen)
             {
                 var ts = GetTitleScreen();
                 if (ts != null) ShowClientWaitingMenu(ts);
@@ -400,8 +494,9 @@ namespace DeadCellsMultiplayerMod
 
         internal static void NotifyClientConnectFailed()
         {
+            if (RetireForSelectedSteamJoin())
+                return;
             StopNetworkFromMenu();
-            ResetClientConnectState();
             _menuSelection = NetRole.Client;
 
             var ts = GetTitleScreen();
@@ -410,6 +505,15 @@ namespace DeadCellsMultiplayerMod
 
         public static void NotifyRemoteDisconnected(NetRole role)
         {
+            var restartNode = NetRef;
+            if (role == NetRole.Client && IsRestartInFlight(restartNode))
+            {
+                FailNativeRestart(restartNode!, "disconnected");
+                AdvanceRestart(restartNode!);
+                return;
+            }
+            if (role == NetRole.Client && RetireForSelectedSteamJoin())
+                return;
             // Clear launch ACK/queued/ready state before any reconnect can reuse this NetNode.
             // This matters when one peer restarts its process while the other peer stays alive.
             try { RunLaunchCoordinator.OnRemoteDisconnected(role); } catch { }
@@ -419,6 +523,7 @@ namespace DeadCellsMultiplayerMod
             {
                 var disconnectedName = string.IsNullOrWhiteSpace(_remoteUsername) ? Localize("Guest") : _remoteUsername.Trim();
                 MultiplayerUI.PushSystemMessage(FormatLocalized("{0} disconnected from the server.", disconnectedName));
+                NotifyPairBeforeExit();
                 _remoteUsername = "guest";
                 ResetLobbyReadyState();
                 lock (Sync)
@@ -427,7 +532,7 @@ namespace DeadCellsMultiplayerMod
                 }
                 _genArrived = false;
                 _seedArrived = false;
-                if (_menuSelection == NetRole.Host)
+                if (_menuSelection == NetRole.Host && !IsMultiplayerSaveMenuOpen)
                 {
                     var ts = GetTitleScreen();
                     if (ts != null) ShowHostStatusMenu(ts);
@@ -438,30 +543,28 @@ namespace DeadCellsMultiplayerMod
                 return;
             }
 
-            bool wasInRun;
+            bool wasInRun, wasLoading;
             lock (Sync)
             {
                 wasInRun = _inActualRun;
-                ResetLobbyLaunchStateLocked();
+                wasLoading = ClientLoadingLocked();
             }
 
             var saved = true;
-            if (wasInRun)
+            var disconnectedLaunch = wasInRun && !wasLoading ? RunLaunchCoordinator.GetCurrentRemoteDescriptor() : null;
+            if (wasInRun && !wasLoading)
                 saved = TrySaveClientWorldBeforeHostAutoExit("host_disconnect");
 
-            SetRole(NetRole.None);
-            NetRef = null;
+            EndNetworkSession(SessionExit.RemoteDisconnect);
             _menuSelection = NetRole.None;
-            ResetSteamState();
-            ClearNetworkCaches();
             _inHostStatusMenu = false;
             _inClientWaitingMenu = false;
             _remoteUsername = "guest";
-            ResetLobbyReadyState();
-            _genArrived = false;
             MultiplayerUI.PushSystemMessage(Localize("Host disconnected from server."));
-            if (wasInRun)
-                StartHostDisconnectCountdown(savePending: !saved);
+            if (wasLoading)
+                ForceExitToMainMenu();
+            else if (wasInRun)
+                StartHostDisconnectCountdown(disconnectedLaunch, savePending: !saved);
 
             MainThreadPump.EnqueueMainThreadCoalesced("ui:refresh-layout-after-disconnect", () => ConnectionUI.RefreshLayoutAfterDisconnect());
             RequestLobbyMenuRefresh();
@@ -505,7 +608,8 @@ namespace DeadCellsMultiplayerMod
             RefreshPlayersDisplayFromNetwork();
             if (_playersDisplay.Count == 0)
                 return false;
-            return _playersDisplay.All(p => p.Ready);
+            return _playersDisplay.All(p => p.Ready) &&
+                (NetRef is not { IsHost: true } net || net.HasDifficultyConsent(DifficultySession.Revision));
         }
 
         internal static void ClearNetworkCaches()
@@ -518,15 +622,32 @@ namespace DeadCellsMultiplayerMod
             }
         }
 
+        // A Steam lookup the player selected from a lobby replaces that lobby's node. When the old
+        // node ends first, retire it as that replacement and keep the lookup and its selection.
+        // In a run or load, the ordinary host-loss exit owns the world and the lookup is cancelled.
+        private static bool RetireForSelectedSteamJoin()
+        {
+            var node = NetRef ?? ModEntry._net;
+            if (node == null || !ReferenceEquals(node, _steamJoinReplaces) || !_steamJoinLobbyResolvePending ||
+                _menuSelection != NetRole.Client || _menuTransport != ConnectionTransport.Steam)
+                return false;
+            lock (Sync)
+            {
+                if (_inActualRun || ClientLoadingLocked())
+                    return false;
+            }
+            _log?.Information("[NetMod][Steam] Previous lobby connection ended while the selected invite resolves");
+            EndNetworkSession(SessionExit.Replacement);
+            ConnectionUI.NotifyConnectionsChanged();
+            return true;
+        }
+
         internal static void ResetSteamState()
         {
-            var lobbyId = _steamLobbyId;
-            if (lobbyId != 0UL)
-            {
-                try { SteamConnect.LeaveLobby(lobbyId); } catch { }
-            }
-            try { SteamConnect.StopHostLobbyWorker(); } catch { }
-            _steamLobbyId = 0;
+            ++_steamStartRequest;
+            _steamJoinLobbyResolvePending = false;
+            _steamJoinReplaces = null;
+            if (TakeSteamCleanup(0) is { } cleanup) _ = Task.Run(cleanup);
             _steamLobbyCode = string.Empty;
             _steamHostSteamId = 0UL;
             ConnectionUI.NotifyConnectionsChanged();
@@ -534,7 +655,24 @@ namespace DeadCellsMultiplayerMod
                 _menuTransport = ConnectionTransport.Lan;
         }
 
-        internal static void StartHostDisconnectCountdown(bool savePending = false)
+        // Capture only the old lobby and process. A later reset or quick rejoin may
+        // already have published a replacement by the time the SDK monitor is free.
+        internal static Action? TakeSteamCleanup(ulong bridgeLobby)
+        {
+            var lobby = Interlocked.Exchange(ref _steamLobbyId, 0);
+            var stop = SteamConnect.TakeHostLobbyWorker();
+            if (lobby == 0 || lobby == bridgeLobby) return stop;
+            return () =>
+            {
+                ModEntry.RunSteamNetworkingSerialized(() =>
+                {
+                    if (Volatile.Read(ref _steamLobbyId) != lobby) SteamConnect.LeaveLobby(lobby);
+                });
+                stop?.Invoke();
+            };
+        }
+
+        internal static void StartHostDisconnectCountdown(RunLaunchDescriptor? disconnectedLaunch, bool savePending)
         {
             var now = DateTime.UtcNow;
             _hostDisconnectCountdownActive = true;
@@ -553,6 +691,10 @@ namespace DeadCellsMultiplayerMod
                 _hostDisconnectSaveRetryAt = DateTime.MinValue;
                 _hostDisconnectSaveDeadline = DateTime.MinValue;
             }
+            // A rejoined Game can reach credits without having called the story hooks yet.
+            // Bind the departing launch to the countdown's Game before credits can stop.
+            if (disconnectedLaunch != null && _hostDisconnectCountdownGameRef?.TryGetTarget(out var game) == true)
+                MobsSynchronization.TrySelectStoryAchievementRun(game, disconnectedLaunch);
             MultiplayerUI.PushSystemMessage(FormatLocalized("Back to menu in {0}...", HostDisconnectCountdownSeconds));
         }
 
@@ -577,6 +719,7 @@ namespace DeadCellsMultiplayerMod
             {
                 _log?.Information("[NetMod] Host-disconnect auto-exit canceled because client already left the run");
                 ResetHostDisconnectCountdown();
+                ClosingClientWorld = false;
                 return;
             }
 
@@ -666,6 +809,11 @@ namespace DeadCellsMultiplayerMod
 
         internal static bool TrySaveClientWorldBeforeHostAutoExit(string reason)
         {
+            if (TwinCells.Pairs.PairMode.Enabled)
+            {
+                GameDataSync.ClearRemoteSerializerState(restoreLocal: true, reason: "pair_disconnect");
+                return true;
+            }
             try
             {
                 var main = dc.Main.Class.ME;
@@ -720,9 +868,21 @@ namespace DeadCellsMultiplayerMod
             }
         }
 
+        internal static string? HostPairWaitingText()
+        {
+            if (TwinCells.Pairs.PairMode.Bound is not { Host: true, HasPending: true } session) return null;
+            return session.HasPending ? TwinCells.Pairs.PairSession.WaitingText(TwinCells.UI.GameLanguage.IsRussian()) : null;
+        }
+
+        internal static void NotifyPairBeforeExit()
+        {
+            TwinCells.Pairs.PairMode.Bound?.PeerDisconnected();
+            if (HostPairWaitingText() is { } text) MultiplayerUI.PushSystemMessage(text);
+        }
+
         internal static string Localize(string message)
         {
-            return GetText.Instance.GetString(message);
+            return GetText.Instance?.GetString(message) ?? message;
         }
 
         internal static string FormatLocalized(string format, params object[] args)
@@ -766,15 +926,22 @@ namespace DeadCellsMultiplayerMod
                     _log?.Information("[NetMod] Client received raw LevelDesc: {Json}", payload.rawDesc);
                 }
 
-                ApplyReceivedPendingLaunch(payload.launchAction, payload.launchCustom, payload.launchStreamEnabled);
-                if (!string.IsNullOrWhiteSpace(payload.coopId))
-                    ReceiveRemoteCoopState(1, payload.coopId, payload.hostHasContinueSave);
-                lock (Sync)
+                // Cached GEN supplies world data. A committed restart join can also
+                // replace the earlier Continue action while retaining the current offer.
+                var net = NetRef;
+                if (net is not { HasRemoteLaunchMode: true })
                 {
-                    _receivedLaunchPayload = true;
-                    _receivedNewCoopWorldPrepared = payload.newCoopWorldPrepared;
+                    ApplyReceivedPendingLaunch(payload.launchAction, payload.launchCustom, payload.launchStreamEnabled);
+                    if (!string.IsNullOrWhiteSpace(payload.coopId))
+                        ReceiveRemoteCoopState(1, payload.coopId, payload.hostHasContinueSave);
+                    lock (Sync)
+                    {
+                        _receivedLaunchPayload = true;
+                        _receivedNewCoopWorldPrepared = payload.newCoopWorldPrepared;
+                    }
+                    TryStoreRemoteCoopIdForPendingNewGame();
                 }
-                TryStoreRemoteCoopIdForPendingNewGame();
+                net?.ResolveRestartJoinLaunch(payload.launchAction, payload.levelDesc?.LevelId);
 
                 lock (Sync)
                 {
@@ -864,6 +1031,14 @@ namespace DeadCellsMultiplayerMod
             _mpPort = 1234;
             _playerId = Guid.NewGuid().ToString("N");
             SaveConfig();
+        }
+
+        internal static TwinCells.Pairs.LanIdentity OpenPairLanIdentity()
+        {
+            var directory = Path.Combine(Path.GetDirectoryName(GetConfigPath())!, "pair-identity");
+            var identity = TwinCells.Pairs.LanIdentity.Open(directory, _playerId);
+            _playerId = identity.Id.Value[4..];
+            return identity;
         }
 
         internal static void SaveConfig()
@@ -1068,15 +1243,6 @@ namespace DeadCellsMultiplayerMod
             key = line.Substring(1, keyEnd - 1);
             value = line.Substring(valueStart + 1, valueEnd - valueStart - 1);
             return true;
-        }
-
-        internal static void ResetClientConnectState()
-        {
-            lock (Sync)
-            {
-                _pendingClientRestartSeed = null;
-                _pendingClientRestartReason = string.Empty;
-            }
         }
 
         internal static void HandleTextInputClipboardShortcuts()
@@ -1464,6 +1630,16 @@ namespace DeadCellsMultiplayerMod
         /// <summary>Renders the current ConnectionUI screen.</summary>
         internal static void UiCommit(bool showLobby = false, bool hubLayout = false)
         {
+            // Shown on every lobby rebuild while this pair store stays open (not once): the in-run HUD is not
+            // available at the title, so the lobby line is the notice.
+            if ((showLobby || _pairOptions) && TwinCells.Pairs.PairMode.Bound?.Store.DraftRecovered == true)
+            {
+                var message = TwinCells.UI.GameLanguage.IsRussian()
+                    ? "Повреждённый черновик пары перемещён в карантин. Открыто последнее подтверждённое сохранение."
+                    : "The damaged pair draft was moved to quarantine. Opened the last confirmed save.";
+                PairInfo(message, 0xFFD080);
+            }
+            if (showLobby && _storageNotice is { } notice) PairInfo(notice, 0xFFD080);
             ConnectionUI.CommitMenu(showLobby, hubLayout);
         }
 

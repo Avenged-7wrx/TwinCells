@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using DeadCellsMultiplayerMod.Interaction;
+using DeadCellsMultiplayerMod.Mobs.MobsSynchronization;
 
 public sealed partial class NetNode
 {
@@ -14,6 +15,7 @@ public sealed partial class NetNode
     }
 
     private const int RetainedConsumedListCapacity = 1024;
+    [ThreadStatic] private static HashSet<object>? lootBatchesInUse;
 
     private static List<T> RentConsumedList<T>(int minCapacity = 0)
     {
@@ -31,6 +33,7 @@ public sealed partial class NetNode
         if (list == null || ReferenceEquals(list, EmptyListCache<T>.Instance))
             return;
 
+        lootBatchesInUse?.Remove(list);
         list.Clear();
         if (list.Capacity > RetainedConsumedListCapacity)
             list = new List<T>(RetainedConsumedListCapacity);
@@ -75,6 +78,45 @@ public sealed partial class NetNode
         }
     }
 
+    internal bool TryGetDownedRoom(int userId, long receivedAt, out string? levelId, out int? roomId)
+    {
+        levelId = null;
+        roomId = null;
+        if (IsSupersededNetworkSession() || RestartPending) return false;
+        if (_role == NetRole.Host)
+        {
+            lock (_clientsLock)
+            {
+                if (_useSteamTransport
+                    ? !_steamClients.TryGetValue(userId, out var steam) || !steam.HandshakeComplete || steam.Retired
+                    : !_clients.TryGetValue(userId, out var tcp) || !tcp.HandshakeComplete || tcp.Refused)
+                    return false;
+                return ReadDownedRoom(userId, receivedAt, out levelId, out roomId);
+            }
+        }
+        return ReadDownedRoom(userId, receivedAt, out levelId, out roomId);
+    }
+
+    private bool ReadDownedRoom(int userId, long receivedAt, out string? levelId, out int? roomId)
+    {
+        lock (_sync)
+        {
+            levelId = null;
+            roomId = null;
+            // A slot and its game-thread body can outlive the peer or a same-ID world restart.
+            if (RestartPending || !_hasRemote || !_remotes.TryGetValue(userId, out var state) ||
+                !state.MotionDown || receivedAt < state.DownedSinceTicks) return false;
+            if ((state.HasLegacyLevel || state.UsesLevelEpoch) && state.AnnouncedLevelId != null &&
+                state.AnnouncedLevelId != state.DownedLevelId) return false;
+            if (state.HasRoom)
+            {
+                levelId = state.RoomLevelId;
+                roomId = state.RoomId;
+            }
+            return true;
+        }
+    }
+
     public bool TryConsumeRemoteSnapshot(out List<RemoteSnapshot> snapshot)
     {
         lock (_sync)
@@ -88,15 +130,12 @@ public sealed partial class NetNode
             snapshot = RentConsumedList<RemoteSnapshot>(_remotes.Count);
             foreach (var state in _remotes.Values)
             {
-                if (!state.HasRemote || !state.HasPosition)
+                if (!state.HasRemote || !state.HasDisplayPosition)
                     continue;
 
-                var hasAnim = state.HasAnim;
+                var hasAnim = state.TryTakeAnimation(out var anim);
                 var hasHeadAnim = state.HasHeadAnim;
                 var hasRoom = state.HasRoom;
-                var anim = hasAnim ? state.Anim : null;
-                var animQueue = hasAnim ? state.AnimQueue : null;
-                var animG = hasAnim ? state.AnimG : null;
                 var headAnim = hasHeadAnim ? state.HeadAnim : null;
                 var roomLevelId = hasRoom ? state.RoomLevelId : null;
                 var roomId = hasRoom ? state.RoomId : null;
@@ -110,16 +149,14 @@ public sealed partial class NetNode
                     roomLevelId,
                     roomId,
                     hasRoom,
-                    anim,
-                    animQueue,
-                    animG,
+                    anim.Name,
+                    anim.Queue,
+                    anim.G,
                     hasAnim,
                     state.Username,
                     headAnim,
                     hasHeadAnim));
 
-                if (hasAnim)
-                    state.HasAnim = false;
                 if (hasHeadAnim)
                     state.HasHeadAnim = false;
             }
@@ -160,6 +197,7 @@ public sealed partial class NetNode
     {
         lock (_sync)
         {
+            TrackedMobAliasCache.Reset(); // A wire epoch can change without rebuilding the local level.
             _pendingMobStates.Clear();
             _pendingMobMoves.Clear();
             _pendingMobHits.Clear();
@@ -179,15 +217,16 @@ public sealed partial class NetNode
     {
         lock (_sync)
         {
+            CutPositionWorld();
             foreach (var state in _remotes.Values)
             {
                 // The cached coordinates belong to the world being left. Keeping HasPosition=true
                 // let the ghost bootstrap immediately recreate a remote player at an old-world
                 // coordinate before the first fresh position packet arrived (especially visible
                 // after restart/Continue as a teammate inside a wall). Hide the remote until a new
-                // packet re-establishes both position and level identity.
+                // packet re-establishes both position and level identity. Part 08 also uses
+                // this explicit field write to clear the peer's pending weapon slots.
                 state.HasPosition = false;
-                state.LevelId = null;
                 state.RoomLevelId = null;
                 state.RoomId = null;
                 state.HasRoom = false;
@@ -202,6 +241,11 @@ public sealed partial class NetNode
     {
         lock (_sync)
         {
+            if (_restartBarrierPending)
+            {
+                moves = EmptyListCache<MobMoveSnapshot>.Instance;
+                return false;
+            }
             return _pendingMobMoves.TryConsume(out moves);
         }
     }
@@ -238,7 +282,9 @@ public sealed partial class NetNode
     {
         lock (_sync)
         {
-            return pending.TryConsume(out snapshot);
+            if (!pending.TryConsume(out snapshot)) return false;
+            if (LootEffectsPending != null) (lootBatchesInUse ??= new()).Add(snapshot);
+            return true;
         }
     }
 
@@ -338,6 +384,8 @@ public sealed partial class NetNode
 
     public bool TryGetRemoteReady(int userId, out bool ready)
     {
+        if (_role == NetRole.Host)
+            return TryGetRemoteDifficultyReady(userId, out ready);
         lock (_sync)
         {
             if (userId > 0 && _remotes.TryGetValue(userId, out var state) && state.HasRemote)
@@ -351,15 +399,21 @@ public sealed partial class NetNode
         }
     }
 
-    public bool TryGetRemoteLevelId(out string? levelId)
+    public bool TryGetRemoteLevelId(out string? levelId) =>
+        TryGetPrimaryRemotePresence(out _, out levelId) && !string.IsNullOrEmpty(levelId);
+
+    // Read identity and announced level from the same peer, even before its first POS.
+    internal bool TryGetPrimaryRemotePresence(out int remoteId, out string? levelId)
     {
         lock (_sync)
         {
             if (_primaryRemoteId != 0 && _remotes.TryGetValue(_primaryRemoteId, out var state))
             {
-                levelId = state.LevelId;
-                return state.HasRemote && !string.IsNullOrEmpty(levelId);
+                remoteId = state.HasRemote ? state.Id : 0;
+                levelId = state.AnnouncedLevelId;
+                return state.HasRemote;
             }
+            remoteId = 0;
             levelId = null;
             return false;
         }
@@ -391,20 +445,11 @@ public sealed partial class NetNode
     {
         lock (_sync)
         {
-            if (_primaryRemoteId != 0 && _remotes.TryGetValue(_primaryRemoteId, out var state))
+            if (_primaryRemoteId != 0 && _remotes.TryGetValue(_primaryRemoteId, out var state) &&
+                state.TryTakeAnimation(out var edge))
             {
-                if (!state.HasAnim)
-                {
-                    anim = null;
-                    queueAnim = null;
-                    g = null;
-                    return false;
-                }
-                anim = state.Anim;
-                queueAnim = state.AnimQueue;
-                g = state.AnimG;
-                state.HasAnim = false;
-                return state.HasRemote && anim != null;
+                (anim, queueAnim, g) = edge;
+                return state.HasRemote;
             }
             anim = null;
             queueAnim = null;

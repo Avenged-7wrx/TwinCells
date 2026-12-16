@@ -252,7 +252,7 @@ namespace TwinCells.Startup
             var byModule = new SortedDictionary<TwinCells.Platform.ModuleId, int>();
             foreach (var pair in check.ModuleMissing)
             {
-                if (Enum.TryParse<TwinCells.Platform.ModuleId>(pair.Key, false, out var id) && TwinCells.Platform.ModuleTable.IsDefined(id) &&
+                if (Enum.TryParse<TwinCells.Platform.ModuleId>(pair.Key, false, out var id) && (TwinCells.Platform.ModuleTable.IsDefined(id) || id == TwinCells.Platform.ModuleId.SharedLoot) &&
                     string.Equals(id.ToString(), pair.Key, StringComparison.Ordinal))
                     byModule[id] = pair.Value;
                 else

@@ -45,7 +45,7 @@ public static class CoopBranchVisibilityPatch
     internal static readonly FaultGate VisibilityGate=new("CoopBranchVisibilityPatch.VisibilityGate",FaultPolicies.Standard),HeadGate=new("CoopBranchVisibilityPatch.HeadGate",FaultPolicies.Standard);
     public static bool Active=>Published&&!Disabled&&!VisibilityGate.Tripped;
 
-    static FieldInfo MarkerToken,MarkerLevel,DownedUserId,KingField;
+    static FieldInfo KingField;
     static Action<ModEntry,int> QueueDispose;
     static ClientIndexFn ClientIndex;
     static MethodInfo TokenTarget,VisibleTarget,ApplyDownedTarget,FindReviveTarget,KingFxTarget,FrameTarget;
@@ -56,7 +56,6 @@ public static class CoopBranchVisibilityPatch
     static readonly Dictionary<int,R.Track> Tracks=new();
     static readonly Dictionary<int,RoomSeen> Rooms=new();
     static object Session;
-    static IntPtr TokenLevelPtr;static int TokenLevelUid;static int TokenValue;static string TokenKey;static bool TokenCached;
     static IntPtr LoggedLevel;static int LoggedToken=int.MinValue;
     static readonly R.LogBudget Budget=new(400,Stopwatch.Frequency);
     // Events that repeat every frame while they hold (corpse/revive filter, head restore): one line per key per minute.
@@ -91,7 +90,7 @@ public static class CoopBranchVisibilityPatch
                     throw new InvalidOperationException("Pinned downed table shape changed");
                 DownedStateType=downed.FieldType.GetGenericArguments()[1];
                 if(DownedStateType.IsValueType)throw new InvalidOperationException("Pinned downed state is not a class");
-                DownedUserId=CoopBranchVisibilityPins.BaseField(DownedStateType,"UserId",typeof(int),false);
+                CoopBranchVisibilityPins.BaseField(DownedStateType,"UserId",typeof(int),false);
                 CoopBranchVisibilityPins.BaseField(DownedStateType,"LevelId",typeof(string),false);
                 CoopBranchVisibilityPins.Base(mod,"FindNearestReviveTarget",false,Type.EmptyTypes,DownedStateType);FindReviveTarget=(MethodInfo)HookHub.Method(mod,nameof(ModEntry.FindNearestReviveTarget),typeof(void));
                 var king=typeof(DeadCellsMultiplayerMod.KingHead.Kinghead);// M1 NAME (D-M1-05): the type-name string becomes typeof
@@ -103,8 +102,8 @@ public static class CoopBranchVisibilityPatch
                 QueueDispose=(Action<ModEntry,int>)Delegate.CreateDelegate(typeof(Action<ModEntry,int>),queue);
                 var index=CoopBranchVisibilityPins.Base(mod,"TryGetClientIndex",true,new[]{typeof(int),typeof(int),typeof(int).MakeByRefType()},typeof(bool));
                 ClientIndex=(ClientIndexFn)Delegate.CreateDelegate(typeof(ClientIndexFn),index);
-                MarkerToken=CoopBranchVisibilityPins.BaseField(mod,"_localLastDoorMarkerToken",typeof(int),false);
-                MarkerLevel=CoopBranchVisibilityPins.BaseField(mod,"_localLastDoorMarkerLevelId",typeof(string),false);
+                CoopBranchVisibilityPins.BaseField(mod,"_localLastDoorMarkerToken",typeof(int),false);
+                CoopBranchVisibilityPins.BaseField(mod,"_localLastDoorMarkerLevelId",typeof(string),false);
                 CoopBranchVisibilityMarker.Bind();
                 Disabled=Environment.GetEnvironmentVariable("COOP_BRANCH_VISIBILITY_DISABLE")=="1";
                 MarkerDisabled=Environment.GetEnvironmentVariable("COOP_BRANCH_VISIBILITY_MARKER_DISABLE")=="1";
@@ -158,29 +157,15 @@ public static class CoopBranchVisibilityPatch
     }
 
     // ================= 1. stable branch token =================
-    // Cached per Level (pointer + Haxe __uid): the base asks every hero frame (SendCurrentRoomTarget(force:false)).
+    // Retained siblings share this map cache with game-thread interaction checks.
     public static int TokenFor(Level level,out string key)
     {
         key=null;
         if(level==null||level.HashlinkPointer==IntPtr.Zero)return -1;
-        bool sub=level.isSubLevel,secret=level.isSecret;
-        if(!sub&&!secret){key="MAIN";return 0;}
-        int uid=level.__uid;
-        if(TokenCached&&level.HashlinkPointer==TokenLevelPtr&&uid==TokenLevelUid){key=TokenKey;return TokenValue;}
+        bool sub=level.isSubLevel;
+        if(!sub&&!level.isSecret){key="MAIN";return 0;}
         var map=level.map;if(map==null||map.HashlinkPointer==IntPtr.Zero)return -1;
-        var ids=new List<int>();bool zchild=false;var rooms=map.rooms;
-        if(rooms!=null)for(int i=0;i<rooms.length;i++)
-            if(rooms.getDyn(i) is dc.level.Room room&&room.isZChild)
-            {
-                zchild=true;var links=room.zLinks;
-                if(links!=null)for(int j=0;j<links.length;j++)if(links.getDyn(j) is virtual_contentClue_doorId_id_map_ link)ids.Add(link.id);
-            }
-        bool secretOnly=secret&&!sub;
-        key=R.Key(map.id?.ToString(),map.seed,map.wid,map.hei,secretOnly,zchild,ids);
-        if(key==null)return -1;
-        int token=R.Token(key);
-        if(R.KeyComplete(secretOnly,zchild,ids.Count)){TokenCached=true;TokenLevelPtr=level.HashlinkPointer;TokenLevelUid=uid;TokenValue=token;TokenKey=key;}
-        return token;
+        return DeadCellsMultiplayerMod.Interaction.BranchMapIdentity.For(map).SubToken(level,map,!sub,out key);
     }
     static void AfterBranchToken(Level currentLevel,ref int __result)
     {
@@ -207,11 +192,7 @@ public static class CoopBranchVisibilityPatch
         Session=net;Tracks.Clear();Rooms.Clear();CoopBranchVisibilityMarker.Forget("session");
     }
     static R.Track TrackOf(int id){if(!Tracks.TryGetValue(id,out var t))Tracks[id]=t=new R.Track();return t;}
-    static void ReadLocalMarker(ModEntry mod,out string level,out int token)
-    {
-        level=MarkerLevel.GetValue(mod) as string;token=(int)MarkerToken.GetValue(mod);
-    }
-    // One decision per remote and frame, shared by the avatar (ReceiveGhostCoords), the CSF presenter and the corpse paths.
+    // All presenters advance the same per-peer hysteresis from the current room markers.
     static bool Decide(ModEntry mod,int remoteId,bool hasRoom,string roomLevel,int? roomToken,string localLevelId)
     {
         NewSession();
@@ -221,7 +202,7 @@ public static class CoopBranchVisibilityPatch
             seen.HasRoom=hasRoom;seen.Token=roomToken??-1;seen.Level=roomLevel;seen.At=Stopwatch.GetTimestamp();
             if(hasRoom)Info("remote:"+remoteId+":"+seen.Token+":"+roomLevel,"Remote branch token={Token} ({Branch}) of partner {Id} level={Level}",seen.Token,R.Describe(seen.Token),remoteId,roomLevel??"?");
         }
-        ReadLocalMarker(mod,out var markerLevel,out var markerToken);
+        mod.GetLocalDoorMarker(out var markerLevel,out var markerToken);
         var relation=R.Relate(hasRoom,roomLevel,roomToken,markerLevel,markerToken,localLevelId);
         var track=TrackOf(remoteId);long now=Stopwatch.GetTimestamp();
         bool hidden=R.Step(track,relation,now,R.HoldTicks(Stopwatch.Frequency),out bool changed,out bool started);
@@ -305,11 +286,18 @@ public static class CoopBranchVisibilityPatch
     public static bool ReviveSameBranch(bool levelEquals,object state)=>DownedInScope(levelEquals,state,true);
     static bool DownedInScope(bool levelEquals,object state,bool revive)
     {
-        if(!levelEquals||!Active||CorpseDisabled||state==null)return levelEquals;
+        if(!levelEquals||!Active||CorpseDisabled)return levelEquals;
+        if(state==null)return false;
         try
         {
-            int id=(int)DownedUserId.GetValue(state);
-            bool hidden=IsHidden(id);
+            var mod=ModEntry.Instance;
+            var net=ModEntry._net;
+            if(mod==null||net==null)return false;
+            var downed=(ModEntry.RemoteDownedState)state;
+            int id=downed.UserId;
+            // PDOWN supplies the body anchor. ZROOM remains valid after either peer cuts its display pose.
+            if(!net.TryGetDownedRoom(id,downed.ReceivedAtTicks,out var roomLevel,out var roomToken))return false;
+            bool hidden=Decide(mod,id,roomToken.HasValue,roomLevel,roomToken,downed.LevelId);
             bool keep=R.CorpseInScope(levelEquals,hidden);
             if(!keep)
             {
@@ -354,7 +342,7 @@ public static class CoopBranchVisibilityPatch
     public static Dictionary<string,object> Snapshot()
     {
         var mod=ModEntry.Instance;string markerLevel=null;int markerToken=int.MinValue;
-        try{if(mod!=null&&MarkerLevel!=null)ReadLocalMarker(mod,out markerLevel,out markerToken);}catch{}
+        try{if(mod!=null&&Published)mod.GetLocalDoorMarker(out markerLevel,out markerToken);}catch{}
         var remotes=new List<object>();
         foreach(var pair in Tracks)
         {

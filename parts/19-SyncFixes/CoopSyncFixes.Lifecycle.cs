@@ -28,6 +28,26 @@ public sealed partial class CoopSyncFixes
         public string Run;public readonly Dictionary<long,DeathStamp> Ids=new();public readonly Dictionary<IntPtr,DeathStamp> Pointers=new();
         // The descriptor values Run was last built from (gc-opt call sites), replaced as one object, never changed in place.
         internal CsfIntentRun Key;
+        private WireTicket? ticket;
+
+        // Both journals protect the same IDs. Parts 16, 19 and 25 keep the original ledger reference.
+        internal void Reset()
+        {
+            Ids.Clear();Pointers.Clear();ticket=null;
+            ((DeadCellsMultiplayerMod.PortableCore.MobLifecycleLedger)Field("s_clientMobLifecycle")).Clear();
+            MS.ResetClientDeathEvidenceLocked();
+        }
+
+        // AdoptWireManifest publishes the ticket only AFTER binding. Compare the validated incoming
+        // values here, excluding the transfer/revision so a re-send cannot resurrect a dead ID.
+        internal void BeforeManifest(WorldHeader header)
+        {
+            if(!WireEnabled)return;
+            var incoming=new WireTicket(header.HostRunNonce,header.Epoch,header.Generation,header.Floor,header.Nonce);
+            if(ticket!=null && SameWire(ticket,incoming) && ticket.ConnectionNonce==incoming.ConnectionNonce)return;
+            Reset();
+            ticket=incoming;
+        }
     }
     // Values of one run descriptor (or of none). Equal values build an equal run text "SessionId:RunId:Sequence", and a
     // different triple builds a different text (a Guid text has a fixed form and no ':'), so CurrentIntents may compare these
@@ -48,12 +68,15 @@ public sealed partial class CoopSyncFixes
     {
         var net=ModEntry._net;if(net==null || net.IsHost)return null;
         var ledger=DeathIntents.GetValue(net,_=>new IntentLedger());
-        var descriptor=Coordinator.GetMethod("GetCurrentRemoteDescriptor",Flags).Invoke(null,null);
+        var descriptor=CsfRun.RemoteDescriptor();
         // While the descriptor has the values Run was built from, the text below would equal Run: nothing to build or clear.
         var key=ledger.Key;
         if(key!=null && key.Same(descriptor))return ledger;
         var run=descriptor==null?"":Property(descriptor,"SessionId")+":"+Property(descriptor,"RunId")+":"+Property(descriptor,"Sequence");
-        if(ledger.Run!=run){ledger.Ids.Clear();ledger.Pointers.Clear();ledger.Run=run;}
+        if(ledger.Run!=run)
+        {
+            lock(Gate){ledger.Reset();ledger.Run=run;}
+        }
         ledger.Key=CsfIntentRun.Of(descriptor);
         return ledger;
     }
@@ -77,6 +100,7 @@ public sealed partial class CoopSyncFixes
             foreach(var die in dies)
             {
                 if(die.UserId!=1 || die.MobIndex<=0 || !Current(die.Generation))continue;
+                MS.AcceptClientDeathLocked(die.MobIndex);
                 var key=((long)die.Generation<<32)^(uint)die.MobIndex;
                 if(!ledger.Ids.TryGetValue(key,out var stamp))
                 {stamp=new DeathStamp {Generation=die.Generation,Id=die.MobIndex};ledger.Ids.Add(key,stamp);}

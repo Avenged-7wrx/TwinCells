@@ -13,6 +13,24 @@ using DeadCellsMultiplayerMod.Tools;
 
 namespace DeadCellsMultiplayerMod
 {
+    // Compose with the sprite's current alpha. Stop writing as soon as the reveal ends.
+    internal struct SpriteFade
+    {
+        private IntPtr _sprite;
+        private double _base, _applied;
+
+        internal void Apply(dc.h2d.Object? sprite, double opacity)
+        {
+            if (sprite == null || (opacity >= 1 && _sprite == IntPtr.Zero)) return;
+            double current = sprite.alpha;
+            if (_sprite != sprite.HashlinkPointer || Math.Abs(current - _applied) > .000001)
+                _base = current;
+            _applied = _base * opacity;
+            sprite.alpha = _applied;
+            _sprite = opacity < 1 ? sprite.HashlinkPointer : IntPtr.Zero;
+        }
+    }
+
     public partial class ModEntry
     {
         private long _ignoreRemoteCombatUntilTicks;
@@ -213,7 +231,7 @@ namespace DeadCellsMultiplayerMod
             if (string.IsNullOrWhiteSpace(effectiveLevelId))
                 return;
 
-            if (!force &&
+            if (!force && net.HasSentInteractionRoom &&
                 string.Equals(_lastDoorMarkerLevelId, effectiveLevelId, StringComparison.Ordinal) &&
                 _lastDoorMarkerToken == targetRoomId)
             {
@@ -335,40 +353,33 @@ namespace DeadCellsMultiplayerMod
             }
         }
 
+        internal void GetLocalDoorMarker(out string level, out int token)
+        {
+            level = _localLastDoorMarkerLevelId;
+            token = _localLastDoorMarkerToken;
+        }
+
         private void RegisterLocalDoorMarker(string? levelId, int markerToken)
         {
             if (markerToken < 0)
                 return;
 
+            if (_localLastDoorMarkerLevelId != levelId || _localLastDoorMarkerToken != markerToken)
+                _net?.CutPositionHistory();
             _localLastDoorMarkerLevelId = string.IsNullOrWhiteSpace(levelId)
                 ? string.Empty
                 : levelId.Trim();
             _localLastDoorMarkerToken = markerToken;
         }
 
-        double last_x, last_y;
-        int lastDir;
-
-        internal void ResetLocalHeroPositionSendCache()
-        {
-            last_x = 0;
-            last_y = 0;
-            lastDir = 0;
-        }
+        internal void ResetLocalHeroPositionSendCache() => _net?.ForceNextPosition();
 
         private void SendHeroCoords()
         {
-            if (_netRole == NetRole.None) return;
-            if (_net == null || me == null) return;
-            int dir = me.dir;
-
-            // Always send X/Y/dir. Skipping unchanged frames let peer GhostKing physics drift
-            // the remote Y while the local player stood still (no correction packets).
-            var positionLevelId = me._level?.map?.id?.ToString() ?? GetCurrentLevelId();
-            _net.TickSend(me.spr.x, me.spr.y, dir, positionLevelId);
-            last_x = me.spr.x;
-            last_y = me.spr.y;
-            lastDir = dir;
+            var hero = me;
+            var sprite = hero?.spr;
+            if (_netRole == NetRole.None || _net == null || sprite == null) return;
+            _net.TickSend(sprite.x, sprite.y, hero!.dir, hero._level?.map?.id?.ToString() ?? GetCurrentLevelId());
         }
 
         public static double[] rLastX = new double[NetNode.MaxClientSlots];
@@ -459,7 +470,7 @@ namespace DeadCellsMultiplayerMod
             var client = clients[slot];
             var localHero = me ?? ModCore.Modules.Game.Instance?.HeroInstance;
             var localLevel = localHero?._level;
-            if (client == null || localHero == null || localLevel == null || client.spr == null)
+            if (client == null || localHero == null || localLevel == null || localLevel.game?.curCine != null || client.spr == null)
             {
                 ScheduleGhostHeadRecreate(slot, immediate: false);
                 return;
@@ -502,6 +513,24 @@ namespace DeadCellsMultiplayerMod
                         $"slot={slot} remoteId={clientIds[slot]} hadExisting={(hadExisting ? 1 : 0)} desiredHead={desiredHead}"));
         }
 
+        internal static void PlaceRemoteSprite(NetNode net, int id, GhostKing king, long now,
+            double rawX, double rawY, double yOffset, bool interpolate) =>
+            PlaceMotionSprite(net, id, king, now, rawX, rawY, yOffset, interpolate, false);
+
+        internal static void PlaceMotionSprite(NetNode net, int id, GhostKing king, long now,
+            double rawX, double rawY, double yOffset, bool interpolate, bool pin, bool downedView = false)
+        {
+            var sprite = king.spr;
+            if (sprite == null) return;
+            king.MotionTransition = net.PresentPosition(id, now, interpolate, rawX, rawY, yOffset,
+                king.MotionSolid, king.MotionSprite != sprite.HashlinkPointer, pin,
+                out double x, out double y, out double opacity, downedView);
+            king.MotionSprite = sprite.HashlinkPointer;
+            king.MotionFade.Apply(sprite, opacity);
+            sprite.x = x;
+            sprite.y = y;
+        }
+
         internal void ReceiveGhostCoords()
         {
             var hitchStart = RuntimeHitchWatch.Start();
@@ -525,6 +554,7 @@ namespace DeadCellsMultiplayerMod
                 if (string.IsNullOrWhiteSpace(localLevelId))
                     localLevelId = me._level?.map?.id?.ToString() ?? string.Empty;
 
+                long drawTime = net.MotionNow();
                 var createdSlots = 0;
                 var updatedLabels = 0;
                 var playedAnims = 0;
@@ -613,10 +643,15 @@ namespace DeadCellsMultiplayerMod
 
                     // Always re-apply remote Y (and X). GhostKing physics can drift between
                     // snapshots; skipping unchanged coords left peers floating/sinking.
-                    var posChanged = rLastX[index] != drawX || rLastY[index] != drawY;
                     client.setPosPixel(drawX, drawY);
-                    rLastX[index] = drawX;
-                    rLastY[index] = drawY;
+                    PlaceMotionSprite(net, remote.Id, client, drawTime, drawX, drawY, -0.2d,
+                        !useDownedOffset && !wasUsingDownedOffset && !IsRemoteReviveVisibilityGraceActive(remote.Id),
+                        false, useDownedOffset);
+                    var visibleX = client.spr?.x ?? drawX;
+                    var visibleY = client.spr?.y ?? drawY;
+                    var posChanged = rLastX[index] != visibleX || rLastY[index] != visibleY;
+                    rLastX[index] = visibleX;
+                    rLastY[index] = visibleY;
                     if (posChanged)
                         headDirty = true;
 
@@ -647,7 +682,8 @@ namespace DeadCellsMultiplayerMod
                         !string.IsNullOrWhiteSpace(remote.Anim) &&
                         (!string.Equals(clientLastBodyAnims[index], remote.Anim, StringComparison.Ordinal) ||
                          clientLastBodyAnimQueues[index] != remote.AnimQueue ||
-                         clientLastBodyAnimGs[index] != remote.AnimG))
+                         clientLastBodyAnimGs[index] != remote.AnimG ||
+                         !ShouldLoopRemoteAnim(remote.Anim)))
                     {
                         var animStart = RuntimeHitchWatch.Start();
                         PlayGhostAnim(client, remote.Anim!, remote.AnimQueue, remote.AnimG);
@@ -1668,7 +1704,8 @@ namespace DeadCellsMultiplayerMod
             if (string.IsNullOrWhiteSpace(anim)) return;
             if (DeadCellsMultiplayerMod.Ghost.KingWeaponSupport.IsUnsafeRemoteGhostAnimation(anim)) return;
             var shieldActive = client.kingWeaponsManager != null && client.kingWeaponsManager.IsShieldActive;
-            if (shieldActive && ShouldLoopRemoteAnim(anim))
+            var loop = ShouldLoopRemoteAnim(anim);
+            if (shieldActive && loop)
             {
                 return;
             }
@@ -1680,12 +1717,11 @@ namespace DeadCellsMultiplayerMod
                 return;
 
             var animManager = client.spr._animManager;
-            var current = client.spr.groupName;
-            if(current != null && string.Equals(current.ToString(), anim, StringComparison.Ordinal))
-                return;
-
-            if (ShouldLoopRemoteAnim(anim))
+            if (loop)
             {
+                var current = client.spr.groupName;
+                if (current != null && string.Equals(current.ToString(), anim, StringComparison.Ordinal))
+                    return;
                 if (!shieldActive)
                 {
                     client.removeAllAffects(96);
@@ -2143,8 +2179,7 @@ namespace DeadCellsMultiplayerMod
 
         private void ResetNetworkState()
         {
-            GameDataSync.RestoreOrigHpMultipliers();
-            MainThreadPump.ClearPendingNetworkMainThreadActions();
+            SetClientLevelReadAheadHooks(false);
             GameDataSync.ResetTransientNetworkState();
             global::DeadCellsMultiplayerMod.AdvancedCoop.CoopAdvancedHardening.ResetSessionState();
             try { global::DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization.ClearTrackingForLevelChange(); } catch { }

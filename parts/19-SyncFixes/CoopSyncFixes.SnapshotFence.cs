@@ -46,7 +46,27 @@ public sealed partial class CoopSyncFixes
     private static void FenceSnapshotStates(ref IReadOnlyList<NetNode.MobStateSnapshot> states)=>states=FilterSnapshot(states,s=>s.Generation,s=>s.Index,s=>s.Time);
     private static void FenceSnapshotMoves(ref IReadOnlyList<NetNode.MobMoveSnapshot> moves)=>moves=FilterSnapshot(moves,s=>s.Generation,s=>s.Index,s=>s.Time);
     private static void FenceSnapshotAttacks(ref IReadOnlyList<NetNode.MobAttack> attacks)=>attacks=FilterSnapshot(attacks,s=>s.Generation,s=>s.Index);
-    private static void FenceSnapshotDeaths(ref IReadOnlyList<NetNode.MobDie> dies)=>dies=FilterSnapshot(dies,s=>s.Generation,s=>s.MobIndex);
+    private static void FenceSnapshotDeaths(ref IReadOnlyList<NetNode.MobDie> dies)
+    {
+        var net=ModEntry._net;
+        if(dies!=null && SnapshotApplyDepth==0 && net!=null && !net.IsHost &&
+            WorldJoins.TryGetValue(net,out var join) && join.ManifestApplied && join.Manifest!=null && LocalActivationCurrent(join))
+        {
+            foreach(var die in dies)
+            {
+                if(die.UserId!=1 || die.StoryReward is not ('T' or 'W' or 'C' or 'V') ||
+                    die.Generation!=join.Manifest.Generation)continue;
+                foreach(var item in join.Manifest.Entries)
+                    if(item.Id==die.MobIndex && item.Dead && item.Type==die.Type &&
+                        (item.StoryReward==0 || item.StoryReward==die.StoryReward))
+                    {
+                        MS.ReceiveStoryReward(item.Id,die.StoryReward);
+                        break;
+                    }
+            }
+        }
+        dies=FilterSnapshot(dies,s=>s.Generation,s=>s.MobIndex);
+    }
     private static void FenceSnapshotRegistry(List<NetNode.MobRegistryEntry> entries)
     {entries?.RemoveAll(s=>!SnapshotAllows(s.Generation,s.NetId));}
     private static bool FenceSnapshotHit(NetNode.MobHit hit,ref dc.en.Mob __result)

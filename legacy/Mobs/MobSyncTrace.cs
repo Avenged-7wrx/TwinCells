@@ -33,6 +33,8 @@ internal static class MobSyncTrace
         Environment.GetEnvironmentVariable("DCCM_MOB_SYNC_ASSERT"),
         "1",
         StringComparison.Ordinal);
+    internal static readonly bool ClientDiagProbeEnabled = Environment.GetEnvironmentVariable(
+        TwinCells.Platform.SwitchTable.ProbeName) == TwinCells.Platform.SwitchTable.On;
 
     public static bool Enabled => EnvTraceEnabled || MultiplayerSettingsStorage.DebugMobsSyncTrace;
     public static bool AssertEnabled => EnvAssertEnabled || MultiplayerSettingsStorage.DebugMobsSyncTrace;

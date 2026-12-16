@@ -81,6 +81,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
         {
             public string Text = string.Empty;
             public int Color = 0xFFFFFF;
+            public bool PairHead, LobbyStatus;
         }
 
         // ---------------------------------------------------------------- pending menu (fed by LobbySession)
@@ -289,12 +290,15 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
         }
 
         /// <summary>Adds an informational line to the pending screen.</summary>
-        public static void AddPendingInfo(string text, int color)
+        public static void AddPendingInfo(string text, int color) => AddPendingInfo(text, color, pairHead: false);
+
+        internal static void AddPendingInfo(string text, int color, bool pairHead, bool lobbyStatus = false)
         {
             PendingInfos.Add(new PendingInfo
             {
                 Text = text ?? string.Empty,
-                Color = color
+                Color = color,
+                PairHead = pairHead, LobbyStatus = lobbyStatus
             });
         }
 

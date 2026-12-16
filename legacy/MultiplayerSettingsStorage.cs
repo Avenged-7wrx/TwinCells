@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using ModCore.Storage;
+using TwinCells.Difficulty;
 
 namespace DeadCellsMultiplayerMod;
 
@@ -26,6 +27,8 @@ public sealed class MultiplayerSettingsData
     public double MobsHpMultiplier { get; set; } = 1.0;
 
     public double BossesHpMultiplier { get; set; } = 1.0;
+
+    public string CoopDifficulty { get; set; } = nameof(TwinCells.Difficulty.CoopDifficulty.Normal);
 
     public bool SyncVerticalPosition { get; set; } = false;
 
@@ -74,6 +77,35 @@ public static class MultiplayerSettingsStorage
     private static readonly object SyncRoot = new();
     private static readonly Config<MultiplayerSettingsData> Config = new(ConfigName);
     private static bool? _isDebugSectionEnabledCache;
+
+    internal static CoopDifficulty CoopDifficultyPreference
+    {
+        get
+        {
+            lock (SyncRoot)
+                return EnsureDataNormalizedUnsafe().CoopDifficulty switch
+                {
+                    nameof(CoopDifficulty.Easy) => CoopDifficulty.Easy,
+                    nameof(CoopDifficulty.Normal) => CoopDifficulty.Normal,
+                    nameof(CoopDifficulty.Hard) => CoopDifficulty.Hard,
+                    _ => CoopDifficultyRules.Default,
+                };
+        }
+        set
+        {
+            if (!CoopDifficultyRules.IsLevel(value))
+                return;
+            lock (SyncRoot)
+            {
+                var data = EnsureDataNormalizedUnsafe();
+                var name = value.ToString();
+                if (data.CoopDifficulty == name)
+                    return;
+                data.CoopDifficulty = name;
+                SaveUnsafe();
+            }
+        }
+    }
 
     public static bool IsDebugSectionEnabled
     {

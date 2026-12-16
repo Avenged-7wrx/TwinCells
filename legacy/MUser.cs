@@ -1,5 +1,7 @@
 using System.Globalization;
 using Newtonsoft.Json;
+using TwinCells.Difficulty;
+using TwinCells.Pairs;
 using IOFile = System.IO.File;
 using IODirectory = System.IO.Directory;
 using IOPath = System.IO.Path;
@@ -25,6 +27,7 @@ namespace DeadCellsMultiplayerMod
 
         public static string? GetCoopIdForSlot(int? slot)
         {
+            if (TwinCells.Pairs.PairMode.Enabled) return TwinCells.Pairs.PairMode.Bound?.CoopId;
             return TryLoad(slot, out var metadata)
                 ? NormalizeCoopId(metadata.CoopId)
                 : null;
@@ -45,6 +48,12 @@ namespace DeadCellsMultiplayerMod
 
         public static bool SetCoopId(string? coopId, string? lastHostId = null, int? lastSeed = null)
         {
+            if (TwinCells.Pairs.PairMode.Enabled)
+            {
+                if (coopId == null) return false;
+                TwinCells.Pairs.PairMode.Current.SetWorld(coopId);
+                return true;
+            }
             var normalized = NormalizeCoopId(coopId);
             if (string.IsNullOrWhiteSpace(normalized))
                 return false;
@@ -79,13 +88,53 @@ namespace DeadCellsMultiplayerMod
                         CoopId = normalized,
                         LastHostId = normalizedHostId,
                         LastSeed = lastSeed,
+                        CoopDifficulty = existing.CoopDifficulty,
+                        CoopMode = existing.CoopMode,
                         CreatedAtUtc = createdAt,
                         UpdatedAtUtc = now
                     };
 
-                    IODirectory.CreateDirectory(IOPath.GetDirectoryName(path)!);
-                    IOFile.WriteAllText(path, JsonConvert.SerializeObject(metadata, Formatting.Indented));
-                    UpdateCacheLocked(slot, path, metadata);
+                    WriteMetadataLocked(slot, path, metadata);
+                    return true;
+                }
+                catch
+                {
+                    return false;
+                }
+            }
+        }
+
+        internal static (int? Difficulty, int? Mode) GetRunOptions() =>
+            TryLoad(null, out var metadata) ? (metadata.CoopDifficulty, metadata.CoopMode) : default;
+
+        internal static bool SetRunOptions(CoopDifficulty difficulty, int mode)
+        {
+            if (PairMode.Enabled || LobbySession.NetRef is not { IsHost: true, IsAlive: true } ||
+                !CoopDifficultyRules.IsLevel(difficulty) || !CoopDifficultyRules.IsMode(mode))
+                return false;
+
+            lock (Sync)
+            {
+                try
+                {
+                    int slot = ResolveSaveSlotNumber(null);
+                    if (!TryLoad(slot, out var existing))
+                        return false;
+                    if (existing.CoopDifficulty == (int)difficulty && existing.CoopMode == mode)
+                        return true;
+
+                    var metadata = new CoopMetadata
+                    {
+                        Version = existing.Version,
+                        CoopId = existing.CoopId,
+                        LastHostId = existing.LastHostId,
+                        LastSeed = existing.LastSeed,
+                        CoopDifficulty = (int)difficulty,
+                        CoopMode = mode,
+                        CreatedAtUtc = existing.CreatedAtUtc,
+                        UpdatedAtUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture)
+                    };
+                    WriteMetadataLocked(slot, GetMetadataPathForSlot(slot), metadata);
                     return true;
                 }
                 catch
@@ -97,6 +146,7 @@ namespace DeadCellsMultiplayerMod
 
         public static void ClearCoopId(int? slot = null)
         {
+            if (TwinCells.Pairs.PairMode.Enabled) { TwinCells.Pairs.PairMode.Current.SetWorld(null); return; }
             lock (Sync)
             {
                 try
@@ -208,6 +258,22 @@ namespace DeadCellsMultiplayerMod
             }
         }
 
+        private static void WriteMetadataLocked(int slot, string path, CoopMetadata metadata)
+        {
+            IODirectory.CreateDirectory(IOPath.GetDirectoryName(path)!);
+            var pending = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                IOFile.WriteAllText(pending, JsonConvert.SerializeObject(metadata, Formatting.Indented));
+                IOFile.Move(pending, path, overwrite: true);
+                UpdateCacheLocked(slot, path, metadata);
+            }
+            finally
+            {
+                try { IOFile.Delete(pending); } catch { }
+            }
+        }
+
         private static void UpdateCacheLocked(int slot, string path, CoopMetadata? metadata)
         {
             _cachedSlot = slot;
@@ -299,6 +365,8 @@ namespace DeadCellsMultiplayerMod
             public string CoopId { get; set; } = string.Empty;
             public string? LastHostId { get; set; }
             public int? LastSeed { get; set; }
+            public int? CoopDifficulty { get; set; }
+            public int? CoopMode { get; set; }
             public string CreatedAtUtc { get; set; } = string.Empty;
             public string UpdatedAtUtc { get; set; } = string.Empty;
         }

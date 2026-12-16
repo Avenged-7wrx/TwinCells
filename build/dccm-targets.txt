@@ -49,6 +49,10 @@ bind	20-Opt	ModCore.Hooks.HashlinkHookManager::callback	the manager's HlCallback
 bind	20-Opt	ModCore.Hooks.HashlinkHookManager::function	the manager's HashlinkFunction, read by name (its FunctionIndex) (SRC OptHost.cs:461, OptMinimap.cs:423); public field
 bind	20-Opt	ModCore.Hooks.HashlinkHookManager::HookEntry	the dispatcher, found by name (exactly one, object HookEntry(object[])) for T3's HookEntry patch check (SRC OptHost.cs:464-467); not patched by part 20
 bind	20-Opt	ModCore.Core::MainThread	the game thread, read once by name (typeof(ModBase).Assembly.GetType("ModCore.Core"), GetProperty("MainThread", Static|Public|NonPublic); SRC OptHost.cs:429-433, OptMinimap.cs:493-497); static property
+bind	31-Difficulty	ModCore.Modules.HashlinkHooks::managers	read the pinned manager for the event registered through HookHub
+bind	31-Difficulty	ModCore.Hooks.HashlinkHookManager::hooks	read the ordered subscriber list to preserve the standard chain when another handler is present
+bind	31-Difficulty	ModCore.Hooks.HashlinkHookManager::callback	bind the typed dispatch target without rebuilding the event chain per call
+bind	31-Difficulty	ModCore.Hooks.HashlinkHookManager::origClosure	bind the typed original and its native redirect address
 # M1 B11b (gap G6-B7-2 of offline verification, G3-P-3 of engineering review: the completeness rule). G-PATCH (GPatch.cs, "dccm-bind")
 # now finds every by-name lookup string of a built part in TwinCells.dll's IL (an ldstr whose first following call is a System.Type
 # member lookup or a part helper that forwards an argument to one, or an ldstr compared with MemberInfo.Name) and requires, for each

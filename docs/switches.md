@@ -22,6 +22,13 @@ copy of the names in `offline verification` (outside this repository).
   `COOP_SYNC_DISABLE_BRANCHES` under 19, also read by 20).
 - **QA switches** (kind `qa`) act only when `COOP_PROBE=1` (D-M1-10); players cannot reach fault injection. `<Part>` is
   the Alpha2 part name of the "Owner part" column, `<step>` a breadcrumb id of `src/Diagnostics/LastStep.cs`.
+- **Shared Loot** (M2 BETA1 B4) is a player beta mode of the PAIR panel, offered by default and never tied to
+  `COOP_PROBE`. `TC_SHARED_LOOT_DISABLE=1` switches it off on that PC: the host cannot offer it, Continue of a Shared Loot
+  save is disabled, and a client refuses a host's Shared Loot offer (Ready stays disabled); each hint names the switch.
+  Any other value is ignored with a note; `TC_MODULES_DISABLE=1` also switches it off. The 1.0.2 player launcher passes
+  `TC_SHARED_LOOT_DISABLE` through and strips `COOP_PROBE` and `TC_QA_SHARED_LOOT` (`TC_.*QA`). The former QA switch
+  `TC_QA_SHARED_LOOT` is retired. The audit probe's loot actions and the "Replay old ACK (QA)" control still need
+  `COOP_PROBE=1`.
 - **Internal names** are set by the mod or the harness, never by a player. **Retired names** are accepted and logged
   `<NAME>=<v> ignored (retired)`.
 - **Defaults.** Every switch is unset by default (the feature is on). The Alpha2 player launcher clears every
@@ -68,7 +75,7 @@ canonical name an alias stands for; default; when it is read; effect. Order: as 
 | `TC_FRAME_DISABLE` | canonical | 7 | CoopFrameFix | - | unset | install (ModuleHost) | part 7 installs nothing |
 | `COOP_PACK_FRAME_DISABLE` | alias | 7 | CoopFrameFix | `TC_FRAME_DISABLE` | unset | install (ModuleHost) | pack row switch; switches the module off |
 | `COOP_FRAME_CALLBACK_DISABLE` | inner | 7 | CoopFrameFix | - | unset | install (part) | keeps the framework callback finalization: nothing of sub-feature callback is patched |
-| `COOP_FRAME_TINT_DISABLE` | inner | 7 | CoopFrameFix | - | unset | install (part) | keeps the owner per-sprite colour hook: PlayerTint does not take it over |
+| `COOP_FRAME_TINT_DISABLE` | inner | 7 | CoopFrameFix | - | unset | install (part) | keeps the owner's per-sprite colour hook and the render adapter for mob drawing |
 | `COOP_FRAME_BOSSPART_DISABLE` | inner | 7 | CoopFrameFix | - | unset | install (part) | keeps the per-frame boss-part type test: the bossPart hot path is not installed |
 | `COOP_FRAME_AFFECT_DISABLE` | inner | 7 | CoopFrameFix | - | unset | install (part) | keeps the dynamic affect payload builder: the affect hot path is not installed |
 | `COOP_FRAME_POSGATE_DISABLE` | inner | 7 | CoopFrameFix | - | unset | install (part) | sends the position line on every hero update: the position gate is not installed |
@@ -227,5 +234,19 @@ canonical name an alias stands for; default; when it is read; effect. Order: as 
 | `TC_QA_STALL` | qa | - | TwinCells | - | unset (QA only) | install (ModuleHost), only with COOP_PROBE=1 | QA: <step>:<ms> sleeps once, at the first mark of that breadcrumb step (13 steps, 1..300000 ms) |
 | `COOP_PROBE` | internal | - | TwinCells | - | unset (QA runs set 1) | install (ModuleHost) | internal: marks a QA run; the TC_QA_* switches act only with it |
 | `TC_PATCH_COUNTERS_DISABLE` | canonical | - | TwinCells | - | unset | install (ModuleHost) | the per-patch counters do not count (performance escape) |
+| `TC_DIFFICULTY_DISABLE` | canonical | - | TwinCells | - | unset | install (ModuleHost) | use player-count HP scaling and vanilla damage |
+| `TC_SHARED_LOOT_DISABLE` | canonical | - | TwinCells | - | unset (Shared Loot beta offered) | install (ModuleHost) | kill switch of the Shared Loot beta on this PC: the PAIR host cannot offer it, Continue of a Shared Loot save is disabled, a host's Shared Loot offer is refused; hints name the switch |
 | `COOP_PACK_SHARED_PROXY_DISABLE` | retired | - | TwinCells | - | - | install (ModuleHost note) | retired: logged "ignored (retired)" |
 | `COOP_QA_OPT_T3_SYMBOLIC` | retired | - | TwinCells | - | - | install (ModuleHost note) | retired: logged "ignored (retired)" |
+| `TC_QA_SHARED_LOOT` | retired | - | TwinCells | - | - | install (ModuleHost note) | retired in M2 BETA1 B4 (the COOP_PROBE preview of Shared Loot): logged "ignored (retired)"; the mode is a player beta |
+
+## DualSense feedback
+
+Part 27 reads these settings at startup. The game's Vibrations option also controls motor output.
+
+| Name | Default | Effect |
+|---|---|---|
+| `TC_DUALSENSE_DISABLE` | unset | Set to 1 to skip installing DualSense feedback. |
+| `TC_DUALSENSE_TRIGGER_STRENGTH` | 4 | Choose 1–8 for ready skills. |
+| `TC_DUALSENSE_VIBRATION_STRENGTH` | 100 | Choose 0–100 percent. Zero disables custom motor output. |
+| `TC_DUALSENSE_XBOX_RUMBLE` | unset | Set to 1 to enable motor feedback on an identified physical Xbox pad with rumble. |

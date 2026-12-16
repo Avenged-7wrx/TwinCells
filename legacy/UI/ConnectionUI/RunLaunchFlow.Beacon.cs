@@ -56,7 +56,8 @@ internal static partial class LobbySession
             StopHostRunLaunchBeaconLocked("superseded_by_new_commit");
             cts = new CancellationTokenSource();
             _runLaunchBeaconCts = cts;
-            _runLaunchBeaconTask = Task.Run(() => RunHostLaunchBeaconAsync(sequence, cts.Token));
+            var token = cts.Token;
+            _runLaunchBeaconTask = Task.Run(() => RunHostLaunchBeaconAsync(sequence, token));
         }
 
         _log?.Information("[NetMod][RunLaunch] Launch beacon armed seq={Sequence}", sequence);
@@ -99,35 +100,17 @@ internal static partial class LobbySession
                     return;
                 }
 
-                // Confirmed means the client told us it is invoking the loader (RUNQUEUED) or is
-                // already in the level (RUNREADY). Anything less is not proof of progress.
-                if (RunLaunchCoordinator.IsRemoteLaunchConfirmed(sequence))
+                if (Environment.TickCount64 >= deadline)
+                    break;
+                if (!net.TryResendCachedHostRunLaunch(sequence, out var allConfirmed))
+                    return;
+                if (allConfirmed)
                 {
-                    _log?.Information(
-                        "[NetMod][RunLaunch] Launch beacon complete seq={Sequence}: friend confirmed the launch",
-                        sequence);
+                    _log?.Information("[NetMod][RunLaunch] Launch beacon complete seq={Sequence}: all connected peers confirmed", sequence);
                     return;
                 }
-
-                // Nothing to do until somebody is actually connected; keep looping so a player who
-                // joins mid-load still gets the full prerequisite set from the next beat.
                 if (!net.HasRemote)
                     continue;
-
-                if (!net.TryResendCachedHostRunLaunch(out var cachedSequence))
-                {
-                    _log?.Debug("[NetMod][RunLaunch] Launch beacon stopping: no cached launch to replay");
-                    return;
-                }
-
-                if (cachedSequence != 0 && cachedSequence != sequence)
-                {
-                    _log?.Debug(
-                        "[NetMod][RunLaunch] Launch beacon stopping: cache moved to seq={Cached} (was {Sequence})",
-                        cachedSequence,
-                        sequence);
-                    return;
-                }
 
                 var now = Environment.TickCount64;
                 if (now >= nextLogTick)

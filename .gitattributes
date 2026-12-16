@@ -6,6 +6,9 @@
 # UTF-16 source file: keep the stored bytes unchanged (the release PDB hash matches them raw).
 legacy/UI/TextInputHandler.cs -text
 
+# Preserve the draw smoother source bytes recorded in the candidate PDB on Windows checkouts.
+legacy/Mobs/MonsterSynchronization.VisualDraw.cs text eol=lf
+
 # G9 suite files (M1 B2b): stored and checked out byte for byte. build/gates/G9.ps1 pins each by SHA-256, and the Alpha2
 # snapshots must keep the SHA-256 of their Alpha2 pins (LF line endings, one with a BOM and mixed endings).
 tests/offline/parts/** -text
@@ -14,6 +17,96 @@ tests/offline/parts/** -text
 # the worker's original file (9DD783DA..., LF line endings) and SteamInviteRuntime.cs diffs line by line against its
 # original (4C6632FE...).
 src.SteamWorker/** -text
+
+# NET motion sources created with LF. Portable PDB document hashes use the checkout bytes.
+legacy/server/server.NetNode.Position.cs text eol=lf
+src/Presence/PositionMotion.cs text eol=lf
+tests/offline/PositionMotionTests.cs text eol=lf
+tests/offline/fixtures/PositionClock.cs text eol=lf
+
+# Integration sources and standalone fixtures use LF on every checkout.
+legacy/server/server.NetNode.Receive.cs text eol=lf
+src/Network/ReceiveInbox.cs text eol=lf
+src/Network/ReceiveLog.cs text eol=lf
+tests/offline/ReceiveTests.cs text eol=lf
+tests/offline/Test-MobDraw.ps1 text eol=lf
+tests/offline/Test-PositionMotion.ps1 text eol=lf
+tests/offline/Test-DownedBranch.ps1 text eol=lf
+tests/offline/Test-TransitionGate.ps1 text eol=lf
+tests/offline/Test-ReceiveHeadroom.ps1 text eol=lf
+tests/offline/Test-ReceiveIngress.ps1 text eol=lf
+tests/offline/Test-ReceiveOrdering.ps1 text eol=lf
+tests/offline/counters/CounterAllocationFixture.cs text eol=lf
+tests/offline/counters/CounterAllocations.cs text eol=lf
+tests/offline/counters/Run-CounterAllocations.ps1 text eol=lf
+tests/offline/fixtures/MobDrawChecks.cs text eol=lf
+tests/offline/fixtures/MobDrawNative.cs text eol=lf
+tests/offline/fixtures/MobVertexProgram.cs text eol=lf
+tests/offline/fixtures/ReceiveProbeSink.cs text eol=lf
+tests/offline/fixtures/Test-KingWeaponPose.ps1 text eol=lf
+
+# B14 and NET2 sources and offline replay fixtures.
+legacy/Mobs/TrackedMobAliasCache.cs text eol=lf
+tests/offline/Run-MobAliasReplay.ps1 text eol=lf
+tests/offline/hookhub/NativeMobIdentityCacheTests.cs text eol=lf
+tests/offline/parts/19-SyncFixes/WireEpochChecks.cs text eol=lf
+
+# NET-mob smooth 2 and NET-motion smooth 1 offline fixtures.
+tests/offline/PartnerLedgeTests.cs text eol=lf
+tests/offline/PartnerLiftTests.cs text eol=lf
+tests/offline/PartnerMotionTests.cs text eol=lf
+tests/offline/fixtures/MobDrawCost.cs text eol=lf
+tests/offline/fixtures/MobDrawSmooth2.cs text eol=lf
+tests/offline/fixtures/PartnerSpriteFixture.cs text eol=lf
+tests/offline/fixtures/Test-PartnerSprite.ps1 text eol=lf
+tests/offline/fixtures/Test-PartnerVelocity.ps1 text eol=lf
+
+# PAIR compilation sources and offline fixtures.
+src/Pairs/*.cs text eol=lf
+legacy/server/server.NetNode.Pair.cs text eol=lf
+legacy/UI/ConnectionUI/LobbySession.Pair.cs text eol=lf
+tests/offline/Pair*.cs text eol=lf
+tests/offline/Test-PairAdmission.ps1 text eol=lf
+tests/offline/Test-PairNative.ps1 text eol=lf
+tests/offline/fixtures/Pair*.cs text eol=lf
+tests/offline/fixtures/Pair*.ps1 text eol=lf
+tests/offline/fixtures/pair-39243f0.json text eol=lf
+
+# Castle import source and its managed proxy replay.
+legacy/GameDataSync/GameDataSync.GraphImport.cs text eol=lf
+tests/offline/Test-CastleGraph.ps1 text eol=lf
+tests/offline/fixtures/CastleGraphFixture.cs text eol=lf
+
+# Client transition hooks and session replays.
+legacy/UI/ConnectionUI/ClientWorldExit.cs text eol=lf
+tests/offline/Test-SessionTeardown.ps1 text eol=lf
+tests/offline/Test-SessionExitRaces.ps1 text eol=lf
+tests/offline/fixtures/SessionExitRaces.cs text eol=lf
+
+# STORY compilation sources and offline fixtures.
+src/Story/** text eol=lf
+legacy/server/server.NetNode.Story.cs text eol=lf
+tests/offline/Story*.cs text eol=lf
+tests/offline/ManualStoryTests.cs text eol=lf
+tests/offline/Test-Story*.ps1 text eol=lf
+tests/offline/fixtures/Story*.cs text eol=lf
+docs/story-route-pins.tsv text eol=lf
+docs/story-routes.md text eol=lf
+
+# Co-op difficulty sources and offline fixtures.
+src/Difficulty/*.cs text eol=lf
+tests/offline/CoopDifficultyTests.cs text eol=lf
+tests/offline/fixtures/difficulty/*.cs text eol=lf
+# G9 pins the platform suite's ModuleTableTests.cs by its LF bytes (re-pinned by m2-sl5 from an LF working copy).
+tests/offline/platform/ModuleTableTests.cs text eol=lf
+
+# SL5 transaction sources keep their portable PDB document hashes on every checkout.
+src/Modes/SharedLoot/Rules/LootChannel.Transactions.cs text eol=lf
+src/Modes/SharedLoot/Rules/LootWire.Transactions.cs text eol=lf
+src/Modes/SharedLoot/SharedLootRun.Transactions.cs text eol=lf
+# Beta 1 FIX1. Preserve the tested LF source bytes for the guest-first save path.
+src/Modes/SharedLoot/SharedLootRun.Departure.cs text eol=lf
+tests/offline/fixtures/SharedLootDeparture.cs text eol=lf
 
 # Binary files.
 *.mo binary

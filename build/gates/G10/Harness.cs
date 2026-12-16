@@ -132,6 +132,14 @@ namespace TwinCells.Tests.Parts.G10
 
     public static class Harness
     {
+        // Keep host occupancy beside the samples, including the negative suite's
+        // embedded run. The two OS queries are outside the measured hooks.
+        [System.Runtime.InteropServices.DllImport("kernel32")]
+        private static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
+        private static (long idle, long total) HostLoad() =>
+            OperatingSystem.IsWindows() && GetSystemTimes(out long idle, out long kernel, out long user)
+            ? (idle, kernel + user) : default;
+
         public static readonly string[] Parts = ModuleTable.Rows.Select(r => r.Name).ToArray();
 
         public static string Part(int row) => ModuleTable.Row((ModuleId)row).Name;
@@ -371,7 +379,14 @@ namespace TwinCells.Tests.Parts.G10
                         ModuleHost.ResetForTest();
                         try
                         {
+                            var before = id.StartsWith("dualsense-", StringComparison.Ordinal) ? HostLoad() : default;
                             body(sc);
+                            if (before.total > 0)
+                            {
+                                var after = HostLoad();
+                                if (after.total > before.total)
+                                    Console.WriteLine(FormattableString.Invariant($"host_cpu_percent scenario={id} busy={100.0 * (1.0 - (double)(after.idle-before.idle)/(after.total-before.total)):F2}"));
+                            }
                         }
                         catch (Exception e)
                         {

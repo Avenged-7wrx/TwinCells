@@ -48,7 +48,12 @@ namespace DeadCellsMultiplayerMod
         SteamConnect.HostLobbyResult? HostLobbyResult { get; }
         ulong LocalSteamId { get; }
         bool TrySend(ulong steamId, EP2PSend sendType, int channel, byte[] payload, out string error);
+        bool TrySendPosition(ulong peer, int channel, byte[] payload, out Task<bool> written);
+        Task<bool> SendTrackedAsync(ulong steamId, EP2PSend sendType, int channel, byte[] payload);
+        void SetReliableFailureHandler(Action<ulong> handler);
+        void SealWrites();
         bool TryClosePeer(ulong steamId);
+        Task<bool> ClosePeerAsync(ulong steamId);
         bool TrySetRichPresence(string key, string value, out string error);
         bool TryClearRichPresence(out string error);
         bool TryReadPacket(out SteamP2PWorkerPacket packet);
@@ -296,27 +301,69 @@ namespace DeadCellsMultiplayerMod
                 return false;
             }
 
-            var command = new WorkerCommand
-            {
-                Type = WorkerCommandTypes.Send,
-                SteamId = steamId,
-                Channel = channel,
-                SendType = sendType.ToString(),
-                Payload = Convert.ToBase64String(payload)
-            };
+            return Outbound.TryEnqueue(new SteamWrite(steamId, sendType, channel, payload, null), out error);
+        }
 
-            return TryWriteCommand(command, out error);
+        public Task<bool> SendTrackedAsync(ulong steamId, EP2PSend sendType, int channel, byte[] payload)
+        {
+            if (_disposed || steamId == 0 || payload.Length == 0) return Task.FromResult(false);
+            WorkerCommand? tag = null;
+            if (s_replay.Bridge == this && s_replay.Peer == steamId)
+                tag = new WorkerCommand { Type = WorkerCommandTypes.Send, SteamId = steamId, Channel = channel,
+                    SendType = sendType.ToString(), ReplayReceipt = s_replay.Receipt };
+            Outbound.TryEnqueueTracked(new SteamWrite(steamId, sendType, channel, payload, tag), out var completed, out _);
+            return completed;
+        }
+
+        public void SetReliableFailureHandler(Action<ulong> handler)
+        {
+            Outbound.ReliableWriteFailed = handler;
+            if (_disposed) handler(0); // EOF can win the race with startup publication.
         }
 
         public bool TryClosePeer(ulong steamId)
         {
-            var command = new WorkerCommand
-            {
-                Type = WorkerCommandTypes.ClosePeer,
-                SteamId = steamId
-            };
+            var close = ClosePeerAsync(steamId);
+            return !close.IsCompletedSuccessfully || close.Result;
+        }
 
-            return TryWriteCommand(command, out _);
+        // Keep one receipt per retiring account through both the command pipe and worker SDK.
+        private Dictionary<ulong, TaskCompletionSource<bool>>? _closing;
+        public Task<bool> ClosePeerAsync(ulong steamId)
+        {
+            lock (_commandSync)
+            {
+                if (_disposed || steamId == 0) return Task.FromResult(false);
+                _closing ??= new();
+                if (_closing.TryGetValue(steamId, out var existing)) return existing.Task;
+                var receipt = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _closing.Add(steamId, receipt);
+                var command = new WorkerCommand { Type = WorkerCommandTypes.ClosePeer, SteamId = steamId };
+                var write = new SteamWrite(steamId, default, 0, null, command);
+                if (Outbound.TryEnqueueTracked(write, out var written, out _))
+                    _ = ObserveCloseWrite(steamId, receipt, written);
+                else
+                    FinishClose(steamId, false);
+                return receipt.Task;
+            }
+        }
+
+        private async Task ObserveCloseWrite(ulong steamId, TaskCompletionSource<bool> receipt, Task<bool> written)
+        {
+            if (await written.ConfigureAwait(false)) return;
+            lock (_commandSync)
+                if (_closing?.GetValueOrDefault(steamId) == receipt) FinishClose(steamId, false);
+        }
+
+        private void FinishClose(ulong steamId, bool success)
+        {
+            lock (_commandSync)
+            {
+                if (_closing == null || !_closing.TryGetValue(steamId, out var receipt)) return;
+                Outbound.FinishPeerClose(steamId, success);
+                _closing.Remove(steamId);
+                receipt.TrySetResult(success);
+            }
         }
 
         public bool TrySetRichPresence(string key, string value, out string error)
@@ -366,22 +413,33 @@ namespace DeadCellsMultiplayerMod
 
         public void Dispose()
         {
-            if (_disposed)
-                return;
-            _disposed = true;
-
-            try
+            Task drained;
+            lock (_commandSync)
             {
-                TryWriteCommand(new WorkerCommand { Type = WorkerCommandTypes.Stop }, out _);
-            }
-            catch
-            {
+                if (_disposed) return;
+                _disposed = true;
+                if (_confirmations != null)
+                    foreach (var pending in _confirmations.Values) pending.Receipt.TrySetResult(false);
+                if (_closing != null)
+                {
+                    foreach (var receipt in _closing.Values) receipt.TrySetResult(false);
+                    _closing.Clear();
+                }
+                drained = Outbound.Complete(new SteamWrite(0, default, 0, null,
+                    new WorkerCommand { Type = WorkerCommandTypes.Stop }));
             }
 
+            _ = Task.Run(() => FinishDisposal(drained));
+        }
+
+        private void FinishDisposal(Task drained)
+        {
             try { _readerCts.Cancel(); } catch { }
-            try { _commandWriter.Dispose(); } catch { }
-            try { _eventReader.Dispose(); } catch { }
+            // Give accepted commands a bounded drain before interrupting a stuck pipe.
+            try { drained.Wait(500); } catch { }
             try { _commandPipe.Dispose(); } catch { }
+            _ = drained.ContinueWith(_ => { try { _commandWriter.Dispose(); } catch { } }, TaskScheduler.Default);
+            try { _eventReader.Dispose(); } catch { }
             try { _eventPipe.Dispose(); } catch { }
             try { _readerTask.Wait(500); } catch { }
 
@@ -439,10 +497,11 @@ namespace DeadCellsMultiplayerMod
                     }
                     catch
                     {
+                        break; // a damaged event could have been a reliable failure or close
                     }
 
                     if (evt == null || string.IsNullOrWhiteSpace(evt.Type))
-                        continue;
+                        break;
 
                     if (string.Equals(evt.Type, WorkerEventTypes.Packet, StringComparison.Ordinal))
                     {
@@ -466,10 +525,37 @@ namespace DeadCellsMultiplayerMod
                         continue;
                     }
 
+                    if (evt.Type == WorkerEventTypes.WritesConfirmed)
+                    {
+                        lock (_commandSync)
+                            if (_confirmations != null && _confirmations.TryGetValue(evt.Payload, out var pending) &&
+                                pending.Peer == evt.SteamId) pending.Receipt.TrySetResult(evt.Success);
+                        continue;
+                    }
+
+                    if (evt.Type == WorkerEventTypes.ReplayProgress)
+                    {
+                        if (long.TryParse(evt.Payload, NumberStyles.None, CultureInfo.InvariantCulture, out var sequence))
+                            ReplayProgress?.Invoke(evt.SteamId, sequence);
+                        continue;
+                    }
+
+                    if (string.Equals(evt.Type, WorkerEventTypes.PeerClosed, StringComparison.Ordinal))
+                    {
+                        FinishClose(evt.SteamId, evt.Success);
+                        continue;
+                    }
+
                     if (string.Equals(evt.Type, WorkerEventTypes.SessionFail, StringComparison.Ordinal))
                     {
                         if (evt.SteamId != 0UL)
                             _sessionFailSteamIds.Enqueue(evt.SteamId);
+                        continue;
+                    }
+
+                    if (evt.Type == WorkerEventTypes.ReliableWriteFailed)
+                    {
+                        Outbound.FailReliable(evt.SteamId, evt.Error ?? "SDK rejected reliable packet");
                         continue;
                     }
 
@@ -483,6 +569,14 @@ namespace DeadCellsMultiplayerMod
             }
             finally
             {
+                lock (_commandSync)
+                {
+                    if (_closing != null)
+                    {
+                        foreach (var receipt in _closing.Values) receipt.TrySetResult(false);
+                        _closing.Clear();
+                    }
+                }
                 _packets.Writer.TryComplete();
                 if (!_disposed)
                 {
@@ -499,45 +593,110 @@ namespace DeadCellsMultiplayerMod
                     }
 
                     _warnings.Enqueue(msg);
+                    Dispose();
+                    // The lost event pipe carried SDK write failures and close receipts for
+                    // every account. Its owner must retire all sessions on this bridge.
+                    Outbound.ReliableWriteFailed?.Invoke(0);
+                }
+            }
+        }
+
+        internal Action<ulong, long>? ReplayProgress { get; set; }
+
+        // The Harmony-targeted send stamps ID and world epochs before synchronous admission.
+        // Scope the replay tag to that call only; async continuations never inherit it.
+        [ThreadStatic] private static (SteamP2PWorkerBridge? Bridge, ulong Peer, long Receipt) s_replay;
+        internal Task QueueReplayLine(NetNode node, NetNode.SteamClientConnection client, string line, long receipt)
+        {
+            var previous = s_replay;
+            s_replay = (this, client.SteamId.m_SteamID, receipt);
+            try { return node.SendLineToSteamClientSafe(client, line, EP2PSend.k_EP2PSendReliable); }
+            finally { s_replay = previous; }
+        }
+
+        // Only a replay boundary or a final control needs an SDK receipt. Ordinary
+        // packets keep the existing one-way command, with no extra JSON fields or events.
+        private long _nextConfirmation;
+        private Dictionary<string, (ulong Peer, TaskCompletionSource<bool> Receipt)>? _confirmations;
+        internal async Task<bool> ConfirmWritesAsync(ulong peer, int timeoutMs, CancellationToken cancellation = default)
+        {
+            return await RequestReceiptAsync(peer, timeoutMs, cancellation, WorkerCommandTypes.ConfirmWrites, null).ConfigureAwait(false);
+        }
+
+        internal Task<bool> VerifyPairMember(ulong peer, ulong lobby, ulong owner)
+            => RequestReceiptAsync(peer, 5000, default, "pairMember", $"{lobby}/{owner}");
+
+        internal static bool IsPairMember(ulong peer, ulong lobby, ulong owner)
+        {
+            if (lobby == 0 || peer == 0 || owner == 0) return false;
+            var id = new CSteamID(lobby);
+            if (SteamMatchmaking.GetLobbyOwner(id).m_SteamID != owner) return false;
+            int count = SteamMatchmaking.GetNumLobbyMembers(id);
+            for (int i = 0; i < count; ++i)
+                if (SteamMatchmaking.GetLobbyMemberByIndex(id, i).m_SteamID == peer) return true;
+            return false;
+        }
+
+        private async Task<bool> RequestReceiptAsync(ulong peer, int timeoutMs, CancellationToken cancellation, string type, string? context)
+        {
+            var receipt = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            string id;
+            Task<bool> written;
+            lock (_commandSync)
+            {
+                if (_disposed || (timeoutMs <= 0 && timeoutMs != Timeout.Infinite)) return false;
+                id = (++_nextConfirmation).ToString(CultureInfo.InvariantCulture);
+                var command = new WorkerCommand { Type = type, SteamId = peer, Payload = id, SendType = context ?? string.Empty };
+                if (!Outbound.TryEnqueueTracked(new SteamWrite(peer, default, 0, null, command), out written, out _))
+                    return false;
+                (_confirmations ??= new()).Add(id, (peer, receipt));
+            }
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            timeout.CancelAfter(timeoutMs);
+            try
+            {
+                return await written.WaitAsync(timeout.Token).ConfigureAwait(false) &&
+                    await receipt.Task.WaitAsync(timeout.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { return false; }
+            finally { lock (_commandSync) _confirmations!.Remove(id); }
+        }
+
+        private SteamOutboundQueue? _outbound;
+        private SteamOutboundQueue Outbound
+        {
+            get
+            {
+                var queue = Volatile.Read(ref _outbound);
+                if (queue != null) return queue;
+                lock (_commandSync)
+                {
+                    queue = _outbound;
+                    if (queue == null)
+                        Volatile.Write(ref _outbound, queue = new SteamOutboundQueue(WriteCommand, _warnings.Enqueue)
+                            { AwaitCloseAcknowledgement = true });
+                    return queue;
                 }
             }
         }
 
         private bool TryWriteCommand(WorkerCommand command, out string error)
         {
-            error = string.Empty;
+            return Outbound.TryEnqueue(new SteamWrite(command.SteamId, default, 0, null, command), out error);
+        }
 
-            if (_disposed)
+        private void WriteCommand(SteamWrite write)
+        {
+            var command = write.Control ?? new WorkerCommand
             {
-                error = "Steam P2P worker bridge is disposed";
-                return false;
-            }
-
-            string json;
-            try
-            {
-                json = JsonConvert.SerializeObject(command);
-            }
-            catch (Exception ex)
-            {
-                error = ex.Message;
-                return false;
-            }
-
-            lock (_commandSync)
-            {
-                try
-                {
-                    _commandWriter.WriteLine(json);
-                    _commandWriter.Flush();
-                    return true;
-                }
-                catch (Exception ex)
-                {
-                    error = ex.Message;
-                    return false;
-                }
-            }
+                Type = WorkerCommandTypes.Send,
+                SteamId = write.Peer,
+                Channel = write.Channel,
+                SendType = write.Mode.ToString()
+            };
+            if (write.Packet != null) command.Payload = Convert.ToBase64String(write.Packet);
+            _commandWriter.WriteLine(JsonConvert.SerializeObject(command));
+            _commandWriter.Flush();
         }
 
         private static WorkerEvent? ReadReadyEvent(StreamReader reader, Process process, string responsePath, int timeoutMs, out string error)
@@ -637,6 +796,8 @@ namespace DeadCellsMultiplayerMod
             return false;
         }
 
+        public void SealWrites() => Outbound.SealWrites();
+
         private static string BuildStartupError(string prefix, Process process, string responsePath)
         {
             if (TryReadBootstrapError(responsePath, out var workerError) && !string.IsNullOrWhiteSpace(workerError))
@@ -690,6 +851,16 @@ namespace DeadCellsMultiplayerMod
             public string Error { get; set; } = string.Empty;
         }
 
+
+        public bool TrySendPosition(ulong peer, int channel, byte[] payload, out Task<bool> written)
+        {
+            if (_disposed || peer == 0 || payload.Length == 0)
+            {
+                written = Task.FromResult(false);
+                return false;
+            }
+            return Outbound.TryEnqueueTracked(new SteamWrite(peer, EP2PSend.k_EP2PSendUnreliable, channel, payload, null), out written, out _);
+        }
     }
 
     internal static class SteamP2PWorker
@@ -772,7 +943,9 @@ namespace DeadCellsMultiplayerMod
                         AutoFlush = true
                     };
 
-                    var commands = new ConcurrentQueue<WorkerCommand>();
+                    // A parked SDK must backpressure the pipe reader instead of moving a
+                    // bounded parent backlog into an unlimited buffer in the worker process.
+                    var commands = new BlockingCollection<WorkerCommand>(16);
                     var commandDone = 0;
                     var commandThread = new Thread(() => ReadCommands(commandReader, commands, ref commandDone))
                     {
@@ -825,6 +998,7 @@ namespace DeadCellsMultiplayerMod
 
                     var receiveBuffer = readyEvt.Success ? new byte[SteamMinReceiveBufferBytes] : Array.Empty<byte>();
                     var running = readyEvt.Success;
+                    var failedPeers = new HashSet<ulong>();
                     while (running)
                     {
                         var hadWork = false;
@@ -842,11 +1016,10 @@ namespace DeadCellsMultiplayerMod
                             });
                         }
 
-                        while (commands.TryDequeue(out var command))
+                        while (commands.TryTake(out var command))
                         {
                             hadWork = true;
-                            if (!HandleCommand(command, eventWriter, roleText, hostSteamId, hostLobbyId, ref running))
-                                continue;
+                            HandleOrderedCommand(command, eventWriter, roleText, hostSteamId, hostLobbyId, ref running, failedPeers);
                         }
 
                         while (sessionFailQueue.TryDequeue(out var failEvt))
@@ -880,7 +1053,7 @@ namespace DeadCellsMultiplayerMod
                         if (!hadWork)
                             Thread.Sleep(WorkerTickSleepMs);
 
-                        if (Volatile.Read(ref commandDone) == 1 && commands.IsEmpty)
+                        if (Volatile.Read(ref commandDone) == 1 && commands.Count == 0)
                             running = false;
                     }
                 }
@@ -900,7 +1073,7 @@ namespace DeadCellsMultiplayerMod
             Environment.Exit(0);
         }
 
-        private static void ReadCommands(StreamReader reader, ConcurrentQueue<WorkerCommand> commands, ref int doneFlag)
+        private static void ReadCommands(StreamReader reader, BlockingCollection<WorkerCommand> commands, ref int doneFlag)
         {
             try
             {
@@ -928,16 +1101,44 @@ namespace DeadCellsMultiplayerMod
                     }
                     catch
                     {
+                        break; // partial command-pipe write: retire the damaged stream
                     }
 
-                    if (command != null)
-                        commands.Enqueue(command);
+                    if (command == null || string.IsNullOrWhiteSpace(command.Type)) break;
+                    commands.Add(command);
                 }
             }
             finally
             {
                 Volatile.Write(ref doneFlag, 1);
             }
+        }
+
+        private static void HandleOrderedCommand(WorkerCommand command, StreamWriter output, string role,
+            ulong host, ulong lobby, ref bool running, HashSet<ulong> failedPeers)
+        {
+            if (command.Type == "pairMember")
+            {
+                var fields = command.SendType.Split('/');
+                bool member = fields.Length == 2 && ulong.TryParse(fields[0], out var lobbyId) &&
+                    ulong.TryParse(fields[1], out var ownerId) && SteamP2PWorkerBridge.IsPairMember(command.SteamId, lobbyId, ownerId);
+                WriteEvent(output, new WorkerEvent { Type = WorkerEventTypes.WritesConfirmed, SteamId = command.SteamId,
+                    Payload = command.Payload, Success = member });
+                return;
+            }
+            if (command.Type == WorkerCommandTypes.ConfirmWrites)
+            {
+                WriteEvent(output, new WorkerEvent { Type = WorkerEventTypes.WritesConfirmed,
+                    SteamId = command.SteamId, Payload = command.Payload, Success = !failedPeers.Contains(command.SteamId) });
+                return;
+            }
+            if (command.Type == WorkerCommandTypes.Send && failedPeers.Contains(command.SteamId)) return;
+            bool handled = HandleCommand(command, output, role, host, lobby, ref running);
+            if (handled && command.ReplayReceipt > 0 && command.Type == WorkerCommandTypes.Send)
+                WriteEvent(output, new WorkerEvent { Type = WorkerEventTypes.ReplayProgress, SteamId = command.SteamId,
+                    Payload = command.ReplayReceipt.ToString(CultureInfo.InvariantCulture) });
+            if (command.Type == WorkerCommandTypes.ClosePeer && handled) failedPeers.Remove(command.SteamId);
+            else if (command.Type == WorkerCommandTypes.Send && !handled) failedPeers.Add(command.SteamId);
         }
 
         private static bool HandleCommand(
@@ -964,16 +1165,18 @@ namespace DeadCellsMultiplayerMod
 
             if (string.Equals(command.Type, WorkerCommandTypes.ClosePeer, StringComparison.Ordinal))
             {
+                bool closed = false;
                 if (command.SteamId != 0UL)
                 {
-                    try { SteamNetworking.CloseP2PSessionWithUser(new CSteamID(command.SteamId)); } catch { }
+                    try { closed = SteamOutboundQueue.CloseSession(command.SteamId); } catch { }
                     for (var i = 0; i < 3; i++)
                     {
                         try { SteamAPI.RunCallbacks(); } catch { }
                         Thread.Sleep(10);
                     }
                 }
-                return true;
+                WriteEvent(eventWriter, new WorkerEvent { Type = WorkerEventTypes.PeerClosed, SteamId = command.SteamId, Success = closed });
+                return closed;
             }
 
             if (string.Equals(command.Type, WorkerCommandTypes.SetRichPresence, StringComparison.Ordinal))
@@ -1017,17 +1220,9 @@ namespace DeadCellsMultiplayerMod
                 return false;
 
             if (command.SteamId == 0UL || string.IsNullOrWhiteSpace(command.Payload))
-                return false;
+                throw new InvalidDataException("Invalid Steam send command");
 
-            byte[] payloadBytes;
-            try
-            {
-                payloadBytes = Convert.FromBase64String(command.Payload);
-            }
-            catch
-            {
-                return false;
-            }
+            byte[] payloadBytes = Convert.FromBase64String(command.Payload);
 
             if (!Enum.TryParse(command.SendType, out EP2PSend sendType))
                 sendType = EP2PSend.k_EP2PSendReliable;
@@ -1039,42 +1234,63 @@ namespace DeadCellsMultiplayerMod
             {
                 WriteEvent(eventWriter, new WorkerEvent
                 {
-                    Type = WorkerEventTypes.Warning,
+                    Type = sendType == EP2PSend.k_EP2PSendUnreliable ? WorkerEventTypes.Warning : WorkerEventTypes.ReliableWriteFailed,
+                    SteamId = targetSteamId,
                     Error = $"Steam client attempted send to unexpected peer {targetSteamId}"
                 });
-                return true;
+                return sendType == EP2PSend.k_EP2PSendUnreliable;
             }
 
             bool sent;
             try
             {
-                sent = SteamNetworking.SendP2PPacket(
-                    new CSteamID(targetSteamId),
-                    payloadBytes,
-                    (uint)payloadBytes.Length,
-                    sendType,
-                    command.Channel);
+                int attempt = 0;
+                long deadline = 0;
+                do
+                {
+                    sent = SteamNetworking.SendP2PPacket(new CSteamID(targetSteamId), payloadBytes,
+                        (uint)payloadBytes.Length, sendType, command.Channel);
+                } while (!sent && SteamOutboundQueue.RetryRejected(sendType, attempt++, ref deadline));
             }
             catch (Exception ex)
             {
                 WriteEvent(eventWriter, new WorkerEvent
                 {
-                    Type = WorkerEventTypes.Warning,
+                    Type = sendType == EP2PSend.k_EP2PSendUnreliable ? WorkerEventTypes.Warning : WorkerEventTypes.ReliableWriteFailed,
+                    SteamId = targetSteamId,
                     Error = $"Steam send error: {ex.Message}"
                 });
-                return true;
+                return sendType == EP2PSend.k_EP2PSendUnreliable;
             }
 
             if (!sent)
             {
                 WriteEvent(eventWriter, new WorkerEvent
                 {
-                    Type = WorkerEventTypes.Warning,
+                    Type = sendType == EP2PSend.k_EP2PSendUnreliable ? WorkerEventTypes.Warning : WorkerEventTypes.ReliableWriteFailed,
+                    SteamId = targetSteamId,
                     Error = $"Steam send failed to {targetSteamId} ({sendType}, ch={command.Channel})"
                 });
+                return sendType == EP2PSend.k_EP2PSendUnreliable;
             }
 
             return true;
+        }
+
+        private static long _nextInvalidPacketWarning;
+
+        // Single reader per bridge. Never size a buffer from a rejected length.
+        // A failed read can leave the same packet at the head, so yield this channel
+        // even if the SDK reports success. Keep the next poll and other channel live.
+        internal static string? DiscardInvalidPacket(byte[] scratch, uint size, int channel, ref long nextWarning)
+        {
+            bool read;
+            try { read = SteamNetworking.ReadP2PPacket(scratch, (uint)scratch.Length, out _, out _, channel); }
+            catch (Exception) { read = false; }
+            long now = Environment.TickCount64;
+            if (now < nextWarning) return null;
+            nextWarning = now + 5000;
+            return $"Rejected invalid Steam P2P packet size {size} on channel {channel}, discarded={read}";
         }
 
         private static bool DrainIncomingPackets(StreamWriter eventWriter, ref byte[] receiveBuffer, bool debug = false)
@@ -1087,9 +1303,13 @@ namespace DeadCellsMultiplayerMod
                 {
                     while (SteamNetworking.IsP2PPacketAvailable(out var packetSize, channel))
                     {
-                        hadPackets = true;
-                        if (packetSize == 0 || packetSize > SteamMaxPacketSizeBytes || packetSize > int.MaxValue)
-                            continue;
+                        if (packetSize == 0 || packetSize > SteamMaxPacketSizeBytes)
+                        {
+                            var warning = DiscardInvalidPacket(receiveBuffer, packetSize, channel, ref _nextInvalidPacketWarning);
+                            if (warning != null)
+                                WriteEvent(eventWriter, new WorkerEvent { Type = WorkerEventTypes.Warning, Error = warning });
+                            break;
+                        }
 
                         var required = (int)Math.Max(packetSize, SteamMinReceiveBufferBytes);
                         if (receiveBuffer.Length < required)
@@ -1106,7 +1326,8 @@ namespace DeadCellsMultiplayerMod
                         }
 
                         if (bytesRead == 0 || bytesRead > receiveBuffer.Length)
-                            continue;
+                            break;
+                        hadPackets = true;
 
                         try { SteamNetworking.AcceptP2PSessionWithUser(remoteSteamId); } catch { }
 
@@ -1138,15 +1359,10 @@ namespace DeadCellsMultiplayerMod
 
         private static void WriteEvent(StreamWriter writer, WorkerEvent evt)
         {
-            try
-            {
-                var json = JsonConvert.SerializeObject(evt);
-                writer.WriteLine(json);
-                writer.Flush();
-            }
-            catch
-            {
-            }
+            // Event-pipe failure is terminal; Run's outer handler exits the worker and the
+            // owner sees EOF. Swallowing it could hide a failed reliable send or close.
+            writer.WriteLine(JsonConvert.SerializeObject(evt));
+            writer.Flush();
         }
 
         private static void TryWriteBootstrapResponse(string responsePath, bool success, string error)

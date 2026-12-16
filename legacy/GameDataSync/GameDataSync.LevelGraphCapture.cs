@@ -216,109 +216,6 @@ namespace DeadCellsMultiplayerMod
             return result;
         }
 
-        // RoomNode.genData is exposed through a generated Haxe virtual proxy whose CLR type name
-        // can change when the game's proxy metadata changes. Keeping that generated type in this
-        // method signature made otherwise-compatible builds fail at compile time (CS0246). Use
-        // dynamic here so capture remains tied to the member contract rather than one proxy name;
-        // every optional read below is already isolated by try/catch for version tolerance.
-        private static LevelGraphGenDataSync? CaptureLevelGraphGenData(dynamic genData)
-        {
-            if (genData == null)
-                return null;
-
-            var result = new LevelGraphGenDataSync();
-            var hasAny = false;
-
-            try
-            {
-                var v = genData.specificBiome?.ToString();
-                if (!string.IsNullOrWhiteSpace(v))
-                {
-                    result.SpecificBiome = v;
-                    hasAny = true;
-                }
-            }
-            catch { }
-
-            try
-            {
-                var v = genData.zDoorLock;
-                if (v.HasValue)
-                {
-                    result.ZDoorLock = v;
-                    hasAny = true;
-                }
-            }
-            catch { }
-
-            try
-            {
-                var v = genData.forcePauseTimer;
-                if (v.HasValue)
-                {
-                    result.ForcePauseTimer = v;
-                    hasAny = true;
-                }
-            }
-            catch { }
-
-            try
-            {
-                var v = genData.shouldBeFlipped;
-                if (v.HasValue)
-                {
-                    result.ShouldBeFlipped = v;
-                    hasAny = true;
-                }
-            }
-            catch { }
-
-            try
-            {
-                var v = genData.subTeleportTo;
-                if (v.HasValue)
-                {
-                    result.GenSubTeleportTo = v;
-                    hasAny = true;
-                }
-            }
-            catch { }
-
-            try
-            {
-                var zDoorType = CaptureZDoorType(genData.zDoorType);
-                if (zDoorType != null)
-                {
-                    result.ZDoorType = zDoorType;
-                    hasAny = true;
-                }
-            }
-            catch { }
-
-            return hasAny ? result : null;
-        }
-
-        /// <summary>
-        /// <see cref="RoomNode.genData"/> is a generated proxy virtual; a game build that renamed or
-        /// dropped <c>get_genData()</c> makes the plain property access throw "Method not found"
-        /// BEFORE <see cref="CaptureLevelGraphGenData"/>'s dynamic reads ever run, which aborted the
-        /// entire graph capture and silently starved the client of the authoritative layout (host
-        /// logged "Failed to send level graph", client logged WORLD DESYNC + abort). The captured
-        /// GenData is informational only (the apply path copies the client's own local genData), so
-        /// a failed read must degrade to null, never kill the capture.
-        /// </summary>
-        private static LevelGraphGenDataSync? TryCaptureLevelGraphGenData(RoomNode node)
-        {
-            try
-            {
-                return CaptureLevelGraphGenData(node.genData);
-            }
-            catch
-            {
-                return null;
-            }
-        }
-
         private static LevelGraphZDoorTypeSync? CaptureZDoorType(ZDoorType? zDoorType)
         {
             if (zDoorType is null)
@@ -361,8 +258,6 @@ namespace DeadCellsMultiplayerMod
 
             try
             {
-                var localNodesByUid = CaptureExistingRoomNodesByUid(target);
-
                 target.nodes = new StringMap();
                 target.all = (ArrayObj)ArrayUtils.CreateDyn().array;
                 target.zLinkId = sync.ZLinkId;
@@ -435,17 +330,7 @@ namespace DeadCellsMultiplayerMod
                         }
                     }
 
-                    if (localNodesByUid.TryGetValue(src.Uid, out var localNode))
-                    {
-                        try
-                        {
-                            if (localNode.genData != null)
-                                node.genData = localNode.genData;
-                        }
-                        catch
-                        {
-                        }
-                    }
+                    ApplyLevelGraphGenData(node, src.GenData);
 
                     orderedNodes.Add(node);
                     byUid[src.Uid] = node;
@@ -600,7 +485,7 @@ namespace DeadCellsMultiplayerMod
 
                 if (rebuiltRoot == null)
                 {
-                    reason = "rebuilt root not found";
+                    reason = GraphImport.Rejected + "rebuilt root not found";
                     return false;
                 }
 
@@ -624,38 +509,6 @@ namespace DeadCellsMultiplayerMod
         private static NpcId? CreateNpcIdFromIndex(int index)
         {
             return CreateEnumByIndex<NpcId, NpcId.Indexes>(index);
-        }
-
-        private static Dictionary<string, RoomNode> CaptureExistingRoomNodesByUid(LevelStruct target)
-        {
-            var result = new Dictionary<string, RoomNode>(StringComparer.Ordinal);
-            if (target == null)
-                return result;
-
-            try
-            {
-                var all = target.all;
-                if (all == null)
-                    return result;
-
-                for (int i = 0; i < all.length; i++)
-                {
-                    if (all.getDyn(i) is not RoomNode node)
-                        continue;
-
-                    var uid = node.uid?.ToString();
-                    if (string.IsNullOrWhiteSpace(uid))
-                        continue;
-
-                    if (!result.ContainsKey(uid))
-                        result[uid] = node;
-                }
-            }
-            catch
-            {
-            }
-
-            return result;
         }
 
         private static LinkConstraint? CreateLinkConstraintFromIndex(int index)

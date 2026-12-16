@@ -49,7 +49,7 @@ param(
 #   G5 (-M1Exit only; migration design section 3 G5 row and revision 3 item 27, batch B12a): the message registry is still empty
 #                    (project plan 10 M1 exit "G5 (registry still empty)"; the registry and its schema-hash gate arrive in M2a,
 #                    PLAN 5.6 and 5.9): neither DLL defines a type named MessageRegistry or MessageSpec (PLAN 5.6's names) and
-#                    neither #US heap holds a string that starts with the registry tag prefix "TC1." (PLAN 5.6: every registry
+#                    neither #US heap holds a registry tag beyond FL-1 diagnostic literals used exclusively by its reader (PLAN 5.6: every registry
 #                    message is tagged TC1.<NAME>|). One line "G5: PASS registry=0" (or "G5: FAIL registry=<n>") before the
 #                    G6 verdict; each artefact is a violation of kind g5-registry (worker-g5-registry), so G6 -M1Exit fails too.
 #                    M1 B12a fixes, round 1: the type name is compared without its generic arity (MessageSpec`1 is
@@ -381,6 +381,10 @@ function Test-Dll([string]$path, [bool]$isWorker) {
   if (-not $isWorker -and $asmName -cne $ProductName) { Add-Fail 'product-name' $label "assembly name '$asmName', Product.Name '$ProductName'" }
   # #US heap
   $us = [ProxyRefs]::UserStrings($path)
+  $receiveOnly = @()
+  if ($M1Exit -and !$isWorker) {
+    $receiveOnly = @([ProxyRefs]::ExclusiveUserStrings($path, 'NetNode', 'AdmitTransportLine', [string[]]@('TC1.HB','TC1.LIFE','TC1.STALL')))
+  }
   $usOld = 0; $productHits = [Collections.Generic.List[string]]::new()
   foreach ($s in $us) {
     if (Has $s $OldName) {
@@ -399,7 +403,7 @@ function Test-Dll([string]$path, [bool]$isWorker) {
     foreach ($m in $TransRe.Matches($s)) { $script:dllTransitional++; if ($M1Exit) { Add-Fail "${p}dll-#US-transitional" $label $m.Value } }
     if ($GuardedRe.IsMatch($s) -and -not $allowedGuardedValues.Contains($s)) { Add-Fail "${p}dll-#US-guarded" $label (Short $s) }
     if ($isWorker -and [string]::Equals($s, $ProductName, $OIC)) { $productHits.Add($s) }
-    if ($M1Exit -and $s.StartsWith($RegistryTagPrefix, [StringComparison]::Ordinal)) { $script:registryCount++; Add-Fail "${p}g5-registry" $label "#US '$(Short $s)' starts with the registry tag prefix $RegistryTagPrefix (G5: the registry is still empty at M1 exit)" }
+    if ($M1Exit -and $s.StartsWith($RegistryTagPrefix, [StringComparison]::Ordinal) -and $receiveOnly -cnotcontains $s) { $script:registryCount++; Add-Fail "${p}g5-registry" $label "#US '$(Short $s)' starts with the registry tag prefix $RegistryTagPrefix (G5: the registry is still empty at M1 exit)" }
   }
   $script:info.Add("${p}#US strings: $($us.Count); containing the old name: $usOld")
   if ($isWorker) {

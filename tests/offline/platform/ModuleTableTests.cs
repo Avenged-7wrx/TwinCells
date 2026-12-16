@@ -16,7 +16,9 @@ namespace TwinCells.Tests.Offline
         public static void TestModuleIdIsTheFolderNumberAndName(TestContext ctx)
         {
             var values = (ModuleId[])Enum.GetValues(typeof(ModuleId));
-            TestContext.Equal(30, values.Length, "30 module ids");
+            TestContext.Equal(32, values.Length, "30 Alpha2 module ids and two core owners");
+            TestContext.Equal(ModuleId.Difficulty, values[30], "Difficulty has its own journal owner");
+            TestContext.Equal(ModuleId.SharedLoot, values[31], "Shared Loot has a separate mode owner");
             for (int n = 1; n <= 30; n++)
             {
                 var id = (ModuleId)n;
@@ -52,7 +54,7 @@ namespace TwinCells.Tests.Offline
             // the pack's PartTable.g.cs (alpha2-pack build becb85fd, source/pack/PartTable.g.cs:7-36): FrameUpdate 18, 19, 21, 22;
             // GameInit 16; CsfRollback 19 (wire-relevant 10 and 19, infra.md 3.1.1)
             TestContext.Equal("16", string.Join(",", ModuleTable.Rows.Where(r => r.Events == ModuleEvents.GameInit).Select(r => r.Number)), "game-init rows");
-            TestContext.Equal("18,19,21,22", string.Join(",", ModuleTable.Rows.Where(r => r.Events == ModuleEvents.Frame).Select(r => r.Number)), "frame rows");
+            TestContext.Equal("18,19,21,22,27", string.Join(",", ModuleTable.Rows.Where(r => r.Events == ModuleEvents.Frame).Select(r => r.Number)), "frame rows");
             TestContext.Equal("10,19", string.Join(",", ModuleTable.Rows.Where(r => r.WireRelevant).Select(r => r.Number)), "wire-relevant rows");
             var versions = new Dictionary<int, string>
             {

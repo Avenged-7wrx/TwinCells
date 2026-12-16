@@ -107,7 +107,7 @@ public static class PerfPatches
     static bool TypeVerdict(Mob mob)=>RuntimeType(mob)||(!ComponentType(mob)&&(ProxyType(mob)||mob is dc.en.mob.Boss));
     static bool BeforeIsBoss(Mob mob,ref bool __result)
     {
-        if(!Published||Disabled||mob==null)return true;
+        if(!Published||Disabled||mob==null||mob is dc.en.mob.AmazonBase)return true;
         try
         {
             if(Stats)Interlocked.Increment(ref BossCalls);

@@ -187,8 +187,14 @@ internal static class KingWeaponSupport
         public readonly double dx;
         public readonly double dy;
 
-        public KingWeaponRuntimeFrame(Hero hero)
+        private readonly HSprite? remoteSprite;
+        private readonly double displayX, displayY;
+
+        public KingWeaponRuntimeFrame(Hero hero, KingSkin source)
         {
+            remoteSprite = source.spr;
+            displayX = remoteSprite?.x ?? 0;
+            displayY = remoteSprite?.y ?? 0;
             spr = hero.spr;
             _level = hero._level;
             _team = hero._team;
@@ -205,8 +211,6 @@ internal static class KingWeaponSupport
         {
             if(src == null)
                 return;
-            if(src.spr != null)
-                hero.spr = src.spr;
             if(src._level != null)
                 hero._level = src._level;
             if(src._team != null)
@@ -218,6 +222,14 @@ internal static class KingWeaponSupport
             hero.dir = src.dir;
             hero.dx = src.dx;
             hero.dy = src.dy;
+            // Native weapons read both the Hero cell and the borrowed sprite. Use the same
+            // entity pose for both, including when a lift or downed state owns the ghost.
+            if (remoteSprite != null)
+            {
+                remoteSprite.x = (hero.cx + hero.xr) * 24.0;
+                remoteSprite.y = (hero.cy + hero.yr) * 24.0;
+                hero.spr = remoteSprite;
+            }
         }
 
         public void Restore(Hero hero)
@@ -232,6 +244,13 @@ internal static class KingWeaponSupport
             hero.dir = dir;
             hero.dx = dx;
             hero.dy = dy;
+            // The remote sprite may have been retired during the callback. Restore the entire
+            // local Hero before touching that remote object again.
+            if (remoteSprite != null)
+            {
+                remoteSprite.x = displayX;
+                remoteSprite.y = displayY;
+            }
         }
     }
 
@@ -475,11 +494,10 @@ internal static class KingWeaponSupport
             return;
         }
 
-        _contextDepth++;
+        var frame = new KingWeaponRuntimeFrame(hero, src);
         var previousSource = _currentContextSource;
+        _contextDepth++;
         _currentContextSource = src;
-
-        var frame = new KingWeaponRuntimeFrame(hero);
         try
         {
             frame.ApplyKingSkin(src, hero);
@@ -487,9 +505,12 @@ internal static class KingWeaponSupport
         }
         finally
         {
-            frame.Restore(hero);
-            _currentContextSource = previousSource;
-            _contextDepth--;
+            try { frame.Restore(hero); }
+            finally
+            {
+                _currentContextSource = previousSource;
+                _contextDepth--;
+            }
         }
     }
 

@@ -32,6 +32,9 @@ namespace TwinCells.Startup
         public const int DccmMajor = 35, DccmMinor = 13, DccmBuild = 5;
         public const string DccmVersionText = "35.13.5";
 
+        // Feature-local native pin. The base mod can run without this exact SDL3 build.
+        internal static readonly string DccmSdl3Sha256 = "9FA7BCB4C3667BFE4CF5E5B740A1DA708151AF0D499C2D0AFEE50C9874BA181C";
+
         /// <summary>File name (in coremod/core/host) and SHA-256 of the DCCM 35.13.5 GameProxy generator assemblies.</summary>
         public static readonly IReadOnlyList<KeyValuePair<string, string>> Generators = new[]
         {

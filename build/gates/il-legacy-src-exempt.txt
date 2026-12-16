@@ -54,3 +54,56 @@ TwinCells.Platform.TestOverrides	M1 B3b: the inputs of ModuleHost.InstallForTest
 # M1 B5a: HookHub's breadcrumb patch rows. Their IL is pinned by the default form (il-allowlist.txt, M1 B5a block); their
 # behaviour by gate G10 (scenarios breadcrumb-*) and G9 bound.LastStep.
 TwinCells.Platform.BreadcrumbRow	M1 B5a: one breadcrumb patch row of HookHub (src/Platform/HookHub.Breadcrumbs.cs, migration design 2.2)
+# M2 DIFF a: pure difficulty settings and session, covered by the offline difficulty regressions.
+TwinCells.Difficulty.CoopDifficulty	M2 DIFF a: run level enum
+TwinCells.Difficulty.DifficultySource	M2 DIFF a: launch source enum
+TwinCells.Difficulty.DifficultyOptions	M2 DIFF a: pure options offer
+TwinCells.Difficulty.CoopDifficultyRules	M2 DIFF a: factors, life arithmetic, text and options rules
+TwinCells.Difficulty.CoopDifficultySession	M2 DIFF a: locked consent and run state
+TwinCells.Difficulty.CoopDifficultyHooks	M2 DIFF b: runtime hooks checked by G-PATCH, G8 and G10
+TwinCells.Difficulty.CoopDifficultyInstall	M2 DIFF b: transactional journal, checked by G10
+TwinCells.Difficulty.CoopDifficultyDispatch`1	M2 DIFF fix 1: typed binding against the pinned DCCM dispatcher and redirect
+
+# M2 DualSense pure policy
+TwinCells.Platform.Haptics.HitWeight	M2 DualSense part 1: pure policy pinned by full G-IL and exercised offline
+TwinCells.Platform.Haptics.LifeFeedback	M2 DualSense part 1: pure policy pinned by full G-IL and exercised offline
+TwinCells.Platform.Haptics.MotorPulse	M2 DualSense part 1: pure policy pinned by full G-IL and exercised offline
+TwinCells.Platform.Haptics.PadBinding	M2 DualSense part 1: pure policy pinned by full G-IL and exercised offline
+TwinCells.Platform.Haptics.SkillSlot	M2 DualSense part 1: pure policy pinned by full G-IL and exercised offline
+TwinCells.Platform.Haptics.TriggerBindingCache	M2 DualSense part 1: pure policy pinned by full G-IL and exercised offline
+TwinCells.Platform.Haptics.TriggerBindings	M2 DualSense part 1: pure policy pinned by full G-IL and exercised offline
+TwinCells.Platform.Haptics.TriggerChange	M2 DualSense part 1: pure policy pinned by full G-IL and exercised offline
+TwinCells.Platform.Haptics.TriggerPolicy	M2 DualSense part 1: pure policy pinned by full G-IL and exercised offline
+TwinCells.Platform.Haptics.TriggerSides	M2 DualSense part 1: pure policy pinned by full G-IL and exercised offline
+TwinCells.Platform.Haptics.VibrationPolicy	M2 DualSense part 1: pure policy pinned by full G-IL and exercised offline
+# M2 DualSense native output
+TwinCells.Platform.DualSenseOutput	M2 DualSense part 2: native output pinned by full G-IL and fake SDL tests
+TwinCells.Platform.DualSensePacket	M2 DualSense part 2: native output pinned by full G-IL and fake SDL tests
+TwinCells.Platform.DualSenseSdl	M2 DualSense part 2: native output pinned by full G-IL and fake SDL tests
+TwinCells.Platform.ISdlPadApi	M2 DualSense part 2: native output pinned by full G-IL and fake SDL tests
+TwinCells.Platform.PadFeedback	M2 DualSense part 2: native output pinned by full G-IL and fake SDL tests
+TwinCells.Platform.SdlPadIdentity	M2 DualSense part 2: native output pinned by full G-IL and fake SDL tests
+TwinCells.Platform.SdlPadSession	M2 DualSense part 2: native output pinned by full G-IL and fake SDL tests
+TwinCells.Platform.StockRoute	M2 DualSense live1: selected device motor route pinned by full G-IL and exercised by the stock fallback tests
+TwinCells.Platform.Haptics.HapticMode	M2 DualSense C1 source addition, pinned by full G-IL and covered by the memory-render suite
+TwinCells.Platform.Haptics.IMotionSink	M2 DualSense C1 source addition, pinned by full G-IL and covered by the memory-render suite
+TwinCells.Platform.Haptics.MotionCue	M2 DualSense C1 source addition, pinned by full G-IL and covered by the memory-render suite
+TwinCells.Platform.Haptics.MotionEvent	M2 DualSense C1 source addition, pinned by full G-IL and covered by the memory-render suite
+TwinCells.Platform.Haptics.MotionMixer	M2 DualSense C1 source addition, pinned by full G-IL and covered by the memory-render suite
+TwinCells.Platform.Haptics.MotionRing	M2 DualSense C1 source addition, pinned by full G-IL and covered by the memory-render suite
+TwinCells.Platform.Haptics.MotionRoute	M2 DualSense C1 source addition, pinned by full G-IL and covered by the memory-render suite
+TwinCells.Platform.Haptics.MotionSession	M2 DualSense C1 source addition, pinned by full G-IL and covered by the memory-render suite
+TwinCells.Platform.Haptics.MotionSettings	M2 DualSense C1 source addition, pinned by full G-IL and covered by the memory-render suite
+TwinCells.Platform.IMotionDeviceNotice	M2 DualSense C1 source addition, pinned by full G-IL and covered by the memory-render suite
+TwinCells.Platform.IMotionSessionNotice	M2 DualSense C1 source addition, pinned by full G-IL and covered by the memory-render suite
+TwinCells.Platform.MotionEndpoint	M2 DualSense C1 source addition, pinned by full G-IL and covered by the memory-render suite
+TwinCells.Platform.MotionEndpoints	M2 DualSense C1 source addition, pinned by full G-IL and covered by the memory-render suite
+TwinCells.Platform.MotionPropertyKey	M2 DualSense C1 source addition, pinned by full G-IL and covered by the memory-render suite
+TwinCells.Platform.MotionWasapi	M2 DualSense C1 source addition, pinned by full G-IL and covered by the memory-render suite
+TwinCells.Platform.Haptics.HdCue	M2 DualSense sound conversion and bounded HD rendering; pinned by G-IL and memory-tested
+TwinCells.Platform.Haptics.SoundBank	M2 DualSense sound conversion and bounded HD rendering; pinned by G-IL and memory-tested
+TwinCells.Platform.Haptics.SoundCatalog	M2 DualSense sound conversion and bounded HD rendering; pinned by G-IL and memory-tested
+TwinCells.Platform.Haptics.SoundClip	M2 DualSense sound conversion and bounded HD rendering; pinned by G-IL and memory-tested
+TwinCells.Platform.Haptics.SoundDsp	M2 DualSense sound conversion and bounded HD rendering; pinned by G-IL and memory-tested
+TwinCells.Platform.Haptics.SoundFamily	M2 DualSense sound conversion and bounded HD rendering; pinned by G-IL and memory-tested
+TwinCells.Platform.Haptics.SoundSettings	M2 DualSense sound conversion and bounded HD rendering; pinned by G-IL and memory-tested

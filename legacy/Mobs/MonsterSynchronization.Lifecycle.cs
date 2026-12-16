@@ -60,8 +60,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
             lock (Sync)
             {
-                if (clientMobTargets.TryGetValue(mob, out var target) && target.Life > 0)
-                    recovered = System.Math.Max(recovered, target.Life);
+                if (clientMobTargets.TryGetValue(mob, out var target)) recovered = System.Math.Max(0, target.Life);
+                else if (s_clientHitBeforeState.TryGetValue(mob, out var life)) recovered = life;
             }
 
             return recovered;
@@ -107,7 +107,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (!IsSyncMob(mob))
                 return false;
 
-            return System.Threading.Volatile.Read(ref authoritativeClientBossDieDepth) <= 0;
+            return !ClientDeathAuthorized(mob);
         }
 
         private static void MarkSuppressedClientBossDie(Mob? mob)
@@ -156,7 +156,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             try
             {
                 if (mob.life <= 0)
-                    mob.life = System.Math.Max(1, fallbackLife);
+                    mob.life = GetClientAuthoritativeLifeFallback(mob, fallbackLife);
             }
             catch
             {
@@ -175,18 +175,16 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 return;
             }
 
-            var isBoss = BossSyncHelpers.IsBossMob(mob);
+            var previous = s_confirmedClientDeath;
+            s_confirmedClientDeath = mob;
             authoritativeClientMobDieDepth++;
-            if (isBoss)
-                authoritativeClientBossDieDepth++;
             try
             {
                 action();
             }
             finally
             {
-                if (isBoss)
-                    authoritativeClientBossDieDepth--;
+                s_confirmedClientDeath = previous;
                 authoritativeClientMobDieDepth--;
             }
         }

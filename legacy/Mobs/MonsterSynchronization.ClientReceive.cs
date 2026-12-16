@@ -96,7 +96,6 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                         continue;
                     if (!s_latestPacketSyncIdsScratch.Add(state.Index))
                         continue;
-
                     var mob = ResolveMobBySyncIdLocked(state.Index);
                     if (mob == null)
                         continue;
@@ -259,6 +258,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     if (!s_latestPacketSyncIdsScratch.Add(state.Index))
                         continue;
 
+                    if (BossPartRoster.HasPublication(state.Index) && BirthIsDead(state.Index)) continue;
                     if (!string.IsNullOrWhiteSpace(state.Type))
                         hostMobTypeBySyncId[state.Index] = state.Type;
 
@@ -273,12 +273,17 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                             state.Time, state.Dx, state.Dy);
                     }
 
-                    var mob = ResolveTrackedMobForIncomingStateLocked(effectiveState, s_usedTrackedMobsScratch);
+                    var mob = ResolveTrackedMobForIncomingStateLocked(effectiveState, s_usedTrackedMobsScratch)
+                        ?? RecoverOwnedReplicaFromStateLocked(effectiveState);
                     if (mob == null)
                     {
                         s_diagMissingSyncPackets++;
                         LogFocusSyncLifecycleLocked(state.Index, "STATE_DROP", "resolve_null");
                         continue;
+                    }
+                    if (s_deferredOwnedReplicas.Count != 0 && s_deferredOwnedReplicas.TryGetValue(state.Index, out var waiting))
+                    {
+                        waiting.RememberState(effectiveState);
                     }
                     LogFocusSyncLifecycleLocked(state.Index, "STATE_APPLY", $"life={state.Life}");
                     if (state.Life > 0)
@@ -302,7 +307,12 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                         positionFresh ? incomingDir : 0,
                         positionFresh ? state.StatePayload ?? string.Empty : string.Empty));
                     if (!positionFresh && hasPreviousTarget)
+                    {
+                        // A newer position-only packet has no HP. Keep its movement and accept the host health.
+                        clientMobTargets[mob] = previousTarget.WithHealth(state.Life, state.MaxLife);
+                        RememberBirthHealth(state.Index, state.Life, state.MaxLife);
                         continue;
+                    }
 
                     var mergedAnimPayload = state.AnimPayload ?? string.Empty;
                     var hasExplicitStatePayload = TryDecodeStatePayloadFromWire(state.StatePayload, out var mergedStatePayload);
@@ -336,6 +346,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                             state.AnimPayload,
                             state.Dy);
 
+                    RememberBirthHealth(state.Index, state.Life, state.MaxLife);
                     clientMobTargets[mob] = new ClientMobState(
                         state.X,
                         state.Y,
@@ -350,6 +361,10 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                         GetCurrentFrame(mob),
                         forcePositionSnap,
                         forceVerticalPositionSnap);
+                    if (positionFresh)
+                        ClientMobDraw.Accept(mob, state.Generation, state.Index, state.Time, state.Life);
+                    else
+                        ClientMobDraw.Forget(mob);
                 }
             }
 
@@ -454,6 +469,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                             GetCurrentFrame(mob),
                             forcePositionSnap,
                             forceVerticalPositionSnap);
+                        ClientMobDraw.Accept(mob, move.Generation, move.Index, move.Time, previousTarget.Life);
                     }
                 }
             }
@@ -945,7 +961,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 // motion, cleanup and dialogue often run for many later updates.  The client queue
                 // guard still prevents the replica from choosing unrelated attacks, while the
                 // presentation lease below lets the host-selected skill finish its vanilla lifecycle.
-                TryQueueClientMobAttack(mob, attack.SkillId, attack.RequiresTargetInArea, attack.Data, attack.TargetUserId, attack.Dir);
+                ReplayReceivedAttack(mob, attack);
                 // Phase 3 fix: only now that the attack was dispatched to the client attack
                 // processor is the sequence considered applied. An attack that was buffered (mob
                 // unresolved) never reaches here, so a legitimate retry is not blocked.
@@ -965,15 +981,17 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 var expectedType = attack.Type;
                 if (string.IsNullOrWhiteSpace(expectedType))
                     hostMobTypeBySyncId.TryGetValue(attack.Index, out expectedType);
-                if (!BossSyncHelpers.IsBossTypeSignature(expectedType))
+                var waitingForOwner = WaitingForPublishedOwner(attack.Index, expectedType);
+                if (BirthIsDead(attack.Index) || (!waitingForOwner && !BossSyncHelpers.IsBossTypeSignature(expectedType)))
                     return;
 
                 if (clientPendingBossAttacks.Count >= ClientPendingBossAttackLimit)
                     clientPendingBossAttacks.RemoveAt(0);
 
-                clientPendingBossAttacks.Add(new PendingClientBossAttack(
-                    attack,
-                    GetCurrentFrame(null) + ClientPendingBossAttackRetryFrames));
+                // A late owner says nothing about which host stroke has already played.
+                // Keep its ordered cues within the shared cap until binding, death or reset.
+                var expires = waitingForOwner ? double.PositiveInfinity : GetCurrentFrame(null) + ClientPendingBossAttackRetryFrames;
+                clientPendingBossAttacks.Add(new PendingClientBossAttack(attack, expires));
             }
         }
 
@@ -987,23 +1005,21 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 for (var i = clientPendingBossAttacks.Count - 1; i >= 0; i--)
                 {
                     var pending = clientPendingBossAttacks[i];
-                    if (pending.Attack.Generation != s_levelIdentityToken ||
+                    if (!ReferenceEquals(pending.Session, LobbySession.NetRef) ||
+                        pending.Attack.Generation != s_levelIdentityToken || BirthIsDead(pending.Attack.Index) ||
                         frame > pending.ExpiresAtFrame)
                     {
                         clientPendingBossAttacks.RemoveAt(i);
                         continue;
                     }
 
+                    if (!IdToMob.ContainsKey(pending.Attack.Index) &&
+                        WaitingForPublishedOwner(pending.Attack.Index, pending.Attack.Type)) continue;
                     var mob = ResolveTrackedMobForIncomingAttackLocked(pending.Attack);
                     if (mob == null)
                         continue;
 
                     clientPendingBossAttacks.RemoveAt(i);
-                    // Phase 3: a fresher packet may already have applied this (or a newer) sequence
-                    // while it was buffered; drop the stale replay instead of double-firing. Pure
-                    // check — the mark is advanced only after the attack is queued below.
-                    if (IsReplayedBossAttackLocked(mob, pending.Attack.AttackSeq))
-                        continue;
                     s_resolvedClientBossAttacksScratch.Add(new ResolvedClientBossAttack(mob, pending.Attack));
                 }
             }
@@ -1012,13 +1028,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             for (var i = s_resolvedClientBossAttacksScratch.Count - 1; i >= 0; i--)
             {
                 var resolved = s_resolvedClientBossAttacksScratch[i];
-                TryQueueClientMobAttack(
-                    resolved.Mob,
-                    resolved.Attack.SkillId,
-                    resolved.Attack.RequiresTargetInArea,
-                    resolved.Attack.Data,
-                    resolved.Attack.TargetUserId,
-                    resolved.Attack.Dir);
+                lock (Sync)
+                    if (IsReplayedBossAttackLocked(resolved.Mob, resolved.Attack.AttackSeq)) continue;
+                ReplayReceivedAttack(resolved.Mob, resolved.Attack);
                 // Phase 3 fix: sequence is applied only after the buffered attack was dispatched.
                 lock (Sync)
                 {
@@ -1143,6 +1155,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 return;
             }
 
+            if (mob is dc.en.mob.boss.giant.HandBase hand && IsGiantGridSkill(skillId) && hand.shootGrid == null)
+                hand.shootGrid = SelectLocalGrid(hand);
             MobSyncTrace.LogClientAttackRoute(traceRoute, traceSyncId, skillId);
 
             if (string.Equals(skillId, ContactAttackPacketSkillId, StringComparison.Ordinal))
@@ -1233,8 +1247,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (ShouldSkipClientOldSkillExecuteFromMarker(mob, normalizedSkillId))
                 return;
 
-            // Context validation: skill bodies read level state directly (the Giant hand's
-            // shootGrid reads level .wid), and executing one against a detached or mid-transition
+            // Context validation: skill bodies read level state directly, and executing one against a detached or mid-transition
             // mob hard-throws inside native code. A Hashlink exception unwinding out of a
             // half-executed skill leaves VM state inconsistent - prime suspect for the stackless
             // 0xCFFFFFFF exits. Never replay into that state.
@@ -1911,42 +1924,11 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             MarkClientNetworkAttackActive(mob);
         }
 
-        private static bool TryFinalizeHostMobDeath(Mob mob)
-        {
-            if (mob == null)
-                return true;
-
-            try
-            {
-                if (mob.destroyed)
-                    return true;
-            }
-            catch
-            {
-            }
-
-            var life = GetMobLifeOrFallback(mob, 1);
-            if (life > 0)
-                return false;
-
-            try
-            {
-                mob.life = 0;
-                mob.onDie();
-            }
-            catch
-            {
-            }
-
-            try
-            {
-                return mob.destroyed || GetMobLifeOrFallback(mob, 1) <= 0;
-            }
-            catch
-            {
-                return true;
-            }
-        }
+        // The Giant's Eye owns the lethal hit. Breaking a hand is a repeatable native phase.
+        // Rune carriers are native elites, including the late shrine actor awaiting its host ID.
+        private static bool OwnsStoryDeath(Mob mob) => mob is dc.en.mob.AmazonBase servant ? servant.inBossRoom() :
+            mob is dc.en.mob.boss.giant.Eye ||
+            (mob is not dc.en.mob.boss.giant.HandBase && (mob.elite || BossSyncHelpers.IsBossMob(mob)));
 
         private static bool ShouldReplayIncomingHitWithoutLifeDelta(Mob mob)
         {
@@ -2001,21 +1983,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     var safeDamage = double.IsFinite(damageHint) && damageHint > 0.0
                         ? System.Math.Clamp(damageHint, 1.0, System.Math.Max(1.0, GetMobLifeOrFallback(mob, 1) * 8.0))
                         : 1.0;
-                    Hero? replaySourceHero = null;
-                    if (IsHost(LobbySession.NetRef))
-                    {
-                        replaySourceHero = ModEntry.me ?? ModCore.Modules.Game.Instance?.HeroInstance;
-                        try
-                        {
-                            if (replaySourceHero != null && replaySourceHero.destroyed)
-                                replaySourceHero = null;
-                        }
-                        catch
-                        {
-                            replaySourceHero = null;
-                        }
-                    }
-
+                    var replaySourceHero = PeerSourceFor(mob);
                     var attackUtils = AttackUtils.Class;
                     var createFromHeroAndHit = attackUtils?.createFromHeroAndHit;
                     if (createFromHeroAndHit != null)
@@ -2238,7 +2206,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             // reintroduced Spinner/Worm/Hurler ownership under syncId=0 on PrisonCourtyard.
             if (hit.MobIndex <= 0 || hit.MobIndex >= nextRuntimeSyncId)
                 return false;
-            if (string.IsNullOrWhiteSpace(hit.Type))
+            if (string.IsNullOrWhiteSpace(hit.Type) || IsEncounterPart(hit.Type))
                 return false;
             if (!double.IsFinite(hit.X) || !double.IsFinite(hit.Y))
                 return false;
@@ -2547,7 +2515,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
                 // An untyped legacy MOBDIE packet must never let an
                 // unrelated missing normal-mob death fall through and select the only boss.
-                if (string.IsNullOrWhiteSpace(die.Type))
+                if (string.IsNullOrWhiteSpace(die.Type) || IsEncounterPart(die.Type))
                     return null;
 
                 // MOBEVENT deaths carry the host type signature.  This is the last-resort path for
@@ -2561,7 +2529,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     var candidate = trackedMobs[i];
                     if (candidate == null || !IsStateRebindCandidateLocked(candidate) ||
                         !BossSyncHelpers.IsBossMob(candidate) ||
-                        !DoesBossMatchAuthoritativeType(candidate, die.Type))
+                        !DoesBossMatchAuthoritativeType(candidate, die.Type) ||
+                        UnresolvedBossDie.ClaimedLocked(candidate, die.MobIndex))
                     {
                         continue;
                     }
@@ -2575,8 +2544,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 if (uniqueBoss == null)
                     return null;
 
-                TryRebindTrackedMobSyncIdLocked(uniqueBoss, die.MobIndex);
-                return uniqueBoss;
+                return UnresolvedBossDie.BindLocked(uniqueBoss, die.MobIndex);
             }
         }
 

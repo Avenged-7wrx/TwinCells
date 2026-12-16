@@ -4,9 +4,9 @@
 // (parts.json order, table 1.2): its ModuleId, its Alpha2 part name (the log and matrix name, D-M1-11), the canonical
 // install-time switch TC_<X>_DISABLE, the aliases (the COOP_PACK_* row switch of the pack and the three promoted inner
 // names of parts 1, 2 and 14), and the inner switches the part itself keeps reading (declared here for gate G11 only;
-// SwitchTable never reads them). Plus the global switch, the QA switches, the internal and retired names and
-// TC_PATCH_COUNTERS_DISABLE. The harness side (offline verification) carries the same canonical names, aliases,
-// part names and QA names.
+// SwitchTable never reads them). Plus the global switch, the QA switches, the internal and retired names,
+// TC_PATCH_COUNTERS_DISABLE, TC_DIFFICULTY_DISABLE and (M2 BETA1 B4) TC_SHARED_LOOT_DISABLE. The harness side
+// (offline verification) carries the same canonical names, aliases, part names and QA names.
 //
 // Rules (read once, at install, by ModuleHost in B3, through Read):
 //   * Only the exact value "1" switches a module (or all modules) off, as in the pack (PackHost.cs:62, 77). Any other
@@ -20,8 +20,10 @@
 //     table, <step> a breadcrumb id of LastStep. When the canonical QA name and its alias are both set and differ, the
 //     canonical value wins and the alias is reported as ignored. Every armed QA switch gets one "QA armed: ..." note,
 //     every ignored one a note with the reason.
-//   * Retired names (COOP_PACK_SHARED_PROXY_DISABLE, COOP_QA_OPT_T3_SYMBOLIC) are reported "ignored (retired)";
-//     COOP_LOBBY_VERSION_DISABLE=1 is accepted and reported "VERSION removed" (D-M1-13).
+//   * Retired names (COOP_PACK_SHARED_PROXY_DISABLE, COOP_QA_OPT_T3_SYMBOLIC and, from M2 BETA1 B4, TC_QA_SHARED_LOOT)
+//     are reported "ignored (retired)"; COOP_LOBBY_VERSION_DISABLE=1 is accepted and reported "VERSION removed" (D-M1-13).
+//   * M2 BETA1 B4: Shared Loot is a player beta. The PAIR host may offer it unless TC_SHARED_LOOT_DISABLE=1 (the kill
+//     switch; any other value is reported in a note) or all modules are off. It never depends on COOP_PROBE.
 // Gate G11 reads the table through Describe() (the reading contract in build/gates/G11.ps1): one line per name,
 // "<kind>\t<row>\t<NAME>", kind canonical|alias|inner|innerPrefix|qa|internal|retired, row 1..30, 'all' or '-'.
 // A name that several parts read (COOP_SYNC_DISABLE_COLORS: parts 7, 10, 19; COOP_SYNC_DISABLE_BRANCHES: parts 19, 20) is
@@ -157,7 +159,8 @@ namespace TwinCells.Platform
         private readonly ModuleSwitch[] _modules;
 
         internal SwitchSnapshot(ModuleSwitch[] modules, string? allOffBy, bool probe, bool countersDisabled, QaFailAfter? failAfter,
-                                QaFault? fault, QaStall? stall, List<string> notes)
+                                QaFault? fault, QaStall? stall, List<string> notes, bool difficultyOff = false,
+                                bool sharedLootLobby = false, string? sharedLootOffBy = null)
         {
             _modules = modules;
             AllOffBy = allOffBy;
@@ -165,6 +168,9 @@ namespace TwinCells.Platform
             CountersDisabled = countersDisabled;
             FailAfter = failAfter;
             Fault = fault;
+            DifficultyOff = difficultyOff;
+            SharedLootLobby = sharedLootLobby;
+            SharedLootOffBy = sharedLootOffBy;
             Stall = stall;
             Notes = notes.AsReadOnly();
         }
@@ -179,6 +185,16 @@ namespace TwinCells.Platform
 
         /// <summary>TC_PATCH_COUNTERS_DISABLE is "1".</summary>
         public bool CountersDisabled { get; }
+
+        internal bool DifficultyOff { get; }
+
+        /// <summary>M2 BETA1 B4: the PAIR host may offer Shared Loot (on unless TC_SHARED_LOOT_DISABLE=1 or all modules
+        /// are off; COOP_PROBE plays no part).</summary>
+        internal bool SharedLootLobby { get; }
+
+        /// <summary>The name whose value 1 switched Shared Loot off (TC_SHARED_LOOT_DISABLE, else the all-off name), or
+        /// null when it is on.</summary>
+        internal string? SharedLootOffBy { get; }
 
         public QaFailAfter? FailAfter { get; }
 
@@ -229,13 +245,18 @@ namespace TwinCells.Platform
         public const string QaStallName = "TC_QA_STALL";
         public const string ProbeName = "COOP_PROBE";
         public const string CountersOffName = "TC_PATCH_COUNTERS_DISABLE";
+        public const string DifficultyOffName = "TC_DIFFICULTY_DISABLE";
+        public const string SharedLootOffName = "TC_SHARED_LOOT_DISABLE";
+        internal const string DifficultyFolder = "31-Difficulty";
         public const string VersionRemovedName = "COOP_LOBBY_VERSION_DISABLE";
         public const string SteamInviteNonceName = "COOP_STEAM_INVITE_NONCE";
 
         /// <summary>The value that switches something off or arms QA's COOP_PROBE.</summary>
         public const string On = "1";
 
-        private static readonly string[] RetiredNames = { "COOP_PACK_SHARED_PROXY_DISABLE", "COOP_QA_OPT_T3_SYMBOLIC" };
+        // M2 BETA1 B4: TC_QA_SHARED_LOOT (the QA preview of Shared Loot, with COOP_PROBE=1) is retired: the mode is a
+        // player beta behind TC_SHARED_LOOT_DISABLE.
+        private static readonly string[] RetiredNames = { "COOP_PACK_SHARED_PROXY_DISABLE", "COOP_QA_OPT_T3_SYMBOLIC", "TC_QA_SHARED_LOOT" };
 
         // the psd1 patterns of the harness (switch-table-m1.psd1 Qa.StepPattern, Qa.GatePattern)
         private static readonly Regex StepPattern = new Regex("^[a-z][a-z0-9]*(\\.[a-z0-9]+)+$", RegexOptions.CultureInvariant);
@@ -386,6 +407,8 @@ namespace TwinCells.Platform
             lines.Add("qa\t-\t" + QaStallName);
             lines.Add("internal\t-\t" + ProbeName);
             lines.Add("canonical\t-\t" + CountersOffName);
+            lines.Add("canonical\t-\t" + DifficultyOffName);
+            lines.Add("canonical\t-\t" + SharedLootOffName);
             foreach (var n in RetiredNames) lines.Add("retired\t-\t" + n);
             return lines.ToArray();
         }
@@ -459,6 +482,12 @@ namespace TwinCells.Platform
             var fault = ReadFault(Get(QaFaultName), probe, qaFaultFits, notes);
             var stall = ReadStall(Get(QaStallName), probe, notes);
 
+            // Shared Loot (M2 BETA1 B4): on by default, off with the kill switch or with all modules; never tied to COOP_PROBE
+            var sharedLootOff = Get(SharedLootOffName);
+            if (sharedLootOff != null && sharedLootOff != On)
+                notes.Add(SharedLootOffName + "=" + Show(sharedLootOff) + " ignored: only the value 1 switches Shared Loot off");
+            string? sharedLootOffBy = sharedLootOff == On ? SharedLootOffName : allBy;
+
             // retired names and the removed VERSION part
             foreach (var name in RetiredNames)
             {
@@ -470,7 +499,9 @@ namespace TwinCells.Platform
             if (Get(VersionRemovedName) == On)
                 notes.Add(VersionRemovedName + "=1 accepted: VERSION removed (D-M1-13)");
 
-            return new SwitchSnapshot(modules, allBy, probe, countersOff, failAfter, fault, stall, notes);
+            bool difficultyOff = Get(DifficultyOffName) == On || allBy != null;
+            return new SwitchSnapshot(modules, allBy, probe, countersOff, failAfter, fault, stall, notes, difficultyOff,
+                sharedLootOffBy == null, sharedLootOffBy);
         }
 
         private static string ProbeOff(string name, string value) =>
@@ -524,6 +555,10 @@ namespace TwinCells.Platform
                     fault = new QaFault(row.Part, row.Number, QaFaultKind.GameInit, null);
                 else if (where.StartsWith("gate:", StringComparison.Ordinal) && GatePattern.IsMatch(where.Substring(5)))
                     fault = new QaFault(row.Part, row.Number, QaFaultKind.Gate, where.Substring(5));
+            }
+            else if (at > 0 && value.AsSpan(0, at).Equals("Difficulty", StringComparison.OrdinalIgnoreCase) && where == "gate:Difficulty")
+            {
+                fault = new QaFault("Difficulty", (int)ModuleId.Difficulty, QaFaultKind.Gate, "Difficulty");
             }
 
             if (fault == null)

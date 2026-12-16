@@ -40,9 +40,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
         private static readonly object Sync = new();
         private static readonly List<Mob> trackedMobs = new();
-        private static readonly Dictionary<Mob, int> trackedMobIndices = new(ReferenceEqualityComparer.Instance);
-        private static readonly Dictionary<int, Mob> IdToMob = new();
-        private static readonly Dictionary<Mob, int> MobToId = new(ReferenceEqualityComparer.Instance);
+        private static readonly Dictionary<Mob, int> trackedMobIndices = new(TrackedMobAliasCache.MapKeys.Indices);
+        private static readonly Dictionary<int, Mob> IdToMob = new(TrackedMobAliasCache.MapKeys.NetIds);
+        private static readonly Dictionary<Mob, int> MobToId = new(TrackedMobAliasCache.MapKeys.NetIds);
         private sealed class MobSyncAlias
         {
             public int SyncId;
@@ -215,9 +215,10 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             public double LastSeenFrame;
             public double LastRecreateAttemptFrame = -99999.0;
             public int RecreateFailCount;
+            public long OwnerWaitDeadline;
         }
         private static readonly Dictionary<int, ClientMobTombstone> s_clientMobTombstonesBySyncId = new();
-        /// <summary>Phase 20.1 temporary focus id for the original Rampager regression. Remove after the audit.</summary>
+        /// <summary>Diagnostic focus id for a mob desync regression.</summary>
         public const int ClientFocusDesyncSyncId = 43;
         private static int s_diagTombstoneLookups;
         private static int s_diagTombstoneHits;
@@ -270,7 +271,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         private static readonly HashSet<int> clientAuthoritativeStateSeenSyncIds = new();
         private static readonly HashSet<Mob> s_validationSeenMobsScratch = new(ReferenceEqualityComparer.Instance);
         private static readonly HashSet<int> s_validationSeenSyncIdsScratch = new();
-        private static int authoritativeClientBossDieDepth;
+        [ThreadStatic] private static Mob? s_confirmedClientDeath;
         // Allows host-confirmed deaths to execute vanilla onDie on clients. Without this, the
         // generic client death guard also blocked authoritative non-boss/elite deaths, leaving
         // half-dead AI and 0-HP ghosts.
@@ -308,11 +309,13 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
         private readonly struct PendingClientBossAttack
         {
+            public readonly NetNode? Session;
             public readonly NetNode.MobAttack Attack;
             public readonly double ExpiresAtFrame;
 
             public PendingClientBossAttack(NetNode.MobAttack attack, double expiresAtFrame)
             {
+                Session = LobbySession.NetRef;
                 Attack = attack;
                 ExpiresAtFrame = expiresAtFrame;
             }
@@ -363,6 +366,10 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             public readonly double Dy;
             public readonly bool ForcePositionSnap;
             public readonly bool ForceVerticalPositionSnap;
+
+            public ClientMobState WithHealth(int life, int maxLife) =>
+                new(X, Y, Dir, life, maxLife, AnimPayload, StatePayload, Time, Dx, Dy, ReceivedFrame,
+                    ForcePositionSnap, ForceVerticalPositionSnap);
 
             public ClientMobState(
                 double x,
@@ -465,6 +472,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             public readonly bool IsBoss;
             public readonly bool ReplaySpecialHit;
             public readonly double DamageHint;
+            public string? Source { get; init; }
+            public bool IdleAtBatchStart { get; init; }
 
             public PendingMobHitApply(Mob mob, int sourceUserId, int previousLife, int targetLife, int targetMaxLife, bool forceDie, int syncId, bool isBoss, bool replaySpecialHit, double damageHint)
             {
@@ -518,6 +527,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             {
                 trackedBeforeReset = trackedMobs.Count;
                 levelId = GetLevelTraceIdSafe(currentLevel);
+                // Native fights can finish while either peer has disabled mob sync.
+                // The old roster size cannot be a lower bound when authority returns.
+                if (!MobSyncActive) s_lastCommittedTrackedCount = 0;
                 ResetMobTrackingLocked("level_change_external");
             }
             try { LobbySession.NetRef?.ClearMobSyncQueues(); } catch { }
@@ -542,9 +554,34 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             }
 
             Hook_Level.entitiesPostCreate += Hook_Level_entitiesPostCreate;
+            if (LobbySession.NetRef != null) ShaderSessionChanged();
             Hook_Level.registerEntity += Hook_Level_registerEntity;
             Hook_Level.unregisterEntity += Hook_Level_unregisterEntity;
             Hook_Level.onDispose += Hook_Level_onDispose;
+            dc.en.mob.boss.Hook_Beholder.createTentacles += BossPartRoster.CreateTentacles;
+            dc.en.mob.boss.Hook__BeholderTtcl.__constructor__ += BossPartRoster.ConstructTentacle;
+            dc.en.mob.boss.Hook_Beholder.init += BossPartRoster.BeholderInitialized;
+            Hook_AmazonManager.init += (orig, owner) => { orig(owner); BossPartRoster.OwnerInitialized(); };
+            Hook_DookuManager.init += (orig, owner) => { orig(owner); BossPartRoster.OwnerInitialized(); };
+            dc.en.mob.boss.Hook_Giant.init += (orig, giant) => { orig(giant); BossPartRoster.GiantReady(giant); };
+            dc.en.mob.boss.giant.Hook_HandBase.init += (orig, hand) =>
+            {
+                orig(hand);
+                if (hand is dc.en.mob.boss.giant.SecondaryHand && IsClient(LobbySession.NetRef)) BossPartRoster.HoldUnlessBound(hand);
+            };
+            dc.en.mob.boss.Hook__Dooku.create += BossPartRoster.CreateDooku;
+            dc.en.mob.boss.Hook__DookuBeast.create += BossPartRoster.CreateBeast;
+            dc.en.mob.Hook__AmazonSurvival.create += BossPartRoster.CreateCalliope;
+            dc.en.mob.Hook__AmazonBrutal.create += (orig, level, x, y, damage, life, flee) =>
+                BossPartRoster.AdmittedFactoryPart<dc.en.mob.AmazonBrutal>(level, true) ?? BossPartRoster.PrepareFactoryReturn(orig(level, x, y, damage, life, flee));
+            dc.en.mob.Hook__AmazonTactic.create += (orig, level, x, y, damage, life, flee) =>
+                BossPartRoster.AdmittedFactoryPart<dc.en.mob.AmazonTactic>(level, true) ?? BossPartRoster.PrepareFactoryReturn(orig(level, x, y, damage, life, flee));
+            dc.en.mob.Hook_AmazonBrutal.init += BossPartRoster.InitializeBrutal;
+            dc.en.mob.Hook_AmazonSurvival.init += BossPartRoster.InitializeCalliope;
+            dc.en.mob.Hook_AmazonSurvival.fixedUpdate += BossPartRoster.FixedUpdateCalliope;
+            dc.en.mob.Hook_AmazonBase.init += BossPartRoster.InitializeAmazonBase;
+            dc.en.mob.boss.Hook_Dooku.init += (orig, part) => { if (BossPartRoster.AdmitInit(part)) orig(part); };
+            dc.en.mob.boss.Hook_DookuBeast.init += (orig, part) => { if (BossPartRoster.AdmitInit(part)) orig(part); };
 
             Hook_Mob.setAttackTarget += Hook_Mob_setAttackTarget;
             Hook_Mob.setNemesisTarget += Hook_Mob_setNemesisTarget;
@@ -553,6 +590,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             Hook_Mob.postUpdate += Hook_Mob_postUpdate;
             Hook_Mob.onDamage += Hook_Mob_onDamage;
             Hook_Mob.onDie += Hook_Mob_onDie;
+            Hook_Mob.destroy += Hook_Mob_destroy;
+            InstallStoryDeathHooks();
+            Hook_Mob.beforeTryToPreventDeath += Hook_Mob_beforeTryToPreventDeath;
             Hook_Mob.contactAttack += Hook_Mob_contactAttack;
             Hook_Mob.onTouch += Hook_Mob_onTouch;
             Hook_Mob.queueAttack += Hook_Mob_queueAttack;
@@ -597,11 +637,13 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
         internal void OnFrameUpdateCore(double dt)
         {
-            if (!MultiplayerSettingsStorage.EnableMobsSync)
+            ClientMobDraw.RetryCleanup(); // Cleanup can outlive the render adapter.
+            if (!MobSyncActive)
             {
+                if (LobbySession.NetRef is { LootEffectsPending: not null } shared) shared.DiscardDisabledLootMobs();
                 lock (Sync)
                 {
-                    if (trackedMobs.Count > 0 || currentLevel != null)
+                    if (trackedMobs.Count > 0)
                         ResetMobTrackingLocked("frame_update_sync_disabled");
                 }
                 return;
@@ -1025,6 +1067,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
             orig(self);
 
+            if (!insideLevelFactory && IsClient(net))
+                PrepareClientLevel(dc.Main.Class.ME);
+
             if (TryIgnoreCommittedIdentityEntitiesPostCreate(self))
                 return;
 
@@ -1048,8 +1093,41 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (clid is DeadCellsMultiplayerMod.Ghost.GhostBase.GhostKing registeredKing)
                 ModEntry.EnsureGhostKingRenderSafe(registeredKing, "Level.registerEntity", detachForTransition: false);
 
+            if (IsClient(LobbySession.NetRef))
+            {
+                if (clid is dc.en.AmazonManager or dc.en.DookuManager or dc.en.mob.boss.Beholder or dc.en.mob.boss.Giant)
+                    BossPartRoster.OwnerChanged();
+                if (clid is Mob child && BossPartRoster.IsPart(child))
+                {
+                    // Entity.new registers before assigning visible and before initGfx. Hold a
+                    // fresh slot at the end of native init. A re-registration can already be live.
+                    if (child.initDone && (child is dc.en.mob.boss.giant.HandBase or dc.en.mob.boss.giant.Eye || s_constructingClientReplica == 0))
+                        BossPartRoster.HoldUnlessBound(child);
+                    return;
+                }
+            }
             if (clid is not Mob mob)
                 return;
+
+            if (s_dormantRuntime.Count != 0 && s_dormantRuntime.TryGetValue(mob.HashlinkPointer, out var held) &&
+                held.Uid == mob.__uid && held.Level.HashlinkPointer == self.HashlinkPointer)
+            {
+                int index = DetachDormantRuntime(mob, self);
+                if (held.Index < 0 && index >= 0) s_dormantRuntime[mob.HashlinkPointer] = held with { Index = index };
+                return;
+            }
+
+            // Entity.set_level calls Level.registerEntity before assigning Entity._level.
+            // The constructor has assigned its uid and cell, but Mob.init has not populated its loot.
+            if (s_constructingClientReplica == 0 && mob._level == null && MobSyncActive && LobbySession.NetRef is { } registering)
+            {
+                lock (Sync)
+                {
+                    ObserveMobRegistrationLocked(self, mob);
+                    if (IsClient(registering) && s_finishedRuntimeBirths.Count != 0) s_encounterRegistrations.Add(mob);
+                }
+                return;
+            }
 
             if (!IsSyncMob(mob))
                 return;
@@ -1064,6 +1142,13 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
             lock (Sync)
             {
+                if (s_constructingClientReplica == 0 && LobbySession.NetRef is { } session)
+                {
+                    ObserveMobRegistrationLocked(self, mob);
+                    if (IsClient(session) && s_finishedRuntimeBirths.Count != 0)
+                        s_encounterRegistrations.Add(mob);
+                    if (IsClient(session) && !MobToId.ContainsKey(mob) && !TryClientPointerOwner(mob, out _)) return;
+                }
                 if (!IsLevelIdentityReadyLocked(self))
                 {
                     registerDeferred = true;
@@ -1074,7 +1159,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                         return;
 
                     if (!TryGetMobSyncId(mob, out registerSyncId))
+                    {
                         return;
+                    }
 
                     registerLocalIndex = AddTrackedMobLocked(mob);
                     shouldQueueInitialSync = registerLocalIndex >= 0;
@@ -1104,11 +1191,26 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
         private static void Hook_Level_unregisterEntity(Hook_Level.orig_unregisterEntity orig, Level self, Entity clid)
         {
+            TwinCells.Difficulty.CoopDifficultyHooks.ForgetDestroyedHealth(clid);
+            if (clid is dc.en.mob.boss.Beholder owner && IsClient(LobbySession.NetRef))
+                RetireClientBeholderTentacles(self, owner);
+            if (clid is dc.en.mob.boss.BeholderTtcl { destroyed: true } tentacle && IsClient(LobbySession.NetRef))
+                tentacle.bldr = null;
+
+            if (clid is dc.en.AmazonManager or dc.en.DookuManager or dc.en.mob.boss.Giant or dc.en.mob.boss.Beholder && IsClient(LobbySession.NetRef))
+            {
+                lock (Sync) BossPartRoster.RetireOwner(clid);
+            }
             var mob = clid as Mob;
             if (mob != null)
             {
                 lock (Sync)
                 {
+                    if (mob.destroyed)
+                    {
+                        ForgetNativeBirthLocked(mob);
+                        if (BossPartRoster.IsPart(mob)) BossPartRoster.Forget(mob);
+                    }
                     if (ShouldRetainMobSyncIdOnTemporaryUnregisterLocked(self, mob))
                     {
                         if (MobToId.TryGetValue(mob, out var retainedSyncId))
@@ -1336,8 +1438,31 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             try
             {
                 var source = attack.source;
+                if (source is dc.en.pet.PetMob pet)
+                {
+                    // A hostile replica can have the local hero as its engine parent.
+                    // It is already simulated by the host, even if it carries a pet item.
+                    if (IsSyncMob(pet)) return false;
+                    // The native claw hit carries the pet and its item, not the Hero.
+                    // A replayed peer item can have the local Hero as its engine parent.
+                    var owner = KingWeaponSupport.TryGetSourceByItem(attack.sourceItem, out var avatar)
+                        ? (Entity)avatar : pet.parent;
+                    return IsSameEntityForDamage(owner, localHero) || IsSameEntityForDamage(owner, gameHero);
+                }
                 if (IsLocalPlayerDamageSource(source, localHero, gameHero))
                     return true;
+
+                // The hero's pets and the Decoy attack under their own name (AttackUtils.createFromHeroItem(actor,
+                // item, dmg)); their constructors store the owner in Entity.parent. Since crash fix 1 K1 they are
+                // not sync mobs, so only the owner's peer simulates them: a hit by the local player's own actor is
+                // that player's damage intent and must reach the host like the hero's own. A sync mob (a host-owned
+                // replica) never qualifies, because the host already simulates its hits.
+                if (source is Mob actor)
+                {
+                    var owner = (Entity?)actor.parent;
+                    if (owner != null && IsLocalPlayerDamageSource(owner, localHero, gameHero) && !IsSyncMob(actor))
+                        return true;
+                }
             }
             catch
             {
@@ -1397,6 +1522,13 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (source == null)
                 return false;
 
+            if (source is dc.en.active.Turret or dc.en.mob.S_HeroWorm)
+            {
+                var item = SourceItem(source);
+                if (item != null && KingWeaponSupport.TryGetSourceByItem(item, out var remote) && IsKnownRemoteClientEntity(remote))
+                    return false;
+                return IsSameEntityForDamage(source.parent, localHero) || IsSameEntityForDamage(source.parent, gameHero);
+            }
             if (localHero != null && IsSameEntityForDamage(source, localHero))
                 return true;
 
@@ -1462,9 +1594,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             }
         }
 
-        private static void ApplyHpMultiplierToTrackedMobs()
+        internal static void ApplyHpMultiplierToTrackedMobs()
         {
-            if (!MultiplayerSettingsStorage.EnableMobsSync)
+            if (!MobSyncActive)
                 return;
 
             try

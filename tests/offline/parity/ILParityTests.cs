@@ -21,7 +21,7 @@ namespace TwinCells.Tests.Offline
         // ---------------------------------------------------------------- helpers
         const string Hex64 = "2BF9B6F4E587ED63F701613C589FBC2162CB083B729009619A6BA3B233D3BF47";
         const string Hit1 = "call TwinCells.Platform.PatchCounters::Hit|Void(Int32)";
-        const string Hit2 = "call TwinCells.Platform.PatchCounters::Hit|Void(Int32,System.Reflection.MethodBase)";
+        const string Hit2 = "call TwinCells.Platform.PatchCounters::Hit|Void(Int32,Int32)";
         const string Matched = "call TwinCells.Platform.HookHub::Matched|Void(Int32,Int32)";
         const string TypeOf = "call System.Type::GetTypeFromHandle|System.Type(System.RuntimeTypeHandle)";
         const string Log = "call PartLog::Info|Void(String)";
@@ -100,6 +100,7 @@ namespace TwinCells.Tests.Offline
         /// <summary>Review round 4: the counted methods of patch-methods.tsv (COUNTER), the reported transpilers of
         /// transpilers.tsv (REPORT) for a sample.</summary>
         static ClassContext Counted(params string[] keys) { var c = new ClassContext(); foreach (var k in keys) c.CountedKeys.Add(k); return c; }
+        static ClassContext MultiCounted(string key) { var c = Counted(key.Split('|')[0]); c.MultiTargetKeys.Add(key); return c; }
         static ClassContext Reported(params string[] keys) { var c = new ClassContext(); foreach (var k in keys) c.ReportedTranspilers.Add(k); return c; }
         const string FindType2 = "call CoopPackRuntime.PackParts::FindType|System.Type(String,String)";
         // stand-in GATE rows for the generic samples (PartGate::Allow, a FaultGate constructor with an Int32 policy constant):
@@ -300,12 +301,13 @@ namespace TwinCells.Tests.Offline
         {
             // (review round 4: a counter only at the entry of a counted method of patch-methods.tsv)
             Explained("COUNTER", M(Tail), M(With("ldc.i4.s 12", Hit1)), Counted("Part::Do"));
-            Explained("COUNTER", MK("Part::Pre|Void(Part,System.Reflection.MethodBase)", "", Tail),
-                                 MK("Part::Pre|Void(Part,System.Reflection.MethodBase)", "", With("ldc.i4.3", "ldarg.1", Hit2)), Counted("Part::Pre"));
-            // the null __originalMethod at a direct call of a multi-target method
-            var ctx = new ClassContext(); ctx.MultiTargetKeys.Add("CoopBossTargetPatch::BeforeDisposeSlot|Void(Int32,System.Reflection.MethodBase)");
-            Explained("COUNTER", M("ldarg.0", "call CoopBossTargetPatch::BeforeDisposeSlot|Void(Int32,System.Reflection.MethodBase)", "ret"),
-                                 M("ldarg.0", "ldnull", "call CoopBossTargetPatch::BeforeDisposeSlot|Void(Int32,System.Reflection.MethodBase)", "ret"), ctx);
+            const string Prefix = "Part::Pre|Void(Part,Int32)";
+            Explained("COUNTER", MK(Prefix, "", Tail),
+                                 MK(Prefix, "", With("ldc.i4.3", "ldarg.1", Hit2)), MultiCounted(Prefix));
+            const string Dispose = "CoopBossTargetPatch::BeforeDisposeSlot|Void(Int32,Int32)";
+            var ctx = MultiCounted(Dispose);
+            Explained("COUNTER", M("ldarg.0", "call " + Dispose, "ret"), M("ldarg.0", "ldc.i4.0", "call " + Dispose, "ret"), ctx);
+            Unexplained(M("ldarg.0", "call " + Dispose, "ret"), M("ldarg.0", "ldc.i4.1", "call " + Dispose, "ret"), ctx);
         }
 
         public static void TestCounterNegative(TestContext t)
@@ -798,18 +800,25 @@ namespace TwinCells.Tests.Offline
         public static void TestGateCounterSignatureMap(TestContext t)
         {
             const string RKey = "CoopBossTargetPatch::BeforeDisposeSlot|Void(Int32)";
-            const string CKey = "CoopBossTargetPatch::BeforeDisposeSlot|Void(Int32,System.Reflection.MethodBase)";
+            const string CKey = "CoopBossTargetPatch::BeforeDisposeSlot|Void(Int32,Int32)";
             const string RMeta = "flags=Private, Static, HideBySig;impl=IL;sig=00:Void(Int32);params=[1:slot:None];attrs=[];maxstack=8;initlocals=False";
-            const string CMeta = "flags=Private, Static, HideBySig;impl=NoInlining, NoOptimization;sig=00:Void(Int32,System.Reflection.MethodBase);params=[1:slot:None,2:__originalMethod:Optional, HasDefault:const=null];attrs=[];maxstack=8;initlocals=False";
+            const string CMeta = "flags=Private, Static, HideBySig;impl=NoInlining, NoOptimization;sig=00:Void(Int32,Int32);params=[1:slot:None,2:__tcCounterSub:Optional, HasDefault:const=Int32:0];attrs=[];maxstack=8;initlocals=False";
             var r = new Dump().T("CoopBossTargetPatch", TMeta).Mt(RKey, RMeta, "ldarg.0", "call PartWork::Dispose|Void(Int32)", "ret")
                 .Mt("CoopBossTargetPatch::Direct|Void()", MMeta, "ldc.i4.1", "call " + RKey, "ret");
             var c = new Dump().T("CoopBossTargetPatch", TMeta).Mt(CKey, CMeta, "ldc.i4.s 30", "ldarg.1", Hit2, "ldarg.0", "call PartWork::Dispose|Void(Int32)", "ret")
-                .Mt("CoopBossTargetPatch::Direct|Void()", MMeta, "ldc.i4.1", "ldnull", "call " + CKey, "ret");
+                .Mt("CoopBossTargetPatch::Direct|Void()", MMeta, "ldc.i4.1", "ldc.i4.0", "call " + CKey, "ret")
+                .Mt("CoopBossTargetPatch::__tcCounter_BeforeDisposeSlot_1|Void(Int32)", RMeta, "ldarg.0", "ldc.i4.1", "call " + CKey, "ret");
             var input = Input(r, c, "CoopBossTargetPatch");
             input.PatchMethodsLines = new[] { "30\t0\t22-BossTarget\tprefix\tCoopBossTargetPatch::BeforeDisposeSlot\tdirect", "30\t1\t22-BossTarget\tprefix\tCoopBossTargetPatch::BeforeDisposeSlot\tX::DisposeClientSlot" };
             var res = ParityGate.Run(input);
             TestContext.Equal("G-PARITY: PASS parts=1 unexplained=0 allowlist=0 unused=0", res.Verdict, "verdict (" + string.Join(" / ", res.Report) + ")");
-            TestContext.True(res.Summary.Single().Contains("COUNTER=3") && res.Summary.Single().Contains("JITP=1"), "counts: " + res.Summary.Single());
+            TestContext.True(res.Summary.Single().Contains("COUNTER=4") && res.Summary.Single().Contains("JITP=1"), "counts: " + res.Summary.Single());
+            var entry = input.C.Methods["CoopBossTargetPatch::__tcCounter_BeforeDisposeSlot_1|Void(Int32)"].Single();
+            entry.Body[1].Op = "ldc.i4.2";
+            entry.Body[1].Text = "ldc.i4.2";
+            TestContext.True(!ParityGate.Run(input).Pass, "an entry with the wrong constant is unexplained");
+            entry.Body[1].Op = "ldc.i4.1";
+            entry.Body[1].Text = "ldc.i4.1";
             input.PatchMethodsLines = new string[0];
             TestContext.True(!ParityGate.Run(input).Pass, "without the multi-target row the methods do not pair");
         }
@@ -1687,11 +1696,11 @@ namespace TwinCells.Tests.Offline
             AllExplained(M(With(gR)), M(With(gC(2, 3))), GateCtx());                                                                                    // R5-GATE-1c
         }
 
-        // COUNTER: the two-argument Hit passes the trailing MethodBase parameter, __originalMethod (finding R5-COUNTER-1)
-        public static void TestRound5CounterOriginalMethod(TestContext t)
+        // COUNTER: the two-argument Hit passes the trailing numeric sub-slot.
+        public static void TestCounterUsesTrailingSubSlot(TestContext t)
         {
-            var cnt = Counted("Part::Pre");
-            const string Key = "Part::Pre|Void(Part,System.Reflection.MethodBase)";
+            const string Key = "Part::Pre|Void(Part,Int32)";
+            var cnt = MultiCounted(Key);
             Unexplained(MK(Key, "", "ldarg.0", RunC, "ret"), MK(Key, "", "ldc.i4.7", "ldarg.0", Hit2, "ldarg.0", RunC, "ret"), cnt);                         // R5-COUNTER-1
             Explained("COUNTER", MK(Key, "", "ldarg.0", RunC, "ret"), MK(Key, "", "ldc.i4.7", "ldarg.1", Hit2, "ldarg.0", RunC, "ret"), cnt);                // R5-COUNTER-1c
         }
@@ -2204,9 +2213,9 @@ namespace TwinCells.Tests.Offline
             string[] crumb = { "ldstr \"p1.after.enter\"", Enter };
             string[] hit = { "ldc.i4.s 12", Hit1 };
             Explained("COUNTER,BREADCRUMB", M(Tail), M(With(hit.Concat(crumb).ToArray())), Counted("Part::Do"));
-            // the multi-target form (ldarg __originalMethod)
-            Explained("COUNTER,BREADCRUMB", MK("Part::Pre|Void(Part,System.Reflection.MethodBase)", "", Tail),
-                      MK("Part::Pre|Void(Part,System.Reflection.MethodBase)", "", With(new[] { "ldc.i4.3", "ldarg.1", Hit2 }.Concat(crumb).ToArray())), Counted("Part::Pre"));
+            const string Prefix = "Part::Pre|Void(Part,Int32)";
+            Explained("COUNTER,BREADCRUMB", MK(Prefix, "", Tail),
+                      MK(Prefix, "", With(new[] { "ldc.i4.3", "ldarg.1", Hit2 }.Concat(crumb).ToArray())), MultiCounted(Prefix));
             // the split never relaxes a rule: what follows the counter is classified alone (a log call is no breadcrumb)
             Unexplained(M(Tail), M(With("ldc.i4.s 12", Hit1, "ldstr \"p1.after.enter\"", Log)), Counted("Part::Do"));
             // a breadcrumb before the counter: no split (the counter is not at the entry)

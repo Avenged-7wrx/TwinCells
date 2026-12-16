@@ -34,8 +34,8 @@ public partial class InteractionSync
             var net = LobbySession.NetRef!;
             var (x, y) = GetElevatorStableAnchor(self);
             var sequence = ++_nextElevatorSequence;
-            var levelId = GetCurrentInteractionLevelId();
-            net.SendInterElevator(net.id, x, y, sequence, levelId);
+            var room = net.AddressInteraction(self._level);
+            net.SendInterElevator(net.id, x, y, sequence, room);
 
             // Host publishes platform state so clients stay aligned while the car moves.
             if (net.IsHost)
@@ -43,7 +43,7 @@ public partial class InteractionSync
                 var (px, py) = GetEntityPixelPos(self);
                 var moving = false;
                 try { moving = System.Math.Abs(self.speed) > 0.01; } catch { }
-                net.SendInterElevatorState(net.id, x, y, sequence, px, py, moving, levelId);
+                net.SendInterElevatorState(net.id, x, y, sequence, px, py, moving, room);
             }
         }
         catch (Exception ex)
@@ -80,7 +80,9 @@ public partial class InteractionSync
         if (level == null || events == null || events.Count == 0)
             return;
 
-        var localId = LobbySession.NetRef?.id ?? 0;
+        var net = LobbySession.NetRef;
+        UseSequenceConnection(net);
+        var localId = net?.id ?? 0;
         _applyingRemoteElevatorEvents = true;
         try
         {
@@ -89,7 +91,7 @@ public partial class InteractionSync
             {
                 if (ev.UserId > 0 && ev.UserId == localId)
                     continue;
-                if (!IsInteractionEventForCurrentLevel(ev.LevelId))
+                if (!IsInteractionEventForCurrentLevel(ev.LevelId, ev.Branch))
                     continue;
 
                 var elevator = FindElevatorByPos(level, ev.X, ev.Y);
@@ -143,7 +145,7 @@ public partial class InteractionSync
             {
                 if (ev.UserId > 0 && ev.UserId == localId)
                     continue;
-                if (!IsInteractionEventForCurrentLevel(ev.LevelId))
+                if (!IsInteractionEventForCurrentLevel(ev.LevelId, ev.Branch))
                     continue;
 
                 var elevator = FindElevatorByPos(level, ev.AnchorX, ev.AnchorY);

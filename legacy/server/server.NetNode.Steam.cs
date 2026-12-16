@@ -6,6 +6,31 @@ using Steamworks;
 
 public sealed partial class NetNode
 {
+    private ulong _observedPairHost;
+
+    internal TwinCells.Pairs.PairIdentity VerifiedSteamPair(ulong claimed, int peerSlot, ulong lobbyOwner, bool lobbyMember)
+    {
+        if (!_useSteamTransport || !IsCurrentNetworkSession() || _steamBridge == null || !lobbyMember)
+            throw new InvalidOperationException("No verified Steam lobby peer");
+        var local = TwinCells.Pairs.PlayerId.Steam(_steamBridge.LocalSteamId);
+        ulong actual;
+        if (_role == NetRole.Client && peerSlot == 1 && lobbyOwner == _steamHostId.m_SteamID)
+            actual = Volatile.Read(ref _observedPairHost);
+        else if (_role == NetRole.Host && lobbyOwner == _steamBridge.LocalSteamId)
+        {
+            lock (_clientsLock)
+                actual = _steamClients.Count == 1 && _steamClients.TryGetValue(peerSlot,out var peer) ? peer.SteamId.m_SteamID : 0;
+        }
+        else throw new InvalidDataException("Steam lobby owner mismatch");
+        return new(local, TwinCells.Pairs.PlayerId.FromPeer(claimed,actual));
+    }
+
+    internal bool PairCheckpointReady
+    {
+        get { lock (_hostCacheSync) return !RestartPending && (_hostRestart == null ||
+            (_hostRestart.Live.Task.IsCompletedSuccessfully && _hostRestart.Live.Task.Result)); }
+    }
+
     internal bool TrySetSteamHostRichPresence(ulong lobbyId)
     {
         if (!_useSteamTransport || _role != NetRole.Host || _steamBridge == null)
@@ -118,6 +143,7 @@ public sealed partial class NetNode
         }
 
         _steamBridge = bridge;
+        bridge.SetReliableFailureHandler(OnReliableSteamWriteFailed);
         _steamHostStartupResult = bridge.HostLobbyResult;
         _log.Information(
             "[NetNode][Steam] Host started with Steam P2P transport ({Transport}), lobbyId={LobbyId}",
@@ -190,6 +216,7 @@ public sealed partial class NetNode
         }
 
         _steamBridge = bridge;
+        bridge.SetReliableFailureHandler(OnReliableSteamWriteFailed);
         _log.Information(
             "[NetNode][Steam] Client started with Steam P2P transport ({Transport})",
             bridge is SteamP2PInProcessBridge ? "in-process" : "worker fallback");
@@ -302,21 +329,7 @@ public sealed partial class NetNode
                 _log.Warning("[NetNode] Steam HELLO send failed: {Error}", sendError);
             }
 
-            var connected = false;
-            var startedAt = DateTime.UtcNow;
-            while (!ct.IsCancellationRequested && DateTime.UtcNow - startedAt < TimeSpan.FromSeconds(6))
-            {
-                lock (_sync)
-                {
-                    connected = _hasRemote && ID > 0;
-                }
-                if (connected)
-                    break;
-
-                await Task.Delay(150, ct).ConfigureAwait(false);
-            }
-
-            if (connected)
+            if (await WaitForClientHandshake(6000, ct).ConfigureAwait(false))
             {
                 MainThreadPump.EnqueueCriticalMainThreadCoalesced("net:remote-connected", () =>
                 {
@@ -329,14 +342,14 @@ public sealed partial class NetNode
             }
 
             _log.Warning(
-                "[NetNode] Steam client attempt {Attempt}/{Max}: no WELCOME/ID received within 6s",
+                "[NetNode] Steam client attempt {Attempt}/{Max}: join handshake timed out",
                 attempt,
                 maxAttempts);
 
             if (attempt >= maxAttempts)
             {
                 _log.Warning(
-                    "[NetNode] Steam client connection failed: no WELCOME/ID received within 6s after HELLO (attempt {Attempt}/{Max})",
+                    "[NetNode] Steam client connection failed: join handshake timed out after HELLO (attempt {Attempt}/{Max})",
                     attempt,
                     maxAttempts);
                 MainThreadPump.EnqueueMainThreadCoalesced("net:client-connect-failed", () =>
@@ -353,10 +366,8 @@ public sealed partial class NetNode
 
     private async Task SteamBridgeLoop(CancellationToken ct)
     {
-        // The loop body awaits the main-thread channel and Task.Delay, both of which throw on
-        // cancellation, and HandleLine dispatch can surface a malformed-packet exception. Letting
-        // any of those escape turns this into a faulted, unobserved Task - noise during normal play
-        // and one more background fault racing the runtime during shutdown.
+        // Session publication and the polling delay can be cancelled during shutdown.
+        // Observe transport errors here so the background loop cannot fault silently.
         try
         {
             await SteamBridgeLoopCore(ct).ConfigureAwait(false);
@@ -376,20 +387,17 @@ public sealed partial class NetNode
         if (bridge == null)
             return;
 
+        if (_role == NetRole.Client && !await AwaitClientPublication(ct).ConfigureAwait(false))
+            return;
         _lastSteamPacketReceivedTicks = Stopwatch.GetTimestamp();
         var expectedChannel = _role == NetRole.Host ? SteamP2PChannelClientToHost : SteamP2PChannelHostToClient;
-        var drained = new List<(string Payload, int SenderId, SteamClientConnection? Connection)>();
 
         while (!ct.IsCancellationRequested && !_disposed)
         {
             var hasPacket = false;
 
-            // Drain everything Steam currently holds BEFORE any main-thread hand-off. Reading and
-            // dispatching in the same step meant a busy game thread also stopped us from emptying
-            // Steam's receive queue, so liveness bookkeeping went stale even though the peer was
-            // transmitting normally.
-            drained.Clear();
-            while (bridge.TryReadPacket(out var packet))
+            // Admit on read; do not accumulate a second, unbounded payload list.
+            for (int packetCount = 0; packetCount < 256 && bridge.TryReadPacket(out var packet); packetCount++)
             {
                 hasPacket = true;
                 _lastSteamPacketReceivedTicks = Stopwatch.GetTimestamp();
@@ -400,7 +408,9 @@ public sealed partial class NetNode
                 {
                     if (_steamHostId.m_SteamID != 0UL && packet.RemoteSteamId != _steamHostId.m_SteamID)
                         continue;
-                    drained.Add((packet.Payload, 1, null));
+                    if (_observedPairHost == 0)
+                        Volatile.Write(ref _observedPairHost, packet.RemoteSteamId);
+                    await ProcessIncomingSteamPayloadAsync(packet.Payload, 1, null, ct).ConfigureAwait(false);
                 }
                 else
                 {
@@ -408,15 +418,8 @@ public sealed partial class NetNode
                     if (!TryGetOrRegisterSteamClient(remoteSteamId, out var connection) || connection == null)
                         continue;
                     connection.MarkPacketReceived();
-                    drained.Add((packet.Payload, connection.AssignedId, connection));
+                    await ProcessIncomingSteamPayloadAsync(packet.Payload, connection.AssignedId, connection, ct).ConfigureAwait(false);
                 }
-            }
-
-            for (var i = 0; i < drained.Count; i++)
-            {
-                var entry = drained[i];
-                await ProcessIncomingSteamPayloadAsync(entry.Payload, entry.SenderId, entry.Connection, ct)
-                    .ConfigureAwait(false);
             }
 
             while (bridge.TryReadWarning(out var warning))
@@ -515,7 +518,7 @@ public sealed partial class NetNode
                 // A non-empty dispatch backlog means the host IS talking to us and only our own
                 // game thread is behind. Dropping the session there turned a slow local load into
                 // a false disconnect.
-                var localBacklog = Volatile.Read(ref _steamMainThreadDispatchBacklog);
+                var localBacklog = ClientReceive.Count;
                 // Hard ceiling so a leaked backlog entry (queue drained by a session reset without
                 // running the action) can never suppress disconnect detection indefinitely.
                 var backlogGraceExpired = elapsed >= SteamReceiveTimeoutSeconds * 3.0;
@@ -560,12 +563,12 @@ public sealed partial class NetNode
                 return;
 
             _lastSteamKeepAliveSentTicks = now;
-            bridge.TrySend(
+            TrySendSteamPayload(bridge,
                 _steamHostId.m_SteamID,
-                EP2PSend.k_EP2PSendReliable,
+                EP2PSend.k_EP2PSendUnreliable,
                 SteamP2PChannelClientToHost,
                 SteamKeepAliveBytes,
-                out _);
+                null);
             return;
         }
 
@@ -581,56 +584,44 @@ public sealed partial class NetNode
         _lastSteamKeepAliveSentTicks = now;
         foreach (var client in clients)
         {
-            bridge.TrySend(
+            TrySendSteamPayload(bridge,
                 client.SteamId.m_SteamID,
-                EP2PSend.k_EP2PSendReliable,
+                EP2PSend.k_EP2PSendUnreliable,
                 SteamP2PChannelHostToClient,
                 SteamKeepAliveBytes,
-                out _);
+                client);
         }
     }
 
     internal bool TryGetOrRegisterSteamClient(CSteamID remoteSteamId, out SteamClientConnection? connection)
     {
         connection = null;
-        if (!IsCurrentNetworkSession())
+        if (!IsCurrentNetworkSession() || Volatile.Read(ref _steamEventPipeLost) != 0)
             return false;
         var steamKey = remoteSteamId.m_SteamID;
 
-        int existingId;
+        int assignedId;
         lock (_clientsLock)
         {
-            if (_steamClientIdsBySteam.TryGetValue(steamKey, out existingId) &&
-                _steamClients.TryGetValue(existingId, out var existingConnection))
+            if (!IsCurrentNetworkSession() || Volatile.Read(ref _steamEventPipeLost) != 0) return false;
+            if (_steamClientIdsBySteam.TryGetValue(steamKey, out int existingId))
+                return _steamClients.TryGetValue(existingId, out connection) && connection.SteamId == remoteSteamId;
+            if (TryTakeNextUnusedClientId(out assignedId))
             {
-                connection = existingConnection;
-                return true;
+                connection = new SteamClientConnection(remoteSteamId, assignedId);
+                _steamClients.Add(assignedId, connection);
+                _steamClientIdsBySteam.Add(steamKey, assignedId);
+                _connectedClientCount = CountCompletedHostClientsLocked();
             }
         }
-
-        if (!TryTakeNextUnusedClientId(out var assignedId))
+        if (connection == null)
         {
             _log.Warning("[NetNode] Max players reached, ignoring Steam client {SteamId}", steamKey);
             return false;
         }
-
-        if (_steamBridge != null && _steamBridge.LocalSteamId != 0UL && _steamBridge.LocalSteamId == steamKey)
-        {
-            _log.Warning(
-                "[NetNode] Steam P2P requires two different Steam accounts. Client SteamId={SteamId} matches host. " +
-                "Connection will not work correctly. Use a second Steam account to join.",
-                steamKey);
-        }
-
-        var newConnection = new SteamClientConnection(remoteSteamId, assignedId);
-        lock (_clientsLock)
-        {
-            _steamClients[assignedId] = newConnection;
-            _steamClientIdsBySteam[steamKey] = assignedId;
-            _connectedClientCount = CountCompletedHostClientsLocked();
-        }
-
-        connection = newConnection;
+        if (steamKey != 0 && _steamBridge?.LocalSteamId == steamKey)
+            _log.Warning("[NetNode] Steam P2P requires different Steam accounts; client SteamId={SteamId} matches host", steamKey);
+        var newConnection = connection;
         _log.Information("[NetNode] Steam client registered: SteamId={SteamId} assignedId={AssignedId}", steamKey, assignedId);
         _ = Task.Run(() => SendInitialStateToSteamClient(newConnection));
         return true;
@@ -653,10 +644,17 @@ public sealed partial class NetNode
             !connection.TryReserveInitialStateSend(TimeSpan.FromMilliseconds(750), forceSend))
             return;
 
-        await SendSteamHandshakeToSteamClient(connection).ConfigureAwait(false);
-        if (!IsCurrentSteamClientConnection(connection))
+        var token = _cts?.Token ?? CancellationToken.None;
+        if (!await SendJoinWelcome(connection, token).ConfigureAwait(false))
             return;
 
+        // A HELLO retry can mean the earlier ID or its initial state never reached the
+        // client. Repeat the acknowledged snapshot even if the first send already drained.
+        // StartReplayLocked admits at most one snapshot on this transport at a time.
+        if (!await AwaitWorldReplay(connection, token).ConfigureAwait(false))
+            return;
+        long replayGeneration;
+        string? baseline;
         int? cachedBossRune;
         int? cachedSeed;
         int? cachedRunSeedSequence;
@@ -676,10 +674,12 @@ public sealed partial class NetNode
         string? cachedHeroHeadSkin;
         string? cachedCoopId;
         bool cachedHasContinueSave;
-        double? cachedMobsHpMult;
-        double? cachedBossesHpMult;
+        string? cachedDifficultyMobSync;
+        lock (_clientsLock)
         lock (_hostCacheSync)
         {
+            if (!StartReplayLocked(connection, out replayGeneration, out baseline))
+                return;
             cachedBossRune = _cachedHostBossRune;
             cachedSeed = _cachedHostSeed;
             cachedRunSeedSequence = _cachedHostRunSeedSequence;
@@ -700,57 +700,63 @@ public sealed partial class NetNode
             cachedHeroHeadSkin = _cachedHostHeroHeadSkin;
             cachedCoopId = _cachedHostCoopId;
             cachedHasContinueSave = _cachedHostHasContinueSave;
-            cachedMobsHpMult = _cachedHostMobsHpMult;
-            cachedBossesHpMult = _cachedHostBossesHpMult;
+            cachedDifficultyMobSync = _cachedDifficultyMobSync;
         }
 
-        if (cachedSerializerSeq.HasValue && cachedSerializerUid.HasValue)
-            await SendLineToSteamClientSafe(connection, $"HXSYNC|{cachedSerializerSeq.Value}|{cachedSerializerUid.Value}\n").ConfigureAwait(false);
-        if (cachedBossRune.HasValue)
-            await SendLineToSteamClientSafe(connection, $"BOSSRUNE|{cachedBossRune.Value}\n").ConfigureAwait(false);
-        if (cachedCoopId != null)
-            await SendLineToSteamClientSafe(connection, BuildCoopStateLine(1, cachedCoopId, cachedHasContinueSave)).ConfigureAwait(false);
-        if (!string.IsNullOrWhiteSpace(cachedCustomGameDataPayload))
-            await SendLineToSteamClientSafe(connection, $"CGDATA|{cachedCustomGameDataPayload}\n").ConfigureAwait(false);
-        if (!string.IsNullOrWhiteSpace(cachedRuneProgressPayload))
-            await SendLineToSteamClientSafe(connection, $"RUNEPROG|{cachedRuneProgressPayload}\n").ConfigureAwait(false);
-        // See the TCP replay: GEN is a launch prerequisite and must arrive before RUNCOMMIT.
-        if (!string.IsNullOrWhiteSpace(cachedGeneratePayload))
-            await SendLineToSteamClientSafe(connection, $"GEN|{cachedGeneratePayload}\n").ConfigureAwait(false);
-        if (!string.IsNullOrWhiteSpace(cachedRunCommitPayload))
-            await SendLineToSteamClientSafe(connection, $"{RunLaunchWireCodec.CommitTag}|{cachedRunCommitPayload}\n").ConfigureAwait(false);
-        if (cachedSeed.HasValue && cachedRunSeedSequence.HasValue)
-            await SendLineToSteamClientSafe(
-                connection,
-                $"SEED|{cachedRunSeedSequence.Value}|{cachedSeed.Value}|{cachedLaunchKind ?? string.Empty}\n").ConfigureAwait(false);
-        // For late join, replay current-level authority before RUNEXEC. Steam reliable packets are
-        // ordered on this channel, so this guarantees LSEED/LGRAPH are already on the wire ahead
-        // of the auto-start trigger instead of racing a faster client into local generation.
-        if (cachedLevelDescPayload != null)
-            await SendLineToSteamClientSafe(connection, $"LDESC|{cachedLevelDescPayload}\n").ConfigureAwait(false);
-        for (var i = 0; i < cachedLevelSeedPayloads.Count; i++)
-            await SendLineToSteamClientSafe(connection, $"LSEED|{cachedLevelSeedPayloads[i]}\n").ConfigureAwait(false);
-        for (var i = 0; i < cachedLevelGraphPayloads.Count; i++)
-            await SendLineToSteamClientSafe(connection, $"LGRAPH|{cachedLevelGraphPayloads[i]}\n").ConfigureAwait(false);
-        if (!string.IsNullOrWhiteSpace(cachedRunExecutePayload))
-            await SendLineToSteamClientSafe(connection, $"{RunLaunchWireCodec.ExecuteTag}|{cachedRunExecutePayload}\n").ConfigureAwait(false);
-        if (!string.IsNullOrWhiteSpace(cachedHeroSkin))
-            await SendLineToSteamClientSafe(connection, BuildTaggedLine("SKIN", 1, cachedHeroSkin)).ConfigureAwait(false);
-        if (!string.IsNullOrWhiteSpace(cachedHeroHeadSkin))
-            await SendLineToSteamClientSafe(connection, BuildTaggedLine("HEAD", 1, cachedHeroHeadSkin)).ConfigureAwait(false);
-        await SendKnownUsersToSteamClientSafe(connection).ConfigureAwait(false);
-        if (_role == NetRole.Host && TryBuildLocalHpLine(out var localHpLine))
-            await SendLineToSteamClientSafe(connection, localHpLine).ConfigureAwait(false);
-        if (cachedMobsHpMult.HasValue && cachedBossesHpMult.HasValue)
-            await SendLineToSteamClientSafe(connection, $"HPMULT|{cachedMobsHpMult.Value.ToString(CultureInfo.InvariantCulture)}|{cachedBossesHpMult.Value.ToString(CultureInfo.InvariantCulture)}\n").ConfigureAwait(false);
-        if (!string.IsNullOrWhiteSpace(cachedRunReadyPayload))
-            await SendLineToSteamClientSafe(connection, $"{RunLaunchWireCodec.ReadyTag}|{cachedRunReadyPayload}\n").ConfigureAwait(false);
-    }
-
-    private async Task SendSteamHandshakeToSteamClient(SteamClientConnection connection)
-    {
-        await SendLineToSteamClientSafe(connection, BuildWelcomeLine()).ConfigureAwait(false);
-        await SendLineToSteamClientSafe(connection, $"ID|{connection.AssignedId}\n").ConfigureAwait(false);
+        if (baseline == null || !await AwaitBaselineReceipt(connection, replayGeneration, baseline,
+                _cts?.Token ?? CancellationToken.None).ConfigureAwait(false))
+            return;
+        try
+        {
+            await SendReplayLine(connection, replayGeneration, $"ID|{connection.AssignedId}\n").ConfigureAwait(false);
+            if (_ownRoomLine is { } ownRoom) await SendReplayLine(connection, replayGeneration, ownRoom).ConfigureAwait(false);
+            if (TwinCells.Pairs.PairMode.Enabled || _pairLink != null) return;
+            if (cachedSerializerSeq.HasValue && cachedSerializerUid.HasValue)
+                await SendReplayLine(connection, replayGeneration, $"HXSYNC|{cachedSerializerSeq.Value}|{cachedSerializerUid.Value}\n").ConfigureAwait(false);
+            if (cachedBossRune.HasValue)
+                await SendReplayLine(connection, replayGeneration, $"BOSSRUNE|{cachedBossRune.Value}\n").ConfigureAwait(false);
+            if (cachedCoopId != null)
+                await SendReplayLine(connection, replayGeneration, BuildCoopStateLine(1, cachedCoopId, cachedHasContinueSave)).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(cachedCustomGameDataPayload))
+                await SendReplayLine(connection, replayGeneration, $"CGDATA|{cachedCustomGameDataPayload}\n").ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(cachedRuneProgressPayload))
+                await SendReplayLine(connection, replayGeneration, $"RUNEPROG|{cachedRuneProgressPayload}\n").ConfigureAwait(false);
+            // See the TCP replay: GEN is a launch prerequisite and must arrive before RUNCOMMIT.
+            if (!string.IsNullOrWhiteSpace(cachedGeneratePayload))
+                await SendReplayLine(connection, replayGeneration, $"GEN|{cachedGeneratePayload}\n").ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(cachedRunCommitPayload))
+                await SendReplayLine(connection, replayGeneration, $"{RunLaunchWireCodec.CommitTag}|{cachedRunCommitPayload}\n").ConfigureAwait(false);
+            if (cachedSeed.HasValue && cachedRunSeedSequence.HasValue)
+                await SendReplayLine(
+                    connection, replayGeneration,
+                    $"SEED|{cachedRunSeedSequence.Value}|{cachedSeed.Value}|{cachedLaunchKind ?? string.Empty}\n").ConfigureAwait(false);
+            // For late join, replay current-level authority before RUNEXEC. Steam reliable packets are
+            // ordered on this channel, so this guarantees LSEED/LGRAPH are already on the wire ahead
+            // of the auto-start trigger instead of racing a faster client into local generation.
+            if (cachedLevelDescPayload != null)
+                await SendReplayLine(connection, replayGeneration, $"LDESC|{cachedLevelDescPayload}\n").ConfigureAwait(false);
+            for (var i = 0; i < cachedLevelSeedPayloads.Count; i++)
+                await SendReplayLine(connection, replayGeneration, $"LSEED|{cachedLevelSeedPayloads[i]}\n").ConfigureAwait(false);
+            for (var i = 0; i < cachedLevelGraphPayloads.Count; i++)
+                await SendReplayLine(connection, replayGeneration, $"LGRAPH|{cachedLevelGraphPayloads[i]}\n").ConfigureAwait(false);
+            if (cachedDifficultyMobSync != null)
+                await SendReplayLine(connection, replayGeneration, cachedDifficultyMobSync).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(cachedRunExecutePayload))
+                await SendReplayLine(connection, replayGeneration, $"{RunLaunchWireCodec.ExecuteTag}|{cachedRunExecutePayload}\n").ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(cachedHeroSkin))
+                await SendReplayLine(connection, replayGeneration, BuildTaggedLine("SKIN", 1, cachedHeroSkin)).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(cachedHeroHeadSkin))
+                await SendReplayLine(connection, replayGeneration, BuildTaggedLine("HEAD", 1, cachedHeroHeadSkin)).ConfigureAwait(false);
+            await SendKnownUsersToSteamClientSafe(connection, replayGeneration).ConfigureAwait(false);
+            if (_role == NetRole.Host && TryBuildLocalHpLine(out var localHpLine))
+                await SendReplayLine(connection, replayGeneration, localHpLine).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(cachedRunReadyPayload))
+                await SendReplayLine(connection, replayGeneration, $"{RunLaunchWireCodec.ReadyTag}|{cachedRunReadyPayload}\n").ConfigureAwait(false);
+        }
+        finally
+        {
+            await FinishReplay(connection).ConfigureAwait(false);
+        }
     }
 
     private async Task ProcessIncomingSteamPayloadAsync(
@@ -767,6 +773,7 @@ public sealed partial class NetNode
             return;
         }
 
+        long arrival = MotionNow();
         var lines = payload.Split('\n');
         for (int i = 0; i < lines.Length; i++)
         {
@@ -774,66 +781,30 @@ public sealed partial class NetNode
             if (line.Length == 0)
                 continue;
 
-            var lineCopy = line;
-            NoteIncomingHandshakeLine(lineCopy);
-            if (TryHandleFastPathLine(lineCopy, senderId))
-                continue;
-
-            Interlocked.Increment(ref _steamMainThreadDispatchBacklog);
-            var accepted = false;
+            if (cancellationToken.IsCancellationRequested) return;
             try
             {
-                await MainThreadPump.EnqueueNetworkMainThreadAsync(() =>
-                {
-                    try
-                    {
-                        if (!IsCurrentNetworkSession())
-                            return;
-
-                        try
-                        {
-                            if (!HandleLine(lineCopy, senderId, out var forwardLine))
-                            {
-                                if (_role == NetRole.Host && senderConnection != null)
-                                    CleanupHostSteamClient(senderConnection);
-                                else
-                                    CleanupClient();
-                                return;
-                            }
-
-                            if (_role == NetRole.Host && senderConnection != null && forwardLine != null)
-                                ForwardLineToOtherSteamClients(senderConnection, forwardLine);
-                        }
-                        catch (Exception ex)
-                        {
-                            _log.Warning("[NetNode][Steam] HandleLine(main-thread) failed: {msg}", ex.Message);
-                        }
-                    }
-                    finally
-                    {
-                        Interlocked.Decrement(ref _steamMainThreadDispatchBacklog);
-                    }
-                }, cancellationToken).ConfigureAwait(false);
-                accepted = true;
+                await DispatchReceivedLine(line, arrival, senderId, senderConnection).ConfigureAwait(false);
             }
-            finally
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                // The queue write itself can fail or be cancelled; the action then never runs and
-                // must not leave a phantom backlog entry that suppresses the receive timeout forever.
-                if (!accepted)
-                    Interlocked.Decrement(ref _steamMainThreadDispatchBacklog);
+                CloseFailedReader(senderConnection, senderId, line, ex);
+                return;
             }
         }
     }
+
     private void ForwardLineToOtherSteamClients(SteamClientConnection sender, string line)
     {
+        if (!MayForwardInteraction(line)) return;
+        bool tagged = NeedsBranchSupport(line);
         List<SteamClientConnection> snapshot;
         lock (_clientsLock)
         {
             snapshot = new List<SteamClientConnection>(_steamClients.Count);
             foreach (var c in _steamClients.Values)
             {
-                if (c.AssignedId != sender.AssignedId)
+                if (c.AssignedId != sender.AssignedId && (!tagged || c.BranchSupport))
                     snapshot.Add(c);
             }
         }
@@ -849,32 +820,36 @@ public sealed partial class NetNode
         if (!IsCurrentNetworkSession())
             return;
 
+        var idle = sender.Receive.Retire();
+        if (!idle.IsCompleted)
+        {
+            _ = idle.ContinueWith(_ => CleanupHostSteamClient(sender), TaskScheduler.Default);
+            return;
+        }
         var wasConnected = sender.HandshakeComplete;
         bool hasClients;
         lock (_clientsLock)
         {
+            if (!IsCurrentPeerLocked(sender))
+                return;
+            sender.Retire();
             _steamClients.Remove(sender.AssignedId);
-            _steamClientIdsBySteam.Remove(sender.SteamId.m_SteamID);
+            RemoveRestartPeer(sender);
             _connectedClientCount = CountCompletedHostClientsLocked();
             hasClients = _connectedClientCount > 0;
         }
 
-        _steamBridge?.TryClosePeer(sender.SteamId.m_SteamID);
+        RetirePair(sender);
         sender.Dispose();
-
-        if (sender.AssignedId >= 2)
-        {
-            lock (_usedClientIds)
-            {
-                _usedClientIds.Remove(sender.AssignedId);
-            }
-        }
 
         lock (_sync)
         {
             RemovePendingPeerStateLocked(sender.AssignedId);
             _hasRemote = hasClients;
         }
+        // Retire() fenced all further admission. The one FIFO places close after every
+        // already admitted packet, even if a world-write continuation is still parked.
+        _ = ReleaseSteamAddress(sender, _steamBridge);
 
         if (wasConnected)
         {
@@ -882,7 +857,7 @@ public sealed partial class NetNode
             {
                 MainThreadPump.EnqueueCriticalMainThreadCoalesced("net:remote-disconnected", () =>
                 {
-                    if (IsCurrentNetworkSession())
+                    if (IsDepartedSlotVacant(sender.AssignedId, last: true))
                         LobbySession.NotifyRemoteDisconnected(_role);
                 });
             }
@@ -893,9 +868,44 @@ public sealed partial class NetNode
                 // only correct when the last client leaves the session.
                 MainThreadPump.EnqueueCriticalMainThreadCoalesced("net:remote-left", () =>
                 {
-                    if (IsCurrentNetworkSession())
+                    if (IsDepartedSlotVacant(sender.AssignedId, last: false))
                         ModEntry.Instance?.HandleNetworkDisconnectGhostCleanup(_role);
                 });
+            }
+        }
+    }
+
+    private async Task ReleaseSteamAddress(SteamClientConnection sender, ISteamP2PBridge? bridge)
+    {
+        if (bridge != null)
+        {
+            var token = _cts?.Token ?? default;
+            int retryMs = 1000;
+            while (ReferenceEquals(bridge, _steamBridge) && !token.IsCancellationRequested &&
+                   Volatile.Read(ref _steamEventPipeLost) == 0)
+            {
+                try
+                {
+                    // A late worker receipt still owns this reservation. Keep only one close in flight.
+                    if (await bridge.ClosePeerAsync(sender.SteamId.m_SteamID).WaitAsync(token).ConfigureAwait(false))
+                        break;
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+                catch (Exception ex) { _log.Warning("[NetNode] Steam close for {Peer}: {Error}", sender.SteamId, ex.Message); }
+                if (retryMs == 1000)
+                    _log.Warning("[NetNode] Steam close unconfirmed for {Peer}; reserving its address until confirmed", sender.SteamId);
+                try { await Task.Delay(retryMs, token).ConfigureAwait(false); }
+                catch (OperationCanceledException) { return; }
+                retryMs = Math.Min(8000, retryMs * 2);
+            }
+            if (token.IsCancellationRequested || !ReferenceEquals(bridge, _steamBridge)) return;
+        }
+        lock (_clientsLock)
+        {
+            if (_steamClientIdsBySteam.TryGetValue(sender.SteamId.m_SteamID, out var id) && id == sender.AssignedId)
+            {
+                _steamClientIdsBySteam.Remove(sender.SteamId.m_SteamID);
+                lock (_usedClientIds) _usedClientIds.Remove(id);
             }
         }
     }

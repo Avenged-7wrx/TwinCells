@@ -61,6 +61,55 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             public string Type = string.Empty;
             public double FirstFrame;
             public double LastAttemptFrame;
+
+            // Allow one more 30 s interval for a registry behind EXITCOMMIT. Keep this
+            // nested so the generated IsSyncMobByType name pinned by OptClient is stable.
+            internal const double LootExpireFrames = ClientUnresolvedBossDieExpireFrames + 30.0 * 30.0;
+
+            // StampHostBossNetIdLocked sends a one-based bid. Both registry maps use the NetId.
+            internal static bool ClaimedLocked(Mob candidate, int syncId)
+            {
+                if (IsBossClaimedByOtherLivingEntityLocked(candidate, syncId + 1))
+                    return true;
+                if (MobToId.TryGetValue(candidate, out var owner) && owner > 0 && owner != syncId)
+                    return true;
+                foreach (var pair in IdToMob)
+                    if (pair.Key > 0 && pair.Key != syncId && ReferenceEquals(pair.Value, candidate))
+                        return true;
+                return false;
+            }
+
+            internal static bool AvailableLocked(Mob? candidate, int syncId) =>
+                candidate != null && BossSyncHelpers.IsBossEncounterCombatant(candidate) &&
+                !clientCompletedAuthoritativeBossDeaths.Contains(candidate) &&
+                IsStateRebindCandidateLocked(candidate) && !ClaimedLocked(candidate, syncId);
+
+            // A death accepted ahead of MOBREG still needs its native actor. A completed
+            // death, a different type or generation, and an expired retry never qualify.
+            internal static bool AwaitingRegistryLocked(NetNode.MobRegistryEntry row)
+            {
+                if (s_clientMobLifecycle.IsDead(row.Generation, row.NetId)) return false;
+                foreach (var pending in s_unresolvedBossDies)
+                    if (pending.SyncId == row.NetId && pending.Generation == row.Generation &&
+                        string.Equals(pending.Type, row.Type, StringComparison.Ordinal))
+                        return true;
+                return false;
+            }
+
+            internal bool HasCandidateLocked()
+            {
+                foreach (var candidate in trackedMobs)
+                    if (AvailableLocked(candidate, SyncId) && GetMobLifeOrFallback(candidate, 0) > 0) return true;
+                return false;
+            }
+
+            internal static Mob? BindLocked(Mob candidate, int syncId)
+            {
+                TryRebindTrackedMobSyncIdLocked(candidate, syncId);
+                return MobToId.TryGetValue(candidate, out var bound) && bound == syncId &&
+                    IdToMob.TryGetValue(syncId, out var owner) && ReferenceEquals(owner, candidate)
+                    ? candidate : null;
+            }
         }
 
         /// <summary>Guarded by <see cref="Sync"/>.</summary>
@@ -151,6 +200,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 LastAttemptFrame = -99999.0
             });
 
+            // Once per buffered (generation, ID). Resends above neither re-log nor extend the deadline.
+            Log.Information("[MobSync] unresolved boss die buffered generation={Generation} syncId={SyncId} pending={Pending}",
+                die.Generation, die.MobIndex, s_unresolvedBossDies.Count);
             MobSyncTrace.LogIncomingMappingMismatch(
                 "death",
                 die.MobIndex,
@@ -187,11 +239,21 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 for (var i = s_unresolvedBossDies.Count - 1; i >= 0; i--)
                 {
                     var entry = s_unresolvedBossDies[i];
-                    if (entry == null ||
-                        entry.Generation != identityToken ||
-                        frame - entry.FirstFrame >= ClientUnresolvedBossDieExpireFrames)
+                    if (entry == null || entry.Generation != identityToken ||
+                        s_clientMobLifecycle.IsDead(entry.Generation, entry.SyncId))
                     {
                         s_unresolvedBossDies.RemoveAt(i);
+                        continue;
+                    }
+
+                    var age = frame - entry.FirstFrame;
+                    if (age >= ClientUnresolvedBossDieExpireFrames &&
+                        (LobbySession.NetRef?.LootEffectsPending == null ||
+                         age >= UnresolvedBossDie.LootExpireFrames && !entry.HasCandidateLocked()))
+                    {
+                        s_unresolvedBossDies.RemoveAt(i);
+                        Log.Warning("[MobSync] unresolved boss die expired generation={Generation} syncId={SyncId} ageFrames={Age} pending={Pending}",
+                            entry.Generation, entry.SyncId, age, s_unresolvedBossDies.Count);
                         continue;
                     }
 
@@ -215,8 +277,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
                 // Escalation: after the strict resolver has had a fair window (covering phase
                 // rebuilds, late registration and rebinds), fall back to the unique living boss
-                // combatant, or to a proximity-unique one. The host only ever sends a boss death
-                // for a finished encounter, so once escalated this cannot kill a continuing boss.
+                // combatant, or to a proximity-unique one. A different living ID owns its own death.
                 if (mob == null && frame - entry.FirstFrame >= ClientUnresolvedBossDieEscalateFrames)
                     mob = TryResolveBossDieByUniqueOrProximityLocked(entry.SyncId, entry.X, entry.Y);
 
@@ -310,20 +371,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 for (var i = 0; i < trackedMobs.Count; i++)
                 {
                     var candidate = trackedMobs[i];
-                    if (candidate == null || !BossSyncHelpers.IsBossEncounterCombatant(candidate))
+                    if (!UnresolvedBossDie.AvailableLocked(candidate, syncId))
                         continue;
-                    if (clientCompletedAuthoritativeBossDeaths.Contains(candidate))
-                        continue;
-
-                    try
-                    {
-                        if (candidate.destroyed)
-                            continue;
-                    }
-                    catch
-                    {
-                        continue;
-                    }
 
                     livingCount++;
                     uniqueLiving = candidate;
@@ -351,8 +400,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 if (resolved == null)
                     return null;
 
-                TryRebindTrackedMobSyncIdLocked(resolved, syncId);
-                return resolved;
+                return UnresolvedBossDie.BindLocked(resolved, syncId);
             }
         }
 
@@ -372,10 +420,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     return;
             }
 
-            var destroyed = false;
-            try { destroyed = mob.destroyed; } catch { destroyed = true; }
-
-            if (!destroyed)
+            if (!NativeDeathCompleted(mob))
             {
                 TryWakeMobForForcedSimulation(mob);
                 try
@@ -397,11 +442,19 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
             lock (Sync)
             {
-                if (IsCompletedAuthoritativeBossDeath(mob))
-                    clientCompletedAuthoritativeBossDeaths.Add(mob);
                 clientPendingSuppressedBossDies.Remove(mob);
                 clientPendingSuppressedMobDies.Remove(mob);
-                s_clientBossAuthoritativeZeroLifeFrame.Remove(mob);
+                if (NativeDeathCompleted(mob))
+                {
+                    clientCompletedAuthoritativeBossDeaths.Add(mob);
+                    s_clientBossAuthoritativeZeroLifeFrame.Remove(mob);
+                }
+                else
+                {
+                    if (mob.life <= 0)
+                        s_clientBossAuthoritativeZeroLifeFrame[mob] = GetCurrentFrame(mob);
+                    return;
+                }
             }
 
             Log.Information("[MobSync] client completed authoritative boss death ({Reason})", reason);

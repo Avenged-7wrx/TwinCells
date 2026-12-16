@@ -13,21 +13,32 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         private static void ApplyInterpolatedState(Mob self)
         {
             ClientMobState target;
+            ClientMobDraw? draw;
             lock (Sync)
             {
                 if (!clientMobTargets.TryGetValue(self, out target))
                     return;
+                draw = ClientMobDraw.Find(self);
             }
 
             // Life/death must sync even when the mob is far/off-screen (visual interpolation stays gated below).
             ApplyAuthoritativeLifeState(self, target.Life, target.MaxLife);
 
             if (!ShouldProcessClientVisualState(self))
+            {
+                draw?.Cut();
                 return;
+            }
 
             if (BossSyncHelpers.IsBossMob(self))
             {
-                ApplyAuthoritativeBossTransform(self, target);
+                var start = draw?.Snapshot(GetWorldX(self), GetWorldY(self)) ?? default;
+                bool positioned = ApplyAuthoritativeBossTransform(self, target, out bool placed, out bool safeLanding);
+                if (positioned)
+                    draw?.FinishStep(in start, GetWorldX(self), GetWorldY(self), placed,
+                        IsClientNetworkAttackActive(self), safeLanding, boss: true);
+                else
+                    draw?.Cut();
                 return;
             }
 
@@ -60,6 +71,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             {
                 var currentX = GetWorldX(self);
                 var currentY = GetWorldY(self);
+                var start = draw?.Snapshot(currentX, currentY) ?? default;
                 var interpolationAlpha = GetClientInterpolationAlpha();
 
                 // Predict from the LOCAL receive frame, not by subtracting host/client ftime values.
@@ -182,15 +194,19 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                         : (hardSnapY ? predictedY : currentY + deltaY * interpolationAlpha);
                 }
 
+                bool positioned = false;
                 try
                 {
                     if (syncY)
                         self.setPosPixel(lerpedX, lerpedY);
                     else
                         SetWorldXKeepingY(self, lerpedX);
+
+                    positioned = true;
                 }
                 catch
                 {
+                    draw?.Cut();
                     if (self.spr != null)
                     {
                         self.spr.x = lerpedX;
@@ -216,6 +232,14 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                         deltaY,
                         lerpedY);
                 }
+
+                if (positioned && draw != null)
+                {
+                    bool placed = forcePositionSnap || forceVerticalPositionSnap || hardSnapX;
+                    draw.FinishStep(in start, jumpLikeMotion ? GetWorldX(self) : lerpedX,
+                        jumpLikeMotion ? GetWorldY(self) : lerpedY,
+                        placed, preserveLocalMotion, safeGroundedLanding, boss: false);
+                }
             }
 
             if (forcePositionSnap || forceVerticalPositionSnap)
@@ -226,10 +250,11 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 self.dir = responsiveDir;
         }
 
-        private static void ApplyAuthoritativeBossTransform(Mob boss, ClientMobState target)
+        private static bool ApplyAuthoritativeBossTransform(Mob boss, ClientMobState target, out bool placed, out bool safeGroundedLanding)
         {
+            placed = safeGroundedLanding = false;
             if (boss == null)
-                return;
+                return false;
 
             var hasGravity = true;
             try { hasGravity = boss.hasGravity; } catch { }
@@ -240,7 +265,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                  (networkAttackActive &&
                   double.IsFinite(target.Dy) &&
                   System.Math.Abs(target.Dy) > ClientJumpVelocityEpsilon));
-            var safeGroundedLanding =
+            safeGroundedLanding =
                 hasGravity &&
                 (target.ForcePositionSnap || target.ForceVerticalPositionSnap);
             var syncVerticalPosition = !hasGravity || jumpLikeMotion || safeGroundedLanding;
@@ -293,6 +318,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                            target.ForceVerticalPositionSnap ||
                            deltaX * deltaX + (syncVerticalPosition ? deltaY * deltaY : 0.0) >=
                            ClientBossHardSnapDistancePx * ClientBossHardSnapDistancePx;
+            placed = hardSnap;
             var alpha = System.Math.Max(ClientBossMinimumInterpolationAlpha, GetClientInterpolationAlpha());
             var nextX = hardSnap ? predictedX : currentX + deltaX * alpha;
             var nextY = currentY;
@@ -301,12 +327,14 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             else if (syncVerticalPosition)
                 nextY = hardSnap ? predictedY : currentY + deltaY * alpha;
 
+            bool positioned = false;
             try
             {
                 if (syncVerticalPosition)
                     boss.setPosPixel(nextX, nextY);
                 else
                     SetWorldXKeepingY(boss, nextX);
+                positioned = true;
             }
             catch
             {
@@ -375,6 +403,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             var responsiveDir = ComputeResponsiveFacingDir(boss, target);
             if (responsiveDir != 0)
                 boss.dir = responsiveDir;
+            return positioned;
         }
 
         private static void ApplyClientReplicaVelocityHints(
@@ -648,6 +677,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (IsHost(LobbySession.NetRef))
                 return false;
 
+            if (RetireFinishedCounterpart(mob)) return true;
+
             // Only defer truly culled/sleeping mobs. Visible or locally awake mobs can run the
             // authoritative death immediately; deferring those is what created 0-HP frozen ghosts
             // on the client after the host had already removed the enemy.
@@ -693,7 +724,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
             try
             {
-                if (mob.destroyed)
+                if (NativeDeathCompleted(mob))
                     return true;
 
                 RunWithAuthoritativeClientMobDie(mob, () =>
@@ -729,11 +760,14 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
         private static void ApplyAuthoritativeLifeState(Mob mob, int targetLife, int targetMaxLife)
         {
-            if (mob == null)
+            if (mob == null || (targetLife <= 0 && NativeDeathCompleted(mob)))
                 return;
 
             if (targetMaxLife > 0 && mob.maxLife != targetMaxLife)
+            {
                 mob.maxLife = targetMaxLife;
+                TwinCells.Difficulty.CoopDifficultyHooks.RefreshClientLifeBar(mob, targetMaxLife);
+            }
 
             var clampedLife = targetLife;
             if (mob.maxLife > 0)

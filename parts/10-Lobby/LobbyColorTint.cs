@@ -22,7 +22,7 @@ using TwinCells.Platform;
 //
 // No double tint: the body tint is mandatory for the part (Install throws when it cannot bind) and LobbyColor goes live
 // only while Check says we own the bodies: COOP_SYNC_DISABLE_COLORS=1 (CSF then never installs its draw handler,
-// Colors.cs:20, and CFF never hooks render, PlayerTint.cs:78) AND CSF's BodyDrawHook is null AND CFF's
+// Colors.cs:20, and CFF runs the mob bracket without tinting) AND CSF's BodyDrawHook is null AND CFF's
 // PlayerTint.Current is neither TakenOver nor Waiting. Re-checked every 2 s; any other answer switches the whole part
 // off (LobbyColor.SwitchOff -> Off), logged once.
 //

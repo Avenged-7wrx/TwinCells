@@ -10,6 +10,7 @@ using System.Threading;
 using dc.libs.heaps.slib;
 using DeadCellsMultiplayerMod;
 using TwinCells.Platform;
+using MobSync = DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization;
 // Player colours without a handler on every sprite draw.
 //
 // The installed CoopSyncFixes (community-integration build, FFF00CA3...) colours the players' body sprites
@@ -37,7 +38,7 @@ using TwinCells.Platform;
 //
 // Fail-safe: an error during the takeover or the tint, body sprites that cannot be read for 120 tinted frames in a
 // row, or the owner's handler found active again puts the owner's handler back (adding a handler that is still
-// registered changes nothing), removes this module's render handler and switches this part off for the session.
+// registered changes nothing) and stops this tint for the session. The render adapter keeps bracketing mob drawing.
 public static class PlayerTint
 {
     // M1 PIN (migration design 2.1 row 7, port review 4.4): the base-release pin 378BE6B0 is deleted (TwinCells.dll is the base now).
@@ -50,7 +51,7 @@ public static class PlayerTint
     static readonly object Gate=new();
     static volatile Mode State=Mode.NotInstalled;
     static Type OwnerType;
-    static bool OwnerChecked,PairProfile,RenderHookRemoved;
+    static bool OwnerChecked,PairProfile;
     static FieldInfo OwnerDrawHook,OwnerTints;
     static long[] OwnerDrawCounts;
     static EventInfo DrawEvent,RenderEvent;
@@ -74,8 +75,6 @@ public static class PlayerTint
             if(State!=Mode.NotInstalled)return;
             try
             {
-                if(Environment.GetEnvironmentVariable("COOP_FRAME_TINT_DISABLE")=="1"){State=Mode.Disabled;return;}
-                if(Environment.GetEnvironmentVariable("COOP_SYNC_DISABLE_COLORS")=="1"){State=Mode.OwnerAbsent;return;}   // the owner's colours are switched off: nothing to take over
                 // The tint reads ModEntry.clients of the community mod: only the exact build this was verified against.
                 // M1 PIN (migration design 2.1 row 7, port review 4.8 risk 1): the base-release check (version 0.5.1.0 and SHA-256
                 // 378BE6B0 of typeof(ModEntry).Assembly, which is TwinCells.dll now) and its throw are deleted with the local mod.
@@ -98,7 +97,9 @@ public static class PlayerTint
                 il.EndExceptionBlock();il.Emit(OpCodes.Ret);
                 RenderHook=adapter.CreateDelegate(RenderEvent.EventHandlerType);RuntimeHelpers.PrepareDelegate(RenderHook);
                 HookHub.AddEvent(ModuleId.Frame,RenderEvent,RenderHook,HookHub.Method(typeof(PlayerTint),nameof(BeforeRender)));// M1 HOOK (migration design 1.4 item 6): the DynamicMethod adapter calls BeforeRender first on every render (build/partspass-rules.tsv addevent-probe)
-                State=Mode.Waiting;
+                if(Environment.GetEnvironmentVariable("COOP_FRAME_TINT_DISABLE")=="1")State=Mode.Disabled;
+                else if(Environment.GetEnvironmentVariable("COOP_SYNC_DISABLE_COLORS")=="1")State=Mode.OwnerAbsent;
+                else State=Mode.Waiting;
             }
             catch(Exception error){State=Mode.Failed;InitializationError=error.GetBaseException().Message;throw;}
         }
@@ -171,6 +172,7 @@ public static class PlayerTint
         try
         {
             if(!FrameFixRules.EnterRender(ref RenderDepth))return;     // only the outermost render of a frame tints
+            try { MobSync.BeginMobDraw(); } catch { }
             if(Used>0)Restore();                                       // never expected: a previous render that ended without its restore
             var state=State;
             if(state!=Mode.TakenOver&&state!=Mode.Waiting)return;
@@ -231,7 +233,8 @@ public static class PlayerTint
         try
         {
             if(!FrameFixRules.LeaveRender(ref RenderDepth))return;
-            if(Used>0)Restore();
+            try { MobSync.EndMobDraw(); }
+            finally { if(Used>0)Restore(); }
             var state=State;
             // Every frame, for the whole session: the owner's per-draw handler increments its counters on every draw it
             // tints, and nothing else writes them during a render. If they moved during this render, that handler is
@@ -241,13 +244,6 @@ public static class PlayerTint
                 Interlocked.Increment(ref Faults);
                 bool restored=PutOwnerHandlerBack();
                 try{Serilog.Log.Warning("[CoopFrameFix] Player colour takeover switched off: the owner's draw handler is active; restored={Restored}",restored);}catch{}
-            }
-            // Nothing left to do for this session: stop being called every frame.
-            state=State;
-            if(!RenderHookRemoved&&(state==Mode.OwnerAbsent||state==Mode.Failed))
-            {
-                RenderHookRemoved=true;
-                try{HookHub.Remove(ModuleId.Frame,RenderEvent,RenderHook);}catch{}
             }
         }
         catch{}

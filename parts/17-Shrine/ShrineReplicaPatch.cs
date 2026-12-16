@@ -211,6 +211,8 @@ public static class ShrineReplicaPatch
     {
         var net=ModEntry._net;var level=LevelField.GetValue(null) as Level;
         if(net==null||net.IsHost||level?.map==null||entry.NetId<=0||entry.Generation!=(int)GenerationField.GetValue(null)||entry.Type!="Archer|Archer")return null;
+        // Only a host-attested shrine birth may enter the specialized observer.
+        if(!MS.IsPublishedShrine(entry))return null;
         var ticket=WireTicket(net);if(ticket==null||!(bool)ReadyLevel.Invoke(null,new object[]{level}))return null;
         if(level.entities==null||level.entities.length<0||level.entities.length>32768)return null;
         Pair selected=null;
@@ -221,7 +223,8 @@ public static class ShrineReplicaPatch
             var pair=new Pair {Net=net,Level=level,LevelPointer=Pointer(level),MapPointer=Pointer(level.map),Ticket=ticket,
                 Generation=entry.Generation,Build=(int)BuildField.GetValue(null),Id=entry.NetId,Created=Now(),Shrine=shrine,Source=source,Room=room,
                 ShrinePointer=Pointer(shrine),SourcePointer=Pointer(source),SourceUid=source.__uid,RoomPointer=Pointer(room),Replica=replica,ReplicaPointer=Pointer(replica)};
-            if(!ValidSource(pair,true)||!NativeActor(replica,pair,false)||
+            if(room.id!=entry.Spawn.Room||pair.Source.cx!=entry.Spawn.X||pair.Source.cy!=entry.Spawn.Y||
+                !ValidSource(pair,true)||!NativeActor(replica,pair,false)||
                 !ShrinePairGuard.BirthCell(source.cx,source.cy,room.x,room.y,source.cx-room.x,source.cy-room.y,entry.X,entry.Y))continue;
             // A local guardian already present is not a deferred birth candidate.
             bool alreadyBorn=false;
@@ -243,6 +246,11 @@ public static class ShrineReplicaPatch
             Pending.Add(pair);Interlocked.Increment(ref Remembered);
         }
         catch(Exception e){Report(e,false);}
+    }
+    internal static bool HasPendingReplica(Mob replica)
+    {
+        foreach(var pair in Pending)if(ReferenceEquals(pair.Replica,replica))return true;
+        return false;
     }
     static void BuildNativeHook()
     {
@@ -266,15 +274,22 @@ public static class ShrineReplicaPatch
     static void UnsubscribeNativeHook(){if(AttachEvent!=null&&AttachHook!=null)HookHub.Remove(ModuleId.Shrine,AttachEvent,AttachHook);}
     static void ObserveAttached(Level level,LevelMob source,Mob actor)
     {
-        if(!Published||Disabled||source==null||actor==null)return;
+        if(source==null||actor==null)return;
         try
         {
+            MS.AttachPublishedNative(level,source,actor);
+            if(!Published||Disabled||Pending.Count==0)return;
             lock(Sync)
             {
-                Prune();var matches=Pending.Where(p=>Pointer(level)==p.LevelPointer&&Pointer(source)==p.SourcePointer&&source.__uid==p.SourceUid).ToArray();
-                if(matches.Length!=1)return;var pair=matches[0];
+                Prune();Pair pair=null;
+                foreach(var candidate in Pending)
+                    if(Pointer(level)==candidate.LevelPointer&&Pointer(source)==candidate.SourcePointer&&source.__uid==candidate.SourceUid)
+                    {if(pair!=null)return;pair=candidate;}
+                if(pair==null)return;
+                if(MS.OwnsPublishedBirth(pair.Id,actor))return;
                 if(pair.Native!=null||!pair.Shrine.used||!ValidSource(pair,false)||!NativeActor(actor,pair,true,false)||
-                    Pointer(actor)==pair.ReplicaPointer||Reverse.ContainsKey(actor)||Forward.Values.Any(m=>Pointer(m)==Pointer(actor))){Interlocked.Increment(ref Rejected);return;}
+                    Pointer(actor)==pair.ReplicaPointer||Reverse.ContainsKey(actor)){Interlocked.Increment(ref Rejected);return;}
+                foreach(var owner in Forward.Values)if(Pointer(owner)==Pointer(actor)){Interlocked.Increment(ref Rejected);return;}
                 pair.Native=actor;pair.NativePointer=Pointer(actor);Interlocked.Increment(ref Paired);
             }
         }
@@ -307,7 +322,7 @@ public static class ShrineReplicaPatch
         {
             if(!Monitor.IsEntered(Sync))throw new InvalidOperationException("MOBSTATE resolution outside original lock");
             Prune();pair=Pending.SingleOrDefault(p=>p.Id==state.Index);
-            if(pair==null||!ShrinePairGuard.Packet(state.Index,state.Generation,state.Type,pair.Id,pair.Generation)||
+            if(pair==null||MS.AmbiguousBirth(pair.Id)||!ShrinePairGuard.Packet(state.Index,state.Generation,state.Type,pair.Id,pair.Generation)||
                 !ExactOwners(pair,reservedMobs)||!Context(pair)||!pair.Shrine.used||!ValidSource(pair,false)||
                 !NativeActor(pair.Replica,pair,false)||!NativeActor(pair.Native,pair,true)||DeathStarted(pair))return;
         }

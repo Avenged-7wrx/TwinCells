@@ -54,6 +54,7 @@ namespace DeadCellsMultiplayerMod
 
         internal static void ArmMultiplayerSaveGuard()
         {
+            if (TwinCells.Pairs.PairMode.Enabled) return; // BeginContinue arms the exact immutable revision.
             try
             {
                 EnsureMultiplayerSaveFolderExists();
@@ -106,6 +107,7 @@ namespace DeadCellsMultiplayerMod
 
         internal static void DisarmMultiplayerSaveGuard()
         {
+            if (TwinCells.Pairs.PairMode.Enabled) return; // Disarm only after restoring the right local hero.
             try
             {
                 var sentinel = GetMultiplayerSaveGuardSentinelPath();
@@ -119,6 +121,7 @@ namespace DeadCellsMultiplayerMod
 
         internal static void RunMultiplayerSaveStartupRecovery(Serilog.ILogger? logger = null)
         {
+            if (TwinCells.Pairs.PairMode.Enabled) return; // PairSession recovers under its own process lease on bind.
             var log = logger ?? _log;
 
             try

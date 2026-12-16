@@ -46,7 +46,7 @@
 //                    it); every row's method is a counter-row method of an install or a transpiler helper; slots are 1..n, one method
 //                    each; a method on two or more Harmony targets has a direct row (sub 0) and positive subs, any other
 //                    subs '-'; the method of each slot is one method of TwinCells.dll whose IL starts with the slot's
-//                    PatchCounters.Hit(slot) or, multi-target, Hit(slot, __originalMethod) (D-M1-03)
+//                    PatchCounters.Hit(slot) or Hit(slot, sub) supplied by a generated entry for each multi-target row (D-M1-03)
 //   subfeature       every counted method of an install has exactly one subfeatures.tsv row of its part; every row of a
 //                    built part names one
 //   transpiler       transpilers.tsv as TranspilerRow reads it (slots 1..n, one positive count, reported|selfAsserted,
@@ -95,6 +95,7 @@ using System.Collections.Immutable;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
@@ -274,7 +275,7 @@ namespace TwinCells.Gates
         // digits only (NumberStyles.None, so '01' is 1 and '+1', ' 1', '1.0' are not), at least 1, within Int32
         static bool Positive(string? text) =>
             !string.IsNullOrEmpty(text) && int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out int n) && n >= 1;
-        static readonly Regex ReasonRx = new Regex("^(env:[A-Z][A-Z0-9_]*=\\S+|role:host|role:client|process:worker|physical-pad|no-row-yet)$", RegexOptions.CultureInvariant);
+        static readonly Regex ReasonRx = new Regex("^(env:[A-Z][A-Z0-9_]*=\\S+|role:host|role:client|process:worker|physical-pad|no-row-yet|post-p1|profile:(hp|dmg)=1)$", RegexOptions.CultureInvariant);
         static readonly Regex HexRx = new Regex("^[0-9A-F]{64}$", RegexOptions.CultureInvariant);
         // M1 B6 fixes round 1 (reviewed; port review 6.7): the parts whose SRC checked at run time that the two targets of
         // one patch method have one body (GetILAsByteArray, which G6 forbids); the check moved to a build/legacy-pins.tsv twin row
@@ -656,8 +657,16 @@ namespace TwinCells.Gates
         {
             // ---------- modules, origins, built parts
             var folders = ModuleFolders(main);
-            if (folders.Count != 30)
-                res.Fail("row", "TwinCells.dll", "TwinCells.Platform.ModuleId has " + folders.Count + " values, not 30");
+            const string difficultyFolder = "31-Difficulty";
+            const string difficultyHooks = "TwinCells.Difficulty.CoopDifficultyHooks";
+            bool hasDifficulty = folders.TryGetValue(31, out var coreFolder) && coreFolder == difficultyFolder;
+            const string lootFolder = "32-SharedLoot";
+            const string lootHooks = "TwinCells.Modes.SharedLoot.NativeLoot";
+            const string lootRun = "TwinCells.Modes.SharedLoot.SharedLootRun";
+            bool hasLoot = folders.TryGetValue(32, out var modeFolder) && modeFolder == lootFolder;
+            int legacyFolderCount = folders.Count - (hasDifficulty ? 1 : 0) - (hasLoot ? 1 : 0);
+            if (legacyFolderCount != 30)
+                res.Fail("row", "TwinCells.dll", "TwinCells.Platform.ModuleId has " + legacyFolderCount + " Alpha2 values, not 30");
             var folderSet = new HashSet<string>(folders.Values, StringComparer.Ordinal);
             var origins = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var c in Rows(input.TypeOrigin))
@@ -668,11 +677,19 @@ namespace TwinCells.Gates
                 foreach (var p in o.Split('+'))
                     if (p.StartsWith("parts/", StringComparison.Ordinal))
                         built.Add(p.Substring(6));
+            if (hasDifficulty && origins.TryGetValue(difficultyHooks, out var difficultyOrigin) && difficultyOrigin == "src")
+                built.Add(difficultyFolder);
+            if (hasLoot)
+            {
+                if (origins.TryGetValue(lootHooks, out var lootOrigin) && lootOrigin == "src") built.Add(lootFolder);
+                else res.Fail("row", "type-origin.tsv", "SharedLoot owner has no native implementation");
+            }
             foreach (var b in built)
                 if (!folderSet.Contains(b))
                     res.Fail("row", "type-origin.tsv", "parts/" + b + " is no module folder");
-            res.NotBuilt = folders.Values.Count(f => !built.Contains(f));
-            res.Info.Add("modules: " + folders.Count + " folders, built " + built.Count + " (" + (built.Count == 0 ? "none" : string.Join(",", built.OrderBy(x => x, StringComparer.Ordinal))) + ")");
+            res.NotBuilt = folders.Values.Count(f => f != difficultyFolder && f != lootFolder && !built.Contains(f));
+            res.Info.Add("modules: " + legacyFolderCount + " Alpha2 folders, built " + (legacyFolderCount - res.NotBuilt) +
+                (hasDifficulty ? "; core difficulty=" + (built.Contains(difficultyFolder) ? "built" : "missing") : string.Empty));
             if (input.M1Exit && res.NotBuilt > 0)
                 res.Fail("not-built", "type-origin.tsv", res.NotBuilt + " module folder(s) have no compiled part (M1 exit needs notBuilt=0)");
 
@@ -819,9 +836,36 @@ namespace TwinCells.Gates
             // M1 B11b (gap G6-B7-2): the by-name lookup strings of part methods (LookupScan), checked against dccm-targets.txt below
             string? PartOfType(string typeName)
             {
+                if (hasDifficulty && (typeName == difficultyHooks || typeName.StartsWith(difficultyHooks + "/", StringComparison.Ordinal)))
+                    return difficultyFolder;
+                if (hasLoot && (typeName == lootHooks || typeName.StartsWith(lootHooks + "/", StringComparison.Ordinal) ||
+                    typeName == lootRun || typeName.StartsWith(lootRun + "/", StringComparison.Ordinal)))
+                    return lootFolder;
                 var o = OriginOf(origins, typeName);
                 var p = o?.Split('+').FirstOrDefault(s => s.StartsWith("parts/", StringComparison.Ordinal));
                 return p?.Substring(6);
+            }
+
+            // Each run-owned native event must have exactly one typed add and remove.
+            var modeAccessors = new HashSet<(string Owner,string Accessor)>();
+            if (hasLoot)
+            {
+                foreach (var target in new[] { "dc.en.Hook__Loot::create", "dc.Hook_Entity::init",
+                    "dc.en.inter.Hook_ItemDrop::init", "dc.Hook_Entity::destroy",
+                    "dc.tool.weap.Hook_CupidityDagger::dropAdditionalGold", "dc.tool.weap.Hook_GoldDigger::dropGold",
+                    "dc.en.inter.Hook_TreasureChest::onCooldownEnd", "dc.en.Hook_Mob::dropLoot",
+                    "dc.pr.Hook_Level::updatedDelayedLoots", "dc.hl.types.Hook_ArrayObj::remove",
+                    "dc.en.loot.Hook_Gem::pickUp", "dc.en.loot.Hook_Gem::pickUpByEntity", "dc.en.inter.Hook_ItemDrop::recycle",
+                    "dc.en.Hook_Hero::dropAndUpdateItem", "dc.en.Hook_Hero::onAfterPickItem" })
+                    foreach (string op in new[] { "add_", "remove_" })
+                        modeAccessors.Add((lootHooks,target.Replace("::", "::" + op)));
+                foreach (var target in new[] { "dc.ui.Hook_ReplaceItem::onValidate", "dc.ui.Hook_ReplaceSingleItem::onValidate",
+                    "dc.ui.Hook_ReplaceItemWithDual::onValidate", "dc.en.Hook_Hero::onItemRecycling",
+                    "dc.en.Hook_Hero::addMoney", "dc.en.Hook_Hero::substractMoney",
+                    "dc.en.inter.Hook_BreakableProp::onDie", "dc.en.inter.Hook_GoldNugget::onDie",
+                    "dc.en.inter.Hook_PileOfGold::drop", "dc.en.inter.Hook_PiggyBank::drop", "dc.en.Hook_VaniaTorch::onDamage" })
+                    foreach (string op in new[] { "add_", "remove_" })
+                        modeAccessors.Add((lootRun,target.Replace("::", "::" + op)));
             }
 
             var lookupScan = new LookupScan(main, ops, PartOfType);
@@ -830,10 +874,9 @@ namespace TwinCells.Gates
             foreach (var th in main.R.TypeDefinitions)
             {
                 var tname = KeySig.DefName(main.R, th);
-                var origin = OriginOf(origins, tname);
-                if (origin == null || !origin.Split('+').Any(o => o.StartsWith("parts/", StringComparison.Ordinal)))
+                var tpart = PartOfType(tname);
+                if (tpart == null)
                     continue;
-                var tpart = PartOfType(tname)!;
                 foreach (var mh in main.R.GetTypeDefinition(th).GetMethods())
                 {
                     var md = main.R.GetMethodDefinition(mh);
@@ -863,6 +906,7 @@ namespace TwinCells.Gates
                         if (x.Callee == null)
                             continue;
                         var (owner, member, sig) = x.Callee.Value;
+                        if (tpart == lootFolder && modeAccessors.Remove((tname,owner + "::" + member))) continue;
                         if (owner == "HarmonyLib.Harmony" && Array.IndexOf(DirectHarmony, member) >= 0 ||
                             owner == "System.Reflection.EventInfo" && (member == "AddEventHandler" || member == "RemoveEventHandler") ||
                             (member.StartsWith("add_", StringComparison.Ordinal) || member.StartsWith("remove_", StringComparison.Ordinal)) && LastSegment(owner).StartsWith("Hook_", StringComparison.Ordinal))
@@ -883,6 +927,8 @@ namespace TwinCells.Gates
                     }
                 }
             }
+
+            foreach (var missing in modeAccessors) res.Fail("direct", missing.Owner, "missing typed run event accessor " + missing.Accessor);
 
             // ---------- M1 B11b (gap G6-B7-2 of offline verification, G3-P-3): DCCM bind-row completeness. A by-name lookup
             // string of a built part (LookupScan) that is the name of a field, method or property declared by a type of the pinned
@@ -943,7 +989,7 @@ namespace TwinCells.Gates
                 var methods = slots[i].Select(p => p.Method).Distinct().ToList();
                 if (methods.Count != 1) { res.Fail("counter", "build/patch-methods.tsv", "slot " + slots[i].Key + " names " + methods.Count + " methods"); continue; }
                 // a multi-target method (Harmony prefix/postfix/finalizer on two or more targets) has a direct row (sub 0) and one
-                // positive sub per target, and its IL starts with Hit(slot, __originalMethod); any other method has subs '-'
+                // positive sub per target in ordinal target order; any other method has subs '-'.
                 bool multi = slots[i].Any(p => p.Sub == "0" && p.Kind == "direct" && p.Target == "-");
                 var harmony = slots[i].Where(p => p.Kind == "prefix" || p.Kind == "postfix" || p.Kind == "finalizer").Select(p => p.Target).Distinct().Count();
                 if (multi != (harmony > 1))
@@ -951,7 +997,10 @@ namespace TwinCells.Gates
                 foreach (var p in slots[i].Where(p => !(p.Sub == "0" && p.Kind == "direct")))
                     if (multi ? !Positive(p.Sub) : p.Sub != "-")
                         res.Fail("counter", methods[0], "slot " + slots[i].Key + " row " + p.Kind + " " + p.Target + ": sub " + p.Sub + " (" + (multi ? "a positive sub-slot" : "'-'") + " expected)");
-                CounterInIl(res, main, ops, slots[i].Key, methods[0], multi);
+                var targets = slots[i].Where(p => Positive(p.Sub)).OrderBy(p => p.Target, StringComparer.Ordinal).ToList();
+                if (multi && (targets.Count != harmony || targets.Where((p, index) => p.Sub != (index + 1).ToString(CultureInfo.InvariantCulture)).Any()))
+                    res.Fail("counter", methods[0], "sub-slots must be 1..n in ordinal target order");
+                CounterInIl(res, main, ops, slots[i].Key, methods[0], multi, targets.Count);
             }
 
             // the counted methods of the installs (each has its subfeatures.tsv row below, a transpiler included)
@@ -1044,13 +1093,19 @@ namespace TwinCells.Gates
                 string where = "build/not-installed.tsv row " + line;
                 if (c.Length < 3 || c.Length > 4) { res.Fail("row", where, "3 columns (part, target, reason) and an optional note expected, got " + c.Length); continue; }
                 if (!folderSet.Contains(c[0])) { res.Fail("row", where, "part " + c[0] + " is no module folder"); continue; }
-                if (!ReasonRx.IsMatch(c[2])) { res.Fail("row", where, "reason " + c[2] + " is not env:<VAR>=<v>, role:host, role:client, process:worker, physical-pad or no-row-yet"); continue; }
+                if (!ReasonRx.IsMatch(c[2]))
+                { res.Fail("row", where, "reason " + c[2] + " is not env:<VAR>=<v>, role:host, role:client, process:worker, physical-pad, no-row-yet, post-p1 or profile:hp=1 / profile:dmg=1"); continue; }
+                if (c[2].StartsWith("profile:", StringComparison.Ordinal) && c[0] != difficultyFolder)
+                { res.Fail("row", where, "profile reasons apply to " + difficultyFolder + " only"); continue; }
                 // M1 B12b (gap G12-B12b-4): an env: reason names a switch of docs/switches.md (pinned to SwitchTable.Describe() by
                 // SwitchesDocTests), so a misspelt VAR cannot excuse an absence
                 if (c[2].StartsWith("env:", StringComparison.Ordinal) && input.SwitchNames != null && !input.SwitchNames.Contains(c[2].Substring(4, c[2].IndexOf('=') - 4)))
                     res.Fail("not-installed", where, "env reason names " + c[2].Substring(4, c[2].IndexOf('=') - 4) + ", which is no switch name of docs/switches.md");
                 if (built.Contains(c[0]) && c[2] != "process:worker" && !installs.Any(i => i.Part == c[0] && i.Target == c[1]))
                     res.Fail("not-installed", where, c[1] + " is no install target of built part " + c[0]);
+                if (c[2] == "post-p1" && (c[0] != "27-Pad" ||
+                    (built.Contains(c[0]) && !installs.Any(i => i.Part == c[0] && i.Target == c[1] && i.Method.StartsWith("DualSenseHooks::", StringComparison.Ordinal)))))
+                    res.Fail("not-installed", where, "post-p1 is reserved for the M2 DualSense installs");
                 if (c[2] == "physical-pad" && !RequiredPhysicalPad.Any(r => r.Part == c[0] && r.Target == c[1]))
                     res.Fail("not-installed", where, "physical-pad is the reason of part 27's two pad hooks only (" + string.Join(", ", RequiredPhysicalPad.Select(r => r.Target)) + "), not of " + c[0] + " " + c[1]);
             }
@@ -2074,7 +2129,7 @@ namespace TwinCells.Gates
         }
 
         // the slot's method starts with "ldc.i4 <slot>; call PatchCounters::Hit"
-        static void CounterInIl(GPatchResult res, Meta main, Dictionary<short, System.Reflection.Emit.OpCode> ops, int slot, string method, bool multi)
+        static void CounterInIl(GPatchResult res, Meta main, Dictionary<short, System.Reflection.Emit.OpCode> ops, int slot, string method, bool multi, int targets)
         {
             int sep = method.LastIndexOf("::", StringComparison.Ordinal);
             var typeName = method.Substring(0, sep);
@@ -2087,8 +2142,58 @@ namespace TwinCells.Gates
             var ins = Decode(main, main.Pe.GetMethodBody(d.RelativeVirtualAddress).GetILBytes()!, ops);
             // M1 B9a: the counter may follow the compiler's closure prologue (ClosurePrologue), which comes before the first statement
             ins = ins.Skip(ClosurePrologue(ins, typeName)).ToList();
-            if (CounterLength(ins, slot) != (multi ? 3 : 2))
-                res.Fail("counter", method, "slot " + slot + ": the IL does not start with PatchCounters.Hit(" + slot + (multi ? ", __originalMethod" : "") + ") (first: " + string.Join("; ", ins.Take(3).Select(x => x.Op + " " + (x.Int?.ToString(CultureInfo.InvariantCulture) ?? x.Str))) + ")");
+            var parameters = d.GetParameters().Select(h => main.R.GetParameter(h)).Where(p => p.SequenceNumber > 0).ToList();
+            if (CounterLength(ins, slot) != (multi ? 3 : 2) || (multi && VarSlot(ins[1], "ldarg") != parameters.Count - 1))
+                res.Fail("counter", method, "slot " + slot + ": the IL does not start with PatchCounters.Hit(" + slot + (multi ? ", __tcCounterSub" : "") + ") (first: " + string.Join("; ", ins.Take(3).Select(x => x.Op + " " + (x.Int?.ToString(CultureInfo.InvariantCulture) ?? x.Str))) + ")");
+            if (!multi)
+                return;
+
+            var sig = d.DecodeSignature(main.Sig, null);
+            if (parameters.Count == 0 || sig.ParameterTypes.Last() != "System.Int32")
+            {
+                res.Fail("counter", method, "the shared body must take an optional int __tcCounterSub = 0");
+                return;
+            }
+            var subParam = parameters[parameters.Count - 1];
+            var defaultSub = subParam.GetDefaultValue();
+            if ((d.Attributes & MethodAttributes.Static) == 0 ||
+                main.R.GetString(subParam.Name) != "__tcCounterSub" || (subParam.Attributes & ParameterAttributes.Optional) == 0 ||
+                defaultSub.IsNil || main.R.GetConstant(defaultSub).TypeCode != ConstantTypeCode.Int32 ||
+                main.R.GetBlobReader(main.R.GetConstant(defaultSub).Value).ReadInt32() != 0)
+            {
+                res.Fail("counter", method, "the shared body must take an optional int __tcCounterSub = 0");
+                return;
+            }
+
+            for (int sub = 1; sub <= targets; sub++)
+            {
+                string entry = "__tcCounter_" + name + "_" + sub.ToString(CultureInfo.InvariantCulture);
+                var entries = DeclaredMethods(main, typeName, entry)!;
+                if (entries.Count != 1)
+                {
+                    res.Fail("counter", method, "sub-slot " + sub + ": " + entries.Count + " methods named " + entry + ", not one");
+                    continue;
+                }
+                var e = main.R.GetMethodDefinition(entries[0]);
+                var esig = e.DecodeSignature(main.Sig, null);
+                var eparams = e.GetParameters().Select(h => main.R.GetParameter(h)).Where(p => p.SequenceNumber > 0).ToList();
+                var expected = parameters.Take(parameters.Count - 1).Select(p => (main.R.GetString(p.Name), p.Attributes));
+                if ((e.Attributes & MethodAttributes.Static) == 0 || esig.ReturnType != sig.ReturnType ||
+                    !esig.ParameterTypes.SequenceEqual(sig.ParameterTypes.Take(parameters.Count - 1)) ||
+                    !eparams.Select(p => (main.R.GetString(p.Name), p.Attributes)).SequenceEqual(expected) ||
+                    eparams.Any(p => main.R.GetString(p.Name) == "__originalMethod"))
+                {
+                    res.Fail("counter", method, "sub-slot " + sub + ": " + entry + " has the wrong Harmony signature");
+                    continue;
+                }
+                var code = BodyOf(main, ops, entries[0]);
+                int n = eparams.Count;
+                if (code == null || code.Count != n + 3 || Enumerable.Range(0, n).Any(i => VarSlot(code[i], "ldarg") != i) ||
+                    !code[n].Op.StartsWith("ldc.i4", StringComparison.Ordinal) || code[n].Int != sub ||
+                    code[n + 1].Op != "call" || code[n + 1].Token != (EntityHandle)ms[0] || code[n + 2].Op != "ret" ||
+                    main.Pe.GetMethodBody(e.RelativeVirtualAddress).ExceptionRegions.Length != 0)
+                    res.Fail("counter", method, "sub-slot " + sub + ": " + entry + " must forward its arguments and the constant sub-slot to the shared body");
+            }
         }
 
         /// <summary>M1 B9a (gate false reject first met in parts 16 and 17; the same rule as ILParity.cs ClosurePrologue): the number
@@ -2161,15 +2266,14 @@ namespace TwinCells.Gates
 
         static bool IsHit(Ins x) => x.Callee != null && x.Callee.Value.Owner == "TwinCells.Platform.PatchCounters" && x.Callee.Value.Member == "Hit";
 
-        // the length of a leading counter: "ldc.i4 <slot>; call Hit(int)" (2) or "ldc.i4 <slot>; ldarg <__originalMethod>; call
-        // Hit(int, MethodBase)" (3), the statement the parts pass inserts (PartsPass.cs, D-M1-03); 0 = none (slot null: any)
+        // The length of a leading counter, with the optional sub-slot argument. 0 = none (slot null: any).
         internal static int CounterLength(List<Ins> ins, int? slot)
         {
             if (ins.Count < 2 || !ins[0].Op.StartsWith("ldc.i4", StringComparison.Ordinal) || (slot != null && ins[0].Int != slot))
                 return 0;
             if (IsHit(ins[1]) && ins[1].Callee!.Value.Sig == "(System.Int32)")
                 return 2;
-            if (ins.Count >= 3 && ins[1].Op.StartsWith("ldarg", StringComparison.Ordinal) && IsHit(ins[2]) && ins[2].Callee!.Value.Sig == "(System.Int32,System.Reflection.MethodBase)")
+            if (ins.Count >= 3 && ins[1].Op.StartsWith("ldarg", StringComparison.Ordinal) && IsHit(ins[2]) && ins[2].Callee!.Value.Sig == "(System.Int32,System.Int32)")
                 return 3;
             return 0;
         }

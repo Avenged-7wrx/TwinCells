@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using dc.en;
 using dc.en.mob;
+using TwinCells.Difficulty;
 
 namespace DeadCellsMultiplayerMod.Mobs.Bosses;
 
@@ -26,6 +27,12 @@ public static class BossHpScaling
         var net = DeadCellsMultiplayerMod.LobbySession.NetRef;
         if (net == null || !net.IsAlive || !net.IsHost)
             return;
+
+        if (!CoopDifficultyHooks.UseLegacyHp)
+        {
+            CoopDifficultyHooks.ScaleHealth(mob);
+            return;
+        }
 
         var playerCount = 1 + NetNode.ConnectedClientCount;
 

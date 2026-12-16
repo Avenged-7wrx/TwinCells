@@ -259,8 +259,8 @@ public sealed class CoopAdvancedHardening :
         // mobility/rune state is visible, recreating the old "same seed but only same save works"
         // race. The coalesced action is also safe when no User exists yet; the normal frame/hero
         // retry keeps the pending items until one becomes available.
-        MainThreadPump.EnqueueCriticalMainThreadCoalesced(
-            "coop:apply-host-progress",
+        MainThreadPump.EnqueueClientApplication(
+            LobbySession.NetRef, "coop:apply-host-progress",
             ApplyPendingPermanentProgress);
     }
 
@@ -269,7 +269,7 @@ public sealed class CoopAdvancedHardening :
         // During level transitions no User may exist. Do not consume the only copy of a received
         // unlock packet until there is a valid destination to apply it to.
         var user = GetUser();
-        if (user == null)
+        if (user == null || (TwinCells.Pairs.PairMode.Enabled && !TwinCells.Pairs.PairNativeIO.OwnsUser(user)))
             return;
 
         string[] pending;
@@ -347,6 +347,7 @@ public sealed class CoopAdvancedHardening :
     {
         var result = new List<string>();
         var user = GetUser();
+        if (TwinCells.Pairs.PairMode.Enabled && (user == null || !TwinCells.Pairs.PairNativeIO.OwnsUser(user))) return result;
         var arr = user?.itemMeta?.permanentItems;
         if (arr == null)
             return result;

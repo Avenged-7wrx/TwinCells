@@ -298,6 +298,8 @@ namespace DeadCellsMultiplayerMod
             }
 
             RestoreRemoteKingRenderAfterRevive(slot, client, x, y, "down-state-up");
+            if (_net is { } net)
+                PlaceRemoteSprite(net, userId, client, net.MotionNow(), x, y, 0, false);
         }
 
         private void RestoreRemoteKingRenderAfterRevive(

@@ -2,15 +2,13 @@
 //
 // Per-patch counters (migration design D-M1-03, 1.4 item 10; batch B2). The parts pass (build/lib/PartsPass.cs) inserts
 //   global::TwinCells.Platform.PatchCounters.Hit(<slot>);                     every counted method with one use
-//   global::TwinCells.Platform.PatchCounters.Hit(<slot>, __originalMethod);   a Harmony patch method used on several targets
+//   global::TwinCells.Platform.PatchCounters.Hit(<slot>, __tcCounterSub);   a Harmony patch method used on several targets
 // as the first statement of every counted part method (prefix, postfix, finalizer, native-hook probe, transpiler helper)
 // and writes build/patch-methods.tsv, one line per counter key: slot, sub, part, kind, method, target. Slot = line order
-// (1, 2, ...). Sub '-' = a method with one use; a multi-target method has a line "0 direct -" (ordinary C# calls pass
-// __originalMethod = null) and one line per target, subs 1..n in ordinal order of the target key (PartsPass.WriteData).
-// PatchCounterLayout.Parse accepts exactly that form (and nothing else) and gives every key its own cell; HookHub (B3)
-// binds each sub-slot to the MethodBase it patched (BindTarget), so Hit(slot, original) counts the target Harmony passes
-// in __originalMethod. A multi-target hit whose original matches no bound target is counted in the slot's "unmatched"
-// cell, a hit on a slot the layout does not have in "unconfigured": a hit is never lost and never throws.
+// (1, 2, ...). Sub '-' = a method with one use. A multi-target method has a line "0 direct -" for ordinary C# calls
+// and one line per target (subs 1..n, in ordinal order of the target key). HookHub picks a generated entry at install
+// time, and the entry forwards its constant sub-slot. An invalid sub-slot counts in "unmatched", and an unknown slot
+// counts in "unconfigured".
 // Cells are a padded long[] (one 64-byte cache line per cell, so two hot patch methods never share a line); Hit is one
 // volatile read, a bounds check and one Interlocked.Increment, or nothing when TC_PATCH_COUNTERS_DISABLE=1. Keys are
 // "<Part>/<kind>/<target>/<method>" with the Alpha2 part name of the folder (SwitchTable). ModuleHost (B3) logs
@@ -43,7 +41,8 @@ namespace TwinCells.Platform
             Target = target;
             Cell = cell;
             var row = SwitchTable.RowOfFolder(part);
-            Key = (row != null ? row.Part : part) + "/" + kind + "/" + target + "/" + method;
+            Key = (row?.Part ?? (part == SwitchTable.DifficultyFolder ? nameof(ModuleId.Difficulty) : part)) +
+                "/" + kind + "/" + target + "/" + method;
         }
 
         public int Slot { get; }
@@ -186,7 +185,7 @@ namespace TwinCells.Platform
                 if (!int.TryParse(c[0], NumberStyles.None, CultureInfo.InvariantCulture, out int s) || s != slot)
                     throw Bad(line, "slot " + c[0] + " where slot " + slot + " is expected (slots are 1, 2, ... in line order)");
                 string part = c[2], method = c[4];
-                if (SwitchTable.RowOfFolder(part) == null)
+                if (part != SwitchTable.DifficultyFolder && SwitchTable.RowOfFolder(part) == null)
                     throw Bad(line, "part " + part + " is not a parts/ folder NN-ModuleId of the module table");
                 if (!method.Contains("::", StringComparison.Ordinal))
                     throw Bad(line, "method " + method + " is not Type::Method");
@@ -316,8 +315,25 @@ namespace TwinCells.Platform
             Interlocked.Increment(ref s.Cells[cell * Stride]);
         }
 
-        /// <summary>A Harmony patch method used on several targets (inserted by the parts pass): <paramref name="original"/>
-        /// is Harmony's __originalMethod, null for an ordinary C# call. Never throws.</summary>
+        /// <summary>A generated entry passes its target's numeric sub-slot. A direct C# call passes zero.</summary>
+        public static void Hit(int slot, int sub)
+        {
+            var s = s_state;
+            if (s.Disabled)
+                return;
+            var layout = s.Layout;
+            int cell = 0;
+            if ((uint)slot < (uint)layout.SingleCell.Length)
+            {
+                cell = layout.SingleCell[slot];
+                // Layout stores the direct cell followed by all target cells in sub-slot order.
+                if (layout.Multi[slot] && (uint)sub <= (uint)layout.Targets[slot])
+                    cell = layout.DirectCell[slot] + sub;
+            }
+            Interlocked.Increment(ref s.Cells[cell * Stride]);
+        }
+
+        /// <summary>The MethodBase-based counter used by earlier builds and standalone callers.</summary>
         public static void Hit(int slot, MethodBase? original)
         {
             var s = s_state;
@@ -511,7 +527,9 @@ namespace TwinCells.Platform
         }
 
         /// <summary>The full table (twincells-counters.tsv): a header, then "key, slot, sub, hits" per cell.</summary>
-        public static IReadOnlyList<string> TableLines()
+        public static IReadOnlyList<string> TableLines() => TableLines(null);
+
+        internal static IReadOnlyList<string> TableLines(string? capability)
         {
             var lines = new List<string> { "# key\tslot\tsub\thits" };
             foreach (var r in Snapshot())
@@ -519,6 +537,8 @@ namespace TwinCells.Platform
                 string sub = r.Sub == Single ? "-" : r.Sub == Unmatched ? "unmatched" : r.Sub.ToString(CultureInfo.InvariantCulture);
                 lines.Add(r.Key + "\t" + r.Slot.ToString(CultureInfo.InvariantCulture) + "\t" + sub + "\t" + r.Hits.ToString(CultureInfo.InvariantCulture));
             }
+            if (capability != null)
+                lines.Add(capability);
 
             return lines;
         }

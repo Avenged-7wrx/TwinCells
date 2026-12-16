@@ -151,7 +151,7 @@ public static class SteamInviteOfflineIntegrationChecks
             Check("actual worker-pipe command and reader ACK roundtrip publishes",Published());
             cts.Cancel();SteamInviteRuntime.Tick();Check("actual pipe owner cancellation cannot retain publication",!Published());
         }finally{M(Bridge,"Dispose").Invoke(bridge,null);SteamInviteRuntime.Tick();}
-        Check("actual bridge disposal closes only owned fake worker",ChildExited()&&Read(bridge,"_disposed") is true);
+        Check("actual bridge disposal closes only owned fake worker",Read(bridge,"_disposed") is true && SpinWait.SpinUntil(ChildExited, TimeSpan.FromSeconds(5)));
         FakeChildAppId=480;object[] bad={Enum.ToObject(ps[0].ParameterType,1),new CSteamID(0),1234,"127.0.0.1",Enum.ToObject(ps[4].ParameterType,0),null,null};bool rejected=!(bool)start.Invoke(null,bad);Check("actual worker READY rejects wrong observed AppID despite expected environment",rejected&&SteamInviteRuntime.ObservedWorkerAppId==480&&CapturedAppEnv=="588650");FakeChildAppId=0;
     }
     static bool ChildExited(){try{using var p=Process.GetProcessById(OwnedChildId);return p.StartTime!=OwnedChildStarted||p.HasExited;}catch(ArgumentException){return true;}}

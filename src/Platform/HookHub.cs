@@ -41,7 +41,7 @@
 //   Remove(ModuleId, EventInfo, Delegate)                               = EventInfo.RemoveEventHandler(null, handler)
 // each followed by the journal update (the records it removed are "undone by the part"; one of another module is a
 // takeover, 1.4 item 7). HookHub never invokes a MethodBase or MethodInfo it is given (gap G-B3-6: a multi-target patch
-// method named in an uninstall has the extra __originalMethod parameter); it only hands them to Harmony, which compares.
+// method named in an uninstall is resolved to its generated entry when it has several targets).
 // Report: Matched(slot, sites) is the transpiler count of D-M1-22 (the build rewrites the parts' Matched(sites) to it,
 // slot = the transpiler's build/transpilers.tsv row). The first report of a slot made inside its owner's own Patch of that
 // target decides (ok, or MISMATCH: the owner's transaction is failed, and Patch throws after Harmony returned); every later
@@ -236,6 +236,7 @@ namespace TwinCells.Platform
             Need(original, nameof(original));
             Need(patch, nameof(patch));
             CheckModule(module);
+            patch = CounterEntryForUnpatch(original, patch);
             harmony.Unpatch(original, patch);
             AfterUnpatch(module, original, null, patch, "*", "Unpatch");
         }

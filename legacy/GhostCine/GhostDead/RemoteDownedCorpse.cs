@@ -13,6 +13,8 @@ namespace DeadCellsMultiplayerMod
         private readonly GhostKing _ghost;
         private readonly dc.GameCinematic? _previousCine;
         private HeroDeadCorpse? _corpse;
+        private SpriteFade _bodyFade;
+        private long _bodyRevealStart;
         private Homunculus? _homunculus;
         private bool _hadGhostVisibleState;
         private bool _ghostWasVisible;
@@ -143,6 +145,12 @@ namespace DeadCellsMultiplayerMod
 
             HideGhost();
             EnsureCorpse();
+            if (_bodyRevealStart != 0 && _corpse != null)
+            {
+                double opacity = Math.Clamp((Stopwatch.GetTimestamp() - _bodyRevealStart) / (.100 * Stopwatch.Frequency), 0, 1);
+                _bodyFade.Apply(_corpse.spr, opacity);
+                if (opacity == 1) _bodyRevealStart = 0;
+            }
             EnsureHomunculus();
             EnsureTemplateHeroVisible();
             EnsureViewportTracksTemplateHero(immediate: false);
@@ -189,6 +197,8 @@ namespace DeadCellsMultiplayerMod
                     return;
 
                 _corpse = corpse;
+                _bodyRevealStart = Stopwatch.GetTimestamp();
+                _bodyFade.Apply(corpse.spr, 0);
                 _lethalFallStarted = false;
                 _groundedPoseApplied = false;
                 _lethalFallStartedTicks = 0;

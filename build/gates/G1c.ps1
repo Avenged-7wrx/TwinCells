@@ -8,6 +8,7 @@ param(
   # M1 B1 review round 4 (finding "G1c has no negative case in the gate self-test"): compare <OutRoot>/<Label>-a and -b,
   # which must exist (two prepared build output folders), without building. The comparison is the same code, so the gate
   # self-test can prove that a per-build difference in any compared file fails G1c.
+  [switch]$NoCommitStamp,
   [switch]$CompareOnly
 )
 # Gate G1c: two clean builds of the same tree into fresh folders must be byte-identical. Each build runs in its own child
@@ -34,6 +35,7 @@ try {
   if ($CompareOnly) { foreach ($d in $dirs) { if (-not (Test-Path -LiteralPath (Join-Path $d 'mod\TwinCells'))) { throw "-CompareOnly: not a build output folder: $d" } } }
   else { foreach ($d in $dirs) { if (Test-Path -LiteralPath $d) { throw "output folder already exists: $d" } } }
   $pass = @()
+  if ($NoCommitStamp) { $pass += '-NoCommitStamp' }
   foreach ($k in 'RefDir', 'GameProxy', 'ResPak', 'SteamApi64') { $v = Get-Variable -Name $k -ValueOnly; if ($v) { $pass += @("-$k", $v) } }
   # M1 B1 review round 5 (finding "G1c runs both builds inside its own pwsh process"): each build runs in a fresh child
   # pwsh, so per-process state (randomised string hashing, static caches, a type loaded by Add-Type) cannot make two

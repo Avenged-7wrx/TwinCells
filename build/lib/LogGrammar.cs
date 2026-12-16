@@ -54,7 +54,7 @@ namespace TwinCells.Build
 
     public static class LogGrammar
     {
-        public static readonly string[] Channels = { "modules", "hookhub", "startup", "guard", "verify", "gate", "msg", "ignore", "serilog" };
+        public static readonly string[] Channels = { "modules", "hookhub", "startup", "guard", "verify", "restart", "diag", "receive", "gate", "msg", "ignore", "serilog" };
 
         public static readonly string[] Coverages = { "g10", "offline", "static" };
 
@@ -66,6 +66,9 @@ namespace TwinCells.Build
             "startup" => "[TwinCells.Startup] ",
             "guard" => "[TwinCells.Guard] ",
             "verify" => "[TwinCells.Verify] ",
+            "diag" => "[CoopDiag] ",
+            "receive" => "[NetMod][Receive] ",
+            "restart" => "[NetMod][Restart] ",
             _ => channel,
         };
 
@@ -210,6 +213,9 @@ namespace TwinCells.Build
                 ["Part"] = partRx,
                 ["Part2"] = partRx,
                 ["verdict"] = "(?:ok|MISMATCH)",
+                ["hbBody"] = @"HB #\d+ " + string.Join(" ", "role up win fr ready gap lvl sub tok room ep cine cuid cage down rdown rx rxn dlc pad boss".Split(' ').Select(key => key + @"=\S+")) + @" f=\d+",
+                ["waitMs"] = @"\d+\.\d{3}",
+                ["Detail"] = @"(?: reason=(?:name-length|actor-id|item-limit|byte-limit) actor=-?\d+ pendingNameBytes=\d+ incomingNameChars=\d+)?",
                 ["counts"] = "\\S+=\\+\\d+(?: \\S+=\\+\\d+)*",
             };
             foreach (var digits in new[] { "n", "n2", "k", "ms", "slot", "exp", "hits", "NN" })

@@ -140,6 +140,7 @@ Present, and its `not installed: CoopSyncFixes is not loaded` text stays SRC's f
 | `modules.note-value` | g10 | `{VAR}={v} ignored: only the value 1 switches a module off` | a module switch with another value |
 | `modules.note-value-all` | g10 | `{VAR}={v} ignored: only the value 1 switches all modules off` | TC_MODULES_DISABLE / COOP_PACK_DISABLE with another value |
 | `modules.note-value-counters` | g10 | `TC_PATCH_COUNTERS_DISABLE={v} ignored: only the value 1 switches the patch counters off` | TC_PATCH_COUNTERS_DISABLE with another value |
+| `modules.note-value-shared-loot` | static | `TC_SHARED_LOOT_DISABLE={v} ignored: only the value 1 switches Shared Loot off` | M2 BETA1 B4: the Shared Loot kill switch with another value (the mode stays offered); `tests/offline/platform/SwitchTableTests.cs` covers it |
 | `modules.note-qa-no-probe` | g10 | `{VAR}={v} ignored: COOP_PROBE is not 1 (QA switches act only in QA runs)` | a QA switch outside a QA run |
 | `modules.note-qa-precedence` | g10 | `COOP_QA_PACK_FAIL_AFTER={v} ignored: TC_QA_MODULE_FAIL_AFTER={v2} takes precedence` | both fail-after names set, different values |
 | `modules.note-qa-no-part` | g10 | `{VAR}={v} ignored: no module part has this name` | fail-after names no Alpha2 part |
@@ -152,7 +153,7 @@ Present, and its `not installed: CoopSyncFixes is not loaded` text stays SRC's f
 | `modules.note-qa-fault-other-module` | g10 | `TC_QA_FAULT={Part}@gate:{gate}: gate {gate2} was built during {Part2}'s call and is not armed` | B3 fixes round 2: once per arming, when a gate with the armed owner is constructed during another module's call (a cross-part static holder another part touches first, or that part's own gate of the same name); the fault cannot fire on it |
 | `modules.note-qa-stall-bad` | g10 | `TC_QA_STALL={v} ignored: expected <step>:<ms> with a breadcrumb step of LastStep and 1..{max} ms` | malformed TC_QA_STALL (max = LastStep.MaxStallMilliseconds, 300000) |
 | `modules.note-qa-armed-stall` | g10 | `QA armed: TC_QA_STALL={step}:{ms} (sleeps once, at the first mark of that step)` | TC_QA_STALL armed |
-| `modules.note-retired` | g10 | `{VAR}={v} ignored (retired)` | COOP_PACK_SHARED_PROXY_DISABLE, COOP_QA_OPT_T3_SYMBOLIC |
+| `modules.note-retired` | g10 | `{VAR}={v} ignored (retired)` | COOP_PACK_SHARED_PROXY_DISABLE, COOP_QA_OPT_T3_SYMBOLIC, TC_QA_SHARED_LOOT (M2 BETA1 B4) |
 | `modules.note-version` | g10 | `COOP_LOBBY_VERSION_DISABLE=1 accepted: VERSION removed (D-M1-13)` | the removed VERSION sub-feature |
 
 ## HookHub (`[TwinCells.HookHub] `)
@@ -174,6 +175,7 @@ Present, and its `not installed: CoopSyncFixes is not loaded` text stays SRC's f
 | `hookhub.unknown-target` | g10 | `transpiler report for unknown slot {slot} on {target}: sites={n} (ignored)` | M1 B7a (gap G3-P-4): a report Matched(slot, n, original) of a transpiler with a row per target whose original is no target of a row of that transpiler (or a slot no row has) |
 | `hookhub.no-slot` | g10 | `transpiler report without a slot: sites={n} (ignored; the build inserts the slot)` | the source form Matched(n) reached run time |
 | `hookhub.hits` | g10 | `hits {counts}` | every 5 s from ModuleHost.Frame: changed counters "<Part>/<kind>/<target>/<method>=+n", at most 20 per line |
+| `hookhub.mob-alias-observer` | g10 | `mob alias observer post-start notifications={count} generation={generation} canCertify={canCertify} channelFallbacks={channelFallbacks}` | With `COOP_PROBE=1`, every 5 s and at exit. Notifications count from the first observed frame. An outstanding native write or an unverified listener list makes `canCertify` false. `channelFallbacks` counts lookups sent to the full scan because of a listener list since observer startup. |
 
 ## Files in coremod/logs
 
@@ -182,13 +184,15 @@ Channel `file:twincells-counters.tsv`:
 | id | coverage | template | when |
 |---|---|---|---|
 | `file.counters-header` | g10 | `# key\tslot\tsub\thits` | PatchCounters.TableLines header (B2 text) |
-| `file.counters-row` | g10 | `{key}\t{slot}\t{sub}\t{hits}` | one counter cell; sub = -, 0 (direct), 1..n, unmatched; the last row is "unconfigured" |
+| `file.counters-dualsense` | g10 | `# dualsense\t{active}\t{observed}\t{detected}\t{state}` | Current, installed and detected capabilities. Bit 1 denotes triggers and bit 2 denotes motors. State records the latest installation outcome. |
+| `file.counters-row` | g10 | `{key}\t{slot}\t{sub}\t{hits}` | One counter cell. Sub is -, 0 (direct), 1..n or unmatched. The last counter cell is "unconfigured". |
 
 Channel `file:twincells-hookhub-install.tsv`:
 
 | id | coverage | template | when |
 |---|---|---|---|
 | `file.install-header` | g10 | `# module\tpart\tkind\towner\ttarget\tmethod\tcounter\tstate\tflags` | HookHub.InstallLines header (gap G2-B3-1 item 4: which keys are installed) |
+| `file.install-dualsense` | g10 | `# dualsense\t{active}\t{observed}\t{detected}\t{state}` | Same capability record as in the counter table from this snapshot. |
 | `file.install-row` | g10 | `{NN}\t{Part}\t{kind}\t{owner}\t{target}\t{method}\t{counter}\t{state}\t{flags}` | one journal record; state installed, undone, takenOver, rolledBack, rollbackFailed; flags -, late, adopted, breadcrumb (B5a: HookHub's own breadcrumb patch, owner TwinCells.HookHub.Breadcrumbs), comma-joined |
 
 ## FaultGate lines through a part's sink
@@ -294,3 +298,51 @@ property, rendered without quotes, so the harness's anchored matches see the bar
 | `ignore.build-data-separator` | static | `", "` | the separator of {names} in modules.failed-build-data |
 | `ignore.verify-first-separator` | static | `" \| "` | the separator of {list} in msg.verify-members |
 
+
+## Protocol 101 same-run restart
+
+The product emits each transition with the prefix `[NetMod][Restart]`. On the host native generation produces the authoritative pair during launch. Its claim record identifies that pair once both sequences exist.
+
+| ID | Product line after the prefix |
+| --- | --- |
+| `restart.begin` | `begin g={G} role={Role:l} runSeed={Seed}` |
+| `restart.claim` | `claim g={G} level=PrisonStart seedSeq={SeedSeq} graphSeq={GraphSeq}` |
+| `restart.launch` | `launch g={G} role={Role:l}` |
+| `restart.applied` | `applied g={G} level=PrisonStart seedSeq={SeedSeq} graphSeq={GraphSeq} postRand={PostRand:R}` |
+| `restart.commit` | `commit g={G} role={Role:l}` |
+| `restart.fail` | `fail g={G} phase={Phase:l} reason={Reason:l}` |
+| `restart.reject` | `reject g={G} reason={Reason:l}` |
+
+## Receive diagnostics
+
+`diag.heartbeat` appends five process-lifetime counters to the existing CoopDiag heartbeat. `rxwait` counts incomplete receive admissions and `rxwaitms` sums their elapsed milliseconds. `rxcoal` counts superseded poses, including duplicate and reordered sequences. `rxposedrop` counts rejected poses and older pose slots evicted under pressure. `rxkeepdrop` counts must-keep exhaustion events.
+
+`receive.wait` reports the duration and backlog for a suspended admission. `receive.exhausted` identifies the incoming kind, queued item count, bytes, incoming wire bytes and peer slot. `receive.overrun` records each individual dispatch longer than the frame budget. `receive.notice` records a remote liveness notice while the game thread is stopped.
+
+For a decoded `ANIM` rejection the exhaustion line also records `reason`, `actor`, `pendingNameBytes` and `incomingNameChars`. Each of the four actor slots accepts names of 1–256 UTF-16 code units and queues up to 1,024 edges and 65,536 bytes of UTF-16 name data. A name or actor violation disconnects the sending peer once. Reaching the item or byte bound does not (crash fix 2): it means the ghost's consumer is parked, for example through a cinematic without a presenter, so the slot's queued edges fold into the newest edge and each later edge replaces it until the consumer takes one. Below the bounds every admitted edge retains its FIFO position until consumption or world retirement. The grammar still accepts `reason=item-limit` and `reason=byte-limit`, which builds before crash fix 2 print.
+
+## DualSense feedback
+
+- At exit, `msg.dualsense.worker-stopped` confirms the SDL worker returned. `msg.dualsense.worker-close-timeout` and `msg.dualsense.audio-close-timeout` identify the SDL or USB render worker whose cleanup exceeded the exit budget.
+
+- `msg.dualsense.device` identifies the game's open gamepad and its hardware path. `msg.dualsense.instance` gives the SDL module path, version and base address.
+- `msg.dualsense.io-ok` and `msg.dualsense.io-error` report each distinct return code once per connection and operation. USB writes report bytes and gamepad motor calls report the SDL boolean.
+- `msg.dualsense.cue` records the source, outcome, reason, cumulative count and latest monotonic timestamp in milliseconds. Each combination is printed on first occurrence, at most once per 30 seconds after that, and at exit if its total changed. The stock original still runs when its motor mirror is dropped. A selected Sony with `steamPlayStation=True` uses stock feedback.
+- `msg.dualsense.history` records every drop and the most recent 64 outcomes in completion order. Each entry gives the sequence number, monotonic posting time, device ID, source, outcome, reason and requested motor duration in milliseconds (zero for a diagnostic). Accepted worker writes also give the driver call time (`driverAtMs`) and the duration sent (`issuedMs`). The first drop flushes immediately. Further drop batches are limited to one per two seconds. Exit flushes the remaining events. `overflow` counts events displaced from the ring since the previous batch. Displaced misses appear first. Consecutive misses with identical fields and timestamp can share an entry from `seq` to `throughSeq` inclusive.
+- `msg.dualsense.exit-timeout` reports an unconfirmed reset when the shared 600 ms quit deadline expires.
+- `msg.dualsense.world` reports changes to the native hero, attached level, loaded map, pause, transition, menus, controller ownership, life and window. The co-op hero cache and main-level slot are diagnostic fields. Positive local combat events on the gamepad-only route each issue a worker motor command, including multiple contacts within one frame.
+- `ignore.dualsense-op-native-combat` identifies a combat contact that restarts an active native haptic for its remaining duration. Independent stock and nested hurt record the selected controller's return as `played reason=native-accepted` or `dropped reason=native-refused`. A wrapper that returns without a matching controller call records `dropped reason=native-unconfirmed`.
+- `msg.dualsense.stock-route` records the available motor interface. `msg.dualsense.selection` and `msg.dualsense.focus` track selection and window focus.
+- The operation names are `ignore.dualsense-op-shared`, `ignore.dualsense-op-hid-open`, `ignore.dualsense-op-trigger`, `ignore.dualsense-op-stock`, `ignore.dualsense-op-custom`, `ignore.dualsense-op-stop` and `ignore.dualsense-op-arbitration`.
+- `msg.dualsense.pin` records feedback inactive after the local SDL check.
+- `msg.dualsense.worker-error` records worker-level failure.
+- `msg.dualsense.cleanup-error` records worker cleanup exception.
+- `ignore.dualsense-thread` records worker thread name.
+- The cue reason includes the SDL result as `ignore.dualsense-rc-ok` or `ignore.dualsense-rc-error`.
+
+USB movement diagnostics report the first failed operation for each open attempt. During playback a route change records its cause before fallback. The selected pad result includes the operation name. The grammar lists the following message fragments.
+
+`ignore.dualsense-motion-movement`, `ignore.dualsense-motion-pre`, `ignore.dualsense-motion-post`, `ignore.dualsense-motion-new`, `ignore.dualsense-motion-path`, `ignore.dualsense-motion-set`, `ignore.dualsense-motion-interface`, `ignore.dualsense-motion-detail`, `ignore.dualsense-motion-container`, `ignore.dualsense-motion-state`, `ignore.dualsense-motion-removed`, `ignore.dualsense-motion-default`, `ignore.dualsense-motion-properties`, `ignore.dualsense-motion-activation`.
+
+The `ignore.dualsense-motion-format` field identifies a change to the shared mix. The `msg.dualsense.coverage` line counts approved plays with a captured clip, procedural fallback, and silent uncaptured grenades for one level.
+The `ignore.dualsense-motion-default-check` field identifies the render role for a failed default-endpoint lookup.

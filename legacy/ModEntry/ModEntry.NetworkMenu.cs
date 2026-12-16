@@ -5,6 +5,8 @@ namespace DeadCellsMultiplayerMod
 {
     public partial class ModEntry
     {
+        private static int s_menuExitWarmupQueued;
+
         private IPEndPoint BuildEndpoint(string ipText, int port)
         {
             if (port <= 0 || port > 65535) port = 1234;
@@ -52,32 +54,41 @@ namespace DeadCellsMultiplayerMod
             StartClientWithSteamTransport(hostSteamId);
         }
 
-        private void StartHostCore(Action createHost)
+        internal void DetachForSteamReplacement()
         {
-            if (_netRole == NetRole.Client)
-            {
-                var localUser = dc.Main.Class.ME?.user ?? game?.user;
-                if (localUser != null)
-                    GameDataSync.RestoreOriginalUserState(localUser, clearRemote: true);
-                GameDataSync.SwapToLocalSerializerSync();
-            }
-
-            _net?.Dispose();
-            LobbySession.NetRef = null;
-            ResetNetworkState();
-            createHost();
-            // Publish the newly-created node immediately. Its accept/connect loops start inside the
-            // factory, so delaying NetRef until after other setup left a small window where valid
-            // early callbacks were treated as belonging to no/currently-superseded session.
-            LobbySession.NetRef = _net;
-            _netRole = NetRole.Host;
-            _net?.SendHpMultipliers();
-            LobbySession.SetRole(_netRole);
-            ConnectionUI.NotifyConnectionsChanged();
+            if (!_ready || _net == null) return;
+            LobbySession.EndNetworkSession(LobbySession.SessionExit.Replacement);
         }
+
+        private void StartNetworkNode(NetRole role, Action create)
+        {
+            if (_net != null || LobbySession.NetRef != null || _netRole != NetRole.None)
+                LobbySession.EndNetworkSession(LobbySession.SessionExit.Replacement);
+            else
+                ResetNetworkState();
+            LobbySession.ResetHostDisconnectCountdown();
+            try
+            {
+                create();
+                // The factory starts receive loops. Publish before any UI work so early callbacks see their owner.
+                LobbySession.NetRef = _net;
+                _netRole = role;
+                if (role == NetRole.Client) SetClientLevelReadAheadHooks(true);
+                LobbySession.SetRole(role);
+                ConnectionUI.NotifyConnectionsChanged();
+            }
+            catch
+            {
+                LobbySession.EndNetworkSession(LobbySession.SessionExit.RemoteDisconnect);
+                throw;
+            }
+        }
+
+        private void StartHostCore(Action createHost) => StartNetworkNode(NetRole.Host, createHost);
 
         private void StartHostWithEndpoint(IPEndPoint ep)
         {
+            if (TwinCells.Pairs.PairMode.Enabled) LobbySession.OpenPairLanIdentity().Dispose();
             StartHostCore(() => _net = NetNode.CreateHost(Logger, ep));
             var lep = _net?.ListenerEndpoint;
             if (lep != null)
@@ -129,23 +140,15 @@ namespace DeadCellsMultiplayerMod
 
         private void StartClientCore(Action createClient)
         {
-            _net?.Dispose();
-            LobbySession.NetRef = null;
             var main = dc.Main.Class.ME;
             if (main?.user != null)
                 GameDataSync.RestoreOriginalUserState(main.user, true);
-            ResetNetworkState();
-            createClient();
-            // Publish before UI setup for the same reason as the host path: the background
-            // connection loop is already active when the factory returns.
-            LobbySession.NetRef = _net;
-            _netRole = NetRole.Client;
-            LobbySession.SetRole(_netRole);
-            ConnectionUI.NotifyConnectionsChanged();
+            StartNetworkNode(NetRole.Client, createClient);
         }
 
         private void StartClientWithEndpoint(IPEndPoint ep)
         {
+            if (TwinCells.Pairs.PairMode.Enabled) LobbySession.OpenPairLanIdentity().Dispose();
             StartClientCore(() => _net = NetNode.CreateClient(Logger, ep));
             Logger.Information($"[NetMod] Client connecting to {ep.Address}:{ep.Port}");
         }
@@ -186,34 +189,58 @@ namespace DeadCellsMultiplayerMod
             Logger.Information("[NetMod] Client connecting via Steam P2P to hostSteamId={HostSteamId}", hostSteamId);
         }
 
-        public void StopNetworkFromMenu()
-        {
-            var roleBeforeStop = _netRole;
-            if (roleBeforeStop == NetRole.Client)
-            {
-                Logger.Information("[NetMod] Disconnecting client from host...");
-                _net?.SendControlAndFlush("BYE", 500);
-                var localUser = dc.Main.Class.ME?.user ?? game?.user;
-                if (localUser != null)
-                    GameDataSync.RestoreOriginalUserState(localUser, clearRemote: true);
-                GameDataSync.SwapToLocalSerializerSync();
-            }
-            else if (roleBeforeStop == NetRole.Host)
-            {
-                Logger.Information("[NetMod] Disposing host server...");
-                _net?.SendControlAndFlush("KICK", 500);
-            }
+        public void StopNetworkFromMenu() => LobbySession.StopNetworkFromMenu();
 
-            _net?.Dispose();
-            // Invalidate the public session reference before draining/resetting queues. Otherwise
-            // a late callback from the disposed node can still pass IsCurrentNetworkSession and
-            // repopulate the just-cleared state.
-            LobbySession.NetRef = null;
-            ResetNetworkState();
-            _net = null;
-            _netRole = NetRole.None;
-            LobbySession.SetRole(_netRole);
-            ConnectionUI.NotifyConnectionsChanged();
+        internal static void ReleaseSessionOwner(bool processExit)
+        {
+            var entry = Instance;
+            var entryRole = entry?._netRole ?? NetRole.None;
+            var lobbyRole = LobbySession.CurrentRole;
+            var node = LobbySession.NetRef ?? _net;
+            try
+            {
+                // Dispose captures the current Steam lobby for the admitted final control write.
+                // Its identity fence must remain published until it has sealed the transport.
+                node?.Dispose();
+            }
+            finally
+            {
+                LobbySession.NetRef = null;
+                _net = null;
+                if (entry != null)
+                {
+                    entry._netRole = NetRole.None;
+                    entry._levelStructForGraphSync = null;
+                    entry._levelStructForGraphSyncLevelId = string.Empty;
+                }
+                LobbySession.SetRole(NetRole.None);
+                // A failed factory or a title handoff can own only a transport. Such a node
+                // never installed gameplay state. Touching the hero, mobs and native settings
+                // here would initialize them on the menu thread just to tear them down.
+                GameDataSync.Seed = 0;
+                if (processExit || entry == null || (entryRole == NetRole.None && lobbyRole == NetRole.None))
+                    GameDataSync.ClearSessionWorldState();
+                else
+                {
+                    try
+                    {
+                        if (entryRole == NetRole.Client || lobbyRole == NetRole.Client)
+                        {
+                            var user = dc.Main.Class?.ME?.user ?? entry.game?.user;
+                            if (user != null) GameDataSync.RestoreOriginalUserState(user, clearRemote: true);
+                            else MainThreadPump.EnqueueCriticalMainThreadCoalesced("game:restore-original-user", () =>
+                            {
+                                if (LobbySession.NetRef == null && dc.Main.Class?.ME?.user is { } local)
+                                    GameDataSync.RestoreOriginalUserState(local, clearRemote: true);
+                            });
+                        }
+                    }
+                    finally
+                    {
+                        entry.ResetNetworkState();
+                    }
+                }
+            }
         }
     }
 }

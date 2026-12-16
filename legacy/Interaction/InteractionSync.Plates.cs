@@ -78,7 +78,7 @@ public partial class InteractionSync
                 x,
                 y,
                 ++_nextPressurePlateSequence,
-                GetCurrentInteractionLevelId()),
+                net.AddressInteraction(self._level)),
             logContext);
     }
 
@@ -90,7 +90,9 @@ public partial class InteractionSync
 
         var localHeroTyped = ModEntry.me;
         var localHero = localHeroTyped as Entity;
-        var localId = LobbySession.NetRef?.id ?? 0;
+        var net = LobbySession.NetRef;
+        UseSequenceConnection(net);
+        var localId = net?.id ?? 0;
         if (localHero == null || localHeroTyped == null)
             return;
 
@@ -101,7 +103,7 @@ public partial class InteractionSync
             {
                 if (ev.UserId > 0 && ev.UserId == localId)
                     continue;
-                if (!IsInteractionEventForCurrentLevel(ev.LevelId))
+                if (!IsInteractionEventForCurrentLevel(ev.LevelId, ev.Branch))
                     continue;
 
                 // Resolve the concrete activator kind at this position. Plate first: it is the more

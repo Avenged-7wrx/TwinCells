@@ -92,7 +92,7 @@
 //   Hook_Mob_onDie and the native Hook_Mob.playDamageSounds and Hook_AxeStatue.playDamageSounds handlers through HookHub.AddEvent.
 //   row 26 Nameplate (B7b): parts/26-Nameplate/CoopNameplateFix.cs; no events: Initialize (unless COOP_NAMEPLATE_DISABLE=1)
 //   installs the postfixes on GhostHero.GetNicknameScale and GhostHero.UpdateLabels (Priority.Last).
-//   row 27 Pad (B7b): parts/27-Pad/CoopPadFix.cs; no events: Create hands the entry its ModuleContext (CoopPadFix.Context,
+//   row 27 Pad (B7b, M2 DualSense): parts/27-Pad/CoopPadFix.cs; Frame handles local feedback. Create hands the entry its ModuleContext (CoopPadFix.Context,
 //   the data root of D-M1-16, read by Initialize for the D-pad marker), Initialize subscribes the native
 //   Hook__Options.load, hxd.Hook_Pad.get_name and tool.Hook_Controller.onPadEnabled handlers through HookHub.AddEvent.
 //   row 29 ReviveCost (B7b): parts/29-ReviveCost/CoopReviveCostFix.cs; no events: Initialize (unless
@@ -320,7 +320,7 @@ namespace TwinCells.Platform
         {
             var m = new global::CoopPadFix();
             global::CoopPadFix.Context = ctx;
-            return new ModuleInstance(m, m.Initialize);
+            return new ModuleInstance(m, m.Initialize, frame: m.OnFrameUpdate);
         }
 
         private static ModuleInstance CreateRow29(ModuleContext ctx)

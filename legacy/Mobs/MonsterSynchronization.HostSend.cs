@@ -162,25 +162,20 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 return;
 
             var net = LobbySession.NetRef;
-            if (!IsClient(net) || !IsSyncMob(mob))
+            if (!IsClient(net) || ClientDeathAuthorized(mob) || !IsSyncMob(mob))
                 return;
 
-            if (BossSyncHelpers.IsBossMob(mob))
+            if (mob is dc.en.mob.AmazonBase servant && !servant.inBossRoom()) return;
+            if (mob is dc.en.mob.boss.giant.Eye || BossSyncHelpers.IsBossMob(mob))
             {
                 // Client hits are damage intents. Let native onDamage produce local hit feedback,
                 // then restore the last host-owned life immediately so client-only threshold and
                 // phase transitions cannot start a second boss timeline before the host responds.
-                var authoritativeLife = System.Math.Max(1, fallbackLife);
-                lock (Sync)
-                {
-                    if (clientMobTargets.TryGetValue(mob, out var target) && target.Life > 0)
-                        authoritativeLife = target.Life;
-                }
-
+                var authoritativeLife = GetClientAuthoritativeLifeFallback(mob, fallbackLife);
                 try
                 {
                     if (!mob.destroyed)
-                        mob.life = System.Math.Max(1, authoritativeLife);
+                        mob.life = authoritativeLife;
                 }
                 catch
                 {
@@ -525,6 +520,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (IsHost(net) && IsInvalidPlayerTargetEntity(pow))
                 return;
 
+            if (IsClient(net))
+                ClearDrawOffset(self, DrawClearReason.Contact);
             orig(self, pow);
 
             if (!IsHost(net) || !IsPreservablePlayerCombatTargetForMob(self, pow))
@@ -540,6 +537,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (IsHost(net) && IsInvalidPlayerTargetEntity(atk))
                 return;
 
+            if (IsClient(net))
+                ClearDrawOffset(self, DrawClearReason.Contact);
             orig(self, atk);
 
             if (!IsHost(net) || !IsSyncMob(self) || !IsPreservablePlayerCombatTargetForMob(self, atk))
@@ -557,6 +556,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (ShouldBlockAutonomousClientBossSkill(net, ownerMob))
                 return;
 
+            if (ownerMob != null && IsClient(net))
+                ClearDrawOffset(ownerMob, DrawClearReason.Skill);
             orig(self, a);
 
             var skillId = self?.id?.ToString() ?? string.Empty;
@@ -616,6 +617,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (ShouldBlockAutonomousClientBossSkill(net, ownerMob))
                 return;
 
+            if (ownerMob != null && IsClient(net))
+                ClearDrawOffset(ownerMob, DrawClearReason.Skill);
             orig(self, ratio);
 
             if (self is OldMobSkill)
@@ -774,6 +777,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (ShouldBlockAutonomousClientBossSkill(net, ownerMob))
                 return;
 
+            if (ownerMob != null && IsClient(net))
+                ClearDrawOffset(ownerMob, DrawClearReason.Skill);
             orig(self, ratio);
 
             if (!IsHost(net))

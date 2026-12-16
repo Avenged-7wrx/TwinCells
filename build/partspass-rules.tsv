@@ -116,6 +116,11 @@ addevent-probe	event:dc.en.inter.Hook_EliteShrine::onCooldownEnd>ShrineLateDeath
 # counts one event (D-M1-03), so each adapter calls its event's own probe, which forwards to ObserveDieSound unchanged (as part 30's B8b form).
 addevent-probe	event:dc.en.Hook_Mob::playDamageSounds>DeathSoundPatch::ObserveMobDieSound	SRC CoopDeathSoundFix/DeathSoundPatch.cs:292-297 (the dc.en.Hook_Mob element, AddEventHandler), 307-321 (the adapter calls the probe first, then orig)
 addevent-probe	event:dc.en.mob.Hook_AxeStatue::playDamageSounds>DeathSoundPatch::ObserveAxeStatueDieSound	SRC CoopDeathSoundFix/DeathSoundPatch.cs:292-297 (the dc.en.mob.Hook_AxeStatue element, AddEventHandler), 307-321 (the adapter calls the probe first, then orig)
+addevent-probe	event:dc.en.Hook_Mob::initLife>TwinCells.Difficulty.CoopDifficultyHooks::OnMobLifeInitialized	The typed route and the event fallback both call this probe after native initLife.
+addevent-probe	event:dc.en.Hook_Mob::init>TwinCells.Difficulty.CoopDifficultyHooks::OnMobInitialized	The typed route and the event fallback both call this probe after native init.
+addevent-probe	event:dc.en.Hook_Mob::initSkills>TwinCells.Difficulty.CoopDifficultyHooks::OnMobSkillsInitialized	The typed route and the event fallback both bind the newly selected native elite skill.
+addevent-probe	event:dc.en.mob.boss.gardener.Hook_Mushroom::init>TwinCells.Difficulty.CoopDifficultyHooks::OnMushroomInitialized	The typed route and the event fallback both call this probe after native init.
+addevent-probe	event:dc.tool.atk.atkSources.Hook_MobAttackSource::computeReduceMul>TwinCells.Difficulty.CoopDifficultyHooks::ScaleDamage	The typed route and the event fallback both call this probe after native damage reduction.
 # M1 B10a: part 19's DynamicMethod native adapters (SRC CoopSyncFixes; each emitted handler calls the part method named here first on every hook call, then
 # orig): the probe is that method. Route hooks (RouteHook) call the call site's before method; Hook_Level.registerEntity and unregisterEntity each call
 # their own probe (ElevatorEntityRegistered, ElevatorEntityUnregistered: one counter per event, D-M1-03, as parts 25 and 30), which forwards to

@@ -47,12 +47,15 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
         private void Hook_Mob_onDamage(Hook_Mob.orig_onDamage orig, Mob self, AttackData i)
         {
+            // Native destroy can leave an outstanding managed callback for the retired copy.
+            if (self != null && IsClient(LobbySession.NetRef) && (self.destroyed || RetiredClientTarget(self))) return;
             var preDamageLife = GetMobLifeOrFallback(self, 0);
             // Lethal damage runs onDie inside orig, which removes the mob from tracking before this hook resumes.
             // Cache ids before orig so hit|life still sends when the mob is already untracked/destroyed.
             var preSyncOk = false;
             var cachedMobSyncId = -1;
-            if (self != null && i != null && LobbySession.NetRef != null && IsSyncMob(self))
+            bool wasSyncMob = self != null && i != null && LobbySession.NetRef != null && IsSyncMob(self);
+            if (wasSyncMob)
             {
                 preSyncOk = TryGetMobSyncId(self, out cachedMobSyncId);
             }
@@ -60,6 +63,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             // Read the attack's construction input before vanilla resolves the hit: resolution
             // rewrites the per-target damage fields, and AttackData instances are recycled.
             var attackIntentDamage = ReadAttackIntentDamage(i);
+
+            var storySource = (self is dc.en.mob.boss.Collector or dc.en.mob.boss.KingsHand or dc.en.mob.boss.death.Death or dc.en.mob.boss.DookuBeast) && IsClient(LobbySession.NetRef)
+                ? DescribeStorySource(self, i) : null;
 
             orig(self, i);
 
@@ -72,7 +78,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 if (net == null)
                     return;
 
-                if (!IsSyncMob(self) && !preSyncOk)
+                if (!IsSyncMob(self) && !wasSyncMob)
                     return;
 
                 var isClient = IsClient(net);
@@ -100,26 +106,37 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
                 if (!TryGetMobSyncId(self, out var mobSyncId))
                 {
-                    if (!preSyncOk || !shouldReport)
-                        return;
-                    mobSyncId = cachedMobSyncId;
+                    mobSyncId = preSyncOk ? cachedMobSyncId : -1;
                 }
 
                 // NetId 0 is reserved. Never report damage against it — that is the courtyard
                 // syncId=0 thrash vector once the real owner was gone.
-                if (mobSyncId <= 0)
+                if (mobSyncId <= 0 && !isClient)
                     return;
 
                 // A locally lethal client hit temporarily restores the mob so the client does not
                 // run an unsanctioned death. Still report life=0 to the host; reporting the restored
                 // value (usually 1) was the source of elites becoming permanently unkillable.
                 var life = suppressedClientLethal ? 0 : GetMobLifeOrFallback(self, 0);
+                // Native onDamage can precede onDie. The host publishes the terminal
+                // result from onDie after the native drops and phase decision.
+                if (life <= 0 && IsHost(net) && OwnsStoryDeath(self))
+                    return;
                 var damageHint = isClient && shouldReport
                     ? EstimateClientAttackDamageHint(attackIntentDamage, preDamageLife, life, suppressedClientLethal)
                     : 0.0;
                 var x = GetSyncX(self);
                 var y = GetSyncY(self);
-                var mobType = BuildMobStateTypeSignature(self);
+                if (isClient && (mobSyncId <= 0 || !ClientHitWireReady(net) || (s_retryClientHits && s_heldClientHitCount > 0)))
+                {
+                    if (damageHint > 0 || tookLifeDelta)
+                        HoldClientHitWithSource(net, self, mobSyncId, life, damageHint, x, y, storySource);
+                    // Pending input has no authoritative outcome on this client.
+                    if (!self.destroyed && preDamageLife > 0) self.life = preDamageLife;
+                    return;
+                }
+                if (isClient && BirthIsDead(mobSyncId)) return;
+                var mobType = isClient ? ClientHitType(self, mobSyncId) : BuildMobStateTypeSignature(self);
 
                 if (IsHost(net))
                 {
@@ -162,15 +179,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                         }
                     }
 
-                    var clientHitEvent = string.Create(
-                        System.Globalization.CultureInfo.InvariantCulture,
-                        $"hit|{life}|{damageHint:R}");
                     if (TryGetCurrentLevelIdentityToken(out var identityToken))
-                    {
-                        var clientUpdate = new NetNode.MobEventUpdate(mobSyncId, x, y, 0, SingleEvent(clientHitEvent), mobType, identityToken);
-                        MobSyncTrace.LogSendMobEvents(MobSyncNetRoleForTrace(net), SingleUpdate(clientUpdate));
-                        net.SendMobEvents(SingleUpdate(clientUpdate));
-                    }
+                        SendClientHit(net, mobSyncId, life, damageHint, x, y, mobType, identityToken, storySource);
                 }
             }
             finally

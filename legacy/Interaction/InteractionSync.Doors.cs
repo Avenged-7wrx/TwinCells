@@ -68,7 +68,7 @@ public partial class InteractionSync
         {
             var (x, y) = GetDoorStableAnchor(self);
             var broken = action == "die" || SafeRead(() => self.broken, false);
-            net!.SendInterDoor(net.id, x, y, action, broken, GetCurrentInteractionLevelId());
+            net!.SendInterDoor(net.id, x, y, action, broken, net.AddressInteraction(self._level));
         }
         catch (Exception ex)
         {
@@ -114,7 +114,8 @@ public partial class InteractionSync
             if (SafeRead(() => client.destroyed, true) || SafeRead(() => client.life, 0) <= 0)
                 continue;
 
-            var (cx, cy) = GetEntityPixelPos(client);
+            if (!ModEntry.TryGetGhostLogicalPixelPosition(client, out var cx, out var cy))
+                continue;
             var dx = cx - doorX;
             var dy = cy - doorY;
             if (dx * dx + dy * dy <= DoorProximityRadiusSq)
@@ -142,11 +143,12 @@ public partial class InteractionSync
 
         var now = System.Environment.TickCount64;
         var cache = GetInteractionCache(level);
+        InteractionRoom? room = null;
 
         for (var i = 0; i < cache.Doors.Count; i++)
         {
             var door = cache.Doors[i];
-            if (door == null)
+            if (door == null || !ReferenceEquals(door._level, level))
                 continue;
 
             var state = GetAuthoritativeDoorState(door);
@@ -158,17 +160,19 @@ public partial class InteractionSync
             if (!changed && !activeHeartbeat)
                 continue;
 
+            room ??= net.AddressInteraction(level);
+            if (room.Value.Wire == null) return;
             _lastAuthoritativeDoorState[door] = state;
             _lastDoorStateSentTickMs[door] = now;
             var (x, y) = GetDoorStableAnchor(door);
-            net.SendInterDoor(net.id, x, y, state, state == "state_broken", GetCurrentInteractionLevelId());
+            net.SendInterDoor(net.id, x, y, state, state == "state_broken", room.Value);
         }
     }
 
     internal string GetAuthoritativeDoorState(Door door)
     {
-        if (SafeRead(() => door.broken, false))
-            return "state_broken";
+        try { if (door.broken) return "state_broken"; }
+        catch { /* Continue with the remaining native state probes. */ }
 
         // A locked door is script-controlled (boss arena seals). Never advertise it as open:
         // the stale _openedDoors entry from walking through it earlier otherwise made the 2s
@@ -187,12 +191,24 @@ public partial class InteractionSync
         return _openedDoors.Contains(door) ? "state_open" : "state_closed";
     }
 
-    private bool ShouldRejectRemoteDoorOpen(Door door)
+    private long _nextLockedDoorLogTickMs;
+
+    private bool ShouldRejectRemoteDoorOpen(Door door, in InterDoorEvent ev)
     {
         // Script-sealed doors (boss arena locks) must never be reopened by replayed remote
         // events or heartbeats; the local fight script owns them until the encounter ends.
         if (TryReadBooleanMember(door, LockedMemberNames))
+        {
+            // A script can open a TriggeredDoor and leave it locked. Only a closed guest door disagrees.
+            if (ev.Action == "state_open" && System.Environment.TickCount64 >= _nextLockedDoorLogTickMs && door._closed &&
+                !DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization.HasLivingTrackedBoss())
+            {
+                _nextLockedDoorLogTickMs = System.Environment.TickCount64 + 30000;
+                _log.Information("[InteractionSync] state_open rejected: locked, no boss alive type={DoorType} level={Level} x={X} y={Y}",
+                    door.GetType().Name, ev.LevelId, ev.X, ev.Y);
+            }
             return true;
+        }
 
         return DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization.HasLivingTrackedBoss();
     }
@@ -289,7 +305,7 @@ public partial class InteractionSync
             {
                 if (ev.UserId == localId)
                     continue;
-                if (!IsInteractionEventForCurrentLevel(ev.LevelId))
+                if (!IsInteractionEventForCurrentLevel(ev.LevelId, ev.Branch))
                     continue;
 
                 var door = FindDoorByPos(level, ev.X, ev.Y);
@@ -301,7 +317,7 @@ public partial class InteractionSync
                     switch (ev.Action)
                     {
                         case "open":
-                            if (ShouldRejectRemoteDoorOpen(door))
+                            if (ShouldRejectRemoteDoorOpen(door, ev))
                                 break;
                             door.open(300, null, null);
                             break;
@@ -328,7 +344,7 @@ public partial class InteractionSync
                             ApplyDoorDie(door);
                             break;
                         case "state_open":
-                            if (!SafeRead(() => door.broken, false) && !ShouldRejectRemoteDoorOpen(door))
+                            if (!SafeRead(() => door.broken, false) && !ShouldRejectRemoteDoorOpen(door, ev))
                             {
                                 door.open(180, null, null);
                                 _openedDoors.Add(door);
@@ -513,6 +529,10 @@ public partial class InteractionSync
             try
             {
                 var member = ResolveDoorMember(type, name);
+                // Every pinned Door subclass inherits this Boolean. Reflection boxes
+                // it on every heartbeat, including frames where the door stays shut.
+                if (name == "locked" && member.Property?.DeclaringType == typeof(Door) && instance is Door door)
+                    return door.locked;
                 if (member.Property?.GetValue(instance) is bool propertyValue)
                     return propertyValue;
 

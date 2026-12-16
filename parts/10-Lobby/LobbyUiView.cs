@@ -56,7 +56,7 @@ sealed class LobbyUiView
     // Without this the views' delegates piled up for the whole lobby (21 per bar rebuild, 18 per swatch redraw).
     readonly List<HlAction<dc.hxd.Event>> _keepBg=new(),_keepHead=new(),_keepSw=new(),_keepBar=new(),_retired=new();
     UiLayout _l;int _w,_h;double _unit,_lastProbe;string _lang="";
-    List<LobbyUiButton> _buttons=new();bool _hostBar;string _modeLabel,_exitLabel;
+    List<LobbyUiButton> _buttons=new();bool _hostBar;string _modeLabel,_difficultyLabel,_continueDifficulty,_difficultyNotice,_pairHead,_exitLabel;
     string _headSig,_swSig,_modeSig,_hintShown,_stateKey,_stateText="";
     object _hoverOwner;string _hoverText;string _notice;double _noticeUntil;string _refusalSeen;// M1 (D-M1-14): the host refusal notice BuildMode last drew
     bool _localReady,_allReady;int _localCard=-1;string _otherName="";
@@ -92,15 +92,41 @@ sealed class LobbyUiView
         _btns.Clear();
     }
 
+    // A rebuild supplies these rows once. Reserve real space below the hint for every line.
+    string[] _statusLines = Array.Empty<string>();
+    internal void SetStatus(string[] lines)
+    {
+        if(_statusLines.AsSpan().SequenceEqual(lines))return;
+        bool resize = lines.Length != _statusLines.Length;
+        _statusLines=lines;
+        if(resize)Rebuild();
+        else {_headSig=null;BuildHeader();}
+    }
+
     // ---- inputs ----------------------------------------------------------------------------------------------
     // exitLabel: the mod's own label of this screen's exit button (LobbyUiRules.Classify)
-    public void SetButtons(List<LobbyUiButton> list,bool host,string modeLabel,string exitLabel)
+    public void SetButtons(List<LobbyUiButton> list,bool host,bool allReady,string modeLabel,string difficultyLabel,string continueDifficulty,string difficultyNotice,string pairHead,string exitLabel)
     {
-        bool same=list.Count==_buttons.Count&&host==_hostBar&&exitLabel==_exitLabel;
+        bool roleChanged=host!=_hostBar;
+        bool same=list.Count==_buttons.Count&&host==_hostBar&&allReady==_allReady&&exitLabel==_exitLabel;
         for(int i=0;same&&i<list.Count;i++)same=list[i].SameLook(_buttons[i]);
         if(same){for(int i=0;i<list.Count;i++)_buttons[i].OnClick=list[i].OnClick;}
-        else{_buttons=list;_hostBar=host;_exitLabel=exitLabel;try{BuildBar();}catch{_buttons=new List<LobbyUiButton>();throw;}}   // a failed build is retried by the next call
-        if(modeLabel!=_modeLabel){_modeLabel=modeLabel;try{BuildMode();}catch{_modeLabel="\0";throw;}}
+        else{_buttons=list;_hostBar=host;_allReady=allReady;_exitLabel=exitLabel;try{BuildBar();}catch{_buttons=new List<LobbyUiButton>();throw;}}   // a failed build is retried by the next call
+        if(roleChanged||modeLabel!=_modeLabel||difficultyLabel!=_difficultyLabel||continueDifficulty!=_continueDifficulty)
+        {
+            _modeLabel=modeLabel;_difficultyLabel=difficultyLabel;_continueDifficulty=continueDifficulty;
+            try{BuildMode();}catch{_modeLabel="\0";throw;}
+        }
+        if(pairHead!=_pairHead)
+        {
+            _pairHead=pairHead;
+            _headSig=null;
+        }
+        if(difficultyNotice!=_difficultyNotice)
+        {
+            _difficultyNotice=difficultyNotice;
+            if(_pairHead==null)Notice(difficultyNotice);
+        }
     }
 
     // After LobbyModel.Poll (10 Hz): seat states keyed by net id, then the two cards, header and swatches in place.
@@ -159,7 +185,8 @@ sealed class LobbyUiView
         if(_notice!=null&&now>_noticeUntil)_notice=null;
         string key=LobbyColorState.CanPick&&LobbyColorState.Pending>=0?"colorPending":_hostBar?(_allReady?"allReady":"notAllReady"):"waitHost";
         if(key!=_stateKey){_stateKey=key;_stateText=LobbyText.Get(key);}
-        SetHint(LobbyUiRules.Hint(_hoverText,_notice,_stateText));if(_l!=null&&_hostBar&&!ReferenceEquals(_refusalSeen,DeadCellsMultiplayerMod.LobbySession._hostRefusalNotice))BuildMode();// M1 (D-M1-14, the M0b host refusal bridge): M0b sets or clears the notice without a mode-label change
+        var consentNotice=_pairHead!=null&&!_hostBar?_difficultyNotice:null;
+        SetHint(consentNotice??LobbyUiRules.Hint(_hoverText,_notice,(_hostBar?_continueDifficulty:null)??_stateText));if(_l!=null&&_hostBar&&!ReferenceEquals(_refusalSeen,DeadCellsMultiplayerMod.LobbySession._hostRefusalNotice))BuildMode();// M1 (D-M1-14, the M0b host refusal bridge): M0b sets or clears the notice without a mode-label change
     }
 
     void TickCard(Card c,double dt,double tmod,double now)
@@ -227,7 +254,7 @@ sealed class LobbyUiView
         var kinds=LobbyUiRules.Classify(_hostBar,Labels(),_exitLabel);
         var rows=LobbyUiRules.Rows(_hostBar,kinds);
         var counts=new List<int>();foreach(var r in rows)counts.Add(r.Count);
-        return UiLayout.Compute(_w,_h,counts,_localCard<0?0:_localCard);
+        return UiLayout.Compute(_w,_h,counts,_localCard<0?0:_localCard,_statusLines.Length);
     }
     List<string> Labels(){var l=new List<string>(_buttons.Count);foreach(var b in _buttons)l.Add(b.Label);return l;}
     double MeasureUnit()
@@ -343,22 +370,35 @@ sealed class LobbyUiView
         bool steam=LobbyUiNative.Steam;
         string code="";try{code=LobbyUiNative.LobbyCode()??"";}catch{}
         LobbyPlayer host=null;foreach(var p in players)if(p.IsHost){host=p;break;}
+        string mode=_hostBar ? LocalizedMode() : null;
         string second=_hostBar?LobbyText.Format("players",players.Count):host!=null?LobbyText.Format("hostedBy",host.Name):LobbyText.Get("connecting");
-        string sig=_hostBar+"|"+steam+"|"+second+"|"+code;
+        if(mode!=null)second+="  |  "+LobbyText.Format("hostMode",mode);
+        bool hasPairHead=_pairHead!=null;
+        string sig=_hostBar+"|"+steam+"|"+second+"|"+code+"|"+_pairHead;
         if(sig==_headSig)return;
         _headSig=null;
         _headRoot.removeChildren();Retire(_keepHead);
         double mid=_l.X(UiLayout.StageW/2),titleMax=_l.L(400);
         if(code.Length>0)titleMax=Math.Max(_l.L(80),Math.Min(titleMax,2*(Chip(code)-mid)-_l.L(12)));   // the centred title never reaches the chip
         var title=Text(_headRoot,LobbyText.Get("title"),TitleColor,UiLayout.SizeTitle,titleMax);
-        Put(title,mid-TW(title)/2,_l.Y(UiLayout.TitleTop));
+        Put(title,mid-TW(title)/2,_l.Y(hasPairHead?2:UiLayout.TitleTop));
         // "LAN <dot> Players: 1 of 2": the separator is drawn (no bullet glyphs in the fonts)
-        double gap=_l.L(14),max=_l.L(420);
+        double gap=_l.L(14),max=_l.L(mode!=null?560:420);
         var a=Text(_headRoot,steam?"Steam":"LAN",Muted,UiLayout.SizeSub,0);
         var b=Text(_headRoot,second,Muted,UiLayout.SizeSub,Math.Max(_l.L(40),max-TW(a)-gap));
-        double total=TW(a)+gap+TW(b),x=_l.X(UiLayout.StageW/2)-total/2,y=_l.Y(UiLayout.SubTop);
+        double total=TW(a)+gap+TW(b),x=mid-total/2,y=_l.Y(hasPairHead?23:UiLayout.SubTop);
         Put(a,x,y);Put(b,x+TW(a)+gap,y);
         var g=new dc.h2d.Graphics(_headRoot);Circle(g,x+TW(a)+gap/2,y+TH(a)/2,Math.Max(1,_l.L(1.5)),Muted);
+        if(hasPairHead)
+        {
+            var summary=Text(_headRoot,_pairHead,Muted,UiLayout.SizeSub,_l.L(620));
+            Put(summary,mid-TW(summary)/2,_l.Y(UiLayout.CardTop-16));
+        }
+        for(int i=0;i<_statusLines.Length;i++)
+        {
+            var line=Text(_headRoot,_statusLines[i],HintColor,UiLayout.SizeHint,_l.L(UiLayout.StageW-24));
+            Put(line,mid-TW(line)/2,_l.Y(UiLayout.StageH+i*UiLayout.StatusStep));
+        }
         _headSig=sig;
     }
     // Steam lobby code chip, top right of the stage, apart from the cards (fixes the old card overlap, brief C4).
@@ -428,19 +468,32 @@ sealed class LobbyUiView
         string text=null;int color=ModeColor;_refusalSeen=DeadCellsMultiplayerMod.LobbySession._hostRefusalNotice;// M1 (D-M1-14): the notice this call draws
         if(!_hostBar&&_modeLabel!=null)
         {
-            var key=LobbyUiRules.ModeText(_modeLabel);
-            string mode=key==null?_modeLabel:key.StartsWith("msgid:",StringComparison.Ordinal)?LobbyText.GameString(key.Substring(6))??LobbyText.Get("continue"):LobbyText.Get(key);
-            text=LobbyText.Format("hostMode",mode);
+            text=LobbyText.Format("hostMode",LocalizedMode());
         }else if(_hostBar&&!string.IsNullOrEmpty(_refusalSeen)){text=_refusalSeen;color=RefusalColor;}// M1 (D-M1-14): the host sees M0b's refusal notice (LobbySession._hostRefusalNotice, widened private -> internal) as a red line on the mode row; the client's row is unchanged
-        if(_modeSig!=null&&text==_modeSig)return;
+        string first=text??_difficultyLabel;
+        string second=_hostBar?null:text!=null?_difficultyLabel:_continueDifficulty;
+        string sig=first+"\n"+second;
+        if(sig==_modeSig)return;
         _modeSig=null;
         _modeRoot.removeChildren();
-        if(text!=null)
-        {
-            var t=Text(_modeRoot,text,color,UiLayout.SizeMode,_l.L(UiLayout.RowWidth));// M1 (D-M1-14): ModeColor, or RefusalColor for the notice
-            Put(t,_l.X(UiLayout.StageW/2)-TW(t)/2,_l.Y(UiLayout.ModeTop));
-        }
-        _modeSig=text;
+        if(first!=null)
+            DrawModeLine(first,color,second!=null?UiLayout.ModeTop-3:UiLayout.ModeTop);
+        if(second!=null)
+            DrawModeLine(second,ModeColor,UiLayout.ModeTop+12);
+        _modeSig=sig;
+    }
+
+    string LocalizedMode()
+    {
+        if(_modeLabel==null)return null;
+        var key=LobbyUiRules.ModeText(_modeLabel);
+        return key==null?_modeLabel:key.StartsWith("msgid:",StringComparison.Ordinal)?LobbyText.GameString(key.Substring(6))??LobbyText.Get("continue"):LobbyText.Get(key);
+    }
+
+    void DrawModeLine(string value,int color,double top)
+    {
+        var t=Text(_modeRoot,value,color,UiLayout.SizeMode,_l.L(UiLayout.RowWidth));
+        Put(t,_l.X(UiLayout.StageW/2)-TW(t)/2,_l.Y(top));
     }
 
     void BuildBar()
@@ -451,8 +504,6 @@ sealed class LobbyUiView
         _l=Layout();
         var kinds=LobbyUiRules.Classify(_hostBar,Labels(),_exitLabel);
         var rows=LobbyUiRules.Rows(_hostBar,kinds);
-        _allReady=false;
-        for(int i=0;i<kinds.Length;i++)if(kinds[i]==UiButtonKind.Start)_allReady=_buttons[i].Enabled;   // Start is enabled iff AllPlayersReady() (IL 71671, 71711-71712)
         for(int r=0;r<rows.Count&&r<_l.Rows.Count;r++)for(int j=0;j<rows[r].Count;j++)
         {
             int idx=rows[r][j];var m=_buttons[idx];
@@ -471,10 +522,26 @@ sealed class LobbyUiView
             _btns.Add(b);
         }
     }
+    internal static string PairSummary(TwinCells.Pairs.PairManifest save, bool russian)
+    {
+        if (save == null) return russian ? "Новая пара" : "New pair";
+        var s = save.Summary;
+        var level = string.IsNullOrEmpty(s.Level) ? (russian ? "Между забегами" : "Between runs") : LobbyModel.Clean(s.Level);
+        var time = DateTimeOffset.ParseExact(s.SavedUtc, "O", System.Globalization.CultureInfo.InvariantCulture)
+            .ToLocalTime().ToString("yyyy-MM-dd HH:mm zzz", System.Globalization.CultureInfo.InvariantCulture);
+        var summary = russian ? $"{level} · Стволовые клетки {s.BossCells} · Поколение {save.Generation} · {time}"
+            : $"{level} · Boss Cells {s.BossCells} · Generation {save.Generation} · {time}";
+        if (!save.HasRun) return summary;
+        var difficulty = TwinCells.Difficulty.CoopDifficultyRules.SavedName((TwinCells.Difficulty.CoopDifficulty)s.CoopDifficulty, russian);
+        var mode = TwinCells.Modes.SharedLoot.SharedLootLobby.Name(s.CoopMode, russian);
+        return (russian ? $"Сохранено: {mode} · {difficulty} · " : $"Saved: {mode} · {difficulty} · ") + summary;
+    }
+
     string ButtonLabel(UiButtonKind k,LobbyUiButton m)
     {
         var key=LobbyUiRules.LabelKey(k);
         if(key==null)return m.Label;
+        if(k==UiButtonKind.Save && m.Label == DeadCellsMultiplayerMod.LobbySession.PairMenuLabel) return m.Label;
         if(k==UiButtonKind.Save){int n=LobbyUiRules.SlotNumber(m.Label);return n>=0?LobbyText.Format("slot",n):m.Label;}
         return LobbyText.Get(key);
     }

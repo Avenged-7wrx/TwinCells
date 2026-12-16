@@ -16,6 +16,7 @@ public sealed partial class CoopSyncFixes
     private static readonly ConditionalWeakTable<object, JoinContext> HostConnections = new();
     private static readonly ConditionalWeakTable<NetNode, JoinContext> ClientConnections = new();
     internal static readonly ConditionalWeakTable<NetNode, object> RejectedConnections = new();// M1 (migration design 2.3 X3, X4, R15; D-M1-21): internal, parts 10, 28 and 30 read it typed
+
     private sealed class JoinContext
     {
         public string Nonce;
@@ -139,7 +140,11 @@ public sealed partial class CoopSyncFixes
                 previous.SessionId != context.SessionId || previous.RunId != context.RunId || previous.Sequence != context.Sequence)
                 throw new InvalidOperationException("Connection context changed during replay");
         }
-        else ClientConnections.Add(__instance, context);
+        else
+        {
+            __instance.LevelAssetReadAheadAllowed = !context.LateJoin;
+            ClientConnections.Add(__instance, context);
+        }
         line = "ID|" + parts[1];
         return true;
         }

@@ -32,25 +32,72 @@ public sealed partial class CoopSyncFixes
         public WireTicket Ticket(string connection)=>new(RunNonce,Epoch,Generation,Floor,connection);
     }
     private sealed class WirePeer {public WireTicket Ticket;public string RequestToken;public bool Open;}
+    private readonly record struct StoryReceipt(WireTicket Ticket,WorldJoin Join,List<NetNode.MobDie> Deaths);
     private sealed class WireState
     {
         public WireAuthority Host,Expected;public WireTicket ClientTicket;public bool ClientOpen;public long NextNotice;
-        public readonly Dictionary<int,WirePeer> Peers=new();
+        public IntPtr DeferredLevel; public int DeferredGeneration,DeferredFloor;
+        public WorldJoin StoryJoin;
+        public List<StoryReceipt> RetiredStoryReceipts;
+        public readonly Dictionary<int,WirePeer> Peers;
         // Host.Ticket("-") of the current Host values, kept between lines (CsfWire.HostStamp). Read and written under WireSync only.
         public WireTicket CsfStamp;
+
+        public WireState():this(host:true){}
+        // Guest admission needs a single ticket and has no host peer table.
+        public WireState(bool host){if(host)Peers=new();}
     }
     private static readonly ConditionalWeakTable<NetNode,WireState> WireStates=new();internal static bool TryGetClientTicket(NetNode net,out object ticket,out bool open){if(!WireStates.TryGetValue(net,out var state)||state==null){ticket=null;open=false;return false;}ticket=state.ClientTicket;open=state.ClientOpen;return true;}// M1 (migration design 2.3 R1): the one internal accessor part 17 reads typed in place of WireStates' TryGetValue and WireState.ClientTicket/ClientOpen by reflection (no widening of the nested wire types); the ticket stays an opaque reference
+    // Expose the published world values. The physical connection nonce remains private to CSF.
+    internal static bool TryReadLootEpoch(NetNode net, out TwinCells.Modes.SharedLoot.CsfLootEpoch epoch)
+    {
+        epoch = default;
+        if (!WireStates.TryGetValue(net, out var state)) return false;
+        lock (WireSync(net))
+        {
+            if (net.IsHost && state.Host is { } host)
+                epoch = new(host.RunNonce, host.Epoch, host.Generation, host.Floor, host.Level, host.Seed);
+            else if (!net.IsHost && state.ClientOpen && state.ClientTicket is { } ticket && state.Expected is { } expected)
+                epoch = new(ticket.RunNonce, ticket.Epoch, ticket.Generation, ticket.Floor, expected.Level, expected.Seed);
+            else return false;
+        }
+        return true;
+    }
     private sealed class RebuildWireScope {public RebuildWireScope Previous;public int Floor;}
     [ThreadStatic] private static RebuildWireScope RebuildWire;
     private sealed class WireReceiveScope {public object Sync;public WireTicket Ticket;}
     private static long WireAccepted,WireRejected,WireUnstamped,WireSent;
     private static object WireSync(NetNode net)=>CsfWire.Sync(net);
+    // Managed snapshot for the story reducer. Never expose a mutable ticket or
+    // synthesize one from a seat, seed or level name. No work on the mob path.
+    internal static bool TryStoryTicket(NetNode net, int seat, Guid session, long run, int launch,
+        out string level, out TwinCells.Story.StoryTicket snapshot)
+    {
+        level = null;
+        snapshot = null;
+        lock (WireSync(net))
+        {
+            if (!WireStates.TryGetValue(net, out var state)) return false;
+            var authority = net.IsHost ? state.Host : state.Expected;
+            if (authority == null || authority.SessionId != session || authority.RunId != run ||
+                authority.Sequence != launch) return false;
+            var ticket = net.IsHost
+                ? (state.Peers.TryGetValue(seat, out var peer) && peer.Open ? peer.Ticket : null)
+                : (state.ClientOpen ? state.ClientTicket : null);
+            if (!CsfWire.SameHost(authority, ticket) || !Guid.TryParseExact(ticket.RunNonce, "N", out var nonce) ||
+                !Guid.TryParseExact(ticket.ConnectionNonce, "N", out var connection)) return false;
+            level = authority.Level;
+            snapshot = new TwinCells.Story.StoryTicket(nonce, ticket.Epoch, ticket.Generation, ticket.Floor, connection);
+            return snapshot.Valid;
+        }
+    }
     private static bool SameWire(WireTicket a,WireTicket b)=>a!=null && b!=null && a.RunNonce==b.RunNonce &&
         a.Epoch==b.Epoch && a.Generation==b.Generation && a.Floor==b.Floor;
     private static bool MobLine(string line)=>line!=null && line.StartsWith("MOB",StringComparison.OrdinalIgnoreCase);
     private static void InitializeWireEpoch(Harmony harmony)
     {
         if(!WireEnabled)return;
+        LobbySession.ContinuedRunCommitted+=ContinueWireWorld;
         HookHub.Patch(ModuleId.SyncFixes,harmony,HookHub.Method(typeof(MS),nameof(MS.RebuildMobArray)),prefix:HookHub.Prefix(typeof(CoopSyncFixes),nameof(BeginWireRebuild)),// M1 TARGET + HOOK (migration design 1.4)
             finalizer:HookHub.Finalizer(typeof(CoopSyncFixes),nameof(EndWireRebuild)));
         Patch(harmony,typeof(MS),nameof(MS.AssignHostNetIdsForRebuildLocked),nameof(CaptureWireFloor));// M1 HELPER (D-M1-23 b)
@@ -70,25 +117,51 @@ public sealed partial class CoopSyncFixes
         HookHub.Patch(ModuleId.SyncFixes,harmony,HookHub.Method(typeof(NetNode),nameof(NetNode.HandleLine)),prefix:HookHub.Prefix(typeof(CoopSyncFixes),nameof(ReadWireNotice),HarmonyLib.Priority.First));
         foreach(var method in new[] {nameof(NetNode.CleanupHostClient),nameof(NetNode.CleanupHostSteamClient)})
             HookHub.Patch(ModuleId.SyncFixes,harmony,HookHub.Method(typeof(NetNode),method),prefix:HookHub.Prefix(typeof(CoopSyncFixes),nameof(RetireWirePeer)));
+        MS.ClientHitWireAdmission=new Func<NetNode,bool>(ClientHitMaySend);
     }
+    private static bool ClientHitMaySend(NetNode net) => WireStates.TryGetValue(net,out var state) &&
+        System.Threading.Volatile.Read(ref state.ClientOpen) && state.ClientTicket!=null;
     private static void BeginWireRebuild(out RebuildWireScope __state)
     {__state=new RebuildWireScope {Previous=RebuildWire};RebuildWire=__state;}
     private static Exception EndWireRebuild(Exception __exception,RebuildWireScope __state)
     {if(__state!=null)RebuildWire=__state.Previous;return __exception;}
     private static void CaptureWireFloor()
     {if(RebuildWire!=null)RebuildWire.Floor=Math.Max(1,(int)Field("nextRuntimeSyncId"));}
+    // LoadSave can build the mob registry before the host knows its loaded run identity.
+    // Reuse the pinned registry once the Continue commit supplies that identity.
+    private static void ContinueWireWorld(NetNode net)
+    {
+        if (!WireEnabled || net != ModEntry._net || !net.IsHost || dc.pr.Game.Class.ME?.curLevel is not { } level ||
+            Field("currentLevel") is not Level tracked || tracked.HashlinkPointer != level.HashlinkPointer ||
+            (int)Field("s_levelIdentityToken") <= 0) return;
+        if (!WireStates.TryGetValue(net,out var state) || state.DeferredLevel != level.HashlinkPointer ||
+            state.DeferredGeneration!=(int)Field("s_levelIdentityToken") || state.DeferredFloor<=0) return;
+        PublishHostWireEpoch();
+    }
     private static void PublishHostWireEpoch()
     {
         var net=ModEntry._net;var level=Field("currentLevel") as Level;
         if(net==null || !net.IsHost || level?.map==null)return;
-        var descriptor=Coordinator.GetMethod("GetCurrentHostDescriptor",Flags).Invoke(null,null);if(descriptor==null)return;
+        var epoch=HostEpochs.GetValue(net,_=>new HostEpoch());
+        var state=WireStates.GetValue(net,_=>new WireState());
+        var descriptor=Coordinator.GetMethod("GetCurrentHostDescriptor",Flags).Invoke(null,null);
+        int generation=(int)Field("s_levelIdentityToken");
+        int floor=RebuildWire?.Floor>0 ? RebuildWire.Floor :
+            state.DeferredLevel==level.HashlinkPointer && state.DeferredGeneration==generation && state.DeferredFloor>0
+                ? state.DeferredFloor : Math.Max(1,(int)Field("nextRuntimeSyncId"));
+        if(descriptor==null)
+        {
+            state.DeferredLevel=level.HashlinkPointer; state.DeferredGeneration=generation; state.DeferredFloor=floor;
+            return;
+        }
+        state.DeferredLevel=IntPtr.Zero; state.DeferredFloor=0;
         var session=(Guid)Property(descriptor,"SessionId");var run=(long)Property(descriptor,"RunId");var sequence=(int)Property(descriptor,"Sequence");
-        var epoch=HostEpochs.GetValue(net,_=>new HostEpoch());epoch.Epoch++;
+        epoch.Epoch++;
         epoch.Pointer=level.HashlinkPointer;epoch.BuildGeneration=(int)Field("s_levelIdentityGeneration");
-        var state=WireStates.GetValue(net,_=>new WireState());var old=state.Host;
+        var old=state.Host;
         var authority=new WireAuthority {SessionId=session,RunId=run,Sequence=sequence,Epoch=epoch.Epoch,
             RunNonce=old!=null && old.SessionId==session && old.RunId==run && old.Sequence==sequence?old.RunNonce:Guid.NewGuid().ToString("N"),
-            Generation=(int)Field("s_levelIdentityToken"),Floor=RebuildWire?.Floor>0?RebuildWire.Floor:Math.Max(1,(int)Field("nextRuntimeSyncId")),
+            Generation=generation,Floor=floor,
             Level=level.map.id.ToString(),Seed=level.map.seed};
         lock(WireSync(net)){net.ClearMobSyncQueues();state.Host=authority;state.NextNotice=0;state.Peers.Clear();}
         CaptureBootstrapManifest(net,level);
@@ -96,7 +169,79 @@ public sealed partial class CoopSyncFixes
     private static void CloseClientWireForReset()
     {
         var net=ModEntry._net;if(net==null || net.IsHost || !WireStates.TryGetValue(net,out var state))return;
-        lock(WireSync(net)){net.ClearMobSyncQueues();state.ClientTicket=null;state.ClientOpen=false;}
+        ConsumeStoryReceipts(net,state,close:true,includeOpen:true);
+    }
+
+    // The parser can close a ticket before the next game callback. Move only earned
+    // receipts across that handoff, with the original admission and no native work.
+    private static void RetireStoryReceipts(NetNode net,WireState state)
+    {
+        if(!state.ClientOpen || state.StoryJoin==null || !net.TryConsumeMobDies(out var deaths))return;
+        deaths.RemoveAll(static death=>death.UserId!=1 || death.StoryReward is not ('W' or 'T' or 'C' or 'V'));
+        if(deaths.Count==0){NetNode.ReleaseConsumedList(deaths);return;}
+        var retired=state.RetiredStoryReceipts??new List<StoryReceipt>(1);
+        retired.Add(new StoryReceipt(state.ClientTicket,state.StoryJoin,deaths));
+        Volatile.Write(ref state.RetiredStoryReceipts,retired);
+    }
+
+    private static void DiscardRetiredStoryReceipts(WireState state)
+    {
+        if(state.RetiredStoryReceipts is not {} retired)return;
+        Volatile.Write(ref state.RetiredStoryReceipts,null);
+        foreach(var receipt in retired)NetNode.ReleaseConsumedList(receipt.Deaths);
+    }
+
+    private static void ConsumeStoryReceipts(NetNode net,WireState state,bool close,bool includeOpen)
+    {
+        StoryReceipt live=default;
+        List<StoryReceipt> retired;
+        lock(WireSync(net))
+        {
+            retired=state.RetiredStoryReceipts;
+            Volatile.Write(ref state.RetiredStoryReceipts,null);
+            if(includeOpen && state.ClientOpen && state.StoryJoin!=null && net.TryConsumeMobDies(out var deaths))
+                live=new StoryReceipt(state.ClientTicket,state.StoryJoin,deaths);
+            if(close){net.ClearMobSyncQueues();state.ClientTicket=null;state.ClientOpen=false;state.StoryJoin=null;}
+        }
+        try
+        {
+            if(retired!=null)foreach(var receipt in retired)ApplyStoryReceipts(net,receipt);
+            if(live.Deaths!=null)ApplyStoryReceipts(net,live);
+        }
+        finally
+        {
+            if(retired!=null)foreach(var receipt in retired)NetNode.ReleaseConsumedList(receipt.Deaths);
+            NetNode.ReleaseConsumedList(live.Deaths);
+        }
+    }
+
+    private static void ApplyStoryReceipts(NetNode net,StoryReceipt receipt)
+    {
+        var (ticket,join,deaths)=receipt;
+        if(!join.ManifestApplied || join.Header is not {} header ||
+            ticket.RunNonce!=header.HostRunNonce || ticket.Generation!=header.Generation || ticket.Epoch!=header.Epoch ||
+            !ClientConnections.TryGetValue(net,out var context) || context.Nonce!=ticket.ConnectionNonce ||
+            !ActivationRunMatches(join,context,Coordinator.GetMethod("GetCurrentRemoteDescriptor",Flags).Invoke(null,null)))return;
+        // A menu reset can unbuild the registry during credits. Use the same
+        // admitted physical branch without requiring it to be a playing frame.
+        var game=Game.Class.ME;
+        var level=game?.hero?._level;
+        if(level?.map==null || level.HashlinkPointer!=join.LocalPointer ||
+            !SecretSnapshotSafe(game,level.map) || level.isSubLevel!=header.SubLevel ||
+            level.map.id?.ToString()!=header.Level || BitConverter.DoubleToInt64Bits(level.map.seed)!=BitConverter.DoubleToInt64Bits(header.Seed) ||
+            CsfMobCalls.LevelToken(level)!=header.Generation)return;
+        foreach(var death in deaths)
+            if(death.UserId==1 && death.Generation==ticket.Generation &&
+                death.StoryReward is 'W' or 'T' or 'C' or 'V' && RewardMatchesManifest(join.Manifest,death))
+                MS.ReceiveStoryReward(death.MobIndex,death.StoryReward);
+    }
+    private static bool RewardMatchesManifest(MobManifest manifest,NetNode.MobDie death)
+    {
+        if(death.MobIndex>manifest.HighWatermark)return true;
+        foreach(var item in manifest.Entries)
+            if(item.Id==death.MobIndex)
+                return item.Type==death.Type && (!item.Dead || item.StoryReward==0 || item.StoryReward==death.StoryReward);
+        return false;
     }
     private static string NormalizeMobWireLine(string inner)
     {
@@ -138,8 +283,8 @@ public sealed partial class CoopSyncFixes
         if(line.StartsWith(EpochTag,StringComparison.Ordinal))return true; // Immutable epoch already captured by the producer/relay.
         lock(WireSync(__instance))
         {
-            var state=WireStates.GetValue(__instance,_=>new WireState());
-            var ticket=__instance.IsHost?CsfWire.HostStamp(state):state.ClientOpen?state.ClientTicket:null;
+            var state=WireStates.GetValue(__instance,static net=>new WireState(net.IsHost));
+            var ticket=__instance.IsHost?CsfWire.HostProducerStamp(state):state.ClientOpen?state.ClientTicket:null;
             if(ticket!=null){line=EncodeWire(ticket,line);Interlocked.Increment(ref WireSent);return true;}
         }
         __result=Task.CompletedTask;return false;
@@ -189,7 +334,15 @@ public sealed partial class CoopSyncFixes
                 // The matching peer's own ticket has the run, epoch, generation and floor of the decoded one (SameWire)
                 // and this connection's nonce, so its header is the text the per-line ticket used to produce.
                 foreach(var peer in state.Peers.Values)if(peer.Open && peer.Ticket.ConnectionNonce==context.Nonce && SameWire(peer.Ticket,ticket))
-                {line=EncodeWire(peer.Ticket,inner);return true;}
+                {
+                    if(ticket.ConnectionNonce==context.Nonce)
+                    {
+                        // A decoded match can still have a noncanonical header or an unnormalized attack alias.
+                        var header=CsfWireText.Of(peer.Ticket).Header;
+                        if(line.StartsWith(header,StringComparison.Ordinal) && line.AsSpan(header.Length).SequenceEqual(inner.AsSpan()))return true;
+                    }
+                    line=EncodeWire(peer.Ticket,inner);return true;
+                }
             }
         }
         __result=Task.CompletedTask;return false;
@@ -210,7 +363,7 @@ public sealed partial class CoopSyncFixes
         // nothing that can fail sits between Monitor.Enter and __state: the finalizer always sees the entered object.
         var scope=CsfWireLocal.Get().TakeScope();
         var sync=WireSync(__instance);Monitor.Enter(sync);scope.Sync=sync;scope.Ticket=ticket;__state=scope;
-        var state=WireStates.GetValue(__instance,_=>new WireState());bool valid;
+        var state=WireStates.GetValue(__instance,static net=>new WireState(net.IsHost));bool valid;
         if(__instance.IsHost)
             valid=senderId.HasValue && state.Peers.TryGetValue(senderId.Value,out var peer) && peer.Open &&
                 CsfWire.SameHost(state.Host,ticket) && SameWire(peer.Ticket,ticket) && peer.Ticket.ConnectionNonce==ticket.ConnectionNonce;
@@ -266,6 +419,18 @@ public sealed partial class CoopSyncFixes
         // SameWire(host?.Ticket(null),ticket) without the temporary ticket.
         internal static bool SameHost(WireAuthority host,WireTicket ticket)=>host!=null && ticket!=null && host.RunNonce==ticket.RunNonce &&
             host.Epoch==ticket.Epoch && host.Generation==ticket.Generation && host.Floor==ticket.Floor;
+        // Caller holds WireSync. Fan-out still validates the live authority and peer for each send.
+        internal static WireTicket HostProducerStamp(WireState state)
+        {
+            WireTicket single=null;
+            foreach(var peer in state.Peers.Values)
+            {
+                if(!peer.Open)continue;
+                if(single!=null)return HostStamp(state);
+                single=peer.Ticket;
+            }
+            return SameHost(state.Host,single)?single:HostStamp(state);
+        }
         // state.Host?.Ticket("-"), made again only when one of the four Host values is another one. Caller holds WireSync.
         internal static WireTicket HostStamp(WireState state)
         {

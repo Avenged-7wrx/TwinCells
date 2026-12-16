@@ -96,6 +96,7 @@ namespace DeadCellsMultiplayerMod.KingHead
                 else
                 {
                     headContainer = null;
+                    // RecreateClientHead parents fromUI to the body sprite in both spaces.
                     headParticleContainer = new dc.h2d.Object(fromUI);
                 }
                 InitBaseHead(parent, headParticleContainer, fromUI1);
@@ -106,7 +107,9 @@ namespace DeadCellsMultiplayerMod.KingHead
                 this.alwaysShowEye = true;
                 return;
             }
-            InitBaseHead(parent, fromUI, fromUI1);
+            headContainer = null;
+            headParticleContainer = new dc.h2d.Object(fromUI);
+            InitBaseHead(parent, headParticleContainer, fromUI1);
             TintBaseHeadEye(isBaseFlameDefault);
             this.heroHasHead = true;
             this.alwaysShowHead = true;
