@@ -3,11 +3,49 @@
 using System;
 using System.Runtime.InteropServices;
 
+internal static class FixtureNames
+{
+    internal static dc.h2d.Name AsHaxeString(this string text) => new(text);
+}
+
+namespace Serilog
+{
+    internal static class Log { public static void Warning(Exception ex, string text) => throw ex; }
+}
+
 namespace dc.h2d
 {
+    internal record Name(string Text)
+    {
+        public IntPtr HashlinkPointer => (IntPtr)(Text == "lethalSlam" ? 11 : 12);
+    }
+    internal class Animation(Object owner)
+    {
+        public int Plays;
+        public bool Stopped;
+        public Animation play(Name name, object queue, object flag)
+        {
+            owner.groupName = name;
+            Plays++;
+            return this;
+        }
+        public void stopOnLastFrame(object flag) => Stopped = true;
+        public void loop(object count) => Stopped = false;
+    }
+    internal class Library
+    {
+        public Library groups => this;
+        public bool HasPose = true;
+        public bool exists(Name name) => HasPose;
+    }
     internal class Object
     {
         public IntPtr HashlinkPointer;
+        public bool destroyed;
+        public Name groupName;
+        public Library lib = new();
+        public Animation _animManager;
+        public Object() => _animManager = new(this);
         public Object Parent;
         public double EffectiveAlpha => alpha * (Parent?.EffectiveAlpha ?? 1);
         public double x, y;
@@ -20,18 +58,37 @@ namespace dc.h2d
 public static class PartnerSpriteFixture
 {
     /*SpriteFade*/
+    /*DialogDownPose*/
+    /*FinishDialogPoses*/
+    private static class Ref<T> { public static object Null => null; }
+    private static bool s_dialogPresence, s_dialogPoses;
+    private static GhostKing[] clients = new GhostKing[3];
+    private static Kinghead[] clientHeads = new Kinghead[3];
+    private static string[] clientLabels = ["Peer", null, null];
+    private static string[] clientLastBodyAnims = new string[3];
+    private static void MarkGhostHeadDirty(int slot, bool immediate) { }
+    private static class _ghost
+    {
+        public static void SetLabel(GhostKing king, string label) => king.Label = label;
+    }
     internal class Flags { public int length; public IntPtr bytes; }
     internal class Map { public int wid, hei; public Flags collisions; }
     internal class Level { public Map map; }
     internal class Kinghead
     {
+        public IntPtr HashlinkPointer = (IntPtr)4;
         public dc.h2d.Object headContainer, headParticleContainer;
         private SpriteFade _worldFade;
         /*ApplyMotionFade*/
+        private SpriteFade _dialogFade;
+        /*HideDialogHead*/
     }
     internal class GhostKing
     {
         public dc.h2d.Object spr;
+        public bool destroyed;
+        public DialogDownPose DialogDown;
+        public string Label;
         public Kinghead head;
         public bool MotionPlaced;
         public IntPtr MotionSprite;
@@ -41,12 +98,13 @@ public static class PartnerSpriteFixture
     }
     internal class NetNode
     {
-        public bool Fresh, Pin, Downed, Solid;
+        public bool Fresh, Pin, Downed, Solid, RemoteDown;
         public double Opacity;
         internal long PresentPosition(int id, long now, bool interpolate, double rawX, double rawY,
             double offset, Func<int,int,bool> solid, bool fresh, bool pin, out double x, out double y,
-            out double opacity, bool downedView = false)
+            out double opacity, bool downedView, bool dialog, out bool preview)
         {
+            preview = RemoteDown && dialog && !pin && !downedView;
             Fresh = fresh; Pin = pin; Downed = downedView; Solid = solid(1,0);
             x = rawX; y = rawY + offset; opacity = fresh ? 0 : Opacity;
             return 7;
@@ -138,6 +196,55 @@ public static class PartnerSpriteFixture
         int writes=king.head.headParticleContainer.Writes;
         net.Opacity=.5; PlaceMotionSprite(net,2,king,3,0,0,0,false,false);
         Check(king.head.headParticleContainer.Writes==writes,"child head receives the fade twice");
+    }
+
+    private static void Draw(NetNode net, GhostKing king, bool dialog, bool corpse = false)
+    {
+        clients[0] = king;
+        clientHeads[0] = king.head;
+        s_dialogPresence = dialog;
+        PlaceMotionSprite(net, 2, king, 0, 0, 0, 0, false, false, corpse);
+        s_dialogPresence = false;
+        if (s_dialogPoses) FinishDialogPoses();
+    }
+
+    public static void DialogPose()
+    {
+        var king = Ghost();
+        var net = new NetNode { Opacity=1, RemoteDown=true };
+        var body = king.spr;
+        var head = king.head.headParticleContainer;
+        Draw(net, king, false);
+        Check(king.Label == null && body._animManager.Plays == 0, "ordinary DOWN bypassed combat");
+        Draw(net, king, true);
+        Draw(net, king, true);
+        Check(king.Label == "Peer [KO]" && head.alpha == 0 && body._animManager.Stopped &&
+            body.groupName.Text == "lethalSlam" && body._animManager.Plays == 1, "dialog down or restart");
+        Draw(net, king, false);
+        Check(king.DialogDown.Active, "flash before combat consumed DOWN");
+        Draw(net, king, false, true);
+        Check(king.Label == "Peer" && head.alpha == .6 && body.groupName.Text == "idle", "corpse handoff");
+        Draw(net, king, true);
+        body.groupName = new("run");
+        net.RemoteDown = false;
+        Draw(net, king, true);
+        Check(body.groupName.Text == "run" && king.Label == "Peer" && head.alpha == .6, "UP stole animation");
+        net.RemoteDown = true;
+        body.lib.HasPose = false;
+        Draw(net, king, true);
+        Check(king.Label == "Peer [KO]" && body.groupName.Text == "run" && head.alpha == .6, "missing pose fallback");
+        FinishDialogPoses();
+        Check(!king.DialogDown.Active && king.Label == "Peer" && head.alpha == .6, "no longer presented");
+    }
+
+    public static long DialogFrames(int frames)
+    {
+        var king = Ghost();
+        var net = new NetNode { RemoteDown=true, Opacity=1 };
+        Draw(net, king, true);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i=0; i<frames; ++i) Draw(net, king, true);
+        return GC.GetAllocatedBytesForCurrentThread() - before;
     }
 
     public static long Allocations(int frames)

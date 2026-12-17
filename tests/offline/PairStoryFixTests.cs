@@ -39,7 +39,7 @@ public static partial class PairTests
                 foreach (var s in new[]{wire.Left,wire.Right})
                 {
                     s.BeginContinue();
-                    Equal(tip,File.ReadAllText(Path.Combine(s.Store.Root,"loading")),"ordinary Continue armed the actual G2 marker");
+                    Equal(tip,File.ReadAllText(Path.Combine(s.Store.Root,"loading-v2")),"ordinary Continue armed the actual G2 marker");
                     var writer=new PairStoryStore(s.Store,Coop,Codec);
                     var cursor=StoryCursor.Empty;
                     foreach (var fact in Vine(writer.Player)) cursor=writer.Append(cursor,fact);
@@ -86,7 +86,12 @@ public static partial class PairTests
             True(losing.HasObject(merged.Manifest.Parent!),"stale marker preserved the fork anchoring the original receipts");
             True(losing.HasLocalStory && File.Exists(StoryReceipt(losing,merged.Hash)),"losing PC holds a sealed carry");
             losing.ArmLoad();
-            Equal(merged.Hash,File.ReadAllText(Path.Combine(losing.Root,"loading")),"empty carry retains ordinary PAIR load policy");
+            Equal(merged.Hash,File.ReadAllText(Path.Combine(losing.Root,"loading-v2")),"empty carry retains ordinary PAIR load policy");
+        }
+        using (var retry=f.Store(A.Value[4..],A,B))
+        {
+            Equal(merged.Hash,retry.Head!.Hash,"ordinary interrupted load has one retry");
+            retry.ArmLoad();
         }
         using var cold=f.Store(A.Value[4..],A,B);
         Equal(merged.Manifest.Parent,cold.Head!.Hash,"ordinary interrupted load returned to its prior checkpoint");
@@ -203,7 +208,7 @@ public static partial class PairTests
             Equal(3,Codec.Inspect(cold.Content(PairStore.World)!).Profile.Items,"native profile while cache cannot be written");
             True(cold.StoryBarrier(),"all authoritative receipts are already durable");
             cold.AcceptPlay(tip.Hash,Coop,true); cold.BeginContinue();
-            True(!File.Exists(Path.Combine(cold.Store.Root,"loading")),"Continue on a confirmed story tip needs no writable marker");
+            True(!File.Exists(Path.Combine(cold.Store.Root,"loading-v2")),"Continue on a confirmed story tip needs no writable marker");
             bool restored=false;
             cold.RestoreLocal(Summary.Seed,Summary.Run,(owner,hero)=>{
                 Equal(id,owner,"offline restore owner"); Equal(id==A ? 13 : 24,hero.Fields!.Cells,"offline restore cells"); restored=true;

@@ -503,6 +503,9 @@ namespace DeadCellsMultiplayerMod
                     if (evt == null || string.IsNullOrWhiteSpace(evt.Type))
                         break;
 
+                    if (evt.Traffic != null) Network.NetTrafficDiagnostics.RecordWorker(evt.Traffic);
+                    if (evt.Type == WorkerEventTypes.Traffic) continue;
+
                     if (string.Equals(evt.Type, WorkerEventTypes.Packet, StringComparison.Ordinal))
                     {
                         if (string.IsNullOrWhiteSpace(evt.Payload))
@@ -861,6 +864,17 @@ namespace DeadCellsMultiplayerMod
             }
             return Outbound.TryEnqueueTracked(new SteamWrite(peer, EP2PSend.k_EP2PSendUnreliable, channel, payload, null), out written, out _);
         }
+
+        // Wake directly on channel publication, including a write between TryRead and
+        // this call. Bound silence for the watchdog, warnings and session-fail queue.
+        // Cancel the actual channel wait so timeouts never leave a second reader.
+        internal async Task<bool> WaitForPacketAsync(CancellationToken ct)
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(100);
+            try { return await _packets.Reader.WaitToReadAsync(timeout.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return true; }
+        }
     }
 
     internal static class SteamP2PWorker
@@ -999,6 +1013,8 @@ namespace DeadCellsMultiplayerMod
                     var receiveBuffer = readyEvt.Success ? new byte[SteamMinReceiveBufferBytes] : Array.Empty<byte>();
                     var running = readyEvt.Success;
                     var failedPeers = new HashSet<ulong>();
+                    using var poll = new SteamPollTimer();
+                    long nextTraffic = Environment.TickCount64 + 1000;
                     while (running)
                     {
                         var hadWork = false;
@@ -1035,7 +1051,10 @@ namespace DeadCellsMultiplayerMod
                         }
 
                         if (DrainIncomingPackets(eventWriter, ref receiveBuffer, p2pDebug))
+                        {
+                            poll.Received();
                             hadWork = true;
+                        }
 
                         try
                         {
@@ -1051,10 +1070,16 @@ namespace DeadCellsMultiplayerMod
                         }
 
                         if (!hadWork)
-                            Thread.Sleep(WorkerTickSleepMs);
+                            poll.WaitForPoll(WorkerTickSleepMs);
 
                         if (Volatile.Read(ref commandDone) == 1 && commands.Count == 0)
                             running = false;
+                        if (!running || Environment.TickCount64 >= nextTraffic)
+                        {
+                            if (TakeTraffic() is { } delta)
+                                WriteEvent(eventWriter, new WorkerEvent { Type = WorkerEventTypes.Traffic, Traffic = delta });
+                            nextTraffic = Environment.TickCount64 + 1000;
+                        }
                     }
                 }
                 finally
@@ -1114,6 +1139,17 @@ namespace DeadCellsMultiplayerMod
             }
         }
 
+        // Only the SDK loop owns these totals. A successful command-pipe write
+        // says nothing about retries, rejected sends or a retired recipient.
+        private static WorkerTraffic _traffic = new();
+        private static WorkerTraffic? TakeTraffic()
+        {
+            var delta = _traffic;
+            if (delta.SentBytes == 0 && delta.ReceivedBytes == 0) return null;
+            _traffic = new();
+            return delta;
+        }
+
         private static void HandleOrderedCommand(WorkerCommand command, StreamWriter output, string role,
             ulong host, ulong lobby, ref bool running, HashSet<ulong> failedPeers)
         {
@@ -1128,7 +1164,7 @@ namespace DeadCellsMultiplayerMod
             }
             if (command.Type == WorkerCommandTypes.ConfirmWrites)
             {
-                WriteEvent(output, new WorkerEvent { Type = WorkerEventTypes.WritesConfirmed,
+                WriteEvent(output, new WorkerEvent { Type = WorkerEventTypes.WritesConfirmed, Traffic = TakeTraffic(),
                     SteamId = command.SteamId, Payload = command.Payload, Success = !failedPeers.Contains(command.SteamId) });
                 return;
             }
@@ -1274,6 +1310,8 @@ namespace DeadCellsMultiplayerMod
                 return sendType == EP2PSend.k_EP2PSendUnreliable;
             }
 
+            _traffic.SentLines += Network.NetTrafficDiagnostics.Lines(payloadBytes, true);
+            _traffic.SentBytes += payloadBytes.Length;
             return true;
         }
 
@@ -1327,6 +1365,8 @@ namespace DeadCellsMultiplayerMod
 
                         if (bytesRead == 0 || bytesRead > receiveBuffer.Length)
                             break;
+                        _traffic.ReceivedLines += Network.NetTrafficDiagnostics.Lines(receiveBuffer.AsSpan(0, (int)bytesRead), true);
+                        _traffic.ReceivedBytes += bytesRead;
                         hadPackets = true;
 
                         try { SteamNetworking.AcceptP2PSessionWithUser(remoteSteamId); } catch { }

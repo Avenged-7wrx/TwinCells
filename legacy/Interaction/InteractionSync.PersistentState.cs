@@ -37,13 +37,6 @@ public partial class InteractionSync
     // explicitly rather than relying on whatever Equals/GetHashCode the generated Haxe proxy
     // happens to expose. This matches how the mob registry keys its own per-entity tables.
 
-    /// <summary>Latched mechanisms the host has itself observed activating, by native hook.</summary>
-    private readonly HashSet<VineLadder> _hostActivatedVineLadders =
-        new(ReferenceEqualityComparer.Instance);
-
-    private readonly HashSet<Teleport> _hostOpenedTeleports =
-        new(ReferenceEqualityComparer.Instance);
-
     /// <summary>
     /// Idempotency window for latched mechanisms.
     /// </summary>
@@ -69,8 +62,6 @@ public partial class InteractionSync
 
     private void ClearPersistentInteractionStateForLevel()
     {
-        _hostActivatedVineLadders.Clear();
-        _hostOpenedTeleports.Clear();
         _lastPersistentInteractionApplyTickMs.Clear();
         _lastRemotePlateTriggerTickMs.Clear();
         _lastPersistentInteractionHeartbeatMs = 0;
@@ -83,7 +74,7 @@ public partial class InteractionSync
         var net = LobbySession.NetRef;
         if (net == null || !net.IsAlive || !net.IsHost)
             return;
-        _hostActivatedVineLadders.Add(vineLadder);
+        if (vineLadder._level is { } level) Latches(level, net).Ladders.Add(vineLadder);
     }
 
     private void RememberHostLatchedTeleport(Teleport? teleport)
@@ -93,7 +84,7 @@ public partial class InteractionSync
         var net = LobbySession.NetRef;
         if (net == null || !net.IsAlive || !net.IsHost)
             return;
-        _hostOpenedTeleports.Add(teleport);
+        if (teleport._level is { } level) Latches(level, net).Teleports.Add(teleport);
     }
 
     /// <summary>
@@ -201,10 +192,10 @@ public partial class InteractionSync
 
     private void BroadcastLatchedVineLadders(NetNode net, Level level, InteractionRoom room)
     {
-        if (_hostActivatedVineLadders.Count == 0)
+        if (!_latches.TryGetValue(level, out var state) || state.Ladders.Count == 0)
             return;
 
-        foreach (var vineLadder in _hostActivatedVineLadders)
+        foreach (var vineLadder in state.Ladders)
         {
             if (vineLadder == null)
                 continue;
@@ -222,10 +213,10 @@ public partial class InteractionSync
 
     private void BroadcastLatchedTeleports(NetNode net, Level level, InteractionRoom room)
     {
-        if (_hostOpenedTeleports.Count == 0)
+        if (!_latches.TryGetValue(level, out var state) || state.Teleports.Count == 0)
             return;
 
-        foreach (var teleport in _hostOpenedTeleports)
+        foreach (var teleport in state.Teleports)
         {
             if (teleport == null)
                 continue;

@@ -84,6 +84,66 @@ public static class PositionMotionTests
         True(Math.Abs(Draw(h, 100) - held) < .001, "same-time arrival cannot move the visible pivot");
     }
 
+    public static void TestSteadyRunBetweenPackets(TestContext context)
+    {
+        // 30 Hz POS with a fast poll, both travel directions and uneven render times.
+        // Compare visible speed with the sender's speed, including the frame that gets a new POS.
+        bool smooth = true;
+        foreach (int fps in new[] { 60, 120, 144 })
+        foreach (int sign in new[] { -1, 1 })
+        {
+            var history = new PositionHistory();
+            double previous = 0, lastTime = 0, sum = 0, duration = 0, peak = 0;
+            int slot = 0;
+            for (int frame = 0; frame < 3 * fps; frame++)
+            {
+                double t = (frame + (frame % 3 - 1) * .1) * 1000 / fps;
+                while (true)
+                {
+                    double source = slot * 1000.0 / 30;
+                    double arrival = source + 20 + (slot * 7 % 11) * .25;
+                    if (arrival > t) break;
+                    Sample(history, arrival, source, sign * slot * 8, slot + 1);
+                    slot++;
+                }
+                if (slot == 0) continue;
+                history.Present(At(t), true, 0, 0, 0, null, out double x, out _, out _);
+                if (t >= 500)
+                {
+                    double dt = t - lastTime;
+                    double error = sign * (x - previous) * 1000 / dt - 240;
+                    sum += error * error * dt;
+                    duration += dt;
+                    peak = Math.Max(peak, Math.Abs(.24 * (t - 20) - sign * x));
+                }
+                previous = x;
+                lastTime = t;
+            }
+            double rms = Math.Sqrt(sum / duration);
+            context.Note($"run {fps}Hz dir={sign} speedRms={rms:F2}px/s peakLag={peak:F2}px");
+            smooth &= rms < 100 && peak < 4;
+        }
+        True(smooth, "steady run stalls between adjacent positions or jumps on receipt");
+    }
+
+    public static void TestSteadyRunPredictionLimits(TestContext context)
+    {
+        static double Ahead(double middle, int jitter, Func<int,int,bool>? wall = null)
+        {
+            var h = new PositionHistory();
+            h.Add(Ms(0), 4, 0, 0, 1);
+            h.Add(Ms(33 + jitter), middle, 0, 33, 2);
+            h.Add(Ms(66), 20, 0, 66, 3);
+            for (int t = 66; t < 94; t++) Draw(h, t);
+            True(h.Read(Ms(94), out var x, out _, wall), "missing running pose");
+            return x - 20;
+        }
+        True(Ahead(16, 0) < 3, "braking must not borrow steady travel");
+        True(Ahead(12, 24) < 3, "a compressed batch must keep its ordinary reserve");
+        True(Ahead(12, 0, (x, _) => x == 1) is > 3.99 and < 4, "clip the run at the wall");
+        True(Ahead(12, 0) is > 5 and < 6, "advance through the slot without spending six pixels");
+    }
+
     public static void TestPlayoutBusyHole(TestContext context)
     {
         var h = new PositionHistory();

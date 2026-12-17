@@ -431,7 +431,7 @@
           "path": "parts/10-Lobby/LobbyRefreshRules.cs",
           "sha256": "9D06CC80DFEC7435FEB61CE41B2A0BD85CF701302D8E08887F051E7195163658",
           "to": "source/LobbyRefreshRules.cs",
-          "note": "M1 B8a: re-pointed from src:CoopLobby/LobbyRefreshRules.cs (1DC0B601...) to the ported part; the file is SRC's text unchanged (parts/order.tsv class unchanged), pinned in its CRLF checkout form (.gitattributes eol=crlf; SRC's bytes are LF)"
+          "note": "M1 B8a: re-pointed from src:CoopLobby/LobbyRefreshRules.cs (1DC0B601...) to the ported part; the public snapshot edits comments (parts/order.tsv class edited) and pins the CRLF checkout bytes"
         }
       ],
       "run": {
@@ -970,9 +970,9 @@
         {
           "in": "repo",
           "path": "parts/26-Nameplate/NameplatePatch.cs",
-          "sha256": "8678F0226D3300811D286E30C2BA909EBEF7F7635A2AABF1929A3512A69ACBB7",
+          "sha256": "C3C9ABAE936886AD02B164CA718EDD2784861A8BAE7648AED2DE00C5DA0A3B53",
           "to": "source/NameplatePatch.cs",
-          "note": "M1 B7b: re-pointed from src:CoopNameplateFix/NameplatePatch.cs (95CA006F...) to the ported part (PIN, PROXYV, TARGET, HOOK, GATE; parts/order.tsv), a subject of NameplateSourceGuard only; pinned in its CRLF checkout form. SRC's NameplateProxyFingerprint.cs (3FD88145...) is no longer staged: M1 deletes it (PROXYV)"
+          "note": "M1 B7b: re-pointed from src:CoopNameplateFix/NameplatePatch.cs (95CA006F...) to the ported part (PIN, PROXYV, TARGET, HOOK, GATE; parts/order.tsv), a subject of NameplateSourceGuard only; pinned in its CRLF checkout form. SRC's NameplateProxyFingerprint.cs (3FD88145...) is no longer staged: M1 deletes it (PROXYV). M2 OPT NET-C skips layout on stable labels."
         }
       ],
       "run": {
@@ -1364,13 +1364,13 @@
         {
           "in": "repo",
           "path": "tests/offline/platform/PatchCountersTests.cs",
-          "sha256": "07284DEF115ED58B56B81DCD5075AF5E9EE7EE3E3D18D37DBB1EA346E7E1E284"
+          "sha256": "C2513DDE71FE6BD256F0600F88C7D442ECB136C190012897090F44EEF4976189"
         },
         {
           "in": "repo",
           "path": "tests/offline/platform/SwitchTableTests.cs",
-          "sha256": "4FACB93A056937173D73F26B8CF1F22BD28431CEF965AD4CE6F9715F64ADA7F8",
-          "note": "M2 BETA1 B4: TestSharedLootBetaSwitch and TestSharedLootSurvivesLauncherStrip replace the QA switch test (Shared Loot offered by default, the kill switch TC_SHARED_LOOT_DISABLE, the retired TC_QA_SHARED_LOOT, the 1.0.2 launcher's strip rule); 69 tests in all"
+          "sha256": "29054261950640079C309309FACD2BBAFB8718F882A4D06EF79981FCEB692A36",
+          "note": "M2 BETA1 B4: TestSharedLootBetaSwitch and TestSharedLootSurvivesLauncherStrip replace the QA switch test (Shared Loot offered by default, the kill switch TC_SHARED_LOOT_DISABLE, the retired TC_QA_SHARED_LOOT, the 1.0.2 launcher's strip rule); 69 tests in all; M2 B11 GC: the Describe() counts gain the inner switch COOP_FRAME_GCROOT_DISABLE of row 7 (inner=110)"
         },
         {
           "in": "repo",
@@ -1410,8 +1410,8 @@
         "method": "Run"
       },
       "expect": {
-        "total": 69,
-        "pass": 69,
+        "total": 70,
+        "pass": 70,
         "fail": 0,
         "skip": 0
       }
@@ -1484,7 +1484,7 @@
         {
           "in": "suite",
           "path": "18-SteamInvite/OfflineIntegrationChecks.cs",
-          "sha256": "B0A17948BE6111717024C3D758989253883AB8CEE6401D88549DEEDAD34E9CF8",
+          "sha256": "3F14DF6D56DCB1EA5580EC637BCF8DC346DFDC80A6508510B5849EDF10F01D51",
           "to": "OfflineIntegrationChecks.cs",
           "from": "CoopSteamInviteFix/OfflineIntegrationChecks.cs",
           "alpha2Sha256": "416457E6F357DEECBEACCB118D5833D8F61B58E3D4327EF83A79DF035BE5480C",
@@ -1494,7 +1494,7 @@
         {
           "in": "suite",
           "path": "18-SteamInvite/OfflineFixtureBuilder.cs",
-          "sha256": "7D8252A3036BE104E0DEF4C6F16A01961753F97CBED6A780109526321D95168B",
+          "sha256": "893475A9AD3155D77B8A5115047A8E537E371702A8462608809E2DCF0B6B5528",
           "to": "OfflineFixtureBuilder.cs",
           "from": "CoopSteamInviteFix/OfflineFixtureBuilder.cs",
           "alpha2Sha256": "AD36869475865547E4DEFB02DDF4AF7C0095504BBBC4AAADD9C56F29B7B60552",
@@ -1542,7 +1542,7 @@
         {
           "in": "suite",
           "path": "18-SteamInvite/HostInviteChecks.cs",
-          "sha256": "855D76C9A71BF5C0633149A6FAF70EF5F8886E62B2DAC4C02E4B5234512169ED",
+          "sha256": "83B4FA36D3ED6998827AD7528D5522BF226A0630376C02EA6C871EE3DBACE70E",
           "to": "HostInviteChecks.cs",
           "from": "CoopSteamInviteFix/HostInviteChecks.cs",
           "alpha2Sha256": "1ADB9214997CACE4CEEF4C800C6BDCAC64E6FC6C9B15C50010FABFE163CFF212",
@@ -1552,7 +1552,7 @@
         {
           "in": "suite",
           "path": "18-SteamInvite/OfflineFixtureBuilder.cs",
-          "sha256": "7D8252A3036BE104E0DEF4C6F16A01961753F97CBED6A780109526321D95168B",
+          "sha256": "893475A9AD3155D77B8A5115047A8E537E371702A8462608809E2DCF0B6B5528",
           "to": "OfflineFixtureBuilder.cs",
           "from": "CoopSteamInviteFix/OfflineFixtureBuilder.cs",
           "alpha2Sha256": "AD36869475865547E4DEFB02DDF4AF7C0095504BBBC4AAADD9C56F29B7B60552",

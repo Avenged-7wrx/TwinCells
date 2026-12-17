@@ -229,6 +229,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             s_hostStateAppliesScratch.Clear();
             s_usedTrackedMobsScratch.Clear();
             s_latestPacketSyncIdsScratch.Clear();
+            s_batchPayloadsScratch.Clear();
             var rejectedGeneration = 0;
             var rejectedCount = 0;
             lock (Sync)
@@ -241,10 +242,19 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 for (int i = 0; i < states.Count; i++)
                 {
                     var metadataState = states[i];
-                    if (metadataState.Generation == s_levelIdentityToken &&
-                        !string.IsNullOrWhiteSpace(metadataState.Type))
-                    {
+                    if (metadataState.Generation != s_levelIdentityToken)
+                        continue;
+                    if (!string.IsNullOrWhiteSpace(metadataState.Type))
                         hostMobTypeBySyncId[metadataState.Index] = metadataState.Type;
+
+                    // Empty delta fields inherit independently. An explicit "~" must survive.
+                    if (states.Count > 1 && (!string.IsNullOrEmpty(metadataState.AnimPayload) ||
+                                             !string.IsNullOrEmpty(metadataState.StatePayload)))
+                    {
+                        s_batchPayloadsScratch.TryGetValue(metadataState.Index, out var fields);
+                        if (!string.IsNullOrEmpty(metadataState.AnimPayload)) fields.Anim = metadataState.AnimPayload;
+                        if (!string.IsNullOrEmpty(metadataState.StatePayload)) fields.State = metadataState.StatePayload;
+                        s_batchPayloadsScratch[metadataState.Index] = fields;
                     }
                 }
 
@@ -259,6 +269,13 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                         continue;
 
                     if (BossPartRoster.HasPublication(state.Index) && BirthIsDead(state.Index)) continue;
+                    if ((string.IsNullOrEmpty(state.AnimPayload) || string.IsNullOrEmpty(state.StatePayload)) &&
+                        s_batchPayloadsScratch.TryGetValue(state.Index, out var fields))
+                    {
+                        state = new NetNode.MobStateSnapshot(state.Index, state.X, state.Y, state.Dir, state.Life, state.MaxLife,
+                            fields.Anim ?? string.Empty, state.Type, fields.State ?? string.Empty, state.Generation,
+                            state.Time, state.Dx, state.Dy);
+                    }
                     if (!string.IsNullOrWhiteSpace(state.Type))
                         hostMobTypeBySyncId[state.Index] = state.Type;
 
@@ -370,6 +387,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
             LogRejectedPacketGeneration("hostStateOnClient", rejectedCount, rejectedGeneration);
 
+            s_batchPayloadsScratch.Clear();
             s_usedTrackedMobsScratch.Clear();
             s_latestPacketSyncIdsScratch.Clear();
 
@@ -711,34 +729,33 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 {
                     return;
                 }
+            }
 
+            // A cinematic can defer the phase. Leave the identical next keyframe eligible.
+            if (!TryApplyWithSuppressedClientAffectDirty(mob, safePayload))
+                return;
+
+            lock (Sync)
+            {
                 clientLastAppliedHostAffectPayloadBySyncId[mobSyncId] = safePayload;
                 clientLastAppliedHostAffectMobBySyncId[mobSyncId] = mob;
             }
-
-            RunWithSuppressedClientAffectDirty(() =>
-            {
-                if (BossSyncHelpers.IsBossMob(mob))
-                {
-                    BossStateSync.ApplyBossStateFromPayload(mob, safePayload);
-                    MarkClientBossPresentationLease(mob);
-                    return;
-                }
-
-                ApplyExplicitAffectPayload(mob, safePayload);
-                BossStateSync.ApplyBossStateFromPayload(mob, safePayload);
-            });
         }
 
-        private static void RunWithSuppressedClientAffectDirty(Action action)
+        private static bool TryApplyWithSuppressedClientAffectDirty(Mob mob, string safePayload)
         {
-            if (action == null)
-                return;
-
             suppressClientAffectDirtyDepth++;
             try
             {
-                action();
+                var boss = BossSyncHelpers.IsBossMob(mob);
+                if (!boss)
+                    ApplyExplicitAffectPayload(mob, safePayload);
+
+                if (!BossStateSync.ApplyBossStateFromPayload(mob, safePayload))
+                    return false;
+                if (boss)
+                    MarkClientBossPresentationLease(mob);
+                return true;
             }
             finally
             {
@@ -1219,8 +1236,6 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
             var target = ResolveClientAttackTargetEntity(mob, intent.TargetUserId);
             if (target == null)
-                target = ResolveClientAttackTargetEntity(mob, 0);
-            if (target == null)
                 return;
 
             RegisterClientNetworkAttackExecuted(mob);
@@ -1284,9 +1299,6 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 RegisterClientNetworkAttackExecuted(mob);
                 TrySetClientMobAttackTarget(mob, intent.TargetUserId, intent.AttackDir, forceRetarget: true);
                 TryWakeMobForForcedSimulation(mob);
-                if (ResolveClientAttackTargetEntity(mob, intent.TargetUserId) == null)
-                    TrySetClientMobAttackTarget(mob, 0, intent.AttackDir, forceRetarget: true);
-
                 if (!TryResolveClientExecuteTargetEntity(mob, intent.TargetUserId, out _))
                     return;
 
@@ -1336,9 +1348,6 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 RegisterClientNetworkAttackExecuted(mob);
                 TrySetClientMobAttackTarget(mob, intent.TargetUserId, intent.AttackDir, forceRetarget: true);
                 TryWakeMobForForcedSimulation(mob);
-                if (ResolveClientAttackTargetEntity(mob, intent.TargetUserId) == null)
-                    TrySetClientMobAttackTarget(mob, 0, intent.AttackDir, forceRetarget: true);
-
                 if (!TryResolveClientExecuteTargetEntity(mob, intent.TargetUserId, out _))
                     return;
 
@@ -1416,9 +1425,6 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 RegisterClientNetworkAttackExecuted(mob);
                 TrySetClientMobAttackTarget(mob, intent.TargetUserId, intent.AttackDir, forceRetarget: true);
                 TryWakeMobForForcedSimulation(mob);
-                if (ResolveClientAttackTargetEntity(mob, intent.TargetUserId) == null)
-                    TrySetClientMobAttackTarget(mob, 0, intent.AttackDir, forceRetarget: true);
-
                 if (!TryResolveClientExecuteTargetEntity(mob, intent.TargetUserId, out _))
                     return;
 
@@ -1687,8 +1693,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (mob == null || !IsMobHostileToPlayers(mob))
                 return false;
 
-            if (targetUserId > 0 && TryResolveClientDirectPlayerCombatTarget(mob, targetUserId, out target))
-                return true;
+            if (targetUserId > 0)
+                return TryResolveClientDirectPlayerCombatTarget(mob, targetUserId, out target);
             if (TryGetCurrentClientAttackTarget(mob, out target))
                 return true;
             if (TryGetCurrentClientNemesisTarget(mob, out target))
@@ -1795,23 +1801,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         }
 
         private static Entity? ResolveClientAttackTargetEntity(Mob mob, int targetUserId)
-        {
-            if (!IsMobHostileToPlayers(mob))
-                return null;
-
-            if (targetUserId > 0 && TryResolveClientDirectPlayerCombatTarget(mob, targetUserId, out var directTarget))
-                return directTarget;
-            if (TryGetCurrentClientAttackTarget(mob, out var attackTarget))
-                return attackTarget;
-            if (TryGetCurrentClientNemesisTarget(mob, out var nemesisTarget))
-                return nemesisTarget;
-
-            var detected = ResolveDetectedClientTargetEntity(mob);
-            if (detected != null)
-                return detected;
-
-            return null;
-        }
+            => TryResolveClientExecuteTargetEntity(mob, targetUserId, out var target) ? target : null;
 
         private static bool TryResolveClientDirectPlayerCombatTarget(Mob mob, int targetUserId, out Entity target)
         {
@@ -2399,7 +2389,15 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
             try
             {
-                net!.SendMobStates(toSend);
+                var budget = new StateBatchBudget();
+                var start = 0;
+                for (int i = 0; i < toSend.Count; i++)
+                {
+                    if (!budget.StartNextBatch(toSend[i])) continue;
+                    net!.SendMobStates(toSend.GetRange(start, i - start));
+                    start = i;
+                }
+                net!.SendMobStates(start == 0 ? toSend : toSend.GetRange(start, toSend.Count - start));
             }
             catch (Exception ex)
             {

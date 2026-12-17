@@ -174,7 +174,8 @@ Present, and its `not installed: CoopSyncFixes is not loaded` text stays SRC's f
 | `hookhub.unknown-slot` | g10 | `transpiler report for unknown slot {slot}: sites={n} (ignored)` | a report with a slot no transpilers.tsv row has |
 | `hookhub.unknown-target` | g10 | `transpiler report for unknown slot {slot} on {target}: sites={n} (ignored)` | M1 B7a (gap G3-P-4): a report Matched(slot, n, original) of a transpiler with a row per target whose original is no target of a row of that transpiler (or a slot no row has) |
 | `hookhub.no-slot` | g10 | `transpiler report without a slot: sites={n} (ignored; the build inserts the slot)` | the source form Matched(n) reached run time |
-| `hookhub.hits` | g10 | `hits {counts}` | every 5 s from ModuleHost.Frame: changed counters "<Part>/<kind>/<target>/<method>=+n", at most 20 per line |
+| `hookhub.hits` | g10 | `hits {counts}` | COOP_PROBE=1 every 5 s from ModuleHost.Frame. Changed counters "<Part>/<kind>/<target>/<method>=+n", at most 20 per line |
+| `hookhub.hits-summary` | g10 | `hits changed={n} total={n2}` | Players every 5 s from ModuleHost.Frame. Number of changed keys and sum of deltas. Silent when idle |
 | `hookhub.mob-alias-observer` | g10 | `mob alias observer post-start notifications={count} generation={generation} canCertify={canCertify} channelFallbacks={channelFallbacks}` | With `COOP_PROBE=1`, every 5 s and at exit. Notifications count from the first observed frame. An outstanding native write or an unverified listener list makes `canCertify` false. `channelFallbacks` counts lookups sent to the full scan because of a listener list since observer startup. |
 
 ## Files in coremod/logs

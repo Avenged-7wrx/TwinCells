@@ -40,6 +40,27 @@ namespace dc
     }
 }
 
+namespace dc.haxe.ds
+{
+    public sealed class StringMap
+    {
+        public readonly Dictionary<string,int> Entries = new();
+        public sealed class Keys(Dictionary<string,int> entries)
+        {
+            private Dictionary<string,int>.KeyCollection.Enumerator enumerator = entries.Keys.GetEnumerator();
+            public Func<bool> hasNext => () => enumerator.MoveNext();
+            public Func<dc.String> next => () => enumerator.Current;
+        }
+        public Keys keys() => new(Entries);
+        public void set(dc.String key, object value) => Entries[key.ToString()] = (int)value;
+        public object? get(dc.String key) => Entries.TryGetValue(key.ToString(), out var n) ? n : null;
+        public bool exists(dc.String key) => Entries.ContainsKey(key.ToString());
+        public bool remove(dc.String key) => Entries.Remove(key.ToString());
+    }
+}
+
+namespace dc.tool { public sealed class GameData { public haxe.ds.StringMap gameFlags = new(); } }
+
 namespace dc.hxbit { public sealed class Serializer { } }
 namespace ModCore.Utilities
 {
@@ -53,6 +74,10 @@ namespace dc.pr
 {
     public sealed class Level
     {
+        public int __uid = 25;
+        public bool destroyed;
+        public nint HashlinkPointer => __uid;
+        public EntityList savedEntities = new();
         public Mob? boss;
         public readonly object teamMob = new(), teamHero = new();
         public EntityList entities = new();
@@ -69,6 +94,25 @@ namespace dc.pr
         public static readonly GameClass Class = new();
         public Hero? hero;
         public Level? curLevel;
+        public readonly List<Level> Retained = new();
+        public Levels subLevels => new(Retained);
+        public dc.tool.GameData data = new();
+    }
+
+    public sealed class Levels(List<Level> all)
+    {
+        public int length => all.Count;
+        public Level getDyn(int index) => all[index];
+    }
+
+    public static class Hook_Game
+    {
+        public delegate void orig_serialize(Game game, hxbit.Serializer writer);
+        public delegate void hook_serialize(orig_serialize orig, Game game, hxbit.Serializer writer);
+        public static event hook_serialize? serialize;
+        public delegate void orig_unserialize(Game game, hxbit.Serializer reader);
+        public delegate void hook_unserialize(orig_unserialize orig, Game game, hxbit.Serializer reader);
+        public static event hook_unserialize? unserialize;
     }
 
     public sealed class GameClass { public Game? ME; }

@@ -95,10 +95,11 @@ public static class PairHeaderModelTests
                     if (!archive && tip==dest.Tip) continue;
                     work.Push(Names[tip]); seen.Clear();
                     long floor=preview || dest.Tip==0 ? long.MaxValue : Depth[dest.Tip];
+                    PairManifest? Find(string h) => Has(h) ? Read(h) : null;
                     string? Next() => archive
-                        ? PairExchange.NextArchiveHeader(work,seen,refused,_=>false,Has,Read)
-                        : preview ? PairExchange.NextDirectHeader(work,Names[tip],Has,Read,_=>{})
-                        : PairExchange.NextInt6Header(work,seen,Names[tip],floor,limits,Has,Read,_=>{});
+                        ? PairExchange.NextArchiveHeader(work,seen,refused,_=>false,Find)
+                        : preview ? PairExchange.NextDirectHeader(work,Names[tip],Find,_=>{})
+                        : PairExchange.NextInt6Header(work,seen,Names[tip],floor,limits,Find,_=>{});
                     string? next;
                     while (true)
                     {

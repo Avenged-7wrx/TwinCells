@@ -15,16 +15,29 @@ internal static class NetTrafficDiagnostics
     private static long _budgetDrops;
     private static long _lastFlushTicks;
 
-    public static void RecordSent(int bytes)
+    // Transport payload, including framing. Only datagrams can end a line
+    // without LF. A TCP read can split both a line and a UTF-8 scalar.
+    internal static int Lines(ReadOnlySpan<byte> payload, bool datagram) =>
+        payload.Count((byte)'\n') + (datagram && !payload.IsEmpty && payload[^1] != '\n' ? 1 : 0);
+
+    public static void RecordSent(ReadOnlySpan<byte> payload)
     {
-        Interlocked.Increment(ref _sentLines);
-        Interlocked.Add(ref _sentBytes, Math.Max(0, bytes));
+        Interlocked.Add(ref _sentLines, Lines(payload, true));
+        Interlocked.Add(ref _sentBytes, payload.Length);
     }
 
-    public static void RecordReceived(int bytes)
+    public static void RecordReceived(ReadOnlySpan<byte> payload, bool datagram)
     {
-        Interlocked.Increment(ref _receivedLines);
-        Interlocked.Add(ref _receivedBytes, Math.Max(0, bytes));
+        Interlocked.Add(ref _receivedLines, Lines(payload, datagram));
+        Interlocked.Add(ref _receivedBytes, payload.Length);
+    }
+
+    internal static void RecordWorker(WorkerTraffic batch)
+    {
+        Interlocked.Add(ref _sentLines, batch.SentLines);
+        Interlocked.Add(ref _sentBytes, batch.SentBytes);
+        Interlocked.Add(ref _receivedLines, batch.ReceivedLines);
+        Interlocked.Add(ref _receivedBytes, batch.ReceivedBytes);
     }
 
     public static void RecordSendError()
@@ -43,7 +56,7 @@ internal static class NetTrafficDiagnostics
         var previous = Interlocked.Read(ref _lastFlushTicks);
         if (previous != 0 && now - previous < Stopwatch.Frequency * 5L)
             return;
-        Interlocked.Exchange(ref _lastFlushTicks, now);
+        if (Interlocked.CompareExchange(ref _lastFlushTicks, now, previous) != previous) return;
 
         var sentLines = Interlocked.Exchange(ref _sentLines, 0);
         var sentBytes = Interlocked.Exchange(ref _sentBytes, 0);

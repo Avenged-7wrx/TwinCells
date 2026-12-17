@@ -103,9 +103,9 @@ public static partial class CastleGraphFixture
     }
     static bool Show(object __instance, ref string __result) { __result = Get<string>(__instance, "text"); return false; }
     static bool Pointer(object __instance, ref IntPtr __result)
-    { __result = (IntPtr)RuntimeHelpers.GetHashCode(__instance); return false; }
+    { if (__instance is dc.libs.heaps.slib.AnimManager) animationReads++; __result = (IntPtr)RuntimeHelpers.GetHashCode(__instance); return false; }
     static bool DynamicArray(ref ArrayDyn __result)
-    { __result = Blank<ArrayDyn>(); __result.array = Blank<ArrayObj>(); return false; }
+    { dynamicArrays++; __result = Blank<ArrayDyn>(); __result.array = Blank<ArrayObj>(); return false; }
     static bool Push(ArrayObj __instance, object __0, ref int __result)
     {
         var list = Items.GetOrCreateValue(__instance);
@@ -534,6 +534,7 @@ public static partial class CastleGraphFixture
         Install();
         ModEntry._net = (NetNode)connection;
         RunProfileCases((NetNode)host, ModEntry._net);
+        RunTransitionCases(ModEntry._net);
         Case("Castle hallway", () => Valid(Hallway()));
         Case("Castle reversed ends and reversed node order", () => Valid(Hallway(swap:true)));
         Case("three hallways, ordered parallel doors with distinct IDs, repeat", () => Valid(Hallway(count:3, parallel:true), repeat:true));

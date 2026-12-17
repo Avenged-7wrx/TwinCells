@@ -4,7 +4,8 @@ param(
     [string]$WorkDir = (Join-Path ([IO.Path]::GetTempPath()) "tc-sl3-wire-$PID"),
     [string]$CaptureDir = (Join-Path $PSScriptRoot 'fixtures/sl3-wire'),
     [string]$Capture106Dir,
-    [string]$Capture110Dir
+    [string]$Capture110Dir,
+    [string]$Capture111Dir
 )
 
 $ErrorActionPreference = 'Stop'
@@ -27,7 +28,7 @@ function New-Fixture([int]$protocol, [string]$lobby, [string]$action, [string]$c
     $resume = $action -eq 'Continue'
     $actionCode = if ($resume) { 1 } else { 2 }
     $otherCode = 3 - $actionCode
-    $build = if ($protocol -eq 110) { "TwinCells-0.5.0-beta.1" } else { "TwinCells-0.3.0-alpha.$($protocol - 100)" }
+    $build = if ($protocol -eq 111) { "TwinCells-0.5.1-beta.1" } elseif ($protocol -eq 110) { "TwinCells-0.5.0-beta.1" } else { "TwinCells-0.3.0-alpha.$($protocol - 100)" }
     if ($case -eq 'wrong-build') { $build = 'TwinCells-0.3.0-alpha.4' }
     $id = if ($protocol -eq 103 -or $case -eq 'fixed') { '3e032ba9-f3f8-41dd-b0ab-073114c9ffa0' } else { '12ef658c-e24b-4840-9c2b-18c55de4f02c' }
     # Each build generates its own world for a prepared manual New.
@@ -203,6 +204,9 @@ foreach ($test in @(@{Lobby='Pair'; Case='title-launchmode'}, @{Lobby='Manual'; 
     Test-Comparison "$($test.Lobby) New protocol-106-refuses-105" $reference $candidate $test.Lobby New $false $false 106
     [IO.File]::WriteAllLines($candidate, [string[]]@(New-Fixture 110 $test.Lobby New $test.Case))
     Test-Comparison "$($test.Lobby) New protocol-110" $reference $candidate $test.Lobby New $true $false 110
+    Test-Comparison "$($test.Lobby) New protocol-111-refuses-110" $reference $candidate $test.Lobby New $false $false 111
+    [IO.File]::WriteAllLines($candidate, [string[]]@(New-Fixture 111 $test.Lobby New $test.Case))
+    Test-Comparison "$($test.Lobby) New protocol-111" $reference $candidate $test.Lobby New $true $false 111
 }
 $fixtureCount = $passed + $failed
 Write-Output "wire fixtures passed=$passed failed=$failed total=$fixtureCount"
@@ -273,8 +277,8 @@ foreach ($transport in 'TCP','Steam') {
 $captureCount = $passed + $failed - $capturePassed - $captureFailed
 Write-Output "capture fixtures passed=$($passed - $capturePassed) failed=$($failed - $captureFailed) total=$captureCount"
 
-foreach ($wireVersion in 106,110) {
-    $directory = if ($wireVersion -eq 106) { $Capture106Dir } else { $Capture110Dir }
+foreach ($wireVersion in 106,110,111) {
+    $directory = if ($wireVersion -eq 106) { $Capture106Dir } elseif ($wireVersion -eq 110) { $Capture110Dir } else { $Capture111Dir }
     if (!$directory) { continue }
     foreach ($transport in 'TCP','Steam') {
         foreach ($lobby in 'Pair','Manual') {

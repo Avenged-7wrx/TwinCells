@@ -378,6 +378,7 @@ public sealed partial class NetNode
             int n = await stream.ReadAsync(buf.AsMemory(), ct).ConfigureAwait(false);
             if (n <= 0) return;
             long arrival = MotionNow();
+            DeadCellsMultiplayerMod.Network.NetTrafficDiagnostics.RecordReceived(buf.AsSpan(0, n), datagram: false);
             // A read can end inside a UTF-8 scalar. Only the unfinished line survives
             // between reads, and its prefix has already been scanned for LF.
             int space = Encoding.UTF8.GetMaxCharCount(n);

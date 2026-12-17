@@ -568,6 +568,10 @@ foreach ($e in $entries) {
     $cRows = 'pending: difficulty requires new P1'
   } elseif ($usingM1Archive -and $presenceTarget) {
     $cRows = 'pending: guarded presence requires new P1'
+  } elseif ($usingM1Archive -and $e.Method -ceq 'CoopSyncFixes::PinGeneratedRouteSeed' -and
+            $e.Target -ceq 'DeadCellsMultiplayerMod.GameDataSync::TryWaitApplyRemoteLevelPair(System.String,dc.libs.Rand,System.Int32,System.Int32)') {
+    # The archived counter belongs to the old Seed wrapper, not this Pair call.
+    $cRows = 'pending: eager route pair requires new P1'
   } elseif ($archivedM1 -and $postP1 -and @($e.Counters).Count -gt 0) {
     foreach ($c in $e.Counters) {
       if ($seenKey.Contains("$($c.Text)|$($c.Sub)")) {

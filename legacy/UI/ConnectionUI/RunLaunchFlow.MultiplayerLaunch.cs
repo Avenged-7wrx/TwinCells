@@ -68,7 +68,9 @@ namespace DeadCellsMultiplayerMod
             return false;
         }
 
-        internal static void RememberPendingLaunch(PendingLaunchAction action, bool custom, bool streamEnabled, bool sendToRemote, bool assignNewCoopWorld = true)
+        // A menu click, confirmation or title tween can still be refused. Only the native
+        // New commit may replace the manual slot's id and publish a prepared world.
+        internal static void RememberPendingLaunch(PendingLaunchAction action, bool custom, bool streamEnabled, bool sendToRemote, bool assignNewCoopWorld = false)
         {
             if (sendToRemote && (action != PendingLaunchAction.NewGame || assignNewCoopWorld))
                 PrepareCoopIdentityForPendingLaunch(action);
@@ -612,11 +614,11 @@ namespace DeadCellsMultiplayerMod
             TryLaunchNewGame(screen, custom: false, streamEnabled);
         }
 
-        internal static void TryLaunchContinue(TitleScreen? screen)
+        internal static bool TryLaunchContinue(TitleScreen? screen)
         {
-            if (!TwinCells.Pairs.PairMode.Enabled && !TwinCells.Story.ManualStoryRuntime.CanContinue()) return;
+            if (!TwinCells.Pairs.PairMode.Enabled && !TwinCells.Story.ManualStoryRuntime.CanContinue()) return false;
             if (!TryBeginContinueLaunch())
-                return;
+                return false;
             if (NetRef is { IsHost: false } && RunLaunchCoordinator.GetCurrentRemoteDescriptor() is { } descriptor)
                 RunLaunchCoordinator.MarkLocalLoading(descriptor.Sequence, "client_load_save");
 
@@ -627,10 +629,10 @@ namespace DeadCellsMultiplayerMod
                 var main = dc.Main.Class.ME;
                 if (main != null)
                 {
-                    if (NetRef is { IsHost: false, RestartPending: true }) return;
+                    if (NetRef is { IsHost: false, RestartPending: true }) return false;
                     Mobs.MobsSynchronization.MobsSynchronization.BeforeClientShaderLaunch();
                     main.launchGame(new LaunchMode.LoadSave(), null, 0.8);
-                    return;
+                    return true;
                 }
             }
             catch (Exception ex)
@@ -640,7 +642,8 @@ namespace DeadCellsMultiplayerMod
                 ClearContinueLaunchGuard();
             }
 
-            if (TwinCells.Pairs.PairMode.Enabled) { AbortPairLaunch(); return; }
+            if (TwinCells.Pairs.PairMode.Enabled) { AbortPairLaunch(); return false; }
+            if (_role == NetRole.Client) return false;
             try
             {
                 if (NetRef is not { IsHost: false, RestartPending: true })
@@ -651,6 +654,7 @@ namespace DeadCellsMultiplayerMod
                 _log?.Warning("[NetMod] Continue fallback failed: {Message}", ex.Message);
                 ClearContinueLaunchGuard();
             }
+            return false;
         }
 
         internal static bool TryBeginContinueLaunch()
@@ -723,7 +727,7 @@ namespace DeadCellsMultiplayerMod
             return null;
         }
 
-        internal static void TryLaunchNewGame(TitleScreen? screen, bool custom, bool streamEnabled)
+        internal static bool TryLaunchNewGame(TitleScreen? screen, bool custom, bool streamEnabled)
         {
             SetAuthoritativePendingNewGameLaunch(custom, streamEnabled);
 
@@ -736,7 +740,7 @@ namespace DeadCellsMultiplayerMod
                     _log?.Warning(
                         "[NetMod] Custom Mode launch aborted: TitleScreen user/itemMeta is not ready on host");
                     AbortPairLaunch();
-                    return;
+                    return false;
                 }
             }
 
@@ -749,7 +753,7 @@ namespace DeadCellsMultiplayerMod
                 {
                     _log?.Warning("[NetMod] Custom Mode client launch aborted: Main is unavailable");
                     AbortPairLaunch();
-                    return;
+                    return false;
                 }
 
                 try
@@ -762,17 +766,17 @@ namespace DeadCellsMultiplayerMod
                         custom,
                         streamEnabled,
                         _role);
-                    if (IsRestartInFlight(NetRef)) return;
+                    if (IsRestartInFlight(NetRef)) return false;
                     main.launchGame(new LaunchMode.NewGame(custom, streamEnabled), null, 0.8);
+                    return true;
                 }
                 catch (Exception ex)
                 {
                     if (TwinCells.Pairs.PairMode.Enabled) StorageFailure(ex,true);
                     _log?.Warning("[NetMod] Direct custom-mode client launch failed: {Message}", ex.Message);
                     AbortPairLaunch();
+                    return false;
                 }
-
-                return;
             }
 
             if (screen != null)
@@ -788,33 +792,40 @@ namespace DeadCellsMultiplayerMod
                         custom,
                         streamEnabled,
                         _role);
-                    if (NetRef is { IsHost: false, RestartPending: true }) return;
+                    if (NetRef is { IsHost: false, RestartPending: true }) return false;
                     screen.startNewGame(custom);
-                    return;
+                    return true;
                 }
                 catch (Exception ex)
                 {
-                    if (TwinCells.Pairs.PairMode.Enabled) { StorageFailure(ex,true); return; }
+                    if (TwinCells.Pairs.PairMode.Enabled) { StorageFailure(ex,true); return false; }
+                    if (_role == NetRole.Client)
+                    {
+                        _log?.Warning("[NetMod] Client startNewGame failed: {Message}", ex.Message);
+                        return false;
+                    }
                     _log?.Warning("[NetMod] startNewGame failed, falling back to direct launch: {Message}", ex.Message);
                 }
             }
 
             var fallbackMain = dc.Main.Class.ME;
-            if (fallbackMain == null) { AbortPairLaunch(); return; }
+            if (fallbackMain == null) { AbortPairLaunch(); return false; }
 
             try
             {
                 if (_role == NetRole.Client && _structuredLaunchExecuteSequence > 0)
                     NotifyClientLaunchQueued(_structuredLaunchExecuteSequence);
 
-                if (NetRef is { IsHost: false, RestartPending: true }) return;
+                if (NetRef is { IsHost: false, RestartPending: true }) return false;
                 fallbackMain.launchGame(new LaunchMode.NewGame(custom, streamEnabled), null, 0.8);
+                return true;
             }
             catch (Exception ex)
             {
                 if (TwinCells.Pairs.PairMode.Enabled) StorageFailure(ex,true);
                 _log?.Warning("[NetMod] Direct new-game launch failed: {Message}", ex.Message);
                 AbortPairLaunch();
+                return false;
             }
         }
 
@@ -884,7 +895,7 @@ namespace DeadCellsMultiplayerMod
                 _authoritativePendingNewGameStreamEnabled = action == PendingLaunchAction.NewGame && launchStreamEnabled;
                 RunLaunchCoordinator.SetPendingLaunchIntent(action, launchCustom, launchStreamEnabled);
                 // Opening Custom Mode announces custom=true before CGDATA exists. Clear readiness
-                // until the host's saved customGameData file arrives — but only if we have not
+                // until the host's saved customGameData file arrives вЂ” but only if we have not
                 // already received that file. This announcement is re-published by the host launch
                 // beacon, and unconditionally clearing readiness there would revoke a prerequisite
                 // the client had already satisfied, on every beat, forever.
@@ -954,17 +965,11 @@ namespace DeadCellsMultiplayerMod
         }
 
         /// <summary>
-        /// How long the client prefers to wait for the host's level graph before starting anyway.
+        /// How long to prefer the pushed graph before TickMenu starts requesting the pair.
         /// </summary>
         /// <remarks>
-        /// Waiting for the graph in the LOBBY was a design inversion. The graph is consumed during
-        /// the client's own LevelGen pass, which already blocks for it (see
-        /// Hook_LevelGen_generateGraph), so gating the lobby on it only delayed the client's load
-        /// without adding any guarantee — and turned "the graph for this exact level id never got
-        /// cached" into "the client never leaves the main menu", with no error and no recovery.
-        /// The gate is now a bounded preference: if the graph is already here we start immediately
-        /// with everything in hand; if it is not, we still start and let the generation-time wait
-        /// (which is where the data is actually needed) do its job.
+        /// The bounded seed and graph deadlines run on menu ticks after this grace period.
+        /// A first level cannot yield once the native world factory starts.
         /// </remarks>
         internal const int ClientLevelGraphPreferenceGraceMs = 5000;
         internal static long _clientLevelGraphWaitStartedTicks;
@@ -972,9 +977,9 @@ namespace DeadCellsMultiplayerMod
         /// Sticky for the current launch once the grace window expires.
         /// </summary>
         /// <remarks>
-        /// This predicate is evaluated at least twice per frame — once to arm
+        /// This predicate is evaluated at least twice per frame вЂ” once to arm
         /// (<see cref="ReevaluateClientLaunchArmLocked"/>) and once to claim
-        /// (<see cref="TryClaimClientAutoStartLocked"/>) — so it MUST be idempotent. A
+        /// (<see cref="TryClaimClientAutoStartLocked"/>) вЂ” so it MUST be idempotent. A
         /// non-sticky expiry would report "ready" to the arming call, restart its own timer, and
         /// then report "not ready" to the claim a microsecond later, arming and disarming forever
         /// on a 5s cycle without ever launching. Cleared with the rest of the launch state.
@@ -1050,8 +1055,7 @@ namespace DeadCellsMultiplayerMod
 
             _clientLevelGraphWaitExpired = true;
             _log?.Information(
-                "[NetMod][RunLaunch] Starting without a pre-cached host level graph after {Ms}ms; " +
-                "LevelGen will wait for the authoritative graph instead",
+                "[NetMod][RunLaunch] Host level graph still missing after {Ms}ms, requesting it on menu ticks",
                 waited);
             return true;
         }
@@ -1087,11 +1091,11 @@ namespace DeadCellsMultiplayerMod
 
         /// <summary>
         /// <paramref name="screen"/> is optional: the title screen is only a convenience entry
-        /// point. If the weak reference to it has been collected, the launch still has to happen —
-        /// both branches below fall back to Main.launchGame — because the alternative is a client
+        /// point. If the weak reference to it has been collected, the launch still has to happen вЂ”
+        /// both branches below fall back to Main.launchGame вЂ” because the alternative is a client
         /// that holds a fully valid authoritative launch and never leaves the menu.
         /// </summary>
-        internal static void TryAutoStartPendingLaunch(TitleScreen? screen)
+        internal static bool TryAutoStartPendingLaunch(TitleScreen? screen)
         {
             // The profile also needs to precede a launch that wins the race with the main-thread inbox.
             if (RunLaunchCoordinator.GetCurrentRemoteDescriptor() is { } descriptor)
@@ -1107,13 +1111,9 @@ namespace DeadCellsMultiplayerMod
                 streamEnabled = intent.StreamEnabled;
             }
 
-            if (action == PendingLaunchAction.LoadSave)
-            {
-                TryLaunchContinue(screen);
-                return;
-            }
-
-            TryLaunchNewGame(screen, custom, streamEnabled);
+            return action == PendingLaunchAction.LoadSave
+                ? TryLaunchContinue(screen)
+                : TryLaunchNewGame(screen, custom, streamEnabled);
         }
     }
 }

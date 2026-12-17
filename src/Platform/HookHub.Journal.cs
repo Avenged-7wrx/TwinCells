@@ -13,7 +13,7 @@
 //     another module removed is a takeover (1.4 item 7) and also a no-op. Every step is tried; the result names the first
 //     step that threw. The rollback runs after the outer Patch call has returned (never from inside a transpiler report).
 //   * Adoption (1.4 item 8): Begin snapshots Harmony's patch table, Commit diffs it; a patch that appeared during the
-//     transaction and that no record holds is adopted: journaled for rollback, counted as adopted=<n> and logged.
+//     transaction is adopted only for the worker's known parent owner. Other concurrent owners retain their patches.
 //   * Transpiler slots (D-M1-22): Configure gives the rows of build/transpilers.tsv; each reported row is one slot with a
 //     TranspilerSlotState (TranspilerExpect.cs). Patch decides a slot when the slot's own transpiler reports inside that
 //     Patch call (the owner's own install of it, in its transaction or late); a slot that did not report there, or reported
@@ -319,7 +319,7 @@ namespace TwinCells.Platform
             {
                 if (s_open != module || !s_journals.TryGetValue(module, out var j))
                     throw new InvalidOperationException("HookHub.Commit(" + module + ") without its open transaction");
-                // adoption: a patch that appeared during the transaction and that no record holds
+                // The worker installs its parent patches directly. A table delta alone is not ownership.
                 var held = new HashSet<string>(s_all.Where(r => r.Kind == RecordKind.Harmony && r.State != RecordState.RolledBack).Select(r => TableKey(r.Target!, r.PatchKind, r.Owner, r.PatchMethod!)), StringComparer.Ordinal);
                 foreach (var e in now.Except(j.Snapshot ?? new HashSet<string>(), StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal))
                 {
@@ -951,6 +951,8 @@ namespace TwinCells.Platform
                 if (!s_tableObjects.TryGetValue(tableKey, out o))
                     return null;
             var parts = tableKey.Split('|');
+            if (j.Module != ModuleId.SteamInvite || parts[2] != "local.deadcells.steaminvite.parent.1")
+                return null;
             var rec = new Record
             {
                 Seq = ++s_seq, Module = j.Module, Kind = RecordKind.Harmony, PatchKind = parts[1], Harmony = new Harmony(parts[2]), Owner = parts[2], Target = o.Target,

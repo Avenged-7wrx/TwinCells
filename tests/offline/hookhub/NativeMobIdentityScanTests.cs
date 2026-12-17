@@ -23,12 +23,15 @@ namespace TwinCells.Tests.Offline
             new(ReferenceEqualityComparer.Instance);
         private static object? s_repatchOnRead;
         private static Action? s_repatch;
+        private static Action? s_afterComparison;
         private static object? s_throwOnRead;
         private static int s_pointerReads;
         private static int s_foreignCalls;
         private static Action<object>? s_afterLevelCheck;
 
-        public static void TestRegistryScanMatchesUnfilteredSelection(TestContext context) => Replay(context, null);
+        // Run-MobAliasReplay -RegistryScan isolates the two live predicate calls
+        // from tier replacement while Harmony rebuilds the patched comparator.
+        public static void ReplayRegistryScan(TestContext context) => Replay(context, null);
         // Run-MobAliasReplay loads the supplied DLL in a fresh process for each side.
         public static void ReplayEnsure(TestContext context, bool optimized) => Replay(context, optimized);
 
@@ -281,13 +284,38 @@ namespace TwinCells.Tests.Offline
                 var b = Mob(2);
                 var netIds = new[] { 72, 41 };
                 native.Patch(getPointer, prefix: Patch(nameof(InterceptPointer)));
+                // Start the foreign writer during candidate 1, but never wait inside
+                // the very detour it is replacing. NativeIdentity catches getter errors,
+                // including a worker timeout. Rendezvous after the call returns, before
+                // Scan consumes its result or can compare candidate 2.
+                var scan = ms.Assembly.GetType(ms.Namespace + ".TrackedMobAliasCache", true)!.GetMethod("Scan", Static)!;
+                var observer = new Harmony("TwinCells.Offline.ScanBoundary");
+                Task? writer = null;
                 s_repatchOnRead = probe;
-                s_repatch = () => foreign.Patch(comparator, postfix: Patch(nameof(ForeignPostfix)));
+                s_repatch = () => writer = Task.Factory.StartNew(
+                    () => foreign.Patch(comparator, postfix: Patch(nameof(ForeignPostfix))),
+                    System.Threading.CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                s_afterComparison = () =>
+                {
+                    s_afterComparison = null;
+                    TestContext.True(writer != null, "first comparison triggered the patch worker");
+                    writer!.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+                    context.Note("worker joined after first comparison");
+                };
                 s_foreignCalls = 0;
-                // The first comparison pauses while a worker installs the postfix for the next candidate.
-                Run("foreign postfix installed mid-scan", probe, new[] { a, b }, netIds, 1, 41, 2,
-                    stale: true, beforeCacheHit: foreign.UnpatchSelf);
-                TestContext.Equal(1, s_foreignCalls, "foreign postfix ran on the next live comparison");
+                try
+                {
+                    observer.Patch(scan, transpiler: Patch(nameof(ObserveComparisons)));
+                    Run("foreign postfix installed mid-scan", probe, new[] { a, b }, netIds, 1, 41, 2,
+                        stale: true, beforeCacheHit: foreign.UnpatchSelf);
+                    TestContext.True(s_afterComparison == null, "observed the live comparison boundary");
+                    TestContext.Equal(1, s_foreignCalls, "foreign postfix ran on the next live comparison");
+                }
+                finally
+                {
+                    s_afterComparison = null;
+                    observer.UnpatchSelf();
+                }
 
                 foreign.Patch(csf.GetMethod("NativeIdentity", Static)!, prefix: Patch(nameof(ForeignIdentityPrefix)));
                 Run("foreign patch on CSF prefix", probe, new[] { a, b }, netIds, 1, 41, 0,
@@ -389,12 +417,27 @@ namespace TwinCells.Tests.Offline
             return false;
         }
 
+        private static void AfterComparison() => s_afterComparison?.Invoke();
+
+        // Leave the actual predicate and its Boolean result on the original path.
+        private static IEnumerable<CodeInstruction> ObserveComparisons(IEnumerable<CodeInstruction> instructions)
+        {
+            foreach (var instruction in instructions)
+            {
+                yield return instruction;
+                if (instruction.opcode == System.Reflection.Emit.OpCodes.Call &&
+                    instruction.operand is MethodInfo { Name: "AreLikelySameNativeMobProxy" })
+                    yield return new CodeInstruction(System.Reflection.Emit.OpCodes.Call,
+                        typeof(NativeMobIdentityScanTests).GetMethod(nameof(AfterComparison), Static));
+            }
+        }
+
         private static void InterceptPointer(object __instance)
         {
             if (ReferenceEquals(__instance, s_repatchOnRead))
             {
                 s_repatchOnRead = null;
-                PatchOnWorker(s_repatch!);
+                s_repatch!();
             }
             if (ReferenceEquals(__instance, s_throwOnRead) && ++s_pointerReads == 1)
                 throw new InvalidOperationException("injected first pointer read failure");

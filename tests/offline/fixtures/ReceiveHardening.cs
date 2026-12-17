@@ -10,6 +10,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
+using System.Threading.Channels;
 using System.Threading.Tasks;
 using DeadCellsMultiplayerMod;
 using HarmonyLib;
@@ -234,6 +235,50 @@ public static class ReceiveHardening
         Check(trailing == 0 && warning.Contains("USER") && !warning.Contains("truncated-tail") &&
             warning.Contains(faultFirst ? Fault[..128] : "USER|2|async"), "dispatch preview / suffix");
         Console.WriteLine($"HOST-03 host={host} steam={steam} faultFirst={faultFirst} cancel=propagated trailing={trailing}");
+    }
+
+    // A real worker channel and receiver, without a Steam process or a pipe.
+    public static void WorkerWake(NetNode node, bool host)
+    {
+        if (host) AddPeer(node, true, 2);
+        else Set(node, "_steamHostId", new CSteamID(101));
+        int id = host ? 2 : 1, lane = host ? 0 : 1;
+        var loop = typeof(NetNode).GetMethod("SteamBridgeLoopCore", Inst)!;
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            var bridge = (SteamP2PWorkerBridge)RuntimeHelpers.GetUninitializedObject(typeof(SteamP2PWorkerBridge));
+            var input = Channel.CreateBounded<SteamP2PWorkerPacket>(new BoundedChannelOptions(4096)
+                { SingleReader = true, SingleWriter = true, AllowSynchronousContinuations = false });
+            Set(bridge, "_packets", input);
+            Set(bridge, "_warnings", new ConcurrentQueue<string>());
+            Set(bridge, "_sessionFailSteamIds", new ConcurrentQueue<ulong>());
+            Set(node, "_steamBridge", bridge);
+            using var stop = new CancellationTokenSource();
+            var task = (Task)loop.Invoke(node, [stop.Token])!;
+            try
+            {
+                if (attempt == 0)
+                {
+                    stop.Cancel();
+                    try { task.WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult(); }
+                    catch (OperationCanceledException) { }
+                    Check(task.IsCompleted && !task.IsFaulted, "idle cancellation");
+                    continue;
+                }
+                Thread.Sleep(225); // silence longer than two watchdog ticks
+                Check(!task.IsCompleted, "silent worker retired");
+                Check(input.Writer.TryWrite(new((ulong)id * 101, 1 - lane, "USER|2|wrong")), "sentinel");
+                for (int i = 0; i < 300; i++)
+                    Check(input.Writer.TryWrite(new((ulong)id * 101, lane, $"USER|{id}|P{i}")), "write");
+                input.Writer.Complete();
+                task.WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
+                for (int i = 0; i < 300; i++)
+                    Check(node.RunOneReceive(false) == $"USER|{id}|P{i}", "packet loss or reordering");
+                Check(node.RunOneReceive(false) == null, "wrong channel or duplicate");
+                Console.WriteLine($"NET-14 host={host} idle cancel, replacement, silence, wrong lane, FIFO=300, drained EOF");
+            }
+            finally { stop.Cancel(); }
+        }
     }
 
     static int stuckChannel, offers, discards;

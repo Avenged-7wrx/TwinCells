@@ -389,8 +389,21 @@ public sealed partial class NetNode
 
         if (_role == NetRole.Client && !await AwaitClientPublication(ct).ConfigureAwait(false))
             return;
+        // Only the SDK reader needs a dedicated sleeping thread. In worker mode the
+        // event pipe already has a reader and the channel can wake this task directly.
+        if (bridge is SteamP2PInProcessBridge)
+            await Task.Factory.StartNew(() => ReadSteamPackets(bridge, ct), ct,
+                TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap().ConfigureAwait(false);
+        else
+            await ReadSteamPackets(bridge, ct).ConfigureAwait(false);
+    }
+
+    private async Task ReadSteamPackets(ISteamP2PBridge bridge, CancellationToken ct)
+    {
         _lastSteamPacketReceivedTicks = Stopwatch.GetTimestamp();
         var expectedChannel = _role == NetRole.Host ? SteamP2PChannelClientToHost : SteamP2PChannelHostToClient;
+        var worker = bridge as SteamP2PWorkerBridge;
+        using var poll = bridge is SteamP2PInProcessBridge ? new SteamPollTimer() : null;
 
         while (!ct.IsCancellationRequested && !_disposed)
         {
@@ -537,8 +550,22 @@ public sealed partial class NetNode
                 }
             }
 
-            if (!hasPacket)
-                await Task.Delay(8, ct).ConfigureAwait(false);
+            if (hasPacket)
+                poll?.Received();
+            else if (worker != null)
+            {
+                if (!await worker.WaitForPacketAsync(ct).ConfigureAwait(false))
+                    return; // closed and drained
+            }
+            else
+            {
+                // Ingress currently completes inline. If a future asynchronous dispatch
+                // resumes on the pool, leave that thread free while waiting as well.
+                if (poll != null && !Thread.CurrentThread.IsThreadPoolThread)
+                    poll.WaitForPoll(6);
+                else
+                    await Task.Delay(6, ct).ConfigureAwait(false);
+            }
         }
     }
 

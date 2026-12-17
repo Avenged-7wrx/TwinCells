@@ -5,7 +5,8 @@ using System.IO;
 namespace TwinCells.Platform.Haptics;
 
 internal enum SoundFamily { None, Step, Land, DoorOpen, DoorKick, Elevator, Hit, Explosion, Gold,
-    Jump, Roll, Ledge, DoorBreak, LiftStart, LiftChain, LiftStop, Teleport, Chest }
+    Jump, Roll, Ledge, DoorBreak, LiftStart, LiftChain, LiftStop, Teleport, Chest, Cell, Item, Scroll, Parry, Stomp,
+    Flask, Dive, Climb, BreakFloor, Vine, Flame, Lightning, Thunder, Whip, Charge, Trap, Weather, Clock, Bank, Splat, Alive }
 
 // Conversion runs on a worker. A and B have independent end trims and peak normalization.
 internal static class SoundDsp
@@ -13,15 +14,47 @@ internal static class SoundDsp
     internal const int Rate = 48000;
     private static int Ms(int ms) => ms * 48;
 
-    internal static float[] Build(float[] pcm, int channels, SoundFamily family, bool ownerLevel, out int trim)
+    // Owned by one SoundBank worker. Capture limits its input to 650 ms (31,200 resampled frames).
+    // RMS, mono, DC weight and hybrid are disjoint phases. Only wave is accumulated into.
+    internal sealed class Workspace
+    {
+        internal double[] Mono = [], Envelope = [], Novelty = [], Wave = [];
+
+        internal void Ensure(int frames)
+        {
+            if (Mono.Length >= frames) return;
+            Mono = new double[frames];
+            Envelope = new double[frames];
+            Novelty = new double[frames];
+            Wave = new double[frames];
+        }
+    }
+
+    internal static float[] Build(float[] pcm, int channels, SoundFamily family, bool ownerLevel, out int trim,
+        Workspace? scratch = null)
     {
         if (family == SoundFamily.None || (uint)family >= (uint)Profiles.Length)
             throw new InvalidDataException("Sound family has no conversion profile.");
-        int onset = Onset(pcm, channels);
+        scratch ??= new Workspace();
+        scratch.Ensure(pcm.Length / channels);
+        int onset = Onset(pcm, channels, scratch.Mono);
         trim = Math.Max(0, onset - Ms(1));
-        float[] a = Variant(pcm, channels, onset, trim, family, true);
-        float[] b = Variant(pcm, channels, onset, trim, family, false);
-        var samples = Hybrid(a, b, Profiles[(int)family].Peak);
+        float[] a = Variant(pcm, channels, onset, trim, family, true, scratch);
+        float[] b = Variant(pcm, channels, onset, trim, family, false, scratch);
+        var samples = Hybrid(a, b, Profiles[(int)family].Peak, scratch.Mono);
+        if (family == SoundFamily.Flask)
+        {
+            // Conversion worker only. Re-use the admitted potion's short
+            // onset, with two softer taps. Preserve its initial trim.
+            var taps = new float[samples.Length + Ms(108)];
+            for (int i = 0; i < samples.Length; i++)
+            {
+                taps[i] = samples[i];
+                taps[i+Ms(55)] = .88f*samples[i];
+                taps[i+Ms(108)] = .67f*samples[i];
+            }
+            samples = taps;
+        }
         if (ownerLevel) OwnerGain(samples);
         return samples;
     }
@@ -52,7 +85,7 @@ internal static class SoundDsp
             for (int i = 0; i < data.Length; i++) data[i] *= (float)(.89999 / peak);
     }
 
-    private static float[] Hybrid(float[] a, float[] b, double peak)
+    private static float[] Hybrid(float[] a, float[] b, double peak, double[] buffer)
     {
         int aFrames = a.Length, bFrames = b.Length;
         int frames = Math.Max(aFrames, bFrames);
@@ -61,7 +94,7 @@ internal static class SoundDsp
         for (int i = 0; i < bFrames; i++) maxB = Math.Max(maxB, Math.Abs(b[i]));
         if (maxA <= 0 || maxB <= 0 || !(peak > 0 && peak <= 0.9)) throw new InvalidDataException("Empty source clip or bad peak.");
 
-        var x = new double[frames];
+        var x = buffer.AsSpan(0, frames);
         double max = 0;
         for (int i = 0; i < frames; i++)
         {
@@ -74,8 +107,8 @@ internal static class SoundDsp
         double norm = Math.Tanh(2.0);
         for (int i = 0; i < frames; i++) x[i] = Math.Tanh(2.0 * x[i] / max) / norm;
 
-        int first = Array.FindIndex(x, v => v != 0);
-        int last = Array.FindLastIndex(x, v => v != 0);
+        int first = x.IndexOfAnyExcept(0.0);
+        int last = x.LastIndexOfAnyExcept(0.0);
         if (first < 0 || last <= first) throw new InvalidDataException("No signal in the hybrid clip.");
 
         // Remove DC with a window that is zero at both ends, so the exact-zero lead-in and the tail stay clean.
@@ -113,17 +146,15 @@ internal static class SoundDsp
 
     // First trailing 0.75 ms RMS window to reach 6% of the loudest window (-24.4 dB).
     // The small absolute floor prevents reporting numerical noise as activity.
-    internal static int Onset(float[] samples, int channels, int channelOffset = 0, int channelCount = 0)
+    private static int Onset(float[] samples, int channels, double[] rmsSquared)
     {
-        int count = channelCount == 0 ? channels : channelCount;
         int frames = samples.Length / channels;
         const int window = 36;
-        var rmsSquared = new double[frames];
         double running = 0;
         double peak = 0;
         for (int i = 0; i < frames; i++)
         {
-            for (int ch = channelOffset; ch < channelOffset + count; ch++)
+            for (int ch = 0; ch < channels; ch++)
             {
                 double sample = samples[i * channels + ch];
                 running += sample * sample;
@@ -133,13 +164,13 @@ internal static class SoundDsp
                     running -= past * past;
                 }
             }
-            rmsSquared[i] = running / (window * count);
+            rmsSquared[i] = running / (window * channels);
             peak = Math.Max(peak, rmsSquared[i]);
         }
         double threshold = Math.Max(0.0007 * 0.0007, peak * 0.06 * 0.06);
-        int result = Array.FindIndex(rmsSquared, value => value >= threshold);
-        if (result < 0) throw new InvalidDataException("No signal above the onset threshold.");
-        return result;
+        for (int i = 0; i < frames; i++)
+            if (rmsSquared[i] >= threshold) return i;
+        throw new InvalidDataException("No signal above the onset threshold.");
     }
 
     private sealed record Profile(double Peak, double StartHz, double EndHz, int BurstMs, double BodyHz, int BodyMs, double ClickHz);
@@ -158,17 +189,37 @@ internal static class SoundDsp
         new(.48,55,55,57,85,50,205),
         new(.25,46,72,70,0,0,190), new(.11,145,145,19,205,15,205), new(.29,50,50,58,170,24,170),
         new(.21,90,200,65,0,0,200), new(.17,120,120,36,195,15,195),
+        new(.15,160,205,30,0,0,205), new(.19,130,130,34,130,65,200),
+        new(.23,125,190,77,125,32,190), new(.44,210,210,25,92,49,220), new(.62,43,43,100,86,40,130),
+        new(.23,105,80,40,0,0,120), new(.66,83,38,145,110,18,165), new(.22,135,105,37,0,0,156),
+        new(.66,74,35,150,117,39,180), new(.30,82,138,235,0,0,170),
+        new(.31,83,112,185,69,120,181), new(.36,145,190,204,82,145,210),
+        new(.31,145,175,218,87,150,200), new(.30,165,105,106,108,58,214),
+        new(.26,72,133,244,72,125,155),
+        new(.18,188,114,55,96,39,212),
+        new(.16,31,45,375,37,180,134), new(.14,130,89,150,89,73,202), new(.14,130,89,150,89,73,202),
+        new(.42,75,47,90,90,130,204), new(.33,55,126,205,101,110,184),
     };
 
-    private static float[] Variant(float[] samples, int channels, int onset, int trim, SoundFamily family, bool filtered)
+    private static float[] Variant(float[] samples, int channels, int onset, int trim, SoundFamily family, bool filtered,
+        Workspace scratch)
     {
         Profile profile = Profiles[(int)family];
         bool loop = family == SoundFamily.Elevator;
-        int frames = Math.Min(Ms(loop ? 2000 : family == SoundFamily.LiftChain ? 40 : family == SoundFamily.Teleport ? 65 : 600), samples.Length / channels - trim);
+        int frames = Math.Min(Ms(family switch {
+            SoundFamily.Elevator => 2000, SoundFamily.LiftChain => 40, SoundFamily.Teleport => 65,
+            SoundFamily.Cell => 55, SoundFamily.Item => 75, SoundFamily.Scroll => 110,
+            SoundFamily.Parry => 65, SoundFamily.Stomp => 140, SoundFamily.Flask => 42,
+            SoundFamily.Dive => 145, SoundFamily.Climb => 40, SoundFamily.BreakFloor => 150,
+            SoundFamily.Vine => 235, SoundFamily.Whip => 110, SoundFamily.Charge => 245,
+            SoundFamily.Flame or SoundFamily.Lightning or SoundFamily.Thunder => 300, SoundFamily.Trap => 60,
+            SoundFamily.Weather => 380, SoundFamily.Clock or SoundFamily.Bank => 150,
+            SoundFamily.Splat => 90, SoundFamily.Alive => 205, _ => 600
+        }), samples.Length / channels - trim);
         if (loop && frames != Ms(2000)) throw new InvalidDataException("Source does not span the elevator excerpt.");
-        var mono = new double[frames];
-        var envelope = new double[frames];
-        var novelty = new double[frames];
+        var mono = scratch.Mono.AsSpan(0, frames);
+        var envelope = scratch.Envelope.AsSpan(0, frames);
+        var novelty = scratch.Novelty.AsSpan(0, frames);
         var low1 = Biquad.LowPass(225, 0.5411961);
         var low2 = Biquad.LowPass(225, 1.306563);
         var dc = Biquad.HighPass(28);
@@ -192,7 +243,8 @@ internal static class SoundDsp
         }
         if (maxEnvelope <= 0 || first >= frames) throw new InvalidDataException("No audio in the conversion window.");
 
-        var wave = new double[frames];
+        var wave = scratch.Wave.AsSpan(0, frames);
+        wave.Clear();
         double lowPeak = 0;
         for (int i = first; i < frames; i++) lowPeak = Math.Max(lowPeak, Math.Abs(mono[i]));
         for (int i = first; i < frames; i++)
@@ -230,7 +282,7 @@ internal static class SoundDsp
             while (end > first && Math.Abs(wave[end]) < quiet) end--;
             frames = Math.Min(frames, end + Ms(7) + 1);
         }
-        return Finish(wave, first, frames, profile.Peak);
+        return Finish(wave, first, frames, profile.Peak, mono);
     }
 
     private static double Follow(double current, double value, double attackMs, double releaseMs)
@@ -239,8 +291,8 @@ internal static class SoundDsp
         return current + (value - current) / (time * (Rate / 1000));
     }
 
-    private static void Burst(double[] wave, int start, double startHz, double endHz, int lengthMs, double amplitude,
-        double[]? envelope = null, double maxEnvelope = 1)
+    private static void Burst(Span<double> wave, int start, double startHz, double endHz, int lengthMs, double amplitude,
+        ReadOnlySpan<double> envelope = default, double maxEnvelope = 1)
     {
         int length = Ms(lengthMs);
         double phase = 0;
@@ -249,16 +301,15 @@ internal static class SoundDsp
             double fraction = i / (double)length;
             double attack = Math.Min(1, i / 32.0);
             double release = (1 - fraction) * (1 - fraction);
-            double level = envelope == null ? 1 : Math.Sqrt(envelope[start + i] / maxEnvelope);
+            double level = envelope.IsEmpty ? 1 : Math.Sqrt(envelope[start + i] / maxEnvelope);
             wave[start + i] += amplitude * attack * release * level * Math.Sin(phase);
             phase += 2 * Math.PI * (startHz + (endHz - startHz) * fraction) / Rate;
         }
     }
 
-    private static float[] Finish(double[] wave, int first, int frames, double target)
+    private static float[] Finish(Span<double> wave, int first, int frames, double target, Span<double> weight)
     {
         double sum = 0, weightSum = 0;
-        var weight = new double[frames];
         for (int i = first; i < frames; i++)
         {
             double fade = Math.Min(1, (frames - 1 - i) / (double)Ms(5));

@@ -49,14 +49,42 @@ internal sealed partial class PairStore
         return Path.Combine(Root, "headers", hash);
     }
 
-    internal byte[] HeaderBytes(string hash)
+    // Only the loose archive is replaceable. A damaged object manifest goes
+    // through normal generation verification, never into header quarantine.
+    private byte[]? ArchivedHeader(string hash, string path)
+    {
+        lock (StoryGate)
+        {
+            if (!File.Exists(path)) return null;
+            try
+            {
+                var bytes = PairFiles.Read(path,Limits.ManifestBytes);
+                if (PairFiles.Hash(bytes) == hash) return bytes;
+            }
+            catch (Exception ex) when (PairFiles.Torn(ex)) { }
+            // A certificate which depended on this edge no longer covers it.
+            File.Delete(PrefixPath);
+            verifiedPrefix = null;
+            PairFiles.QuarantineFile(Root,path,"header-"+hash);
+            return null;
+        }
+    }
+
+    internal byte[]? FindHeaderBytes(string hash)
     {
         string header = HeaderPath(hash);
         string published = Path.Combine(objects, hash, "manifest.json");
-        return PairFiles.Read(File.Exists(published) ? published : header, Limits.ManifestBytes);
+        return File.Exists(published) ? PairFiles.Read(published,Limits.ManifestBytes) : ArchivedHeader(hash,header);
     }
 
-    internal bool HasHeader(string hash) => File.Exists(HeaderPath(hash)) || File.Exists(Path.Combine(objects, hash, "manifest.json"));
+    internal byte[] HeaderBytes(string hash) => FindHeaderBytes(hash) ??
+        throw new FileNotFoundException("Missing pair header",HeaderPath(hash));
+
+    internal bool HasHeader(string hash)
+    {
+        var path = HeaderPath(hash);
+        return File.Exists(Path.Combine(objects,hash,"manifest.json")) || ArchivedHeader(hash,path) != null;
+    }
     internal bool HasObject(string hash) => PairFiles.IsHash(hash) && Directory.Exists(Path.Combine(objects, hash));
 
     internal PairManifest KeepHeader(string hash, byte[] bytes)
@@ -64,6 +92,7 @@ internal sealed partial class PairStore
         var manifest = Header(hash, bytes);
         string path = HeaderPath(hash);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        DiskStep("mkdir",Path.GetDirectoryName(path)!);
         lock (StoryGate)
         {
             PairFiles.Atomic(path, bytes);
@@ -96,8 +125,18 @@ internal sealed partial class PairStore
 
     private static bool SamePayload(PairManifest a, PairManifest b) =>
         a.CoopId == b.CoopId && a.HasRun == b.HasRun && a.WorldProjection == b.WorldProjection &&
-        a.Summary == b.Summary && (a.Drops ?? []).SequenceEqual(b.Drops ?? []) &&
+        SameSummary(a.Summary, b.Summary) && (a.Drops ?? []).SequenceEqual(b.Drops ?? []) &&
         a.Components.OrderBy(f=>f.Name,StringComparer.Ordinal).SequenceEqual(b.Components.OrderBy(f=>f.Name,StringComparer.Ordinal));
+
+    private static bool SameSummary(PairSummary a, PairSummary b)
+    {
+        if (a == b) return true;
+        if (a.LootOrigins is not { } left || b.LootOrigins is not { } right ||
+            left.Count != right.Count || (a with { LootOrigins = right }) != b) return false;
+        foreach (var entry in left)
+            if (!right.TryGetValue(entry.Key, out var value) || entry.Value != value) return false;
+        return true;
+    }
 
     // Older ordinary headers do not record a vote. The payload identifies a
     // unique winner in the usual case. If both match, only their common

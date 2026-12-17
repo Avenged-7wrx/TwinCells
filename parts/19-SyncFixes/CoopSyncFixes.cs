@@ -708,14 +708,7 @@ public sealed partial class CoopSyncFixes : IRollbackAware// M1 ENTRY (migration
         private static readonly Type Owner = CsfStubs.Mobs();
         internal static readonly List<Mob> TrackedMobs = CsfStubs.Fixed<List<Mob>>(Owner, "trackedMobs");
         internal static readonly HashSet<Mob> PendingCulledMobDeaths = CsfStubs.Fixed<HashSet<Mob>>(Owner, "s_pendingCulledMobDeaths");
-        // Their element types are private to the base mod: only the non-generic view can be named here.
-        internal static readonly IDictionary HostDeathTombstones = CsfStubs.Fixed<IDictionary>(Owner, "s_hostDeathTombstonesBySyncId");
         internal static readonly IList ClientPendingBossAttacks = CsfStubs.Fixed<IList>(Owner, "clientPendingBossAttacks");
-        private static readonly Type Tombstone = Owner.GetNestedType("HostDeathTombstone", BindingFlags.NonPublic) ??
-            throw new TypeLoadException("MobsSynchronization.HostDeathTombstone");
-        // The resend budget of one value of HostDeathTombstones (a private class of the base mod).
-        internal static readonly Func<object, int> TombstoneSends = CsfStubs.Reader<int>(Tombstone, "SendsRemaining");
-        internal static readonly Action<object, int> SetTombstoneSends = CsfStubs.Writer<int>(Tombstone, "SendsRemaining");
     }
 
     // The run: the launch descriptor that Property(descriptor, ...) reads, the two calls that return it and the lobby's run

@@ -28,7 +28,8 @@ $entrySource = Read-Source 'legacy/ModEntry/ModEntry.cs'
 $entry = @(
     foreach ($method in 'OnHeroInit', 'MarkReadyHero', 'TryGetReadyLocalHero', 'IsHeroRuntimeReadyForCoop',
         'HasHeroEntityRuntimeInitialized') { Read-Method $entrySource $method }
-    Read-Method $entrySource 'IOnHeroUpdate.OnHeroUpdate' 'var hitchStart = RuntimeHitchWatch.Start();'
+    $timers = if ($entrySource.Contains('var hitchStart = perfEnabled ? RuntimeHitchWatch.Start() : 0L;')) { 'var perfEnabled = RuntimeHitchWatch.Enabled;' } else { 'var hitchStart = RuntimeHitchWatch.Start();' }
+    Read-Method $entrySource 'IOnHeroUpdate.OnHeroUpdate' $timers
     Read-Method $entrySource 'EnsureCoopRuntimeBootstrap' 'if (_ghost == null)'
     if ($entrySource.Contains('private static bool IsSameGame(')) { Read-Method $entrySource 'IsSameGame' }
 )

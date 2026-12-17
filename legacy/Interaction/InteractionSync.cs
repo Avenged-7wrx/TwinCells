@@ -49,11 +49,20 @@ public partial class InteractionSync :
 
     private readonly ILogger _log;
 
-    private readonly HashSet<Door> _openedDoors = new();
+    // A sublevel can suspend its parent without disposing it. Native init/open
+    // can also run before the first hero tick, so writers use the actor's owner.
+    private sealed class LevelLatches
+    {
+        internal readonly HashSet<Door> Open = new(ReferenceEqualityComparer.Instance);
+        internal readonly Dictionary<Door, bool> AutoClose = new(ReferenceEqualityComparer.Instance);
+        internal readonly Dictionary<Door, (double X, double Y)> Anchors = new(ReferenceEqualityComparer.Instance);
+        internal readonly HashSet<VineLadder> Ladders = new(ReferenceEqualityComparer.Instance);
+        internal readonly HashSet<Teleport> Teleports = new(ReferenceEqualityComparer.Instance);
+    }
 
-    private readonly Dictionary<Door, bool> _doorHadAutoClose = new();
-
-    private readonly Dictionary<Door, (double X, double Y)> _doorStableAnchors = new();
+    private readonly Dictionary<Level, LevelLatches> _latches = new(ReferenceEqualityComparer.Instance);
+    private NetNode? _interactionConnection;
+    private HashSet<Door> _openedDoors = new(ReferenceEqualityComparer.Instance);
 
     private readonly List<Door> _scratchDoorsToRemove = new();
 
@@ -104,6 +113,7 @@ public partial class InteractionSync :
     private readonly Dictionary<Elevator, long> _elevatorLastInterSendTickMs = new();
 
     private readonly Dictionary<(Elevator Elevator, int UserId), long> _elevatorLastAppliedSequence = new();
+    private readonly Dictionary<(Elevator Elevator, int UserId), long> _elevatorLastStateSequence = new();
 
     /// <summary>
     /// Keyed on Entity rather than PressurePlate: the same INTERPLATE pulse now also carries button
@@ -128,6 +138,7 @@ public partial class InteractionSync :
         if (ReferenceEquals(_sequenceConnection, net)) return;
         _sequenceConnection = net;
         _elevatorLastAppliedSequence.Clear();
+        _elevatorLastStateSequence.Clear();
         _pressurePlateLastAppliedSequence.Clear();
     }
 
@@ -200,11 +211,16 @@ public partial class InteractionSync :
         }
     }
 
-    private static void RegisterChestLayoutHooks()
+    private void RegisterChestLayoutHooks()
     {
         // These writers can change an already published map without replacing the sublevel array.
         Hook_Level.init += static (orig, level) => { using var edit = new NetNode.ChestLayoutEdit(); orig(level); };
-        Hook_Level.onDispose += static (orig, level) => { using var edit = new NetNode.ChestLayoutEdit(); orig(level); };
+        Hook_Level.onDispose += (orig, level) =>
+        {
+            using var edit = new NetNode.ChestLayoutEdit();
+            try { orig(level); }
+            finally { DisposeInteractionLevel(level); }
+        };
         Hook_Level.unserializeInit += static (orig, level) => { using var edit = new NetNode.ChestLayoutEdit(); orig(level); };
         Hook_Level.unserialize += static (orig, level, data) => { using var edit = new NetNode.ChestLayoutEdit(); orig(level, data); };
         dc.level.Hook_LevelMap.set_infos += static (orig, map, info) => { using var edit = new NetNode.ChestLayoutEdit(); return orig(map, info); };
@@ -283,7 +299,10 @@ public partial class InteractionSync :
     {
         var net = LobbySession.NetRef;
         if (net == null || !net.IsAlive)
+        {
+            UseInteractionConnection(null);
             return;
+        }
 
         GameDataSync.PumpBossRuneHudRefresh();
 
@@ -330,12 +349,55 @@ public partial class InteractionSync :
             ApplyAndRelease(updateCellsEvents, ApplyRemoteBossRuneUpdateCells);
     }
 
+    private void UseInteractionConnection(NetNode? net)
+    {
+        if (ReferenceEquals(net, _interactionConnection)) return;
+        if (_interactionConnection != null)
+        {
+            foreach (var state in _latches.Values)
+                foreach (var (door, original) in state.AutoClose)
+                {
+                    try { if (!door.destroyed) door.autoClose = original; }
+                    catch (Exception ex) { _log.Debug(ex, "[InteractionSync] Door already gone at disconnect"); }
+                }
+            _latches.Clear();
+            _openedDoors.Clear();
+            _interactionRuntimeLevel = null;
+            ClearRuntimeStateForLevel();
+            UseSequenceConnection(null);
+        }
+        _interactionConnection = net;
+    }
+
+    private LevelLatches Latches(Level level, NetNode net)
+    {
+        UseInteractionConnection(net);
+        if (!_latches.TryGetValue(level, out var state))
+            _latches.Add(level, state = new());
+        return state;
+    }
+
+    private void DisposeInteractionLevel(Level level)
+    {
+        _latches.Remove(level);
+        if (ReferenceEquals(level, _interactionRuntimeLevel))
+        {
+            _interactionRuntimeLevel = null;
+            _openedDoors.Clear();
+            ClearRuntimeStateForLevel();
+        }
+        else if (ReferenceEquals(level, _cachedInteractionLevel)) ClearInteractionCache();
+    }
+
     private void EnsureInteractionRuntimeLevel(Level? level)
     {
+        var net = LobbySession.NetRef;
+        UseInteractionConnection(net);
         if (ReferenceEquals(_interactionRuntimeLevel, level))
             return;
 
         _interactionRuntimeLevel = level;
+        _openedDoors = level != null && net != null ? Latches(level, net).Open : new(ReferenceEqualityComparer.Instance);
         try
         {
             if (level != null) LobbySession.NetRef?.AddressChest(level);
@@ -345,52 +407,31 @@ public partial class InteractionSync :
             _log.Debug(ex, "[InteractionSync] Chest room is not ready yet");
         }
 
-        // Door.init runs before the first hero update in a new biome. Preserve entries that already
-        // belong to the new level, otherwise we would erase the original autoClose value immediately
-        // after the hook captured it. Only stale doors from the disposed level are removed.
-        _scratchDoorsToRemove.Clear();
-        foreach (var door in _openedDoors)
-        {
-            if (door == null || level == null || !SafeRead(() => ReferenceEquals(door._level, level), false))
-                _scratchDoorsToRemove.Add(door!);
-        }
-        for (var i = 0; i < _scratchDoorsToRemove.Count; i++)
-            _openedDoors.Remove(_scratchDoorsToRemove[i]);
-
-        var staleAutoCloseDoors = new List<Door>();
-        foreach (var door in _doorHadAutoClose.Keys)
-        {
-            if (door == null || level == null || !SafeRead(() => ReferenceEquals(door._level, level), false))
-                staleAutoCloseDoors.Add(door!);
-        }
-        for (var i = 0; i < staleAutoCloseDoors.Count; i++)
-            _doorHadAutoClose.Remove(staleAutoCloseDoors[i]);
-
-        var staleDoorAnchors = new List<Door>();
-        foreach (var door in _doorStableAnchors.Keys)
-        {
-            if (door == null || level == null || !SafeRead(() => ReferenceEquals(door._level, level), false))
-                staleDoorAnchors.Add(door!);
-        }
-        for (var i = 0; i < staleDoorAnchors.Count; i++)
-            _doorStableAnchors.Remove(staleDoorAnchors[i]);
-
         ClearRuntimeStateForLevel();
     }
 
     private void ClearRuntimeStateForLevel()
     {
+        _scratchDoorsToRemove.Clear();
+        _scratchDoorsToClose.Clear();
+        _scratchAppliedElevators.Clear();
         _lastAuthoritativeDoorState.Clear();
         _lastDoorStateSentTickMs.Clear();
         _elevatorLastInterSendTickMs.Clear();
         _elevatorLastAppliedSequence.Clear();
+        _elevatorLastStateSequence.Clear();
         _pressurePlateLastAppliedSequence.Clear();
         _buttonActivationState.Clear();
+        ClearInteractionCache();
+        ClearPersistentInteractionStateForLevel();
+    }
+
+    private static void ClearInteractionCache()
+    {
         CachedInteractionLevelData.Clear();
         _cachedInteractionLevel = null;
         _cachedInteractionEntityCount = -1;
         _cachedInteractionTriggerCount = -1;
-        ClearPersistentInteractionStateForLevel();
     }
 
 }

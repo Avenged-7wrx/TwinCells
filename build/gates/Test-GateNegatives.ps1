@@ -742,7 +742,8 @@ try {
   Invoke-Gate 'G-IL-legacy-seed-type-without-origin' 1 'G-IL.ps1' (GilLegacyArgs $Dll 'gil-legacy-no-origin' $to) 'type without origin .*: DeadCellsMultiplayerMod\.ModEntry' (Join-Path $WorkDir 'gil-legacy-no-origin\G-IL-legacy.txt')
   $gp = New-BuildFolderCopy 'gparity-baseline'
   # M1 B4a: exit 0 is the PASS verdict; the worker half passes with the reviewed rows of build/gates/parity-worker.txt
-  Invoke-Gate 'G-PARITY-baseline' 0 'G-PARITY.ps1' (GParityArgs $gp 'gparity-baseline-report') '^G-PARITY worker: PASS anchor=3D574B49 methods=175/175 identical=166 entries=13 identity=3 manual=10 unexplained=0 mismatch=0 unused=0$'
+  # B11 LOW removes the sleep callback. See the four reviewed changes in parity-worker.txt.
+  Invoke-Gate 'G-PARITY-baseline' 0 'G-PARITY.ps1' (GParityArgs $gp 'gparity-baseline-report') '^G-PARITY worker: PASS anchor=3D574B49 methods=175/175 identical=164 entries=17 identity=3 manual=14 unexplained=0 mismatch=0 unused=0$'
   # a src type relabelled as a part: the part's R-opt types are missing and the type is new, so parts=1 fails
   $gp = New-BuildFolderCopy 'gparity-type-as-part'
   # M1 B5a: parts 1, 2, 14 and 18 are built, so the type is relabelled into the unbuilt part 03 (parts=5). M1 B5b: parts 3
@@ -781,8 +782,11 @@ try {
   # gameplay-input snapshot row). M2 BETA1 B2 combines them: 864 + 14 = 878.
   # BETA1 B8: 889 used rows, including nine explicit part 10 status/layout changes.
   # BETA1 B13 adds six reviewed part 19 checkpoint-activation rows to B11's 896.
-  # B16 and SL5 use 909 rows. Story adds 68 distinct keys. DualSense adds three keys (PumpElevators already counted) for 980 in both mutations.
-  Invoke-Gate 'G-PARITY-seed-worker-anchor' 1 'G-PARITY.ps1' (GParityArgs $gp 'gparity-worker-anchor-report') '^G-PARITY: FAIL parts=30 unexplained=0 allowlist=980 unused=0 worker=fail$'
+  # B16 and SL5 use 909 rows. Story adds 68 distinct keys. DualSense adds three keys (PumpElevators already counted) for 980. C3d adds eight local structs and four branch entries, replacing one previous Decide key (net +11, total 991).
+  # Beta 1.1 adds 11 STALL and 18 LOW keys. WORLD only changes existing entries.
+  # INT5 includes 37 more rows since INT2 (07 +6, 19 +21, 26 +3, 30 +7).
+  # INT6 added five entries. GC2's part 07 receiver replaces four rows with nine (1062 + 5).
+  Invoke-Gate 'G-PARITY-seed-worker-anchor' 1 'G-PARITY.ps1' (GParityArgs $gp 'gparity-worker-anchor-report') '^G-PARITY: FAIL parts=30 unexplained=0 allowlist=1067 unused=0 worker=fail$'
   # an honest edit of the built worker: one #US character of the simple name ("TwinCells" -> "TwinCellz", pin moved)
   $gp = New-BuildFolderCopy 'gparity-worker-edit'
   $wDll = Join-Path $gp 'mod\TwinCells\TwinCells.SteamWorker.dll'
@@ -820,8 +824,8 @@ try {
   # One invalid rule adds one list error. All reviewed product rows remain accounted for: at M2 BETA1 B0 the 834 INT8/STORY
   # rows + the three Q2 seed rows of crash fix 2 = 837; M2 BETA1 B1 adds the 27 m2-sl5 rows = 864; M2 BETA1 B2 adds the
   # 14 m2-dualsense rows (731 + 14 = 745 on that line) = 878.
-  # The invalid rule adds one error and leaves all 980 combined entries accounted for.
-  Invoke-Gate 'G-PARITY-seed-errors-count' 1 'G-PARITY.ps1' ((GParityArgs $gp 'gparity-errors-report') + @('-Rules', $rules)) '^G-PARITY: FAIL parts=30 unexplained=0 allowlist=980 unused=0 errors=1$'
+  # The invalid rule adds one error and leaves all 1067 combined entries accounted for.
+  Invoke-Gate 'G-PARITY-seed-errors-count' 1 'G-PARITY.ps1' ((GParityArgs $gp 'gparity-errors-report') + @('-Rules', $rules)) '^G-PARITY: FAIL parts=30 unexplained=0 allowlist=1067 unused=0 errors=1$'
   # M1 B9b (gap G-B9-1 of offline verification): part 25's ShrineNames reads part 16's receipt list and Receipt.ReplicaPointer typed
   # through the two REFL bindings of parity-sigmap.tsv (cached FieldInfo fields of SRC); without the ShrineReplicaPointer row, or with
   # it naming another member of Receipt, REFL does not explain the read
@@ -975,7 +979,8 @@ try {
   # later=76 at the B9 merge). M1 B11a: part 20 adds 19 (217/217 later=19 at the B10 merge): no row waits for a part.
   # M2 BETA1 B4: the Shared Loot kill switch TC_SHARED_LOOT_DISABLE is the 34th canonical name (names=33 before; the
   # retired TC_QA_SHARED_LOOT is no canonical name, and the launcher block clears neither)
-  Invoke-Gate 'G11-baseline' 0 'G11.ps1' (@('-Dll', $Dll) + $g11) '^G11: PASS names=34 aliases=34 inner=109 launcherCleared=58 canonicalCleared=0 literals=235/235 later=0 excluded=5$'
+  # Beta 1.1 GC adds COOP_FRAME_GCROOT_DISABLE to the inner names of part 07.
+  Invoke-Gate 'G11-baseline' 0 'G11.ps1' (@('-Dll', $Dll) + $g11) '^G11: PASS names=34 aliases=34 inner=110 launcherCleared=58 canonicalCleared=0 literals=235/235 later=0 excluded=5$'
   Invoke-Gate 'G11-table-valid' 0 'G11.ps1' (@('-Dll', (New-SwitchTableDll 'g11-valid' $SwitchOk)) + $g11Stand) '^G11: PARTIAL names=2 aliases=2 inner=2 launcherCleared=2 canonicalCleared=0 literals=0/0 later=0 excluded=5$'
   Invoke-Gate 'G11-seed-duplicate' 1 'G11.ps1' (@('-Dll', (New-SwitchTableDll 'g11-dup' ($SwitchOk + "alias`t2`tCOOP_LOBBY_DISABLE"))) + $g11Stand) 'switch-unique\s+COOP_LOBBY_DISABLE'
   Invoke-Gate 'G11-seed-inner-prefix' 1 'G11.ps1' (@('-Dll', (New-SwitchTableDll 'g11-prefix' ($SwitchOk + "innerPrefix`t1`tTC_CORPSE_"))) + $g11Stand) 'switch-prefix\s+canonical TC_CORPSE_ROTATION_DISABLE'
@@ -1052,9 +1057,9 @@ Invoke-Gate 'G11-seed-launcher-forced' 1 'G11.ps1' @('-Dll', $Dll, '-Launcher', 
   # (parts 3 and 5). M1 B6a: 55 -> 69 found (parts 4, 6, 8, 9). M1 B6b: 69 -> 82 found (parts 11, 12, 13, 15). M1 B7a: 82 -> 99 found (parts 21, 22, 23, 24). M1 B7b: 99 -> 113 found (parts 26, 27, 29). M1 B8a: 113 -> 140 found (parts 7, 10). M1 B8b: 140 -> 148 found (parts 28, 30)
   # M1 B11a: part 20 is built, so -M1Exit passes on the given build (236 found); the failure needs an unbuilt part: a copy of
   # type-origin.tsv with part 20's types relabelled src makes its 22 rows fail (214/236, as at the B10 merge)
-  Invoke-Gate 'G11-m1exit-literals' 0 'G11.ps1' (@('-Dll', $Dll, '-M1Exit') + $g11) "^G11: PASS names=34 aliases=34 inner=109 launcherCleared=58 canonicalCleared=0 literals=235/235 later=0 excluded=5$"
+  Invoke-Gate 'G11-m1exit-literals' 0 'G11.ps1' (@('-Dll', $Dll, '-M1Exit') + $g11) "^G11: PASS names=34 aliases=34 inner=110 launcherCleared=58 canonicalCleared=0 literals=235/235 later=0 excluded=5$"
   $toNo20 = New-G11File 'g11-type-origin-no-opt.tsv' @([IO.File]::ReadAllLines($typeOriginReal) | ForEach-Object { if ($_.EndsWith("`tparts/20-Opt")) { $_.Substring(0, $_.Length - 'parts/20-Opt'.Length) + 'src' } else { $_ } })
-  Invoke-Gate 'G11-seed-m1exit-unbuilt' 1 'G11.ps1' (@('-Dll', $Dll, '-M1Exit', '-TypeOrigin', $toNo20) + $g11) "^G11: FAIL names=34 aliases=34 inner=109 launcherCleared=58 canonicalCleared=0 literals=213/235 later=0 excluded=5$"
+  Invoke-Gate 'G11-seed-m1exit-unbuilt' 1 'G11.ps1' (@('-Dll', $Dll, '-M1Exit', '-TypeOrigin', $toNo20) + $g11) "^G11: FAIL names=34 aliases=34 inner=110 launcherCleared=58 canonicalCleared=0 literals=213/235 later=0 excluded=5$"
 
   # ---------- G9 (M1 B2b): the part suites, and the sensitivity port of Alpha2's Test-GateSensitivity.ps1 D2-D4 ----------
   # Every case hands G9 a copy of tests/offline/parts (with its own suites.json; the repository folder is only read) and
@@ -1449,7 +1454,10 @@ Invoke-Gate 'G11-seed-launcher-forced' 1 'G11.ps1' @('-Dll', $Dll, '-Launcher', 
   # relied-on pins); the merge holds both: 229 targets (161 typed), 321 slots, 81 legacy pins
   # B6 G-PATCH measured 240 targets and 332 slots after adding 11 part 27 hooks. Typed targets stay at 161.
   # 22 DualSense slots, 19 new targets. Entity damage, elevator tick and simple lift activation already have observers.
-  Invoke-Gate 'G-PATCH-baseline' 0 'G-PATCH.ps1' (GPatchArgs $BuildOut 'gpatch-baseline' $null) '^G-PATCH \(build\): targets=259 typed=161 dccm=3 worker=17 patchMethods=354 slots=354 subSlots=66 transpilers=22 reported=14 selfAsserted=8 .* legacyPins=81 changed=0 notBuilt=0 nameOnly=66 PASS$'
+  # DS2-C3d adds 101 distinct native targets and slots over Beta 1, including three opt-in warnings.
+  # Beta 1.1 P14 adds Game.serialize and Game.unserialize for host world health.
+  # GcRootTail.BeforeScan added one DCCM target, patch method and slot; M2 B11 GC2 made it a DCCM event receiver (none of them).
+  Invoke-Gate 'G-PATCH-baseline' 0 'G-PATCH.ps1' (GPatchArgs $BuildOut 'gpatch-baseline' $null) '^G-PATCH \(build\): targets=362 typed=161 dccm=3 worker=17 patchMethods=457 slots=457 subSlots=66 transpilers=22 reported=14 selfAsserted=8 .* legacyPins=81 changed=0 notBuilt=0 nameOnly=66 PASS$'
   Invoke-Gate 'G-PATCH-copy-baseline' 0 'G-PATCH.ps1' (GPatchArgs $BuildOut 'gpatch-copy-baseline' (New-GPatchData 'gpatch-data-baseline')) ' PASS$'
   # M1 B9b: rows 19 and 20 are the module folders without a compiled part (2; B9a: 3 with row 25). M1 B10a: row 20 alone (1).
   # M1 B11a: every module folder is built, so -M1Exit passes on the given build; the failure needs a part counted as not built: a
@@ -1742,7 +1750,7 @@ Invoke-Gate 'G11-seed-launcher-forced' 1 'G11.ps1' @('-Dll', $Dll, '-Launcher', 
   Invoke-MapGen 'map-seed-install-rolledback' 1 $mr @('-InstallList', $il) @('^problem: install-list: not in the install list and no not-installed\.tsv reason that excuses an install: 27-Pad native event:dc\.hxd\.Hook_Pad::get_name$', 'install-list=FAIL\(1\)')
   $il = New-InstallList $mr (Join-Path $WorkDir 'map-install-no27.tsv') { param($part, $target) if ($part -eq '27-Pad') { $null } else { 'installed' } }
   Invoke-MapGen 'map-seed-install-no27' 1 $mr @('-InstallList', $il) @(
-    'install-list=FAIL\(65\)', '27-Pad native event:dc\.en\.Hook_Hero::playStepSound ',
+    'install-list=FAIL\(166\)', '27-Pad native event:dc\.en\.Hook_Hero::playStepSound ',
     '27-Pad native event:dc\.en\.Hook_Hero::onLand ', '27-Pad native event:dc\.en\.Hook_Hero::onDie ',
     '27-Pad native event:dc\.hxd\.snd\.Hook_Manager::fillSoundBuffer ',
     '27-Pad native event:dc\.level\.Hook_LevelAudio::playEvent ',
@@ -1773,13 +1781,114 @@ Invoke-Gate 'G11-seed-launcher-forced' 1 'G11.ps1' @('-Dll', $Dll, '-Launcher', 
     '27-Pad native event:dc\.en\.inter\.Hook_Elevator::onArrival ',
     '27-Pad native event:dc\.level\.Hook_LevelAudio::playEventOn ',
     '27-Pad native event:dc\.en\.inter\.Hook_Teleport::startTeleport ',
-    '27-Pad native event:dc\.en\.inter\.Hook_TreasureChest::open ')
+    '27-Pad native event:dc\.en\.inter\.Hook_TreasureChest::open ',
+    '27-Pad native event:dc\.en\.loot\.Hook_Gem::pickUp ',
+    '27-Pad native event:dc\.en\.Hook_Hero::applyItemPickEffect ',
+    '27-Pad native event:dc\.en\.Hook_Hero::onAfterPickItem ',
+    '27-Pad native event:dc\.en\.inter\.Hook_UpgradeShrine::onActivate ',
+    '27-Pad native event:dc\.tool\.atk\.Hook_AttackData::init ',
+    '27-Pad native event:dc\.en\.Hook_Hero::onPerfectParry ',
+    '27-Pad native event:dc\.tool\.weap\.Hook_BaseShield::onShieldCounterSuccessful ',
+    '27-Pad native event:dc\.en\.mob\.boss\.Hook_KingsHand::stompHit ',
+    '27-Pad native event:dc\.en\.loot\.Hook_GoldOre::pickUp ',
+    '27-Pad native event:dc\.en\.loot\.Hook_GenericCell::pickUp ',
+    '27-Pad native event:dc\.tool\.mainSkills\.Hook_HealFlask::onStart ',
+    '27-Pad native event:dc\.tool\.mainSkills\.Hook_HealFlask::onCancel ',
+    '27-Pad native event:dc\.tool\.mainSkills\.Hook_HealFlask::onEnd ',
+    '27-Pad native event:dc\.tool\.mainSkills\.Hook_CollectorFlask::onStart ',
+    '27-Pad native event:dc\.tool\.mainSkills\.Hook_CollectorFlask::onCancel ',
+    '27-Pad native event:dc\.tool\.mainSkills\.Hook_CollectorFlask::onEnd ',
+    '27-Pad native event:dc\.pow\.Hook__Heal::__constructor__ ',
+    '27-Pad native event:dc\.pow\.Hook_Heal::onEnd ',
+    '27-Pad native event:dc\.en\.Hook_Hero::postUpdate ',
+    '27-Pad native event:dc\.en\.Hook_Hero::onFatalFallStart ',
+    '27-Pad native event:dc\.en\.Hook_Hero::onTeleportation ',
+    '27-Pad native event:dc\.tool\.mainSkills\.Hook_DiveAttack::onStart ',
+    '27-Pad native event:dc\.tool\.mainSkills\.Hook_DiveAttack::onOwnerLand ',
+    '27-Pad native event:dc\.tool\.mainSkills\.Hook_DiveAttack::onEnd ',
+    '27-Pad native event:dc\.tool\.mainSkills\.Hook_DiveAttack::onCancel ',
+    '27-Pad native event:dc\.en\.Hook_Hero::playClimbSfx ',
+    '27-Pad native event:dc\.en\.Hook_Hero::stopClimbing ',
+    '27-Pad native event:dc\.en\.Hook_Hero::breakBreakableGround ',
+    '27-Pad native event:dc\.en\.inter\.Hook_BreakableGround::onDie ',
+    '27-Pad native event:dc\.en\.inter\.Hook_VineLadder::onActivate ',
+    '27-Pad native event:dc\.en\.inter\.Hook_VineLadder::activate ',
+    '27-Pad native event:dc\.en\.Hook_Hero::onAffectChange ',
+    '27-Pad native event:dc\.en\.Hook_Hero::curse ',
+    '27-Pad native event:dc\.en\.Hook_Hero::reduceCurse ',
+    '27-Pad native event:dc\.en\.Hook_Hero::endCurse ',
+    '27-Pad native event:dc\.en\.Hook_Mob::onDie ',
+    '27-Pad native event:dc\.tool\.atk\.Hook__AttackUtils::createFromDot ',
+    '27-Pad native event:dc\.en\.mob\.Hook_BackShield::applyAttackResult ',
+    '27-Pad native event:dc\.en\.mob\.Hook_Earthquaker::applyAttackResult ',
+    '27-Pad native event:dc\.tool\.weap\.Hook_BaseShield::onOwnerAttackResultReceived ',
+    '27-Pad native event:dc\.tool\.weap\.Hook_BaseShield::onShieldBlock ',
+    '27-Pad native event:dc\.en\.Hook_Mob::applyAttackResult ',
+    '27-Pad native event:dc\.en\.Hook_Hero::onMobDeath ',
+    '27-Pad native event:dc\.tool\.weap\.Hook_FlameThrower::tick ',
+    '27-Pad native event:dc\.tool\.weap\.Hook_Lightning::tick ',
+    '27-Pad native event:dc\.tool\.weap\.Hook_WiggleWhip::tick ',
+    '27-Pad native event:dc\.tool\.Hook_Weapon::playReleaseSfx ',
+    '27-Pad native event:dc\.tool\.skill\.Hook_OldSkill::playReleaseSfx ',
+    '27-Pad native event:dc\.tool\.weap\.sh\.Hook_ThunderShield::onShieldHolding ',
+    '27-Pad native event:dc\.tool\.weap\.sh\.Hook_ThunderShield::onShieldReleased ',
+    '27-Pad native event:dc\.tool\.weap\.Hook_LightningWhip::onExecute ',
+    '27-Pad native event:dc\.tool\.skill\.Hook_OldSkill::prepare ',
+    '27-Pad native event:dc\.tool\.skill\.Hook_OldSkill::execute ',
+    '27-Pad native event:dc\.tool\.skill\.Hook_OldSkill::resetCharge ',
+    '27-Pad native event:dc\.tool\.skill\.Hook_OldSkill::onDispose ',
+    '27-Pad native event:dc\.tool\.Hook_Weapon::interrupt ',
+    '27-Pad native event:dc\.en\.mob\.Hook_Boss::setReady ',
+    '27-Pad native event:dc\.en\.mob\.Hook_Boss::bossLevelUp ',
+    '27-Pad native event:dc\.en\.mob\.Hook_Boss::onDie ',
+    '27-Pad native event:dc\.en\.Hook_AmazonManager::onBossFightCinematicStarted ',
+    '27-Pad native event:dc\.en\.Hook_AmazonManager::activateDeactivateAmazonsBossRoom ',
+    '27-Pad native event:dc\.en\.Hook_AmazonManager::onAmazonDeath ',
+    '27-Pad native event:dc\.en\.Hook_AmazonManager::resetBossFightData ',
+    '27-Pad native event:dc\.en\.ltrap\.Hook_Spikes::goOut ',
+    '27-Pad native event:dc\.en\.ltrap\.Hook_Shooter::trigger ',
+    '27-Pad native event:dc\.en\.ltrap\.Hook_RotatingAxes::fixedUpdate ',
+    '27-Pad native event:dc\.en\.ltrap\.Hook_RotatingBall::fixedUpdate ',
+    '27-Pad native event:dc\.en\.ltrap\.Hook_Spikes::fixedUpdate ',
+    '27-Pad native event:dc\.level\.disp\.Hook_Cliff::thunder ',
+    '27-Pad native event:dc\.level\.disp\.Hook_DookuArena::thunderSoundDelay ',
+    '27-Pad native event:dc\.en\.gr\.Hook_HolyRain::init ',
+    '27-Pad native event:dc\.en\.inter\.Hook_BigBell::ring ',
+    '27-Pad native event:dc\.cine\.Hook_GotoClockTower::update ',
+    '27-Pad native event:dc\.en\.inter\.elevator\.Hook_MultiFloorElevator::onArrival ',
+    '27-Pad native event:dc\.en\.inter\.npc\.Hook_CollectorPanelNpc::onActivate ',
+    '27-Pad native event:dc\.en\.inter\.npc\.Hook_Blacksmith::onActivate ',
+    '27-Pad native event:dc\.en\.inter\.npc\.Hook_SmallBlacksmith::onActivate ',
+    '27-Pad native event:dc\.en\.inter\.npc\.Hook_Blacksmith::openUI ',
+    '27-Pad native event:dc\.en\.inter\.npc\.Hook_SmallBlacksmith::openUI ',
+    '27-Pad native event:dc\.ui\.Hook__CollectorPanel::__constructor__ ',
+    '27-Pad native event:dc\.ui\.Hook__ForgeLegendary::__constructor__ ',
+    '27-Pad native event:dc\.ui\.Hook__ForgeUnderground::__constructor__ ',
+    '27-Pad native event:dc\.ui\.Hook_CollectorPanel::onDispose ',
+    '27-Pad native event:dc\.ui\.Hook_ForgeLegendary::onDispose ',
+    '27-Pad native event:dc\.ui\.Hook_ForgeUnderground::onDispose ',
+    '27-Pad native event:dc\.ui\.Hook_CollectorPanel::tryInvest ',
+    '27-Pad native event:dc\.ui\.Hook_ForgeLegendary::onTryToInvest ',
+    '27-Pad native event:dc\.tool\.Hook_ItemMetaManager::f_getIngameLootRatio ',
+    '27-Pad native event:dc\.ui\.Hook_ForgeUnderground::reforge ',
+    '27-Pad native event:dc\.tool\.Hook_InventItem::addAffix ',
+    '27-Pad native event:dc\.en\.Hook_Hero::onEquipedItemsChange ',
+    '27-Pad native event:dc\.en\.inter\.Hook_ShopBooth::buy ',
+    '27-Pad native event:dc\.pr\.Hook_Level::attachSpecialEquipments ',
+    '27-Pad native event:dc\.en\.Hook_UsableBody::onActivateHomunculus ',
+    '27-Pad native event:dc\.cine\.Hook__HomunculusAnal::__constructor__ ',
+    '27-Pad native event:dc\.cine\.Hook_HomunculusAnal::update ',
+    '27-Pad native event:dc\.cine\.Hook_HomunculusAnal::spawnHero ',
+    '27-Pad native event:dc\.cine\.Hook_HomunculusAnal::onDispose ',
+    '27-Pad native event:dc\.en\.Hook_Mob::queueAttack ',
+    '27-Pad native event:dc\.tool\.skill\.Hook_OldMobSkill::prepareOnOwnerTarget ',
+    '27-Pad native event:dc\.tool\.skill\.Hook_OldMobSkill::prepare ')
   # gap G4-B12-2: S1's target is W1's process:worker target too; that reason excuses no missing install of the game-process row
   $ilS1 = New-InstallList $mr (Join-Path $WorkDir 'map-install-no-s1.tsv') { param($part, $target) if ($part -eq '18-SteamInvite' -and $target -like 'DeadCellsMultiplayerMod.SteamConnect::TryCreateLobbyForP2PHost(*') { $null } else { 'installed' } }
   Invoke-MapGen 'map-seed-install-no-s1' 1 $mr @('-InstallList', $ilS1) @('^problem: install-list: not in the install list and no not-installed\.tsv reason that excuses an install: 18-SteamInvite \S+ DeadCellsMultiplayerMod\.SteamConnect::TryCreateLobbyForP2PHost\(', 'install-list=FAIL\(1\)')
   $ml = Join-Path $WorkDir 'map-install-off27.log'
   [IO.File]::WriteAllLines($ml, [string[]]@('[12:00:00 INF] [TwinCells.Modules] start: modules=30 dll=x build=y', '[12:00:00 INF] [TwinCells.Modules] CoopPadFix switched off by TC_PAD_DISABLE'))
-  Invoke-MapGen 'map-install-no27-off' 0 $mr @('-InstallList', $il, '-ModuleLog', $ml) @('install-list=PASS \(excused by -ModuleLog: 65 target\(s\) of 1 module\(s\) off, not built or failed: CoopPadFix\)')
+  Invoke-MapGen 'map-install-no27-off' 0 $mr @('-InstallList', $il, '-ModuleLog', $ml) @('install-list=PASS \(excused by -ModuleLog: 166 target\(s\) of 1 module\(s\) off, not built or failed: CoopPadFix\)')
   Invoke-MapGen 'map-seed-modulelog-alone' 2 $mr @('-ModuleLog', $ml) @('^gen-patch-target-map ERROR: -ModuleLog belongs to the run of -InstallList$')
   # Every C run sets COOP_SYNC_DISABLE_COLORS=1. The env: row excuses the missing CSF 20 draw hook.
   # Part 7 installs its render bracket under the switch. Removing the CSF 20 reason fails on that target alone.
@@ -1792,7 +1901,9 @@ Invoke-Gate 'G11-seed-launcher-forced' 1 'G11.ps1' @('-Dll', $Dll, '-Launcher', 
   # + 37 of m2-beta1 B1 (31-Difficulty rows) and + 58 of m2-dualsense c43b659 (part 27's DualSense rows)
   # B6 map generation measured 187 not-installed rows, including 22 more part 27 reasons.
   # The 22 additional DualSense targets each contribute two reasons. Only CSF 20 skips the color hook.
-  Invoke-MapGen 'map-install-colors-off' 0 $mr @('-InstallList', $il, '-RunEnv', $envOn) @('install-list=PASS \(env: reasons held: 1; role: reasons held: 0\)', 'notInstalled=231 ')
+  # Beta 1.1 P14 adds three absence reasons for each of the two world health hooks.
+  # GcRootTail added two reasons (post-p1 and COOP_FRAME_GCROOT_DISABLE); M2 B11 GC2 removed them with its prefix.
+  Invoke-MapGen 'map-install-colors-off' 0 $mr @('-InstallList', $il, '-RunEnv', $envOn) @('install-list=PASS \(env: reasons held: 1; role: reasons held: 0\)', 'notInstalled=442 ')
   $mc = New-MapData 'map-seed-install-colors-row' @(@{ file = 'build\not-installed.tsv'; pattern = "(?m)^19-SyncFixes\tevent:dc\.libs\.heaps\.slib\.Hook_HSprite::draw\tenv:COOP_SYNC_DISABLE_COLORS=1\t[^\r\n]*\r?\n"; replacement = '' })
   $il = New-InstallList $mc (Join-Path $WorkDir 'map-install-colors-row.tsv') $colorsOff
   Invoke-MapGen 'map-seed-install-colors-row' 1 $mc @('-InstallList', $il, '-RunEnv', $envOn) @('^problem: install-list: not in the install list and no not-installed\.tsv reason that excuses an install: 19-SyncFixes native event:dc\.libs\.heaps\.slib\.Hook_HSprite::draw$', 'install-list=FAIL\(1\)')
@@ -1855,30 +1966,30 @@ Invoke-Gate 'G11-seed-launcher-forced' 1 'G11.ps1' @('-Dll', $Dll, '-Launcher', 
   $mu = New-MapData 'map-seed-digest-run' @(@{ file = 'docs\p1-counters.tsv'; pattern = "(?m)^(key\t$wj\t-\t)-"; replacement = '${1}ZZ/host' })
   Invoke-MapGen 'map-seed-digest-run' 2 $mu @('-CounterDigest', (Join-Path $mu 'docs\p1-counters.tsv')) @('^gen-patch-target-map ERROR: -CounterDigest line \d+ names run ''ZZ/host'' before \(or without\) its run line$')
   $rawT = Join-Path $WorkDir 'map-raw-counters.tsv'
-  $rawL = @("# key`tslot`tsub`thits"); $si = 0
-  foreach ($l in [IO.File]::ReadAllLines((Join-Path $mp 'docs\p1-counters.tsv'))) { $c = $l.Split("`t"); if ($c[0] -eq 'key') { $si++; $rawL += "$($c[1])`t$si`t$($c[2])`t$(if ($c[3] -eq '-') { 0 } else { 1 })" } }
-  # The raw-table positive is synthetic. Supply a firing row for each new presenter in that fixture only.
-  foreach ($method in 'DialogPresencePatch::AfterFrame','CoopSyncFixes::TickCinematicPresentation') {
-    $part = if ($method -like 'DialogPresence*') { 'CoopDialogPresenceFix' } else { 'CoopSyncFixes' }
-    $si++
-    $rawL += "$part/postfix/DeadCellsMultiplayerMod.ModEntry::PresentRemotePresence()/$method`t$si`t-`t1"
-  }
-  # Include the lazy difficulty slots even when the synthetic run leaves them idle.
-  foreach ($l in [IO.File]::ReadAllLines((Join-Path $mp 'build\patch-methods.tsv'))) {
-    $c = $l.Split("`t")
-    if ($c.Count -lt 6 -or $c[2] -ne '31-Difficulty') { continue }
-    $si++
-    $rawL += "Difficulty/$($c[3])/$($c[5])/$($c[4])`t$si`t$($c[1])`t0"
-  }
-  # This fixture simulates a fresh M2 counter table. The archived digest supplies the M1 keys.
-  # Add the separately registered DualSense slots from the current build ledger.
-  foreach ($l in [IO.File]::ReadAllLines((Join-Path $mp 'build\patch-methods.tsv'))) {
+  # Synthetic fresh M2 table: take every slot and target from the current ledger. Recover the part
+  # name and hit bit by kind, sub and callback across retargets (guarded presence, eager route pair).
+  # A target or a nested callback type can itself contain '/', so match the whole callback suffix.
+  $m1ByKindSub = @{}
+  foreach ($l in [IO.File]::ReadAllLines((Join-Path $mp 'docs\p1-counters.tsv'))) {
     $c = $l.Split([char]9)
-    if ($c.Length -lt 6 -or $c[2] -ne '27-Pad' -or $c[4] -notlike 'DualSenseHooks::*') { continue }
-    $si++
-    $key = "CoopPadFix/$($c[3])/$($c[5])/$($c[4])"
-    $hits = if ($c[4] -eq 'DualSenseHooks::AfterDowned') { 1 } else { 0 }
-    $rawL += [string]::Join([char]9, @($key, [string]$si, $c[1], [string]$hits))
+    if ($c[0] -ne 'key' -or $c[1] -eq 'unconfigured') { continue }
+    $part, $kind, $rest = $c[1] -csplit '/', 3
+    $m1ByKindSub["$kind|$($c[2])"] += @([pscustomobject]@{ Part = $part; Path = $rest; Hits = [int]($c[3] -ne '-') })
+  }
+  $rawL = @("# key`tslot`tsub`thits")
+  foreach ($l in [IO.File]::ReadAllLines((Join-Path $mp 'build\patch-methods.tsv'))) {
+    if (!$l -or $l.StartsWith('#')) { continue }
+    $slot, $sub, $folder, $kind, $method, $target = $l.Split([char]9)
+    if ($folder -eq '31-Difficulty') {
+      $part = 'Difficulty'; $hits = 0
+    } elseif ($folder -eq '27-Pad' -and $method -clike 'DualSenseHooks::*') {
+      $part = 'CoopPadFix'; $hits = [int]($method -ceq 'DualSenseHooks::AfterDowned')
+    } else {
+      $old = @($m1ByKindSub["$kind|$sub"] | Where-Object { $_ -and $_.Path.EndsWith("/$method", [StringComparison]::Ordinal) })
+      if ($old.Count -ne 1) { throw "expected one M1 counter for $folder $kind $method (sub $sub), found $($old.Count)" }
+      $part = $old[0].Part; $hits = $old[0].Hits
+    }
+    $rawL += "$part/$kind/$target/$method`t$slot`t$sub`t$hits"
   }
   [IO.File]::WriteAllLines($rawT, [string[]]$rawL)
   Invoke-MapGen 'map-seed-counter-both' 2 $mp @('-CounterTables', "T1/host=$rawT", '-CounterDigest', (Join-Path $mp 'docs\p1-counters.tsv')) @('^gen-patch-target-map ERROR: -CounterTables and -CounterDigest are two forms of the same input; give one$')
@@ -1898,6 +2009,10 @@ Invoke-Gate 'G11-seed-launcher-forced' 1 'G11.ps1' @('-Dll', $Dll, '-Launcher', 
   [IO.File]::WriteAllLines($incompleteDigest, @([IO.File]::ReadAllLines($freshDigest) | Where-Object { $_ -notmatch '/DualSenseHooks::' }))
   Invoke-MapGen 'map-fresh-digest-missing-keys' 1 $mp @('-CounterDigest', $incompleteDigest) @(
     '^problem: counters: the counter .* of 27-Pad native on event:dc\.Hook_Options::configController is in no P1 counter table')
+  $noRoute = Join-Path $WorkDir 'map-fresh-digest-without-route.tsv'
+  [IO.File]::WriteAllLines($noRoute, [string[]]@([IO.File]::ReadAllLines($freshDigest) | Where-Object { $_ -cnotmatch '/CoopSyncFixes::PinGeneratedRouteSeed\t' }))
+  Invoke-MapGen 'map-fresh-digest-missing-route' 1 $mp @('-CounterDigest', $noRoute) @(
+    '^problem: counters: the counter .*/CoopSyncFixes::PinGeneratedRouteSeed \(sub -\) of 19-SyncFixes prefix on .* is in no P1 counter table', 'counters=FAIL\(1\)')
   # Fresh pad evidence. Classify fixtures independently of the generator, using the registered callback names.
   $padMasks = @{}
   foreach ($line in [IO.File]::ReadAllLines((Join-Path $mp 'build\patch-targets.txt'))) {
@@ -2219,7 +2334,7 @@ Invoke-Gate 'G11-seed-launcher-forced' 1 'G11.ps1' @('-Dll', $Dll, '-Launcher', 
         @{ name = 'build-g10-gameinit-begin-no-rollback'; match = '^G10 hookhub-misuse: FAIL '; edits = @(
             @{ file = 'src\Platform\ModuleHost.cs'; pattern = [regex]::Escape('" failed at game init: host error: " + FaultGate.Innermost(e) + "; " + RollBack(run, s));'); replacement = '" failed at game init: host error: " + FaultGate.Innermost(e) + "; rollback complete (1/1 steps)");' }) },
         @{ name = 'build-g10-frame-alloff'; match = '^G10 all-off-probe-files: FAIL '; edits = @(
-            @{ file = 'src\Platform\ModuleHost.cs'; pattern = 'if \(run == null \|\| run\.Switches\.AllOff\)(\r?\n\s*return;\r?\n\s*var frames)'; replacement = 'if (run == null)$1' }) },
+            @{ file = 'src\Platform\ModuleHost.cs'; pattern = [regex]::Escape('if (run == null || run.Switches.AllOff)'); replacement = 'if (run == null)' }) },
         @{ name = 'build-g10-wire-alloff'; match = '^G10 wire-after-install: FAIL '; edits = @(
             @{ file = 'src\Platform\Dccm\GameInitReceiver.cs'; pattern = [regex]::Escape('if (run == null || run.Switches.AllOff)'); replacement = 'if (run == null)' }) },
         @{ name = 'build-g10-crossmodule-note-off'; match = '^G10 qa-gate-cross-module: FAIL '; edits = @(

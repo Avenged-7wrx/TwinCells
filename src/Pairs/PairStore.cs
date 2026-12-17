@@ -84,6 +84,7 @@ internal sealed partial class PairStore : IDisposable
     private long serial;
     // Filesystem fault injection at actual transaction boundaries, unused by the game.
     internal Action<string>? Checkpoint { get; set; }
+    static partial void DiskStep(string operation, string path);
 
     internal PairStore(string saveRoot, PairIdentity identity, string gameCompatibility)
         : this(saveRoot,identity,gameCompatibility,PairHistoryLimits.Default) { }
@@ -283,6 +284,20 @@ internal sealed partial class PairStore : IDisposable
         return PairFiles.IsHash(hash);
     }
 
+    // An intact story ticket can depend on a loose parent header on a
+    // newly paired PC. Hold its ancestry check open until the peer repairs
+    // that cache. ReopenStoryHead still requires the actual parent bytes.
+    private PairRevision? deferredAncestry;
+    internal string? RequiredParent()
+    {
+        if (deferredAncestry is not { } r || r.Hash != Head?.Hash) return null;
+        foreach (var parent in Parents(r.Manifest)) if (!HasHeader(parent)) return parent;
+        ValidateParents(r.Manifest);
+        CheckStoryParent(r);
+        deferredAncestry = null;
+        return null;
+    }
+
     private PairRevision? Committed(string ticket)
     {
         if (!Ticket(ticket, out _, out var hash) || !File.Exists(Path.Combine(history, ticket)) ||
@@ -292,7 +307,12 @@ internal sealed partial class PairStore : IDisposable
         {
             var r = Read(hash);
             if (r.Files.ContainsKey(Story) || r.Manifest.Parent is { } parent && HasHeader(parent) && ReadHeader(parent).StoryFile != null)
-            { ValidateParents(r.Manifest); CheckStoryParent(r); }
+            {
+                foreach (var ancestor in Parents(r.Manifest))
+                    if (!HasHeader(ancestor)) { deferredAncestry = r; return r; }
+                ValidateParents(r.Manifest);
+                CheckStoryParent(r);
+            }
             return r;
         }
         catch (Exception ex) when (CorruptObject(ex)) { Quarantine(hash); return null; }
@@ -334,7 +354,8 @@ internal sealed partial class PairStore : IDisposable
             try { candidate = Committed(t); }
             catch (Exception ex) when (Damaged(ex)) { continue; }
             if (candidate == null) continue;
-            PairFiles.Atomic(pointer, Encoding.ASCII.GetBytes(t));
+            PairFiles.Atomic(pointer, Encoding.ASCII.GetBytes(t),durable:true);
+            PairFiles.Barrier(pointer);
             return candidate;
         }
         // No loadable tip. Keep the evidence and lease so the peer can repair it.
@@ -375,6 +396,11 @@ internal sealed partial class PairStore : IDisposable
     }
 
     private string DraftPointer => Path.Combine(Root,"WAITING");
+    private void PublishDraft(string hash)
+    {
+        PairFiles.Atomic(DraftPointer,Encoding.ASCII.GetBytes(hash),durable:true);
+        PairFiles.Barrier(DraftPointer);
+    }
     private string EarlierPointer => Path.Combine(Root,"PREVIOUS");
     private string? EarlierHash() => File.Exists(EarlierPointer) ? Encoding.ASCII.GetString(PairFiles.Read(EarlierPointer,64)) : null;
     private int draftRecoveryNotice;
@@ -407,7 +433,7 @@ internal sealed partial class PairStore : IDisposable
             }
         }
         catch (FileNotFoundException) when (hash == null) { return null; }
-        catch (Exception ex) when (Head != null && CorruptObject(ex))
+        catch (Exception ex) when (CorruptObject(ex))
         {
             var evidence = Directory.CreateDirectory(Path.Combine(Folder("quarantine"), "waiting-" + Guid.NewGuid().ToString("N")));
             if (PairFiles.IsHash(hash))
@@ -416,10 +442,32 @@ internal sealed partial class PairStore : IDisposable
                 catch (DirectoryNotFoundException) { } // The pointer is still evidence if its draft is missing.
                 catch (FileNotFoundException) { }
             }
-            // Retire the pointer last. An interruption leaves HEAD usable and recovery repeatable.
-            PairFiles.Move(DraftPointer, Path.Combine(evidence.FullName, "WAITING"));
+            // Before G1 a verified earlier draft can still be challenged. Never publish it here.
+            PairRevision? candidate = null;
+            if (Head == null && !NeedsRepair)
+            {
+                try
+                {
+                    var earlier = EarlierHash();
+                    if (earlier != hash && PairFiles.IsHash(earlier))
+                    {
+                        var previous = ReadDraft(earlier!);
+                        if (previous.Manifest.Parent == null) candidate = previous;
+                    }
+                }
+                catch (Exception damaged) when (CorruptObject(damaged)) { candidate = null; }
+            }
+            // Retire the pointer last. An interruption leaves recovery repeatable.
+            var pointer = Path.Combine(evidence.FullName, "WAITING");
+            if (candidate == null) PairFiles.Move(DraftPointer, pointer);
+            else
+            {
+                File.Copy(DraftPointer, pointer);
+                PublishDraft(candidate.Hash);
+            }
+            if (File.Exists(EarlierPointer)) PairFiles.Move(EarlierPointer, Path.Combine(evidence.FullName, "PREVIOUS"));
             Interlocked.Exchange(ref draftRecoveryNotice, 1);
-            return null;
+            return candidate;
         }
         FinishDraft(hash);
         return null;
@@ -439,7 +487,7 @@ internal sealed partial class PairStore : IDisposable
         var oldEarlier=EarlierHash();
         if (previous!=revision.Hash && PairFiles.IsHash(previous))
             PairFiles.Atomic(EarlierPointer,Encoding.ASCII.GetBytes(previous!));
-        PairFiles.Atomic(DraftPointer,Encoding.ASCII.GetBytes(revision.Hash));
+        PublishDraft(revision.Hash);
         Checkpoint?.Invoke("after-waiting");
         if (previous!=revision.Hash && oldEarlier!=previous && oldEarlier!=revision.Hash) RemoveDraftObject(oldEarlier);
         return revision;
@@ -449,16 +497,22 @@ internal sealed partial class PairStore : IDisposable
     {
         if (!PairFiles.IsHash(hash)) return;
         var dir = Path.Combine(Root,"drafts",hash!);
-        if (Directory.Exists(dir)) Directory.Delete(dir,true);
+        if (Directory.Exists(dir))
+        {
+            Directory.Delete(dir,true);
+            DiskStep("remove-draft",dir);
+        }
     }
 
     internal void FinishDraft(string hash)
     {
         if (!File.Exists(DraftPointer) || Encoding.ASCII.GetString(PairFiles.Read(DraftPointer,64)) != hash) return;
         File.Delete(DraftPointer);
+        DiskStep("delete",DraftPointer);
         RemoveDraftObject(hash);
         var earlier=EarlierHash();
         File.Delete(EarlierPointer);
+        DiskStep("delete",EarlierPointer);
         if (earlier!=hash) RemoveDraftObject(earlier);
     }
 
@@ -506,8 +560,8 @@ internal sealed partial class PairStore : IDisposable
         if (candidate==null) PairFiles.Move(DraftPointer,Path.Combine(kept,"WAITING"),true);
         else
         {
-            PairFiles.Atomic(Path.Combine(kept,"WAITING"),Encoding.ASCII.GetBytes(hash));
-            PairFiles.Atomic(DraftPointer,Encoding.ASCII.GetBytes(candidate.Hash));
+            PairFiles.Atomic(Path.Combine(kept,"WAITING"),Encoding.ASCII.GetBytes(hash),durable:true);
+            PublishDraft(candidate.Hash);
         }
         File.Delete(EarlierPointer);
         return candidate;
@@ -537,7 +591,7 @@ internal sealed partial class PairStore : IDisposable
         return kept.OrderByDescending(k => k.Name, StringComparer.Ordinal).Select(k => k.Manifest).ToArray();
     }
 
-    private void Stage(PairRevision revision, bool draft = false)
+    private void Stage(PairRevision revision, bool draft = false, bool incoming = false)
     {
         var destination = Path.Combine(draft ? Folder("drafts") : objects, revision.Hash);
         if (Directory.Exists(destination))
@@ -549,8 +603,12 @@ internal sealed partial class PairStore : IDisposable
         var dir = Folder("stage-" + Guid.NewGuid().ToString("N"));
         try
         {
+            DiskStep("mkdir",dir);
             foreach (var entry in revision.Files) { Checkpoint?.Invoke(draft ? "draft-component" : "component"); PairFiles.WriteNew(Path.Combine(dir,entry.Key),entry.Value); }
-            PairFiles.WriteNew(Path.Combine(dir,"manifest.json"),revision.Header);
+            // A received object can be reused on reconnect before it has any
+            // ticket. Drain its components before the directory becomes visible:
+            // the object manifest takes precedence over the loose header.
+            PairFiles.WriteNew(Path.Combine(dir,"manifest.json"),revision.Header,durable:incoming);
             PairFiles.Move(dir,destination);
         }
         finally { if (Directory.Exists(dir)) Directory.Delete(dir,true); }
@@ -562,15 +620,24 @@ internal sealed partial class PairStore : IDisposable
         var ticket = checked(++serial).ToString("D20",CultureInfo.InvariantCulture) + "-" + revision.Hash;
         var name = Path.Combine(pending,ticket);
         var bytes = Encoding.ASCII.GetBytes(ticket);
-        PairFiles.WriteNew(name,bytes);
+        PairFiles.WriteNew(name,bytes,durable:true);
         Checkpoint?.Invoke("after-reservation");
-        PairFiles.WriteNew(Path.Combine(history,ticket),bytes);
+        // Pending already excludes this ticket from recovery. On Windows
+        // submit history underneath that guard, then drain the same device
+        // with the carry's explicit flush before either rename. A retry can
+        // reuse a complete carry and must then drain history itself.
+        var entry = Path.Combine(history,ticket);
+        bool share = HasLocalStory && OperatingSystem.IsWindows();
+        PairFiles.WriteNew(entry,bytes,durable:!share);
         Checkpoint?.Invoke("before-head");
         lock (StoryGate)
         {
-            PairStoryStore.CarryPending(this,revision);
+            bool carried = PairStoryStore.CarryPending(this,revision);
+            if (share && !carried) PairFiles.Barrier(entry);
             Checkpoint?.Invoke("before-head-rename");
-            PairFiles.Move(name,Path.Combine(Root,"HEAD"),true);
+            var pointer = Path.Combine(Root,"HEAD");
+            PairFiles.Move(name,pointer,true);
+            PairFiles.Barrier(pointer);
             Head = revision;
             ResolvedStoryAnchor = HasLocalStory ? revision.Hash : null;
         }
@@ -636,7 +703,7 @@ internal sealed partial class PairStore : IDisposable
         if (files.Count != r.Files.Count) throw new InvalidDataException("Extra incoming component");
         ValidateParents(r.Manifest);
         CheckStoryParent(r);
-        Stage(r);
+        Stage(r,incoming:true);
         // Imports and header-only repairs satisfy the same outstanding proof.
         lock (StoryGate) HeaderAvailable(hash);
         // An older store may have left a hash-wide native-load rejection. Preserve it
@@ -675,26 +742,73 @@ internal sealed partial class PairStore : IDisposable
         return lane.Count > 0 || missing != null;
     }
 
+    // The v1 checkpoint is shared. Only Beta 1 owns "loading": on rollback it
+    // would reject a checkpoint on the very first interrupted Continue.
     internal void ArmLoad()
     {
         var head = Head ?? throw new InvalidDataException("Pair has no checkpoint");
         if (!KeepInterruptedLoad(head))
-            PairFiles.Atomic(Path.Combine(Root,"loading"),Encoding.ASCII.GetBytes(head.Hash));
+            PairFiles.Atomic(Path.Combine(Root,"loading-v2"),Encoding.ASCII.GetBytes(head.Hash),durable:true);
     }
-    internal void FinishLoad() => File.Delete(Path.Combine(Root,"loading"));
+    internal void FinishLoad()
+    {
+        File.Delete(Path.Combine(Root,"loading-v2"));
+        File.Delete(Path.Combine(Root,"load-retry"));
+    }
+
+    private string? ReadLoadMarker(string path)
+    {
+        if (!File.Exists(path)) return null;
+        string? hash;
+        try { hash = Encoding.ASCII.GetString(PairFiles.Read(path,64)); }
+        catch (Exception ex) when (PairFiles.Torn(ex)) { hash = null; }
+        if (PairFiles.IsHash(hash)) return hash;
+        PairFiles.QuarantineFile(Root,path,Path.GetFileName(path));
+        return null;
+    }
+
     internal void RecoverInterruptedLoad()
     {
-        string marker = Path.Combine(Root,"loading");
-        if (!File.Exists(marker)) return;
-        var hash = Encoding.ASCII.GetString(PairFiles.Read(marker,64));
-        if (!PairFiles.IsHash(hash)) throw new InvalidDataException("Invalid pair load marker");
+        string legacy = Path.Combine(Root,"loading"), marker = Path.Combine(Root,"loading-v2");
+        string? old = ReadLoadMarker(legacy), current = ReadLoadMarker(marker);
+        if (old != null && current != null && old != current)
+            throw new InvalidDataException("Conflicting pair load markers");
+        if ((old ?? current) is not { } hash) return;
+        if (Head is not { } head || hash != head.Hash)
+        {
+            if (current != null) PairFiles.QuarantineFile(Root,marker,"loading-v2");
+            if (old != null) PairFiles.QuarantineFile(Root,legacy,"loading");
+            return;
+        }
         // A marker can predate the first receipt, or survive from an earlier
         // writer. Decide against the recovered generation and its own journal.
-        if (Head is { } head && head.Hash == hash && !KeepInterruptedLoad(head))
+        if (!KeepInterruptedLoad(head))
         {
+            string retry = Path.Combine(Root,"load-retry");
+            if (old != null)
+            {
+                // Never promote a legacy marker to an armed v2 load. A crash there
+                // could pair it with an earlier retry and reject a good HEAD.
+                // Drain a duplicate first, while legacy still forces migration.
+                if (current != null)
+                {
+                    PairFiles.Move(marker,retry,true);
+                    PairFiles.Barrier(retry);
+                }
+                PairFiles.Move(legacy,retry,true);
+                PairFiles.Barrier(retry);
+                return;
+            }
+            // Only a second armed load of this HEAD can retire it.
+            if (ReadLoadMarker(retry) != hash)
+            {
+                PairFiles.Move(marker,retry,true);
+                return;
+            }
             Quarantine(hash);
             Head = Recover();
         }
+        if (old != null) File.Delete(legacy);
         FinishLoad();
     }
 }

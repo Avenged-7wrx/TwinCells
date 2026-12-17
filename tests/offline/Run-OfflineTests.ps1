@@ -167,12 +167,16 @@ if ($Build) {
     $result += "FAIL CounterAllocations.TestAllEntries: child exit $counterExit ($($counterResult.Count) pass lines)"
   }
 }
+$registryCase = 'NativeMobIdentityScanTests.TestRegistryScanMatchesUnfilteredSelection'
 $aliasCase = 'NativeMobIdentityScanTests.TestEnsureMobTrackedAliasCache'
 if ($Build) {
   # The alias replay uses unpatched proxy getters over a synthetic heap. The legacy
-  # lookup replay above patches those getters before JIT. Isolate their method bodies.
+  # lookup replay patches those getters before JIT. Isolate their method bodies.
   $aliasArgs = @('-RefDir', $RefDir, '-Build', $Build)
   if ($LogDir) { $aliasArgs += @('-ScratchRoot', (Join-Path $LogDir 'mob-replay')) }
+  $registryOutput = @(& (Join-Path $PSHOME 'pwsh.exe') -NoProfile -NonInteractive -File (Join-Path $TestDir 'Run-MobAliasReplay.ps1') @aliasArgs -RegistryScan)
+  if ($LASTEXITCODE -eq 0) { $result += $registryOutput }
+  else { $result += "FAIL ${registryCase}: $($registryOutput -join ' ')" }
   $aliasOutput = @(& (Join-Path $PSHOME 'pwsh.exe') -NoProfile -NonInteractive -File (Join-Path $TestDir 'Run-MobAliasReplay.ps1') @aliasArgs)
   if ($LASTEXITCODE -eq 0) { $result += $aliasOutput }
   else { $result += "FAIL ${aliasCase}: $($aliasOutput -join ' ')" }
@@ -196,12 +200,18 @@ if ($Build) {
     $status = if ($LASTEXITCODE -eq 0) { 'PASS' } else { 'FAIL' }
     $result += "$status NativeMobIdentityScanTests.Test$case  [$nativeOutput]"
   }
-} else { $result += "SKIP ${aliasCase}: setting Build not given" }
+} else {
+  $result += "SKIP ${registryCase}: setting Build not given"
+  $result += "SKIP ${aliasCase}: setting Build not given"
+}
 if ($Build -or $RequireB13) {
   $requiredCases = @(
+    'PairTests.TestPairPowerLoss',
+    'PairTests.TestPairPowerLossLarge',
+    'PairTests.TestPairDurabilityOrder',
     'ReplicaMetadataTests.TestFirstReplicaLookupAfterWarmup',
     'ReplicaMetadataTests.TestReplicaMetadataWarmupFailureLeavesStartupAndLookupWorking',
-    'NativeMobIdentityScanTests.TestRegistryScanMatchesUnfilteredSelection'
+    $registryCase
   )
   if ($Build) {
     $requiredCases += $aliasCase
@@ -231,13 +241,14 @@ if ($Build) {
   $replayRoot = if ($LogDir) { $LogDir } else { [IO.Directory]::CreateTempSubdirectory('tc-replays-').FullName }
   # PairNative includes K3 with both gateways and the downed Transitions matrix.
   # Fix16 covers the original cases plus HostAwardRestart (17) and CrossModeCarry (18).
+  # GcRootTailNative (M2 B11 GC2): part 07's GC root tail receiver through DCCM's real native GC entry (Hook_gc_major).
   $replays = @(
     'DownedBranch', 'DownedAffectExpiry', 'HookSkipAudit', 'TransitionGate', 'RestartGateOrdering', 'CastleGraph',
-    'NetHostLobby', 'ReceiveHardening', 'B16World', 'PairPlayer', 'LobbySlotChooser',
+    'NetHostLobby', 'ReceiveHardening', 'B16World', 'B11Hostile', 'PairPlayer', 'LobbySlotChooser',
     'SharedLootFix1', 'SharedLootFix2', 'SharedLootFix3', 'SharedLootFix4', 'SharedLootFix5',
     'SharedLootGateway', 'SharedLootPickup', 'SharedLootTransactions', 'SharedLootWire', 'PairNative',
     'Guardian', 'BossCombatReplay', 'BossFactoryOrdering', 'BossReplicaOwners', 'StoryDeathAuthority',
-    'Fix15', 'Fix16', 'Fix19', 'StoryTransport', 'PatchedJoin', 'DifficultyWire'
+    'Fix15', 'Fix16', 'Fix19', 'StoryTransport', 'PatchedJoin', 'DifficultyWire', 'GcRootTailNative'
   )
   foreach ($replay in $replays) {
     $driver = "$TestDir/Test-$replay.ps1"

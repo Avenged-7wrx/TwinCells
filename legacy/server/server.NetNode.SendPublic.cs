@@ -90,16 +90,16 @@ public sealed partial class NetNode
             SendRaw(line);
     }
 
-    internal void SendRunLaunchAck(RunLaunchAck ack, bool flush = false)
+    internal void SendRunLaunchAck(RunLaunchAck ack, PairLink? resync)
     {
         if (ack == null || !HasAnyConnection())
             return;
 
         var line = RunLaunchWireCodec.BuildAckLine(ack);
-        if (flush)
-            SendControlAndFlush(line, 500);
-        else
-            SendRaw(line);
+        // Only this negative receipt must survive PairAtTitle closing its own world.
+        if (resync != null && !ack.Accepted && !_useSteamTransport)
+            resync.ResyncAck = line;
+        SendRaw(line);
     }
 
     internal void SendRunLaunchQueued(RunLaunchQueued queued, bool flush = false)
@@ -268,6 +268,11 @@ public sealed partial class NetNode
             lock (_hostCacheSync)
             {
                 if (!PairWorldOpen) return;
+                // The door and User.newGame can publish the same reservation. A join
+                // snapshot and a recovery beat each read the cache independently.
+                if (_cachedHostRunSeedSequence == sequence && _cachedHostSeed == seed &&
+                    _cachedHostLaunchKind == safeLaunchKind && GameDataSync.IsBossRushLaunchKind(safeLaunchKind))
+                    return;
                 _cachedHostSeed = seed;
                 _cachedHostRunSeedSequence = sequence;
                 _cachedHostLaunchKind = safeLaunchKind;
@@ -560,6 +565,9 @@ public sealed partial class NetNode
             return null;
         return new GameDataSync.RemoteLevelSeedSync { Seq = sequence, Seed = seed };
     }
+
+    // TickMenu owns this wait. A replaced connection never inherits the previous launch.
+    internal GameDataSync.LevelPairWait? InitialLevelWait;
 
     public void RequestLevelSeed(string levelId)
     {
@@ -904,7 +912,6 @@ public sealed partial class NetNode
         }
         else
             receipts = new[] { SendFinal(bridge, _steamHostId.m_SteamID, SteamP2PChannelClientToHost, packet) };
-        NetTrafficDiagnostics.RecordSent(packet.Length);
         return AwaitFinalSteamWrites(receipts, _log, line);
     }
 
@@ -1232,6 +1239,9 @@ public sealed partial class NetNode
         _ = SendLineSafe(line);
     }
 
+    private ExitReadyState _lastExitReady;
+    private long _nextIdleExit, _exitWorld;
+
     public void SendExitReady(int doorCx, int doorCy, bool pressed, bool insideCircle, bool isOutOfGame, bool isOnScreen, string? levelId = null)
     {
         if (!HasAnyConnection())
@@ -1241,6 +1251,21 @@ public sealed partial class NetNode
 
         var state = new ExitReadyState(ID, doorCx, doorCy, pressed, insideCircle, isOutOfGame, isOnScreen, levelId)
             { Branch = pressed && insideCircle ? LocalExitBranch(levelId) : null };
+        // LevelExitSync offers a snapshot every 200 ms. Keep that pace while pressed
+        // and for one repeat after release. Never suppress a change or a new world.
+        if (!pressed)
+        {
+            long now = MotionNow(), world = Volatile.Read(ref _downedWorld);
+            if (now < _nextIdleExit && world == _exitWorld && _lastExitReady.UserId == ID &&
+                _lastExitReady.DoorCx == doorCx && _lastExitReady.DoorCy == doorCy &&
+                _lastExitReady.InsideCircle == insideCircle && _lastExitReady.IsOutOfGame == isOutOfGame &&
+                _lastExitReady.IsOnScreen == isOnScreen && _lastExitReady.LevelId == state.LevelId)
+                return;
+            _exitWorld = world;
+            _nextIdleExit = _lastExitReady.Pressed ? 0 : now + System.Diagnostics.Stopwatch.Frequency;
+        }
+        else _nextIdleExit = 0;
+        _lastExitReady = state;
         var line = BuildExitReadyLine(state);
         _ = SendLineSafe(line);
     }

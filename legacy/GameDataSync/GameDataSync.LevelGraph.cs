@@ -22,6 +22,7 @@ namespace DeadCellsMultiplayerMod
         {
             private readonly LevelGraphLoad? _previous;
             internal readonly string LevelId;
+            internal LevelPairWait? Challenge;
 
             internal LevelGraphLoad(string levelId)
             {
@@ -331,6 +332,17 @@ namespace DeadCellsMultiplayerMod
             foreach (string key in _lastReceivedLevelGraphSequenceByLevelId.Keys)
                 if (key != current && !_remoteLevelGraphs.ContainsKey(key))
                     _lastReceivedLevelGraphSequenceByLevelId.Remove(key);
+            TrimReceivedSeedSequencesLocked(current);
+        }
+
+        private static void TrimReceivedSeedSequencesLocked(string? current)
+        {
+            // LSEED keys the same fence by a host-chosen LevelId. Keep it for every staged or cached level
+            // and the restart level (claim watermark); an applied seed stays fenced by the applied map.
+            foreach (string key in _lastReceivedLevelSeedSequenceByLevelId.Keys)
+                if (key != current && key != RestartLevel && !_remoteLevelGraphs.ContainsKey(key) &&
+                    !_stagedLevelSeeds.ContainsKey(key) && !_remoteLevelSeedsByLevelId.ContainsKey(key))
+                    _lastReceivedLevelSeedSequenceByLevelId.Remove(key);
         }
 
         internal static bool HasPendingRemoteLevelGraph(string? levelId)
@@ -568,6 +580,7 @@ namespace DeadCellsMultiplayerMod
 
         private static void ClearRemoteRoomAuthorityLocked()
         {
+            PendingChallenge = null;
             _stagedLevelSeeds.Clear();
             _claimedLevelGraphs.Clear();
             _remoteLevelSeedsByLevelId.Clear();

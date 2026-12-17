@@ -671,20 +671,42 @@ namespace K
             }
         }
 
-        public static void TestAdoptionOfAnUnrecordedPatch(TestContext ctx)
+        public static void TestForeignOwnerSurvivesRollback(TestContext ctx)
         {
-            var lines = Setup();
-            var h = new Harmony("tc.test.adopt");
+            Setup();
+            var other = new Harmony("tc.test.other");
             var f = typeof(HhT9).GetMethod(nameof(HhT9.F))!;
             try
             {
-                HookHub.Begin(ModuleId.RuneDrop);
+                HookHub.Begin(ModuleId.SteamInvite);
+                System.Threading.Tasks.Task.Run(() => other.Patch(f, prefix: new HarmonyMethod(M(typeof(HhP9), nameof(HhP9.Pre)))))
+                    .GetAwaiter().GetResult();
+                var c = HookHub.Commit(ModuleId.SteamInvite);
+                var rb = HookHub.Rollback(ModuleId.SteamInvite);
+                int left = Harmony.GetPatchInfo(f)?.Prefixes.Count(p => p.owner == other.Id) ?? 0;
+                TestContext.True(c.Adopted == 0 && rb.Complete && left == 1, $"P12 adopted={c.Adopted} remaining={left}");
+            }
+            finally
+            {
+                other.UnpatchSelf();
+                HookHub.ResetForTest();
+            }
+        }
+
+        public static void TestAdoptionOfAnUnrecordedPatch(TestContext ctx)
+        {
+            var lines = Setup();
+            var h = new Harmony("local.deadcells.steaminvite.parent.1");
+            var f = typeof(HhT9).GetMethod(nameof(HhT9.F))!;
+            try
+            {
+                HookHub.Begin(ModuleId.SteamInvite);
                 h.Patch(f, prefix: new HarmonyMethod(M(typeof(HhP9), nameof(HhP9.Pre))));
-                var c = HookHub.Commit(ModuleId.RuneDrop);
+                var c = HookHub.Commit(ModuleId.SteamInvite);
                 TestContext.Equal("harmony=1 transpilers=0 hooks=0 adopted=1", c.Counts, "the unrecorded patch is adopted");
-                TestContext.True(lines.Any(l => l.StartsWith("CoopRuneDropFix adopted prefix TwinCells.Tests.Offline.HhT9::F(System.Int32) tc.test.adopt::", StringComparison.Ordinal)), "the adoption line: " + string.Join(" | ", lines));
+                TestContext.True(lines.Any(l => l.StartsWith($"CoopSteamInviteFix adopted prefix TwinCells.Tests.Offline.HhT9::F(System.Int32) {h.Id}::", StringComparison.Ordinal)), "the adoption line: " + string.Join(" | ", lines));
                 TestContext.True(HookHub.InstallLines()[1].EndsWith("\tinstalled\tadopted", StringComparison.Ordinal), HookHub.InstallLines()[1]);
-                var rb = HookHub.Rollback(ModuleId.RuneDrop);
+                var rb = HookHub.Rollback(ModuleId.SteamInvite);
                 TestContext.True(rb.Complete && rb.Done == 1 && (Harmony.GetPatchInfo(f)?.Prefixes.Count ?? 0) == 0, "the adopted patch is rolled back");
             }
             finally
@@ -702,7 +724,7 @@ namespace K
             var sa = typeof(HhT13).GetMethod(nameof(HhT13.Sa))!;
             var sb = typeof(HhT13).GetMethod(nameof(HhT13.Sb))!;
             Setup("15\t18-SteamInvite\tHhSelf::Tr1\t" + K(sa) + "\t1\tselfAsserted\t-\tstand-in of a worker row");
-            var h = new Harmony("tc.test.self");
+            var h = new Harmony("local.deadcells.steaminvite.parent.1");
             try
             {
                 HookHub.Begin(ModuleId.SteamInvite);
@@ -720,8 +742,9 @@ namespace K
                 HookHub.Begin(ModuleId.Shrine);
                 h.Patch(sa, transpiler: new HarmonyMethod(M(typeof(HhSelf), nameof(HhSelf.Tr1))));
                 var other = HookHub.Commit(ModuleId.Shrine);
-                TestContext.Equal("harmony=1 transpilers=1 hooks=0 adopted=1", other.Counts, "another module: no selfAsserted field");
+                TestContext.Equal("harmony=0 transpilers=0 hooks=0 adopted=0", other.Counts, "another module cannot adopt the worker");
                 TestContext.True(HookHub.Rollback(ModuleId.Shrine).Complete, "rolled back");
+                TestContext.Equal(1, Harmony.GetPatchInfo(sa)!.Transpilers.Count, "worker still installed");
             }
             finally
             {

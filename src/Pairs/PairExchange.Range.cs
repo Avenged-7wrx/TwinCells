@@ -63,8 +63,7 @@ internal sealed partial class PairExchange
         int totalBytes = 0;
         while (hash != null && hash != stop && ends.Count < entries)
         {
-            if (!Store.HasHeader(hash)) { reason = "gap"; break; }
-            var header = Store.HeaderBytes(hash);
+            if (Store.FindHeaderBytes(hash) is not { } header) { reason = "gap"; break; }
             // The frame size limits transmission chunks, not individual manifests in a range.
             if (header.Length > bytes - totalBytes) { reason = "single"; break; }
             var manifest = Store.ReadHeader(hash,header);

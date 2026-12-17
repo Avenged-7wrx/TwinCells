@@ -162,7 +162,7 @@ namespace DeadCellsMultiplayerMod
 
         internal static bool TryRunSteamCallbacksSerialized()
         {
-            if (Volatile.Read(ref s_steamCallbackShutdown) != 0 ||
+            if (s_steamUnavailable || Volatile.Read(ref s_steamCallbackShutdown) != 0 ||
                 Environment.HasShutdownStarted ||
                 AppDomain.CurrentDomain.IsFinalizingForUnload())
             {
@@ -173,7 +173,7 @@ namespace DeadCellsMultiplayerMod
 
             try
             {
-                if (Volatile.Read(ref s_steamCallbackShutdown) != 0) return false;
+                if (s_steamUnavailable || Volatile.Read(ref s_steamCallbackShutdown) != 0) return false;
                 SteamAPI.RunCallbacks();
                 return true;
             }
@@ -285,7 +285,7 @@ namespace DeadCellsMultiplayerMod
 
         private static void TryPollSteamOverlayJoinFromLaunchData()
         {
-            if (!s_steamApiReady)
+            if (s_steamUnavailable || !s_steamApiReady)
                 return;
 
             var nowTicks = Environment.TickCount64;
@@ -293,7 +293,16 @@ namespace DeadCellsMultiplayerMod
                 return;
 
             s_nextSteamLaunchPollTicks = nowTicks + SteamOverlayLaunchPollIntervalMs;
+            try { PollSteamLaunchData(); }
+            catch (Exception ex)
+            {
+                s_nextSteamLaunchPollTicks = nowTicks + 5000;
+                Instance?.Logger.Debug("[NetMod][Steam] Launch poll failed: {Error}", ex.GetType().Name);
+            }
+        }
 
+        private static void PollSteamLaunchData()
+        {
             string steamLaunchCommand = string.Empty;
             var launchCommandLength = SteamApps.GetLaunchCommandLine(out steamLaunchCommand, 2048);
             steamLaunchCommand = (steamLaunchCommand ?? string.Empty).Trim();
@@ -403,6 +412,7 @@ namespace DeadCellsMultiplayerMod
         }
 
         private static int s_multiplayerShutdownStarted;
+        internal static bool ProcessExitStarted => Volatile.Read(ref s_multiplayerShutdownStarted) != 0;
 
         // The callback pump, registration and release share the same lock.
         private static void ReleaseSteamOverlayCallbacks()

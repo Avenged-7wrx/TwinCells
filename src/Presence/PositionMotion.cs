@@ -941,6 +941,17 @@ internal sealed class PositionHistory
                     double seconds = Math.Min(age / Hz, .080);
                     y += .5 * gravity * seconds * seconds;
                 }
+                else if (continuing && oldVy == 0 && _jitter < ShortPrediction / 2 &&
+                    Math.Abs(vx) is >= 100 and < 360 && Math.Abs(vx - oldVx) <= .15 * Math.Abs(vx))
+                {
+                    // Two matching horizontal intervals at 240 px/s cover 8 px per POS.
+                    // The ordinary 2.6 px cap stalls a clean run after just 11 ms.
+                    // Keep a half-pixel shoulder below 6, even across a lost slot.
+                    // The longer loss forecast can still advance, without adding the two.
+                    double run = Math.Abs(vx) * age / Hz;
+                    if (run > 5.5) run = 6 - .25 / (run - 5);
+                    if (run > Math.Abs(x - right.X)) x = right.X + Math.CopySign(run, dx);
+                }
                 else if (continuing && Math.Abs(vx) >= 400)
                 {
                     // Continuing and stopping look identical until the next moving slot.

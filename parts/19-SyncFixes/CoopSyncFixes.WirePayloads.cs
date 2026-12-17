@@ -7,41 +7,33 @@ using DeadCellsMultiplayerMod;
 
 public sealed partial class CoopSyncFixes
 {
-    // Pre-check of one inner MOB line against its ticket: the base mod's own parser for the kind must accept the payload
-    // and every record it yields must carry the ticket's generation and an id at or above the ticket's floor; at least
-    // one record, at most 8192; anything else, and any exception, is a reject. The parsers are the same base-mod methods
-    // as before, entered through typed delegates instead of MethodInfo.Invoke, and the records are read as their own
-    // struct types instead of boxed objects. One kind is different: a MOBREG line (the whole registry table, about 4000
-    // chars) is tested on the text itself by CsfWireParsers.RegistryFits, with the rules of the base parser, so the table
-    // is not parsed into strings and a list a second time.
-    private static bool ValidateWirePayload(string line,WireTicket ticket,int? sender,bool host)
+    private static bool ValidateWirePayload(string line,WireTicket ticket,int? sender,bool host,WireReceiveScope scope)
     {
-        CsfWireLocal local=null;List<NetNode.MobStateSnapshot> states=null;
         try
         {
             var separator=line.IndexOf('|');if(separator<=0)return false;
             var kind=CsfWireParsers.Kind(line,separator);if(kind==0)return false;
-            // line.Substring(separator+1).TrimEnd('\r','\n') as one copy.
             var stop=line.Length;while(stop>separator+1 && (line[stop-1]=='\r' || line[stop-1]=='\n'))stop--;
+            // REG already has just one decoder. This stricter, allocation-free guard also counts
+            // rows skipped by the encounter-specific parser and enforces the floor on those rows.
             if(kind==5)return CsfWireParsers.RegistryFits(line.AsSpan(separator+1,stop-separator-1),ticket);
             var payload=line.Substring(separator+1,stop-separator-1);
+            var parsed=scope.Payload;
             switch(kind)
             {
-                case 1:return CsfWireParsers.Fits(CsfWireParsers.States(payload),ticket);
-                case 2:return CsfWireParsers.Fits(CsfWireParsers.Moves(payload),ticket);
-                case 3:return CsfWireParsers.Fits(CsfWireParsers.Events(payload),ticket);
+                case 1:return CsfWireParsers.Fits(parsed.States=CsfWireParsers.States(payload),ticket);
+                case 2:return CsfWireParsers.Fits(parsed.Moves=CsfWireParsers.Moves(payload),ticket);
+                case 3:return CsfWireParsers.Fits(parsed.Events=CsfWireParsers.Events(payload),ticket);
                 case 4:
-                    // The parser clears and fills the list it is given; nothing keeps it afterwards.
-                    local=CsfWireLocal.Get();states=local.TakeStates();
-                    return CsfWireParsers.Binary(payload,states) && CsfWireParsers.Fits(states,ticket);
-                case 6:return CsfWireParsers.Attack(payload,out var attack) && attack.Generation==ticket.Generation && attack.Index>=ticket.Floor;
-                case 7:return CsfWireParsers.Hit(payload,sender,host && sender.HasValue,out var hit) && hit.Generation==ticket.Generation && hit.MobIndex>=ticket.Floor;
-                case 8:return CsfWireParsers.Die(payload,sender,host && sender.HasValue,out var die) && die.Generation==ticket.Generation && die.MobIndex>=ticket.Floor;
-                default:return CsfWireParsers.Draw(payload,sender,host && sender.HasValue,out var draws) && CsfWireParsers.Fits(draws,ticket);
+                    parsed.States=scope.Binary=CsfWireLocal.Get().TakeStates();
+                    return CsfWireParsers.Binary(payload,parsed.States) && CsfWireParsers.Fits(parsed.States,ticket);
+                case 6:return CsfWireParsers.Attack(payload,out parsed.Attack) && parsed.Attack.Generation==ticket.Generation && parsed.Attack.Index>=ticket.Floor;
+                case 7:return CsfWireParsers.Hit(payload,sender,host && sender.HasValue,out parsed.Hit) && parsed.Hit.Generation==ticket.Generation && parsed.Hit.MobIndex>=ticket.Floor;
+                case 8:return CsfWireParsers.Die(payload,sender,host && sender.HasValue,out parsed.Die) && parsed.Die.Generation==ticket.Generation && parsed.Die.MobIndex>=ticket.Floor;
+                default:return CsfWireParsers.Draw(payload,sender,host && sender.HasValue,out parsed.Draws) && CsfWireParsers.Fits(parsed.Draws,ticket);
             }
         }
         catch{return false;}
-        finally{if(states!=null)local.GiveStates(states);}
     }
 
     // Typed entry points of the base mod's payload parsers, looked up by the same names and flags as before, each on

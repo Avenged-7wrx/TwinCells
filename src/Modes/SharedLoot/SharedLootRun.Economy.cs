@@ -13,6 +13,16 @@ internal sealed partial class SharedLootRun
 {
     private int moneyDepth;
 
+    // The normal loot slice precedes the network drain. Close the batch once,
+    // while this frame still owns the live hero and the same physical writer.
+    internal static void FinishReceive()
+    {
+        if (current is not { ending: null, connection: { } link } run || !run.net.IsHost ||
+            link != run.net.LootLink || link.LootOff || !run.native.Enabled) return;
+        try { run.channel.FinishReceive(); }
+        catch (Exception ex) { run.Fail(ex); }
+    }
+
     int? ILootEffects.OpeningMoney()
     {
         var game = Game.Class.ME;

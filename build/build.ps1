@@ -328,7 +328,8 @@ foreach ($e in $order.Compiled) {
   $ppIn.Parts.Add($ps)
 }
 # Difficulty is core code. Its optional native events use the same install extraction and counters as the ports.
-foreach ($difficultyHooks in 'src/Difficulty/CoopDifficultyHooks.cs','src/Difficulty/CoopDifficultyHealth.cs','src/Difficulty/CoopDifficultyDispatch.cs') {
+foreach ($difficultyHooks in 'src/Difficulty/CoopDifficultyHooks.cs','src/Difficulty/CoopDifficultyHealth.cs',
+    'src/Difficulty/CoopDifficultyWorldHealth.cs','src/Difficulty/CoopDifficultyDispatch.cs') {
   if (!$treeByRel.ContainsKey($difficultyHooks)) { continue }
   $ps = [TwinCells.Build.PartSource]::new()
   $ps.Tree = $treeByRel[$difficultyHooks]; $ps.RelPath = $difficultyHooks

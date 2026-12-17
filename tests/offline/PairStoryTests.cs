@@ -16,7 +16,7 @@ public static partial class PairTests
             [B.HeroFile]=Hero(B,4,24).Encode(), [PairStore.Custom]="{\"rule\":73}"u8.ToArray() });
     }
 
-    // Protocol 110 refuses an Ordinary header with a loot file. Exercise both
+    // Protocol 111 refuses an Ordinary header with a loot file. Exercise both
     // real extensions together using a mode-1 save and two fresh hero proofs.
     public static void TestPairStoryAndLootCut(TestContext ctx)
     {

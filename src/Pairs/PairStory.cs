@@ -307,9 +307,10 @@ internal sealed class PairStoryStore(PairStore store, string world, IStoryImageC
     // Called with StoryGate held after staging and before the HEAD rename. A
     // receipt can race the draft cut. Give its suffix a durable address on the
     // incoming tip before that tip can ever be selected in a subsequent vote.
-    internal static void CarryPending(PairStore s,PairRevision next)
+    // True only when this call flushed a new carry before installing it.
+    internal static bool CarryPending(PairStore s,PairRevision next)
     {
-        if (!s.HasLocalStory) return;
+        if (!s.HasLocalStory) return false;
         var raw=Published(s,next);
         var published=raw.Compact(s.Checkpoint);
         var lane=ResolveReceipts(s,next,raw,published,skipTip:true,out var missing);
@@ -321,19 +322,20 @@ internal sealed class PairStoryStore(PairStore store, string world, IStoryImageC
             {
                 if (missing!=null) existing=Local(s,next,out _);
                 s.StorySnapshot=(next.Hash,existing,published,null);
-                return;
+                return false;
             }
             RequireAncestry(missing);
             if (!existing.PrefixOf(lane))
             {
                 var bytes=PairFiles.Read(path,PairStore.StoryLimit);
                 var archive=Directory.CreateDirectory(Path.Combine(DirectoryFor(s),"archive"));
-                PairFiles.Atomic(Path.Combine(archive.FullName,next.Hash+"-"+PairFiles.Hash(bytes)+".receipt"),bytes);
+                PairFiles.Atomic(Path.Combine(archive.FullName,next.Hash+"-"+PairFiles.Hash(bytes)+".receipt"),bytes,durable:true);
             }
         }
         RequireAncestry(missing);
-        PairFiles.Atomic(path,Receipt(next.Hash,lane.Count==published.Count ? null : lane));
+        PairFiles.Atomic(path,Receipt(next.Hash,lane.Count==published.Count ? null : lane),durable:true);
         s.StorySnapshot=(next.Hash,lane,published,null);
+        return true;
     }
 
     // Lobby and Continue queries share this snapshot. Only an append or HEAD
@@ -392,7 +394,7 @@ internal sealed class PairStoryStore(PairStore store, string world, IStoryImageC
             var data = Receipt(baseHash,next);
             var path = ReceiptPath(Directory.CreateDirectory(DirectoryFor(store)).FullName,baseHash);
             store.Checkpoint?.Invoke("before-story-receipt");
-            PairFiles.Atomic(path,data);
+        PairFiles.Atomic(path,data,durable:true);
             store.HasLocalStory = true;
             store.ResolvedStoryAnchor = baseHash;
             store.StorySnapshot = (baseHash,next,published,null);

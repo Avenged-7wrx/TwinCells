@@ -266,6 +266,61 @@ namespace TwinCells.Tests.Offline
             finally { PatchCounters.Configure(PatchCounterLayout.Empty, false); }
         }
 
+        public static void TestFrameAndConcurrentHitsShareOneExactTotal(TestContext ctx)
+        {
+            try
+            {
+                var layout = Layout(Combined);
+                PatchCounters.Configure(layout, false);
+                PatchCounters.Hit(1); // before the first frame
+                PatchCounters.BindFrameWriter();
+                var key = layout.Keys[0];
+                PatchCounters.SetInstalled(key, true);
+                using var start = new ManualResetEventSlim();
+                void Write()
+                {
+                    start.Wait();
+                    PatchCounters.BindFrameWriter(); // another frame thread cannot take over
+                    for (int i = 0; i < 25000; i++)
+                    {
+                        PatchCounters.Hit(1);
+                        PatchCounters.Hit(2);
+                        PatchCounters.Hit(3, 1);
+                        PatchCounters.Hit(3);
+                        PatchCounters.Hit(-1);
+                    }
+                }
+                var peers = Enumerable.Range(0, 4).Select(_ => new Thread(Write)).ToArray();
+                foreach (var t in peers) t.Start();
+                start.Set();
+                Write();
+                PatchCounters.SetInstalled(key, false);
+                foreach (var t in peers) t.Join();
+                TestContext.True(!PatchCounters.IsInstalled(1, PatchCounters.Single), "rollback clears only installation");
+                TestContext.Equal(125001L, PatchCounters.Read(1), "frame plus helpers and pre-frame");
+                TestContext.Equal(125000L, PatchCounters.Read(2, PatchCounters.Single), "single");
+                TestContext.Equal(125000L, PatchCounters.Read(3, 1), "target");
+                TestContext.Equal(125000L, PatchCounters.Read(3, PatchCounters.Unmatched), "unmatched");
+                TestContext.Equal(125000L, PatchCounters.Unconfigured, "invalid");
+                TestContext.Equal(625001L, PatchCounters.Snapshot().Sum(r => r.Hits), "full table sum");
+                TestContext.True(PatchCounters.TableLines()[1].EndsWith("\t125001", StringComparison.Ordinal), "probe total");
+                TestContext.Equal("hits changed=5 total=625001", PatchCounters.DeltaSummary()!, "player totals");
+                TestContext.Equal(0, PatchCounters.DeltaLines().Count, "common baseline");
+                PatchCounters.Hit(1);
+                TestContext.Equal("hits " + key.Key + "=+1", PatchCounters.DeltaLines().Single(), "full probe delta");
+                TestContext.True(PatchCounters.DeltaSummary() == null, "no idle line");
+                PatchCounters.Configure(layout, true);
+                PatchCounters.BindFrameWriter();
+                PatchCounters.Hit(1);
+                TestContext.True(PatchCounters.Read(1) == 0 && PatchCounters.DeltaSummary() == null, "disabled new state");
+                PatchCounters.Configure(layout, false);
+                PatchCounters.BindFrameWriter();
+                PatchCounters.Hit(2);
+                TestContext.Equal("hits changed=1 total=1", PatchCounters.DeltaSummary()!, "fresh layout and baseline");
+            }
+            finally { PatchCounters.Configure(PatchCounterLayout.Empty, false); }
+        }
+
         // M1 B3a (gap G2-B3-4, mutant same-handle-only): two instantiations of one generic method (List<object>.Add and
         // List<string>.Add can share a method handle) are two targets, each counted in its own cell
         public static void TestGenericInstantiationsAreDistinctTargets(TestContext ctx)

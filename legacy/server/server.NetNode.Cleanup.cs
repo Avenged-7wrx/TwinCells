@@ -106,8 +106,22 @@ public sealed partial class NetNode
         return state;
     }
 
+    private int[]? _seatRevisions;
+
+    internal int SeatRevision(int id)
+    {
+        var revisions = Volatile.Read(ref _seatRevisions);
+        return revisions != null && (uint)id < (uint)revisions.Length ? Volatile.Read(ref revisions[id]) : 0;
+    }
+
     private void RemoveRemoteLocked(int id)
     {
+        // A replacement may occupy the same id before the next game frame.
+        if (IsPlayerId(id))
+        {
+            _seatRevisions ??= new int[MaxClientSlots + 2];
+            Interlocked.Increment(ref _seatRevisions[id]);
+        }
         _remotes.Remove(id);
         if (_primaryRemoteId == id)
         {

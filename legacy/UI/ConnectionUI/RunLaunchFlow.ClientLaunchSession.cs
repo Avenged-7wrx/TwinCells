@@ -18,6 +18,8 @@ internal static partial class LobbySession
     }
 
     internal static ClientLaunchPhase _clientLaunchPhase = ClientLaunchPhase.Lobby;
+    private static int _clientLaunchFailures;
+    private const int ClientLaunchAttemptLimit = 3;
 
     private static void SetClientLaunchPhaseLocked(ClientLaunchPhase phase)
     {
@@ -32,7 +34,37 @@ internal static partial class LobbySession
 
     internal static void ResetClientLaunchSessionLocked()
     {
+        _clientLaunchFailures = 0;
+        _autoStartRetryAt = DateTime.MinValue;
         SetClientLaunchPhaseLocked(ClientLaunchPhase.Lobby);
+    }
+
+    // A title tween may call Main.launchGame after TickMenu has returned. Both paths
+    // can report the same failure. Only the owner of an unstarted claim can release it.
+    private static void FailClientAutoStart(NetNode? owner)
+    {
+        int sequence;
+        bool exhausted;
+        lock (Sync)
+        {
+            if (owner == null || !ReferenceEquals(owner, NetRef) || _role != NetRole.Client ||
+                _clientLaunchPhase != ClientLaunchPhase.Starting || _inActualRun ||
+                _pendingClientLoad?.Owner == owner || IsRestartInFlight(owner)) return;
+
+            ClearContinueLaunchGuard();
+            ReleaseClientAutoStartClaimLocked();
+            sequence = _structuredLaunchExecuteSequence;
+            exhausted = ++_clientLaunchFailures >= ClientLaunchAttemptLimit;
+            _autoStartRetryAt = exhausted ? DateTime.MaxValue : DateTime.UtcNow.AddSeconds(1.5);
+        }
+        if (TwinCells.Pairs.PairMode.Enabled)
+        {
+            AbortPairLaunch();
+            return;
+        }
+        RequestLobbyMenuRefresh();
+        if (exhausted && RunLaunchCoordinator.BuildClientQueued(sequence, false, "launch_failed") is { } failure)
+            owner.SendRunLaunchQueued(failure, flush: false);
     }
 
     internal static void MarkClientLaunchInRunLocked()

@@ -36,33 +36,54 @@ internal static partial class DualSenseLiveCases
         private readonly Harmony _mock = new("TwinCells.Tests.G10.SoundWorld");
         private readonly List<nint> _allocations = new();
         private readonly List<Action> _clear = new();
+        // A fake reference property must behave like a field, including
+        // reference identity, updates by the original and a default on miss.
+        // Keep List growth and lookup helpers out of the measured getter.
+        // Primitive offsets and ColdUploadGraph's real proxy reads are unchanged.
         private sealed class PropertyValues<T>
         {
-            private readonly List<object> _objects = new();
-            private readonly List<T> _values = new();
+            internal (object Owner,T Value)[] Items = Array.Empty<(object,T)>();
             internal void Set(object instance, T value)
             {
-                for (int i = 0; i < _objects.Count; i++)
-                    if (ReferenceEquals(instance, _objects[i])) { _values[i] = value; return; }
-                _objects.Add(instance);
-                _values.Add(value);
-            }
-            internal T Read(object instance)
-            {
-                for (int i = 0; i < _objects.Count; i++)
-                    if (ReferenceEquals(instance, _objects[i])) return _values[i];
-                return default!;
+                for (int i = 0; i < Items.Length; i++)
+                    if (ReferenceEquals(instance, Items[i].Owner)) { Items[i].Value = value; return; }
+                Array.Resize(ref Items, Items.Length+1);
+                Items[^1] = (instance,value);
             }
         }
         private static class Values<T>
         {
-            internal static readonly Dictionary<MethodBase, int> Getters = new();
-            internal static readonly List<PropertyValues<T>?> Fields = new();
-            internal static T Read(int slot, object instance) => Fields[slot]!.Read(instance);
+            internal static readonly Dictionary<MethodBase,int> Getters = new();
+            internal static PropertyValues<T>?[] Fields = Array.Empty<PropertyValues<T>?>();
+            internal static int Add()
+            {
+                int slot=Array.IndexOf(Fields,null);
+                if(slot<0)
+                {
+                    slot=Fields.Length;
+                    Array.Resize(ref Fields,slot+1);
+                }
+                Fields[slot]=new();
+                return slot;
+            }
+            internal static T Read(int slot, object instance)
+            {
+                var items=Fields[slot]!.Items;
+                for(int i=0;i<items.Length;i++)
+                    if(ReferenceEquals(instance,items[i].Owner)) return items[i].Value;
+                return default!;
+            }
         }
         private static readonly Dictionary<MethodBase, DynamicMethod> Prefixes = new();
         private static DynamicMethod GetterPrefix(MethodBase original) => Prefixes[original];
         internal Action CachedFill = null!;
+        internal Action<T> Writer<T>(object instance,Type type,string property,T initial)
+        {
+            Value(instance,type,property,initial);
+            var getter=AccessTools.PropertyGetter(type,property);
+            var field=Values<T>.Fields[Values<T>.Getters[AccessTools.DeclaredMethod(getter.DeclaringType,getter.Name)]]!;
+            return value=>field.Set(instance,value);
+        }
         internal void Value<T>(object instance, Type type, string name, T value, bool method = false)
         {
             MethodInfo getter = method ? AccessTools.Method(type,name) : AccessTools.PropertyGetter(type,name);
@@ -70,8 +91,7 @@ internal static partial class DualSenseLiveCases
             var map = Values<T>.Getters;
             if (!map.TryGetValue(getter, out int slot))
             {
-                slot = Values<T>.Fields.Count;
-                Values<T>.Fields.Add(new());
+                slot = Values<T>.Add();
                 map.Add(getter, slot);
                 _clear.Add(() => { map.Remove(getter); Values<T>.Fields[slot] = null; });
                 var prefix = new DynamicMethod("sound_" + getter.Name, typeof(bool),

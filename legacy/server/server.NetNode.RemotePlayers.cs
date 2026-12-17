@@ -65,10 +65,12 @@ public sealed partial class NetNode
         public void CutDisplayPosition()
         {
             HasDisplayPosition = false;
+            DownedX = double.NaN;
             History.Clear();
         }
         public readonly TwinCells.Presence.PositionHistory History = new();
         public bool MotionDown, MotionLift;
+        public double DownedX, DownedY;
         public string? DownedLevelId;
         public long DownedSinceTicks;
         public bool HasRemote;

@@ -1432,6 +1432,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             });
         }
 
+        // Keep the client batch scratch after IsSyncMobByType so OptClient's closure ordinal stays pinned.
+        private static readonly Dictionary<int, (string Anim, string State)> s_batchPayloadsScratch = new();
+
         private static void EnsureMobTracked(Mob mob)
         {
             if (!IsSyncMob(mob))

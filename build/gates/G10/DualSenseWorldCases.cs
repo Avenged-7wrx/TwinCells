@@ -153,7 +153,12 @@ internal static partial class DualSenseLiveCases
             Reset();open((_,_)=>{state(1);load!(resolve,loader,lidPath,type);at!(enqueue,audio,lid!,120,0,0,null,null!);},
                 chest,hero);Channel(true);Silent("muted chest");
             Reset();rig.Pad.Focus=0;use(enter,portal,hero,destination);open(unseal,chest,hero);Channel(true);
-            rig.Pad.Focus=1;rig.Settle();rig.Poll();rig.Feedback.UpdateSoundView();Silent("no replay after focus loss");
+            rig.Pad.Focus=1;rig.Settle();rig.Poll();
+            // The producer can clear the motion window synchronously while
+            // the worker still reports the old motor selection. Wait for the
+            // same HD session to acknowledge focus before sending a new edge.
+            rig.FrameUntil(()=>rig.Output.ActionSession(CatalogueCue.Teleport)==owner,role+" restore HD focus");
+            rig.Feedback.UpdateSoundView();Silent("no replay after focus loss");
             Reset();enter(portal,hero,destination);load!(resolve,loader,exitPath,type);
             play!(start,entry!,null,1,group,null!);Silent("map reveal and exit outside transition");
             Reset();use(enter,portal,hero,destination);Expect(CatalogueCue.Teleport,"UI channel",ec);

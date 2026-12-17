@@ -20,7 +20,7 @@ try {
     foreach ($path in (@(Get-ChildItem "$PSHOME/ref/*.dll" | ForEach-Object FullName) + $refs + $dll + $compileProxy)) {
         $metadata.Add([Microsoft.CodeAnalysis.MetadataReference]::CreateFromFile($path))
     }
-    $trees = foreach ($name in 'CastleGraphFixture.cs', 'CastleGraphProfileFixture.cs', 'CastleGraphProfileBranches.cs') {
+    $trees = foreach ($name in 'CastleGraphFixture.cs', 'CastleGraphProfileFixture.cs', 'CastleGraphProfileBranches.cs', 'CastleTransitionFixture.cs') {
         $source = [IO.File]::ReadAllText((Join-Path $PSScriptRoot "fixtures/$name"))
         [Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree]::ParseText($source, $null, $name)
     }

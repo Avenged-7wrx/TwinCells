@@ -713,6 +713,12 @@ internal sealed class DualSenseOutput : IDisposable
     private readonly Func<nint, bool>? _foregroundHwnd;
     private volatile MotionSession? _motion;
     private volatile bool _movementEnabled;
+    internal volatile bool SceneOnly;
+    internal bool WarningHooks => _motionSettings.Warnings && _motionSettings.Mode != HapticMode.Motors && _openAudio != null;
+    internal bool CoopEnabled => _motionSettings.Coop;
+    internal bool WorldEnabled => _motionSettings.World;
+    private bool Admitted(CatalogueCue action) => !SceneOnly ||
+        action is CatalogueCue.Invest or CatalogueCue.Forge or CatalogueCue.Splat or CatalogueCue.Alive;
     private nint _movementWindow;
     private long _motionMotorUntil, _previewUntil;
     private readonly Dictionary<(uint Id, string Source, string Outcome, string Reason), (long Count, long Reported, long At, long Last)> _cues = new();
@@ -869,17 +875,22 @@ internal sealed class DualSenseOutput : IDisposable
         }
     }
 
-    internal MotionSession? MovementCandidate => _movementEnabled && _motionSettings.Movement && !_selection.Preview ? _motion : null;
+    internal MotionSession? MovementCandidate => !SceneOnly && _movementEnabled && _motionSettings.Movement && !_selection.Preview ? _motion : null;
     internal MotionSession? Movement() => _motionSettings.Movement && !_selection.Preview ? FeedbackSession() : null;
     internal MotionSession? AudioOwner => _motion is { Route: MotionRoute.Hd } m ? m : null;
-    internal MotionSession? DoorCandidate => _movementEnabled && _motionSettings.Environment && !_selection.Preview ? _motion : null;
+    internal MotionSession? DoorCandidate => !SceneOnly && _movementEnabled && _motionSettings.Environment && !_selection.Preview ? _motion : null;
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal MotionSession? ActionCandidate(CatalogueCue action) =>
+        _movementEnabled && !_selection.Preview && Admitted(action) && _motionSettings.Allows(action) ? _motion : null;
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     internal MotionSession? ActionSession(CatalogueCue action) =>
-        (action >= CatalogueCue.DoorOpen ? _motionSettings.Environment : _motionSettings.Movement) && !_selection.Preview
-            ? FeedbackSession() : null;
+        Admitted(action) && _motionSettings.Allows(action) && !_selection.Preview ? ActiveSession() : null;
     internal bool EnvironmentSounds => _motionSettings.Environment;
     internal bool SoundHooks => _motionSettings.Mode != HapticMode.Motors && _motionSettings.Sound.Enabled && _openAudio != null;
+    internal bool SceneMarkers => _motionSettings.Mode != HapticMode.Motors && _motionSettings.World && _openAudio != null;
     internal bool OwnsAudio(uint id) => _motion is { Route: MotionRoute.Opening or MotionRoute.Hd } m && m.PadId == id;
-    internal MotionSession? FeedbackSession()
+    internal MotionSession? FeedbackSession() => SceneOnly ? null : ActiveSession();
+    private MotionSession? ActiveSession()
     {
         var m = _motion;
         var selection = _selection;
@@ -1179,11 +1190,23 @@ internal sealed class DualSenseOutput : IDisposable
             return false;
         var buffer = _write;
         uint end = buffer.Written;
-        if (unchecked(end - Volatile.Read(ref buffer.Read)) == buffer.Items.Length)
+        uint count = unchecked(end - Volatile.Read(ref buffer.Read));
+        if (buffer.Items.Length == BurstCapacity && count >= BurstCapacity - 64)
         {
-            // Preserve every ordered command, including releases, if the driver stalls. Once
-            // the consumer drains the old ring the larger one is reused for subsequent bursts.
-            var next = Interlocked.Exchange(ref _reserve, null) ?? new CommandBuffer(buffer.Items.Length * 2);
+            // Diagnostics may shed load. Reserve the tail for controls, including reset.
+            if (command.Kind is Operation.Cue or Operation.World) return false;
+            if (count == BurstCapacity)
+            {
+                // A stuck driver exhausted even the control reserve. Neutralize via the
+                // worker's shutdown path instead of silently losing an ordered release.
+                Interlocked.Exchange(ref _closing, 1);
+                Signal();
+                return false;
+            }
+        }
+        if (count == buffer.Items.Length)
+        {
+            var next = Interlocked.Exchange(ref _reserve, null) ?? new CommandBuffer(BurstCapacity);
             Volatile.Write(ref buffer.Next, next);
             _write = buffer = next;
             end = 0;
@@ -1212,8 +1235,8 @@ internal sealed class DualSenseOutput : IDisposable
         }
         // Provision burst capacity on the SDL worker once a backlog forms. A steady or dormant
         // pad needs only the small initial ring. A blocked driver never blocks the producer.
-        if (count >= buffer.Items.Length / 8 && next == null && Volatile.Read(ref _reserve) == null)
-            Volatile.Write(ref _reserve, new CommandBuffer(Math.Max(BurstCapacity, buffer.Items.Length * 2)));
+        if (buffer.Items.Length < BurstCapacity && count >= buffer.Items.Length / 8 && next == null && Volatile.Read(ref _reserve) == null)
+            Volatile.Write(ref _reserve, new CommandBuffer(BurstCapacity));
         uint start = buffer.Read;
         ref var slot = ref buffer.Items[start & (buffer.Items.Length - 1)];
         command = slot;
@@ -1653,7 +1676,7 @@ internal sealed class DualSenseOutput : IDisposable
                                 m = new MotionSession(pad.Id, _motionSettings.Percent, _clock, _motionSettings.Sound);
                                 _motion = m;
                                 m.Open(pad.UsbPath, _motionSettings.Mode == HapticMode.Motors ? null : _openAudio,
-                                    () => FeedbackSession() == m, log, _motionSettings.Mode == HapticMode.Motors);
+                                    () => ActiveSession() == m, log, _motionSettings.Mode == HapticMode.Motors);
                                 if (m.Worker is { } worker)
                                 {
                                     audioWorkers ??= new();
@@ -1661,7 +1684,8 @@ internal sealed class DualSenseOutput : IDisposable
                                     audioWorkers.Add(worker);
                                 }
                             }
-                            if (m?.Route == MotionRoute.Motors && (_motionSettings.Movement || _motionSettings.Environment))
+                            if (m?.Route == MotionRoute.Motors && (_motionSettings.Movement || _motionSettings.Environment ||
+                                _motionSettings.World || _motionSettings.Combat || _motionSettings.States))
                             {
                                 wait = 8;
                                 // Leave later contacts queued for the next SDL poll.
@@ -1709,27 +1733,8 @@ internal sealed class DualSenseOutput : IDisposable
         }
         finally
         {
-            try
-            {
-                StartExitDeadline();
-                while (tails.TryDequeue(out var tail, out _))
-                    RecordCue(tail.Selection!.Id, tail.Source, "shutdown", tail.Stamp, tail.Motor!.Value.DurationMs);
-                while (TryRead(out var c))
-                {
-                    if (c.Kind == Operation.World)
-                        log(c.Reason!);
-                    else if (c.Kind == Operation.Cue)
-                        RecordCue(c.Id, c.Source, c.Reason!, c.Stamp);
-                    else if (c.Kind == Operation.NativeStock || c.Motor is { IsSilent: false })
-                        RecordCue(c.Kind == Operation.NativeStock ? c.Id : c.Selection!.Id, c.Source, "shutdown", c.Stamp,
-                            c.Kind == Operation.NativeStock ? c.Duration : c.Motor!.Value.DurationMs);
-                }
-                FlushHistory(_clock(), true);
-                foreach (var (key, tally) in _cues)
-                    if (tally.Reported != tally.Count)
-                        LogCue(key, tally.Count, tally.Last);
-            }
-            catch (Exception e) { log("SDL cleanup stopped: " + e.GetType().Name); }
+            // Neutralize before draining diagnostics, even after command overload.
+            StartExitDeadline();
             try
             {
                 bool neutral = true;
@@ -1748,6 +1753,26 @@ internal sealed class DualSenseOutput : IDisposable
                 }
                 if (neutral)
                     Volatile.Write(ref _effectCleared, Volatile.Read(ref _effectPosted));
+            }
+            catch (Exception e) { log("SDL cleanup stopped: " + e.GetType().Name); }
+            try
+            {
+                while (tails.TryDequeue(out var tail, out _))
+                    RecordCue(tail.Selection!.Id, tail.Source, "shutdown", tail.Stamp, tail.Motor!.Value.DurationMs);
+                while (TryRead(out var c))
+                {
+                    if (c.Kind == Operation.World)
+                        log(c.Reason!);
+                    else if (c.Kind == Operation.Cue)
+                        RecordCue(c.Id, c.Source, c.Reason!, c.Stamp);
+                    else if (c.Kind == Operation.NativeStock || c.Motor is { IsSilent: false })
+                        RecordCue(c.Kind == Operation.NativeStock ? c.Id : c.Selection!.Id, c.Source, "shutdown", c.Stamp,
+                            c.Kind == Operation.NativeStock ? c.Duration : c.Motor!.Value.DurationMs);
+                }
+                FlushHistory(_clock(), true);
+                foreach (var (key, tally) in _cues)
+                    if (tally.Reported != tally.Count)
+                        LogCue(key, tally.Count, tally.Last);
             }
             catch (Exception e) { log("SDL cleanup stopped: " + e.GetType().Name); }
             finally

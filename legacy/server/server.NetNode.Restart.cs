@@ -62,6 +62,13 @@ public sealed partial class NetNode
         internal long Deadline = NextDeadline();
         internal static long NextDeadline() => Environment.TickCount64 + (long)(HandshakeTimeoutSeconds * 1000);
         internal readonly TaskCompletionSource<bool> BaselineAck = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Only this snapshot on this TCP connection can consume an early receipt.
+        internal bool EarlyTcpAck;
+        internal void AcceptBaseline()
+        {
+            if (BaselineAck.TrySetResult(true))
+                Volatile.Write(ref Deadline, NextDeadline());
+        }
         internal readonly Queue<string> Updates = new();
         // Each replay owns a disjoint ordered sequence range, including same-account rejoins.
         internal long Issued = receiptBase, Accepted = receiptBase;
@@ -612,12 +619,15 @@ public sealed partial class NetNode
                 return true;
             if (packet.Kind == RestartKind.BaselineAck)
             {
-                // The transport reader can receive an ACK before the game thread processes
-                // HELLO (including its lobby-cap policy). The next baseline retries after HELLO.
-                bool helloAccepted = peer is ClientConnection tcpPeer ? tcpPeer.HandshakeComplete : ((SteamClientConnection)peer).HandshakeComplete;
-                if (helloAccepted && _replayingWorld.TryGetValue(peer, out var replay) &&
-                    replay.Generation == packet.Generation && replay.BaselineAck.TrySetResult(true))
-                    Volatile.Write(ref replay.Deadline, WorldReplay.NextDeadline());
+                if (!_replayingWorld.TryGetValue(peer, out var replay) || replay.Generation != packet.Generation)
+                    return true;
+                if (peer is ClientConnection { Refused: false } tcpPeer)
+                {
+                    if (tcpPeer.HandshakeComplete) replay.AcceptBaseline();
+                    else replay.EarlyTcpAck = true;
+                }
+                else if (peer is SteamClientConnection { HandshakeComplete: true })
+                    replay.AcceptBaseline();
             }
             else if (_cachedHostRunLaunchSequence == packet.Sequence &&
                 _worldReplayed.Contains(peer) && !_replayingWorld.ContainsKey(peer))

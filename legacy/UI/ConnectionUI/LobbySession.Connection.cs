@@ -145,13 +145,13 @@ namespace DeadCellsMultiplayerMod
 
                 UiBegin();
                 PublishLobbyDifficulty();
+                if (!string.IsNullOrEmpty(_hostRefusalNotice))
+                    ConnectionUI.AddPendingInfo(_hostRefusalNotice, 0xFF9090, false, lobbyStatus: true);
                 if (DrawPairPanel(screen, true)) return;
                 if (_menuTransport == ConnectionTransport.Steam)
                     UiInfo(Localize("Steam lobby — invite friends, then launch when everyone is Ready."), 0x9098A8);
                 else
                     UiInfo(Localize("LAN lobby — waiting for players. Launch unlocks when everyone is Ready."), 0x9098A8);
-                if (!string.IsNullOrEmpty(_hostRefusalNotice))
-                    UiInfo(_hostRefusalNotice, 0xFF9090);
                 if (_pairNotice != null) PairInfo(_pairNotice, 0xFFD080);
                 var waitingText = HostPairWaitingText();
                 if (waitingText != null) PairInfo(waitingText, 0xFFD080);
@@ -246,6 +246,10 @@ namespace DeadCellsMultiplayerMod
                 UiBegin();
                 if (DrawPairPanel(screen, false)) return;
                 UiInfo(Localize("Connected — ready up and wait for the host to launch."), 0x9098A8);
+                if (_clientLaunchFailures > 0)
+                    PairInfo(_clientLaunchFailures >= ClientLaunchAttemptLimit
+                        ? PairText("Launch failed. Wait for a new launch or reconnect.", "Запуск не удался. Дождитесь нового запуска или переподключитесь.")
+                        : PairText("Launch failed. Retrying…", "Запуск не удался. Повторяем попытку…"), 0xFF9090);
                 if (_pairNotice != null) PairInfo(_pairNotice, 0xFFD080);
                 UiInfo($"Selected mode: {GetPendingLaunchSummaryLabel()}", 0xE0E0E0);
                 int revision = DrawClientDifficulty(pair: false);
@@ -555,6 +559,7 @@ namespace DeadCellsMultiplayerMod
             if (wasInRun && !wasLoading)
                 saved = TrySaveClientWorldBeforeHostAutoExit("host_disconnect");
 
+            var wasWaiting = _inClientWaitingMenu && !IsMultiplayerSaveMenuOpen;
             EndNetworkSession(SessionExit.RemoteDisconnect);
             _menuSelection = NetRole.None;
             _inHostStatusMenu = false;
@@ -565,6 +570,8 @@ namespace DeadCellsMultiplayerMod
                 ForceExitToMainMenu();
             else if (wasInRun)
                 StartHostDisconnectCountdown(disconnectedLaunch, savePending: !saved);
+            else if (wasWaiting && GetTitleScreen() is { } title)
+                ShowJoinTransportMenu(title);
 
             MainThreadPump.EnqueueMainThreadCoalesced("ui:refresh-layout-after-disconnect", () => ConnectionUI.RefreshLayoutAfterDisconnect());
             RequestLobbyMenuRefresh();

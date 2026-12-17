@@ -24,7 +24,16 @@ internal static partial class LobbySession
         if (next != null && owner is { IsHost: false } && _clientLaunchPhase == ClientLaunchPhase.Starting)
         {
             var launch = next;
-            next = () => { if (owner.IsLiveClientOwner()) launch(); };
+            next = () =>
+            {
+                if (!owner.IsLiveClientOwner()) return;
+                try { launch(); }
+                catch (Exception ex)
+                {
+                    _log?.Warning("[NetMod][RunLaunch] Deferred client launch failed: {Message}", ex.Message);
+                    FailClientAutoStart(owner);
+                }
+            };
         }
         orig(screen, next);
     }

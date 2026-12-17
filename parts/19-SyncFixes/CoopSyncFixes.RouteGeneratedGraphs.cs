@@ -59,7 +59,7 @@ public sealed partial class CoopSyncFixes
     private static void InitializeGeneratedRouteGraphs()
     {
         var h=new Harmony("CoopSyncFixes.RouteGeneratedGraphs");
-        HookHub.Patch(ModuleId.SyncFixes,h,HookHub.Method(typeof(GameDataSync),nameof(GameDataSync.TryWaitApplyRemoteLevelSeed)),// M1 TARGET + HOOK (migration design 1.4): WorldData's method by designator, with this file's own Harmony id
+        HookHub.Patch(ModuleId.SyncFixes,h,HookHub.Method(typeof(GameDataSync),nameof(GameDataSync.TryWaitApplyRemoteLevelPair)),// LevelStruct claims the pair directly, before the graph import hook.
             prefix:HookHub.Prefix(typeof(CoopSyncFixes),nameof(PinGeneratedRouteSeed)));
         var ev=HookHub.Event(typeof(dc.pr.Hook_Game),nameof(dc.pr.Hook_Game.genSecretLevel));// M1 NAME + TARGET (D-M1-05): the hook type by typeof, the event designator
         var signature=ev.EventHandlerType.GetMethod("Invoke");var types=signature.GetParameters().Select(p=>p.ParameterType).ToArray();

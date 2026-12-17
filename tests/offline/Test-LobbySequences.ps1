@@ -13,11 +13,21 @@ $env:DCCM_OverridePath_CORE_ROOT = "$WorkDir/dccm/coremod"
 . "$PSScriptRoot/fixtures/RestartFixture.ps1"
 $null = [Reflection.Assembly]::LoadFrom((Join-Path $RefDir 'Newtonsoft.Json.dll'))
 $null = New-Item -ItemType Directory -Force -Path "$WorkDir/MSave"
-foreach ($slot in 0..2) {
-    $savedLevel = if ($slot -eq 2) { 1 } else { 3 }
-    [IO.File]::WriteAllText("$WorkDir/MSave/user_$slot.coop.json",
-        ('{{"Version":1,"CoopId":"fixture-slot-{0}","LastSeed":42,"CoopDifficulty":{1},"CoopMode":0}}' -f $slot, $savedLevel))
+# An accepted New now writes a fresh host id at commit. Each independent lobby starts
+# with the same three saved worlds that its simulated peers advertise over COOPID.
+function Reset-FixtureSlots {
+    foreach ($slot in 0..2) {
+        $savedLevel = if ($slot -eq 2) { 1 } else { 3 }
+        $path = "$WorkDir/MSave/user_$slot.coop.json"
+        $metadata = '{{"Version":1,"CoopId":"fixture-slot-{0}","LastSeed":42,"CoopDifficulty":{1},"CoopMode":0}}' -f $slot, $savedLevel
+        if (![IO.File]::Exists($path) -or [IO.File]::ReadAllText($path) -cne $metadata) {
+            [IO.File]::WriteAllText($path, $metadata)
+            # MUser caches by slot and mtime. A reset can share a clock tick with the commit.
+            [IO.File]::SetLastWriteTimeUtc($path, [datetime]::UnixEpoch)
+        }
+    }
 }
+Reset-FixtureSlots
 $helpers = & "$repo/build/gates/Compile-InMemory.ps1" -Sources @(
     "$PSScriptRoot/fixtures/DifficultyLaunchProbe.cs", "$PSScriptRoot/fixtures/TcpFixtureStream.cs"
 ) -References "$RefDir/0Harmony.dll"
@@ -235,6 +245,7 @@ function Relay-Ready($seat) {
 }
 
 function Setup-Lobby([string]$level, [int]$seatCount) {
+    Reset-FixtureSlots
     $script:currentSide = $null
     $script:hostSide = New-Side $true
     $field = if ($steam) { '_steamClients' } else { '_clients' }
@@ -1011,9 +1022,13 @@ function Restore-Coordinator($state) {
     foreach ($field in $state.Keys) { $field.SetValue($null, $state[$field]) }
 }
 
-function Receive-PairCommit([string[]]$records) {
+function Receive-PairCommit([string[]]$records, [switch]$holdWriter) {
     $mainActions.Clear()
-    Feed $seat.Client $records
+    # Keep the negative ACK queued until PairAtTitle has closed the old world.
+    $gate = if ($holdWriter -and !$steam) { $nodeType.GetField('_sendLock', $instance).GetValue($seat.Client.Node) }
+    if ($gate -and !$gate.Wait(5000)) { throw 'client writer did not become idle' }
+    try { Feed $seat.Client $records }
+    finally { if ($gate) { $null = $gate.Release() } }
     $acks = @(Read-Writes $seat.Client | Where-Object { $_ -clike 'RUNACK|*' })
     Assert-Value ($acks.Count -eq 1) "expected one RUNACK, got $($acks.Count)"
     $ack = Read-LaunchRecord $acks[0]
@@ -1054,7 +1069,7 @@ function Check-ClientCommit([string[]]$wire, [bool]$resume, [string]$changed, [s
     $json = $descriptor | ConvertTo-Json -Compress
     $mismatch = 'RUNCOMMIT|' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))
     $onRoleChanged.Invoke($null, @($localRole.Host, $localRole.Client))
-    $ack = Receive-PairCommit @($mismatch, $wire[1])
+    $ack = Receive-PairCommit @($mismatch, $wire[1]) -holdWriter
     Assert-Value (!$ack.Accepted -and $ack.Error -ceq 'run commit does not match the accepted pair launch') "client did not refuse first descriptor with changed $changed"
     $remoteCommit = $coord.GetMethod('GetCurrentRemoteDescriptor', $static)
     Assert-Value (!$remoteCommit.Invoke($null, $null)) 'refusal retained the descriptor'

@@ -184,6 +184,7 @@ internal sealed partial class SharedLootRun
             run.native.NextFrame();
             run.SyncWorld();
             if (run.ending != null) { run.DrainEnd(); return; }
+            if (run.guestMenus is { Count:>0 }) run.ReturnDeclinedDrops();
             if (run.saveRequested) run.AdvanceSave();
             bool nativeWork = run.native.NeedsFrame;
             if (!nativeWork && !run.channel.NeedsFrame && !run.channel.Faulted) return;
@@ -473,7 +474,7 @@ internal sealed partial class SharedLootRun
         if (singlePacket != null) { packet.Append(singlePacket); singlePacket = null; }
         packet.Append(line);
         if (!framed) packet.Append('\n');
-        if (candidate == null) Log("send tag=" + line[..line.IndexOf('|')]);
+        if (candidate == null && channel.TracePickups) Log("send tag=" + line[..line.IndexOf('|')]);
     }
     private void FlushPacket()
     {

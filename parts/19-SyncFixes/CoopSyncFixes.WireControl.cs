@@ -61,13 +61,18 @@ public sealed partial class CoopSyncFixes
     private static void GrantPeerWire(NetNode net,int id,object connection,WorldHeader header,bool open)
     {
         if(!WireEnabled || !HostConnections.TryGetValue(connection,out var context))return;
+        bool refresh;
         var ticket=new WireTicket(header.HostRunNonce,header.Epoch,header.Generation,header.Floor,context.Nonce);
         lock(WireSync(net))
         {
             var state=WireStates.GetValue(net,_=>new WireState());
             if(!SameWire(state.Host?.Ticket(null),ticket))return;
+            refresh=open && (!state.Peers.TryGetValue(id,out var prior) || !prior.Open ||
+                prior.Ticket.ConnectionNonce!=context.Nonce || prior.RequestToken!=header.RequestToken);
             state.Peers[id]=new WirePeer {Ticket=ticket,RequestToken=header.RequestToken,Open=open};
         }
+        // Never nest the registry gate inside the receive monitor. Duplicate DONE is idempotent.
+        if(refresh)MS.MarkHostMobRegistryDirtyForRuntimeSpawn();
     }
     private static bool WireConsumeReady(NetNode net)
     {

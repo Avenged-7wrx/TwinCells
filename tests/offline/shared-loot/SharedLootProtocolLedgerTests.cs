@@ -399,6 +399,26 @@ public static class SharedLootProtocolLedgerTests
         Need(l.TryGet(b.Id, out var expired) && expired.State == LootState.Quarantined);
     }
 
+    public static void TestQuarantineReleasesOnlyOneLiveSlot(TestContext t)
+    {
+        foreach (bool commit in new[]{true,false})
+        {
+            var l = Ledger();
+            var first = Spawn(l);
+            var q = Reserve(l, first);
+            Need(l.MarkNativeStarted(first.Id, q.Lease));
+            Need(l.Abort(first.Id, q.Lease, false, out var held));
+            Need(l.Abort(first.Id, q.Lease, false, out _));
+            Need(!l.TryReserve("again", first.Id, 1, held.Revision, ClaimAction.PickUp, 0, 0, out _));
+            for (int i=0; i<LootWire.OutstandingClaims; i++)
+                Reserve(l, Spawn(l, "live"+i), "claim"+i);
+            if (commit) Need(l.Commit(first.Id, q.Lease, 0, out _));
+            else Need(l.Abort(first.Id, q.Lease, true, out _));
+            var extra = Spawn(l, "extra");
+            Need(!l.TryReserve("extra", extra.Id, 1, extra.Revision, ClaimAction.PickUp, 0, 0, out _));
+        }
+    }
+
     public static void TestDisconnectQuarantineRetainsHeldPurchaseFundsUntilObservedLateCommit(TestContext t)
     {
         var l = Ledger(100);

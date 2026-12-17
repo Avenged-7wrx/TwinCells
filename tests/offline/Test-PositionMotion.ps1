@@ -101,12 +101,14 @@ function Read-MotionX([long]$time) {
     if ($sample.GetType().GetMethod('Read',$instance).Invoke($sample,$read)) {return $read[1]}
 }
 function Read-Sprite([long]$time, [double]$rawX, [bool]$interpolate=$true, [bool]$pin=$false,
-    [double]$rawY=0, [bool]$downedView=$false, [bool]$fresh=$false, [Func[int,int,bool]]$solid=$null) {
-    $read = [object[]]@(2,$time,$interpolate,$rawX,$rawY,0.0,$solid,$fresh,$pin,0.0,0.0,0.0)
+    [double]$rawY=0, [bool]$downedView=$false, [bool]$fresh=$false, [Func[int,int,bool]]$solid=$null,
+    [bool]$dialog=$false, [int]$actor=2) {
+    $read = [object[]]@($actor,$time,$interpolate,$rawX,$rawY,0.0,$solid,$fresh,$pin,0.0,0.0,0.0)
     $present = $nodeType.GetMethod('PresentPosition',$instance)
-    if ($present.GetParameters().Count -eq 13) { $read += $downedView }
+    if ($present.GetParameters().Count -ge 13) { $read += $downedView }
+    if ($present.GetParameters().Count -eq 15) { $read += @($dialog,$false) }
     $transition = $present.Invoke($node,$read)
-    [pscustomobject]@{ Transition=$transition; X=$read[9]; Y=$read[10]; Alpha=$read[11] }
+    [pscustomobject]@{ Transition=$transition; X=$read[9]; Y=$read[10]; Alpha=$read[11]; Preview=$read[14] }
 }
 function Handle($receiver, [string]$line, [int]$sender) {
     $parameters = [object[]]@($line,$sender,$null)
@@ -398,6 +400,58 @@ try {
         Drain; Queue-Line '2|3|0|-1|B|1'; Drain
         Check ((Raw) -eq 3 -and (Read-MotionX 0) -eq 3) "$transport reused id rejects departed reader and accepts sequence one"
     }
+    # The exact two presenters share PlaceMotionSprite. Simulate the admitted frame
+    # after ingress, before the next ready hero tick can consume the combat queue.
+    foreach ($steam in $false,$true) {
+        $transport=if ($steam) {'Steam'} else {'TCP'}
+        foreach ($hostView in $true,$false) {
+            if ($hostView) {
+                $node=Make-Host
+                $nodeType.GetField('_useSteamTransport',$instance).SetValue($node,$steam)
+                $actor=2
+            } else {
+                $node=New-Client $steam
+                $nodeType.GetField('ID',$instance).SetValue($node,2)
+                $actor=1
+            }
+            $case="$transport P13 hostView=$hostView"
+            $null=Handle $node "$actor|100|40|1|A|1" $actor
+            $null=Read-Sprite $time 100 -actor $actor
+            $null=Handle $node "PDOWN|$actor|1|8|20|A" $actor
+            $before=Read-Sprite ($time+2*$fade) 100 -actor $actor
+            $ko=Read-Sprite ($time+2*$fade) 100 -dialog $true -actor $actor
+            Check ($before.X -eq 100 -and !$before.Preview -and $ko.Preview -and $ko.X -eq 8 -and $ko.Y -eq 20 -and $ko.Alpha -eq 1) "$case dialog shows DOWN before combat tick at 8,20 (actual $($ko.X),$($ko.Y) alpha=$($ko.Alpha))"
+            $null=Handle $node "PDOWN|$actor|1|10|22|A" $actor
+            $ko=Read-Sprite ($time+3*$fade) 100 -dialog $true -actor $actor
+            Check ($ko.Preview -and $ko.X -eq 10 -and $ko.Y -eq 22) "$case latest anchor wins without consuming DOWN"
+            $null=Handle $node "PDOWN|$actor|0|11|23|A" $actor
+            $null=Handle $node "$actor|11|23|1|A|2" $actor
+            $up=Read-Sprite ($time+4*$fade) 11 -dialog $true -actor $actor
+            Check (!$up.Preview -and $up.X -eq 11) "$case UP in same dialog"
+            $null=Handle $node "PDOWN|$actor|1|19|25|A" $actor
+            $again=Read-Sprite ($time+5*$fade) 11 -dialog $true -actor $actor
+            $body=Read-Sprite ($time+6*$fade) 19 -downedView $true -dialog $true -actor $actor
+            Check ($again.Preview -and $again.X -eq 19 -and !$body.Preview) "$case second DOWN hands off to the ordinary view"
+            $states=$null
+            $got=$node.TryConsumePlayerDownStates([ref]$states)
+            Check ($got -and $states.Count -eq 3 -and $states[0].IsDowned -and $states[0].X -eq 10 -and !$states[1].IsDowned -and $states[2].IsDowned -and !$node.TryConsumePlayerDownStates([ref]$null)) "$case each combat edge available exactly once"
+            if ($states) {
+                $release = $nodeType.GetMethod('ReleaseConsumedList',$static).MakeGenericMethod($states.GetType().GenericTypeArguments)
+                $null = $release.Invoke($null,(,$states))
+            }
+            $null=Handle $node "LEVEL|$actor|B" $actor
+            $null=Handle $node "$actor|80|40|1|B|3" $actor
+            Check (!(Read-Sprite ($time+7*$fade) 80 -dialog $true -actor $actor).Preview) "$case level change releases the preview"
+            $null=Handle $node "PDOWN|$actor|1|38|30|A" $actor
+            Check (!(Read-Sprite ($time+7*$fade) 80 -dialog $true -actor $actor).Preview) "$case late DOWN for previous level ignored"
+            $null=Handle $node "PDOWN|$actor|1|38|30|B" $actor
+            Check (!(Read-Sprite ($time+7*$fade) 80 -pin $true -dialog $true -actor $actor).Preview) "$case pinned presentation has priority"
+            $null=$nodeType.GetMethod('RemovePendingPeerStateLocked',$instance).Invoke($node,@($actor))
+            $null=Handle $node "$actor|90|40|1|B|1" $actor
+            $rejoin=Read-Sprite ($time+8*$fade) 90 -dialog $true -actor $actor
+            Check (!$rejoin.Preview -and $rejoin.X -eq 90) "$case same slot reconnect in dialog has no stale body"
+        }
+    }
     $node=Make-Host
     $first=New-MemoryPeer $node 2
     $busy=New-MemoryPeer $node 3
@@ -671,7 +725,24 @@ try {
         @($frameCalls | Where-Object { $_ -ceq 'Run' }).Count -eq 1) 'compiled Boot, menu and OnFrameUpdate use one guarded drain'
     Check ($heroCalls -notcontains 'SendHeroCoords' -and $heroCalls -notcontains 'ReceiveGhostCoords' -and
         $presentCalls -contains 'SendHeroCoords' -and $presentCalls -contains 'PresentRemotePresence') 'compiled frame adapter owns ordinary position sampling and presentation'
+    $entry=$mod.GetMethod('PresentRemotePresence',$instance)
+    $sceneWrites=@([HarmonyLib.PatchProcessor]::GetOriginalInstructions($entry) | Where-Object {
+        $_.opcode.Name -eq 'stsfld' -and $_.operand.Name -eq 's_dialogPresence'
+    })
+    $sceneReset=@([HarmonyLib.PatchProcessor]::GetOriginalInstructions($mod.GetMethod('RunFramePresence',$instance)) | Where-Object {
+        $_.opcode.Name -eq 'stsfld' -and $_.operand.Name -eq 's_dialogPresence'
+    })
+    $finish=[array]::IndexOf($presentCalls,'FinishDialogPoses')
+    Check ($sceneWrites.Count -eq 1 -and $sceneReset.Count -eq 1 -and
+        $finish -gt [array]::IndexOf($presentCalls,'PresentRemotePresence') -and
+        $finish -lt [array]::IndexOf($presentCalls,'UpdateLabels') -and
+        (Calls $mod.GetMethod('PlaceRemoteSprite',$static)) -contains 'PlaceMotionSprite' -and
+        (Calls $mod.GetMethod('ReceiveGhostCoords',$instance)) -contains 'PlaceMotionSprite') 'P13 both scene presenters reach placement before KO and labels'
+    $positionCalls=Calls $nodeType.GetMethod('PresentPosition',$instance)
     $ready=[array]::IndexOf($heroCalls,'TryGetReadyLocalHero')
+    Check ($ready -ge 0 -and [array]::IndexOf($heroCalls,'UpdateFakeDeathFlow') -gt $ready -and
+        $presentCalls -notcontains 'UpdateFakeDeathFlow' -and $positionCalls -notcontains 'TryConsumePlayerDownStates' -and
+        @($positionCalls | Where-Object { $_ -eq 'Enter' }).Count -eq 1) 'P13 placement uses one lock and combat remains behind readiness'
     Check ($ready -ge 0 -and [array]::IndexOf($heroCalls,'ReceiveGhostWeapons') -gt $ready -and
         [array]::IndexOf($heroCalls,'ReceiveGhostAttacks') -gt $ready -and $presentCalls -notcontains 'ReceiveGhostWeapons' -and
         $presentCalls -notcontains 'ReceiveGhostAttacks') 'compiled KingWeapon replay stays in the guarded hero path'

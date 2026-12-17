@@ -611,6 +611,7 @@ internal sealed partial class NativeLoot
         if (!Enabled || actor.destroyed || actor._level.HashlinkPointer != LiveLevel?.HashlinkPointer ||
             occurrences.ContainsKey((actor.HashlinkPointer,actor.__uid)) || !stagedActors.Add((actor.HashlinkPointer,actor.__uid))) return false;
         stagedChildren.Add(key,(actor,actor.__uid,image));
+        if (actor is ItemDrop) personal.Remove((actor.HashlinkPointer,actor.__uid));
         if (actor is Gem) GuardGem(actor);
         return true;
     }
@@ -655,6 +656,11 @@ internal sealed partial class NativeLoot
         occurrences.Add(key,id);
         if (host)
         {
+            // Guest menu returns use the existing independent swap offer. These
+            // non-new drops need a saved origin to survive a cold host scan.
+            // MQ is valid in v1 and distinct from every numeric mob/chest source.
+            if (!origin && actor is ItemDrop swap && offer.Parent.StartsWith("swap:",StringComparison.Ordinal))
+                SetOrigin(key,swap,"MQ");
             ids.Add(key,sequence);
             TransactionActors!.Add(id,actor);
             while (tracked.Count < sequence) tracked.Add(default);

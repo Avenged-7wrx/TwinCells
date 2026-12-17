@@ -190,6 +190,15 @@ public sealed partial class NetNode
             else if (_clients.TryGetValue(senderId, out var client))
             {
                 newlyCompleted = client.TryCompleteHandshake();
+                // HELLO has now passed both compatibility and the lobby cap. Match the
+                // reader's lock order and never promote an ACK across a restart or rejoin.
+                if (newlyCompleted && !client.Refused)
+                {
+                    lock (_hostCacheSync)
+                        if (_replayingWorld.TryGetValue(client, out var replay) && replay.EarlyTcpAck &&
+                            replay.Generation == (_hostRestart?.Generation ?? 0))
+                            replay.AcceptBaseline();
+                }
             }
 
             _connectedClientCount = CountCompletedHostClientsLocked();
@@ -197,6 +206,7 @@ public sealed partial class NetNode
 
         if (!newlyCompleted)
             return;
+        _nextIdleExit = 0;
         ForceNextPosition();
 
         lock (_sync)

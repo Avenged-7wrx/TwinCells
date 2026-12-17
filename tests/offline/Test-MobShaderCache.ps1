@@ -6,7 +6,13 @@ if (!$RefDir) {$RefDir=(Get-Content -Raw (Join-Path $PSScriptRoot '../../build/l
 $scriptPath = Join-Path $PSScriptRoot 'Test-MobDraw.ps1'
 $shell = Join-Path $PSHOME 'pwsh.exe'
 foreach ($mode in 'Solo','Cold','ColdJoin','ColdLimit','Priority','Slow3','Slow12','Evict','Handle','Object','Zero','File','FileIds','Driver','Keys','Partial','Actors','Reuse','Transient','Links','ReportLinks','NoCache','FailGpu') {
-    & $shell -NoProfile -File $scriptPath -Build $Build -RefDir $RefDir -ShaderFix4 $mode
+    # Both linked render replays require zero managed bytes, even on fresh sprites.
+    # Stabilize the JIT in those children without warming the cold sprites.
+    $previous = $env:DOTNET_TieredCompilation
+    try {
+        if ($mode -in 'Links','ReportLinks') { $env:DOTNET_TieredCompilation = '0' }
+        & $shell -NoProfile -File $scriptPath -Build $Build -RefDir $RefDir -ShaderFix4 $mode
+    } finally { $env:DOTNET_TieredCompilation = $previous }
     if ($LASTEXITCODE) { throw "Shader recovery failed for $mode" }
 }
 foreach ($mode in 'Play','Fade','Uncover') {

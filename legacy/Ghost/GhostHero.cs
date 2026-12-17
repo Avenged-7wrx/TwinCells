@@ -13,11 +13,64 @@ namespace DeadCellsMultiplayerMod
 {
     public class GhostHero
     {
-        private sealed class LabelState
+        internal sealed class LabelState
         {
             public dc.ui.Text Label { get; }
             public string TextValue { get; set; }
             public int TextLength { get; set; }
+
+            private IntPtr _sprite, _parent, _font, _text, _fontChoice;
+            private bool _highRes;
+            private double _scale, _pixels, _scaleX, _scaleY, _x, _y, _alpha, _maxWidth;
+            private int _displayMode, _fullscreen, _width, _height, _left;
+            private bool _facingLeft;
+            internal bool LayoutValid, NeedsPlacement;
+
+            internal bool LayoutCurrent(IntPtr sprite, IntPtr parent, bool left, double scale, double pixels, IntPtr fontChoice)
+            {
+                var t = Label;
+                return LayoutValid && _sprite == sprite && _parent == parent && _facingLeft == left &&
+                    _displayMode == _cachedDisplayMode && _fullscreen == _cachedFullScreenMode &&
+                    _pixels == pixels && _scale == scale && t.customScale == scale &&
+                    _scaleX == t.scaleX && _scaleY == t.scaleY && _x == t.x && _y == t.y && _alpha == t.alpha &&
+                    _highRes == t.highResFont && _fontChoice == fontChoice &&
+                    _font == (t.font?.HashlinkPointer ?? IntPtr.Zero) && _text == (t.text?.HashlinkPointer ?? IntPtr.Zero) &&
+                    t.calcDone && _maxWidth == t.realMaxWidth && _width == t.calcWidth &&
+                    _height == t.calcHeight && _left == t.calcXMin;
+            }
+
+            internal void RememberLayout(IntPtr sprite, IntPtr parent, bool left, double scale, double pixels, IntPtr fontChoice)
+            {
+                _sprite = sprite;
+                _parent = parent;
+                _facingLeft = left;
+                _displayMode = _cachedDisplayMode;
+                _fullscreen = _cachedFullScreenMode;
+                _pixels = pixels;
+                _scale = scale;
+                _scaleX = Label.scaleX;
+                _scaleY = Label.scaleY;
+                _highRes = Label.highResFont;
+                _fontChoice = fontChoice;
+                _font = Label.font?.HashlinkPointer ?? IntPtr.Zero;
+                _text = Label.text?.HashlinkPointer ?? IntPtr.Zero;
+                RememberPlacement();
+                NeedsPlacement = true;
+            }
+
+            // The optional nameplate postfix can change both the output and the glyph metrics.
+            internal void RememberPlacement()
+            {
+                _x = Label.x;
+                _y = Label.y;
+                _alpha = Label.alpha;
+                _maxWidth = Label.realMaxWidth;
+                _width = Label.calcWidth;
+                _height = Label.calcHeight;
+                _left = Label.calcXMin;
+                NeedsPlacement = false;
+                LayoutValid = true;
+            }
 
             public LabelState(dc.ui.Text label, string textValue)
             {
@@ -259,7 +312,8 @@ namespace DeadCellsMultiplayerMod
                 {
                     if (!string.Equals(existing.TextValue, normalizedText, StringComparison.Ordinal))
                     {
-                        try { existing.Label.set_text(normalizedText.AsHaxeString()); } catch { }
+                        existing.LayoutValid = false;
+                        try { existing.Label.set_text(normalizedText.AsHaxeString()); } catch { return; }
                         existing.TextValue = normalizedText;
                         existing.TextLength = normalizedText.Length;
                     }
@@ -289,33 +343,37 @@ namespace DeadCellsMultiplayerMod
                 return;
             } 
             var targetScale = GetNicknameScale();
+            var main = dc.Main.Class.ME;
+            var pixels = main?.pixelScale ?? double.NaN;
+            var font = main?.options?.font?.HashlinkPointer ?? IntPtr.Zero;
             _staleLabels.Clear();
             foreach (var pair in _labels)
             {
                 var entity = pair.Key;
                 var state = pair.Value;
                 var label = state.Label;
-                if (entity == null || label == null || entity.spr == null || label.parent == null)
+                var sprite = entity?.spr;
+                var parent = label?.parent;
+                if (entity == null || label == null || sprite == null || parent == null)
                 {
                     if (entity != null)
                         _staleLabels.Add(entity);
                     continue;
                 }
 
-                var targetX = -2.5 * state.TextLength;
-                var targetY = -80;
+                bool left = entity.dir < 0;
+                var fontChoice = label.customFont?.font?.HashlinkPointer ?? font;
+                if (state.LayoutCurrent(sprite.HashlinkPointer, parent.HashlinkPointer, left, targetScale, pixels, fontChoice))
+                    continue;
+
+                state.LayoutValid = false;
                 label.customScale = targetScale;
                 label.onResize();
-                if (entity.dir < 0)
-                {
-                    label.scaleX = -label.scaleX;
-                    label.x = -targetX;
-                }
-                else
-                {
-                    label.x = targetX;
-                }
-                label.y = targetY;
+                var magnitude = System.Math.Abs(label.scaleX);
+                label.scaleX = left ? -magnitude : magnitude;
+                label.x = (left ? 2.5 : -2.5) * state.TextLength;
+                label.y = -80;
+                state.RememberLayout(sprite.HashlinkPointer, parent.HashlinkPointer, left, targetScale, pixels, fontChoice);
             }
 
             if (_staleLabels.Count == 0) return;

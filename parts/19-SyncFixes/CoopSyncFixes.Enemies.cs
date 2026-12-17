@@ -52,15 +52,6 @@ public sealed partial class CoopSyncFixes
     private static void RetainHostDeathUntilTtl(NetNode net)
     {
         if (net == null || !net.IsAlive || !net.IsHost) return;
-        lock (Gate)
-        {
-            // The same dictionary and the same field of each tombstone, read and written without a box per record.
-            foreach (var value in CsfMobExtras.HostDeathTombstones.Values)
-            {
-                if (CsfMobExtras.TombstoneSends(value) < 1) CsfMobExtras.SetTombstoneSends(value, 1);
-            }
-        }
-        // Original generation/TTL/cadence checks remain authoritative. Only the shorter send
-        // budget is removed; records are still discarded after the existing 600-frame TTL.
+        lock (Gate) MS.RetainHostDeathsLocked();
     }
 }

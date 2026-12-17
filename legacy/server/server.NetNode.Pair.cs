@@ -18,6 +18,8 @@ public sealed partial class NetNode
         internal volatile string? Boundary = "lobby";
         internal volatile PairWorker? Worker;
         internal volatile bool TitlePending;
+        // One rejection already queued before this link's return to the lobby.
+        internal volatile string? ResyncAck;
         internal volatile int WithdrawnQaReadyRevision;
         // Run IDs increase within the host session. This receipt belongs to this physical connection only.
         // The launch coordinator reads and updates it under its own lock.
@@ -418,6 +420,9 @@ public sealed partial class NetNode
             if (worker.Finished.IsCompleted) worker.Current?.Abandon();
             else if (!worker.Post(x => {
                 x.AtTitle();
+                // OFF belongs to the retired PLAY. Keep admission closed until both latches are reset.
+                link.LateReadyScope = null;
+                link.LootOff = false;
                 link.TitlePending = false;
             })) PairFailure("Pair worker unavailable", link.Peer);
         }
@@ -442,7 +447,17 @@ public sealed partial class NetNode
             disconnect = PairMode.Retire(link.Worker?.Finished ?? Task.CompletedTask, PairMode.Bound, outsideRun);
         }
         // Outside the link lock: the reader and StartPair never wait for the session gate.
-        disconnect();
+        if (sessionEnding && ModEntry.ProcessExitStarted)
+        {
+            // PairMode.Retiring already includes the disconnect completion and guards the lease.
+            // Let the process-exit budget cover any in-flight checkpoint holding the session gate.
+            _ = Task.Run(() =>
+            {
+                try { disconnect(); }
+                catch (Exception ex) { _log?.Warning(ex, "[PAIR] disconnect failed during process exit"); }
+            });
+        }
+        else disconnect();
     }
 
     private void OnPairWorldChanged(PairLink link)

@@ -202,7 +202,6 @@ public sealed partial class NetNode
             var bytes = encoded.Bytes;
             var oldExit = ExitForPeer(line, false);
             var oldBytes = ReferenceEquals(line, oldExit) ? bytes : ProtocolWire.EncodeLine(oldExit, MaxProtocolLineChars).Bytes;
-            NetTrafficDiagnostics.RecordSent(bytes.Length);
             foreach (var client in steamSnapshot)
             {
                 if ((!tagged || client.BranchSupport) && !PairWorldBlocked(client, line))
@@ -383,7 +382,6 @@ public sealed partial class NetNode
             }
             bytes = encoded.Bytes;
         }
-        NetTrafficDiagnostics.RecordSent(bytes.Length);
         var token = _cts?.Token ?? CancellationToken.None;
         var locked = false;
         try
@@ -399,8 +397,13 @@ public sealed partial class NetNode
                 locked = true;
             }
             // A retired world is a successful discard. It must not retire the socket or its control FIFO.
-            if (!PairWriteAllowed(admission, peer, line)) return true;
+            // A rejected RUNCOMMIT queues its ACK, then immediately retires PLAY. Let
+            // that exact FIFO entry precede PAIR_EXIT, only on the original link and stream.
+            if (!PairWriteAllowed(admission, peer, line) &&
+                !(ReferenceEquals(stream, _stream) && ReferenceEquals(line, _pairLink?.ResyncAck)))
+                return true;
             await stream.WriteAsync(bytes, token).ConfigureAwait(false);
+            NetTrafficDiagnostics.RecordSent(bytes.Span);
             await stream.FlushAsync(token).ConfigureAwait(false);
             return true;
         }
@@ -435,7 +438,6 @@ public sealed partial class NetNode
             return client.RetireAfterWriteFailure(this);
         }
         var bytes = encoded.Bytes;
-        NetTrafficDiagnostics.RecordSent(bytes.Length);
         var st = sendType ?? ResolveSteamSendType(line);
         if (st != EP2PSend.k_EP2PSendUnreliable)
             return FinishSteamClientWrite(client, client.SendTracked(bridge, st, SteamP2PChannelHostToClient, bytes));
@@ -464,8 +466,6 @@ public sealed partial class NetNode
             return Task.CompletedTask;
         }
         var bytes = encoded.Bytes;
-        NetTrafficDiagnostics.RecordSent(bytes.Length);
-
         TrySendSteamPayload(_steamBridge, steamId, sendType, channel, bytes, null);
         return Task.CompletedTask;
     }

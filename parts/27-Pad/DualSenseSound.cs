@@ -25,6 +25,8 @@ internal sealed partial class DualSenseFeedback
     internal bool CurrentSoundLevel(LevelAudio? level) => Same(_soundLevel, level);
 
     internal bool InstallSound => _output?.SoundHooks == true;
+    internal bool InstallMarkers => InstallSound || _output?.WorldEnabled == true;
+    internal bool InstallSoundMarkers => InstallSound || _output?.SceneMarkers == true;
     internal MotionSession? SoundOwner => _output?.AudioOwner;
     private readonly PendingSound[] _pendingSounds = new PendingSound[32];
     private readonly PendingSound[] _pendingActions = new PendingSound[16];
@@ -39,7 +41,7 @@ internal sealed partial class DualSenseFeedback
         internal SoundClip? Clip;
         internal SoundFamily Family;
         internal long Stamp;
-        internal int Epoch, Ride;
+        internal int Epoch, Ride, Pickup, Episode;
         internal double Height;
         internal float Pan, Gain;
         internal ChannelGroup Group;
@@ -61,6 +63,7 @@ internal sealed partial class DualSenseFeedback
     private readonly WeakReference<Sound>[] _sounds = MakeSoundRefs();
     private readonly long[] _soundKeys = new long[FastTags + MovementTags];
     private readonly SoundFamily[] _soundFamilies = new SoundFamily[FastTags];
+    private readonly CatalogueCue[] _materials = new CatalogueCue[FastTags];
     private LevelAudio? _soundLevel;
     private readonly WeakReference<Level> _coverageLevel = new(null!);
     private bool _coverageActive;
@@ -98,12 +101,16 @@ internal sealed partial class DualSenseFeedback
             var leaf = c[..Name(entry.name, c)];
             family = SoundCatalog.Match(rootName, folder, leaf);
             if (family == SoundFamily.None) family = SoundCatalog.MatchAction(rootName, folder, leaf);
+            if (family != SoundFamily.None)
+                _materials[slot] = family == SoundFamily.Step ? SoundCatalog.StepMaterial(leaf) :
+                    family == SoundFamily.Climb ? SoundCatalog.ClimbMaterial(leaf) : 0;
         }
         if (family != SoundFamily.None)
         {
             _sounds[slot].SetTarget(sound);
             _soundFamilies[slot] = family;
             _soundKeys[slot] = key;
+            if (family == SoundFamily.Scroll) _scrollKey = key;
             if (family is SoundFamily.Jump or SoundFamily.Roll or SoundFamily.Ledge)
             {
                 for (int i = FastTags; i < _soundKeys.Length; i++)
@@ -211,7 +218,14 @@ internal sealed partial class DualSenseFeedback
         int channels = manager.targetChannels, rate = buffer.sampleRate, type = (int)format.Index;
         if (type is < 0 or > 2 || channels is < 1 or > 2) return;
         long size = (long)buffer.samples * channels * (1 << type);
-        if (size > 0 && size <= int.MaxValue) bank.Capture(key, family, bytes.b, (int)size, bytes.length, type, channels, rate, deadline);
+        // Preserve the calibrated C2 fallback for an incomplete PCM buffer.
+        int capacity = bytes.length;
+        if (size > capacity)
+        {
+            if (family == SoundFamily.Step) _materials[RuntimeHelpers.GetHashCode(sound) & (FastTags-1)] = 0;
+            return;
+        }
+        if (size > 0 && size <= int.MaxValue) bank.Capture(key, family, bytes.b, (int)size, capacity, type, channels, rate, deadline);
     }
 
     internal float SourcePan(Entity? source)
@@ -238,13 +252,13 @@ internal sealed partial class DualSenseFeedback
     }
 
     internal void QueueSound(Event ev, Sound sound, MotionSession owner, SoundClip? clip, double height, float pan, float gain,
-        SoundFamily family = SoundFamily.Explosion, CatalogueCue action = default, int? expectedEpoch = null, int ride = 0)
+        SoundFamily family = SoundFamily.Explosion, CatalogueCue action = default, int? expectedEpoch = null, int ride = 0, int pickup = 0, int episode = 0)
     {
         var records = action == CatalogueCue.None ? _pendingSounds : _pendingActions;
         ref var count = ref (action == CatalogueCue.None ? ref _pendingCount : ref _pendingActionCount);
         if (count == records.Length) return;
         records[count++] = new() { Event = ev, Sound = sound, Owner = owner, Epoch = expectedEpoch ?? owner.Epoch,
-            Family = clip?.Family ?? family, Stamp = owner.Now, Clip = clip, Height = height, Pan = pan, Gain = gain, Action = action, Ride = ride };
+            Family = clip?.Family ?? family, Stamp = owner.Now, Clip = clip, Height = height, Pan = pan, Gain = gain, Action = action, Ride = ride, Pickup = pickup, Episode = episode };
     }
 
     internal bool HasPending(LevelAudio level) => ((_pendingCount | _pendingActionCount) != 0 ||
@@ -296,7 +310,11 @@ internal sealed partial class DualSenseFeedback
         {
             ref var item = ref _pendingActions[i];
             if (item.Event == null || !Same(item.Event, ev)) continue;
-            if (!(ev.volume > 0) || ev.target == null && ev.holdCond == null && ev.next is { } next && EqualGroup(ev.group, next.group))
+            // The chosen coin or stomp already has its own local credit/contact.
+            // One representative sound is enough for the native batch. Never
+            // promote another member whose own event did not pass attribution.
+            if (!(ev.volume > 0) || item.Action is not (CatalogueCue.Gold or CatalogueCue.Stomp or CatalogueCue.EnemyBlock) &&
+                ev.target == null && ev.holdCond == null && ev.next is { } next && EqualGroup(ev.group, next.group))
                 return;
             Nominee = item; Nominee.Group = group; item = default; return;
         }
@@ -314,8 +332,15 @@ internal sealed partial class DualSenseFeedback
         return true;
     }
 
+    private CatalogueCue Material(Sound resource, SoundFamily family)
+    {
+        int slot = RuntimeHelpers.GetHashCode(resource) & (FastTags-1);
+        return _soundFamilies[slot] == family && _sounds[slot].TryGetTarget(out var known) &&
+            ReferenceEquals(known,resource) ? _materials[slot] : 0;
+    }
+
     private SoundClip? ActionClip(in PendingSound item) =>
-        FindActionClip(item.Owner, item.Sound, item.Family, item.Action);
+        item.Clip ?? FindActionClip(item.Owner, item.Sound, item.Family, item.Action);
 
     private SoundClip? FindActionClip(MotionSession owner, Sound sound, SoundFamily expected, CatalogueCue cue)
     {
@@ -370,6 +395,12 @@ internal sealed partial class DualSenseFeedback
         if (item.Owner != (item.Action == CatalogueCue.None ? _output?.FeedbackSession() : _output?.ActionSession(item.Action))) return;
         if (item.Action != CatalogueCue.None)
         {
+            if (item.Action is CatalogueCue.Splat or CatalogueCue.Alive)
+            {
+                if (IntroActive() && item.Episode == _introGeneration)
+                    item.Owner.Action(item.Action,0,1,ActionClip(in item),item.Stamp,item.Epoch);
+                return;
+            }
             if (DeadCellsMultiplayerMod.Interaction.InteractionSync.InRemoteHapticAction || _hero == null || _hero.life <= 0) return;
             var clip = ActionClip(in item);
             if (item.Ride != 0)
@@ -378,13 +409,31 @@ internal sealed partial class DualSenseFeedback
                 return;
             }
             if (playedSound) CountClip(clip, item.Family);
-            item.Owner.Action(item.Action, item.Pan, item.Gain, clip, item.Stamp, item.Epoch);
+            if (item.Action == CatalogueCue.Flask)
+            {
+                Drink(item.Owner,item.Epoch,item.Episode,item.Stamp,clip);
+                return;
+            }
+            if (item.Pickup != 0)
+            {
+                Credit(item.Pickup, item.Owner, item.Epoch, item.Action, clip, 1);
+                return;
+            }
+            var cue = item.Action;
+            if (cue == CatalogueCue.Climb && clip == null)
+            {
+                var material = Material(item.Sound,SoundFamily.Climb);
+                if (material != 0) cue = material;
+            }
+            item.Owner.Action(cue, item.Pan, item.Gain, clip, item.Stamp, item.Epoch);
             return;
         }
         if (playedSound) CountClip(item.Clip, item.Family);
         switch (item.Family)
         {
-            case SoundFamily.Step: item.Owner.Step(item.Clip, item.Stamp); break;
+            case SoundFamily.Step:
+                item.Owner.Step(item.Clip,item.Stamp,item.Clip == null ? Material(item.Sound,SoundFamily.Step) : 0);
+                break;
             case SoundFamily.Land: item.Owner.Land(item.Height, item.Clip, item.Stamp); break;
             case SoundFamily.Explosion when item.Clip != null: item.Owner.Explosion(item.Clip, item.Pan, item.Gain, item.Stamp); break;
         }
@@ -396,7 +445,7 @@ internal static partial class DualSenseHooks
     // Actor scopes have dynamic extent. Nested local/remote actions restore the outer scope even on an exception.
     [ThreadStatic] private static ContactScope s_contact;
     [ThreadStatic] private static Grenade? s_grenade;
-    private struct ContactScope { internal SoundFamily Family; internal Sound? Sound; internal Event? Event; internal LevelAudio? Level; internal MotionSession? Owner; internal int Epoch, Before; }
+    internal struct ContactScope { internal SoundFamily Family; internal Sound? Sound; internal Event? Event; internal LevelAudio? Level; internal MotionSession? Owner; internal int Epoch, Before; }
 
     private static void AfterFill(Hook_Manager.orig_fillSoundBuffer orig, Manager self, dc.hxd.snd.Buffer buffer,
         dc.hxd.snd.Data data, Ref<bool> mono)
@@ -411,6 +460,17 @@ internal static partial class DualSenseHooks
         double? volume, double? pitch, dc.String group)
     {
         var e = orig(self, sound, volume, pitch, group);
+        if (s_introTick != null && e != null && (volume ?? 1) > 0 && Active is { } intro)
+            try { intro.IntroSound(s_introTick,self,sound,e); }
+            catch (Exception ex) { intro.Fault(ex); }
+        if (s_holding && e != null && (volume ?? 1) > 0) s_holdSound = sound;
+        if (e != null && !s_foreignBell && (volume ?? 1) > 0 && Active is { } scene &&
+            (s_clockScene != null || scene.PendingThunder))
+            try { scene.SceneSound(self,sound,e,s_clockScene); }
+            catch (Exception ex) { scene.Fault(ex); }
+        if (Active is { InPickup: true } f)
+            try { f.PickupRequest(self, sound, e, volume); }
+            catch (Exception ex) { f.Fault(ex); }
         if (s_contact.Family != SoundFamily.None && s_contact.Event == null && e != null && (volume ?? 1) > 0)
         {
             s_contact.Level = self;
@@ -432,6 +492,18 @@ internal static partial class DualSenseHooks
     {
         var e = orig(self, sound, x, y, volume, pitch, group);
         var f = Active;
+        if (s_stomp.Owner != null && f != null)
+            try { f.StompRequest(ref s_stomp, self, sound, e, x, volume); }
+            catch (Exception ex) { f.Fault(ex); }
+        if (s_guard.Owner != null && f != null)
+            try { f.StompRequest(ref s_guard, self, sound, e, x, volume); }
+            catch (Exception ex) { f.Fault(ex); }
+        if (s_trap.Owner != null && f != null)
+            try { f.StompRequest(ref s_trap, self, sound, e, x, volume); }
+            catch (Exception ex) { f.Fault(ex); }
+        if (s_bankRide != 0 && f != null && e != null && (volume ?? 1) > 0)
+            try { f.BankBell(s_bankRide,self,sound); }
+            catch (Exception ex) { f.Fault(ex); }
         int ride = s_liftRequest;
         if (ride != 0 && f != null)
             try { f.LiftPoint(ride, self, sound, e, x, y, volume); }
@@ -492,6 +564,13 @@ internal static partial class DualSenseHooks
         ChannelGroup channelGroup, SoundGroup soundGroup)
     {
         var f = Active;
+        if (f is { InPickup: true })
+        {
+            var pickup = orig(sound, loop, volume, channelGroup, soundGroup);
+            try { f.PickupPlayed(sound, pickup, loop, volume, channelGroup); }
+            catch (Exception ex) { f.Fault(ex); }
+            return pickup;
+        }
         if (s_use.Cue == CatalogueCue.Teleport && s_use.Requested)
         {
             var entry = orig(sound, loop, volume, channelGroup, soundGroup);

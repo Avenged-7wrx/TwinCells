@@ -84,6 +84,12 @@ public static class LobbySlotChooser
         return false;
     }
 
+    static bool Accepted(MethodBase __originalMethod, object[] __args, ref bool __result)
+    {
+        __result = true;
+        return Launch(__originalMethod, __args);
+    }
+
     static void Install(string folder)
     {
         root = folder;
@@ -114,8 +120,8 @@ public static class LobbySlotChooser
         Patch(typeof(Lobby), "TryWriteLocalCustomGameDataJson", nameof(Yes));
         Patch(typeof(Lobby), "EnsureCustomModeScreenUser", nameof(Yes));
         Patch(typeof(Lobby), "PrepareHostDifficultyLaunch", nameof(Preparing));
-        Patch(typeof(Lobby), "TryLaunchContinue", nameof(Launch));
-        Patch(typeof(Lobby), "TryLaunchNewGame", nameof(Launch));
+        Patch(typeof(Lobby), "TryLaunchContinue", nameof(Accepted));
+        Patch(typeof(Lobby), "TryLaunchNewGame", nameof(Accepted));
         Patch(typeof(Lobby), "ShowHostStatusMenu", nameof(Draw));
         Patch(typeof(Lobby), "ShowClientWaitingMenu", nameof(Draw));
         typeof(Lobby).GetField("_hostDifficultyLoaded", All).SetValue(null, true);
@@ -219,7 +225,8 @@ public static class LobbySlotChooser
             $"{label} after close preparations={preparations} launches={launches} action={launched}");
     }
 
-    static void Guest(string mode, bool copy, bool chooserFirst, bool lateData, bool mismatch = false)
+    static void Guest(string mode, bool copy, bool chooserFirst, bool lateData, bool mismatch = false,
+        bool latePair = false)
     {
         var node = Start(NetRole.Client);
         bool resume = mode == "Continue", custom = mode == "Custom";
@@ -234,7 +241,7 @@ public static class LobbySlotChooser
                 "\",\"launchCustom\":" + (custom ? "true" : "false") +
                 ",\"coopId\":\"world\",\"hostHasContinueSave\":true,\"levelDesc\":{\"LevelId\":\"PrisonStart\"}}", 1, out _);
             if (custom) node.HandleLine("CGDATA|e30=", 1, out _);
-            if (!resume)
+            if (!resume && !latePair)
             {
                 GameDataSync.ReceiveLevelSeed(node, "PrisonStart|7|77");
                 GameDataSync.ReceiveLevelGraph(node, "{\"LevelId\":\"PrisonStart\",\"Seq\":7,\"Nodes\":[{\"Uid\":\"root\"}]}");
@@ -246,9 +253,11 @@ public static class LobbySlotChooser
         node.HandleLine(RunLaunchWireCodec.BuildExecuteLine(new(id, 1, 1)).TrimEnd(), 1, out _);
         if (lateData) Data();
         Session("Drain");
+        if (latePair) Lobby._clientLevelGraphWaitStartedTicks = Environment.TickCount64 - 6000;
         if (!chooserFirst) Open(copy);
         MainThreadPump.ProcessMainThreadQueue();
-        var label = $"L04 guest {mode} copy={copy} chooserFirst={chooserFirst} lateData={lateData} mismatch={mismatch}";
+        var label = $"L04 guest {mode} copy={copy} chooserFirst={chooserFirst} lateData={lateData} mismatch={mismatch}" +
+            (latePair ? " pair after grace" : "");
         Lobby.TickMenu(0);
         Lobby.TickMenu(0);
         Check(launches == 0 && Lobby._clientLaunchPhase == Lobby.ClientLaunchPhase.Armed && !Lobby._autoStartTriggered,
@@ -269,6 +278,15 @@ public static class LobbySlotChooser
         // A dispose without the title callback must also release the hold.
         if (copy && !chooserFirst) Lobby.Hook_SaveChoice_onDispose(_ => { }, Choice);
         else Leave();
+        if (latePair)
+        {
+            Lobby.TickMenu(0);
+            GameDataSync.ReceiveLevelSeed(node, "PrisonStart|7|77");
+            Lobby.TickMenu(0);
+            Check(Lobby._clientLevelGraphWaitExpired && launches == 0 && !Lobby._autoStartTriggered &&
+                Lobby._clientLaunchPhase == Lobby.ClientLaunchPhase.Armed, $"{label} seed only launches={launches}");
+            GameDataSync.ReceiveLevelGraph(node, "{\"LevelId\":\"PrisonStart\",\"Seq\":7,\"Nodes\":[{\"Uid\":\"root\"}]}");
+        }
         Lobby.TickMenu(0);
         int firstTick = launches - before;
         Lobby.TickMenu(0);
@@ -410,6 +428,8 @@ public static class LobbySlotChooser
         foreach (bool late in new[] { false, true })
             Guest(mode, copy, first, late);
         Guest("Continue", true, true, true, mismatch: true);
+        Guest("Normal", false, false, false, latePair: true);
+        Guest("Custom", true, true, true, latePair: true);
         Overlay();
         Console.WriteLine($"LobbySlotChooser checks={checks} failed={failures}");
         if (failures != 0) throw new Exception("lobby slot regressions");

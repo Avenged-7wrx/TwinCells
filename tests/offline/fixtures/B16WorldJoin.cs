@@ -15,7 +15,8 @@ public static partial class ChallengeSeedJoin
     static readonly Dictionary<int, Mob> owners = new();
     static IDictionary ById => (IDictionary)StaticField(Mobs, "IdToMob")!;
     static IDictionary ByMob => (IDictionary)StaticField(Mobs, "MobToId")!;
-    static int created;
+    static int created, birthMapReads;
+    public static void CountBirthMap() => birthMapReads++;
     static readonly List<string> requests = new();
     public static void ObserveRequest(string __1) => requests.Add(__1);
     static Mob Actor()
@@ -115,6 +116,7 @@ public static partial class ChallengeSeedJoin
         // SendRaw queues transport work. Count the synchronous SendRequest call, then wait for
         // the memory transport without running another game frame.
         Hooks.Patch(AccessTools.Method(Csf, "SendRequest"), prefix: new HarmonyMethod(typeof(ChallengeSeedJoin), nameof(ObserveRequest)));
+        Hooks.Patch(AccessTools.Method(Csf,"CurrentClientBirthMap"),prefix:new HarmonyMethod(typeof(ChallengeSeedJoin),nameof(CountBirthMap)));
         var clock = Stopwatch.StartNew();
         string Send(string tag, bool retry = false)
         {
@@ -146,10 +148,15 @@ public static partial class ChallengeSeedJoin
             return records;
         }
         string ready = Send("CSFJREADY|");
+        Check(birthMapReads==1,$"O03 guest birth map reads={birthMapReads} for two bindings");
         Check(ReferenceEquals(ledger, StaticField(Mobs, "s_clientMobLifecycle")) &&
             ById.Count == 2 && ByMob.Count == 2 && created == 2 && !Dead(1) && !Dead(2),
             $"W01 {name} {(late ? "late activation" : "same seed Continue")} bound={ById.Count}/2 created={created} dead1={Dead(1)}");
         Check(!(bool)Call(Csf, "WireConsumeReady", guest.Net)!, "O02 mob wire still closed after binding");
+        Switch(host);
+        host.Net.SendHostSpawnAnchor(3,5,name);
+        var anchors = Await(() => Drain(host,"202"),"SPAWNANCHOR|");
+        Check(anchors.Count(l=>l.StartsWith("SPAWNANCHOR|"))==1,"O06 anchor reaches pending connection");
         var accept = Reply(ready, "CSFJACCEPT|");
         if (loss)
         {
@@ -173,16 +180,31 @@ public static partial class ChallengeSeedJoin
                 "O02 birth between READY and DONE refreshes snapshot");
             Receive(guest, changed, null, 1);
             ready = Send("CSFJREADY|");
+            Check(birthMapReads==2,"O03 replacement manifest reads its own map once");
             Check(Dead(1) && ById.Contains(3) && created == 3 && (bool)Call(Csf, "DeadOnClient", generation, 1)!,
                 "W01 same-ticket death fenced across replacement transfer, birth 3 bound");
             Receive(guest, Reply(ready, "CSFJACCEPT|"), null, 1);
             done = Send("CSFJDONE|");
         }
+        Switch(host);
+        FieldOf(Mobs,"s_hostMobRegistryResendsRemaining").SetValue(null,0);
         var finish = Reply(done, "CSFJFINISH|");
+        Switch(host);
+        Check((int)StaticField(Mobs,"s_hostMobRegistryResendsRemaining")! > 0,"O07 DONE re-arms registry");
+        FieldOf(Mobs,"s_hostMobRegistryResendsRemaining").SetValue(null,0);
+        // The real FINISH retry is a FIFO fence for either memory transport.
+        host.Net.SendHostSpawnAnchor(4,6,name);
+        CallOn(host.Net,"SendRaw",finish.Single(l=>l.StartsWith("CSFJFINISH|")));
+        var settled = Await(() => Drain(host,"202"),"CSFJFINISH|");
+        Check(!settled.Any(l=>l.StartsWith("SPAWNANCHOR|")),"O06 no anchor after checked DONE");
+        Switch(guest);
         if (loss)
         {
             Check(Send("CSFJDONE|", true) == done, "O02 lost FINISH retries identical DONE");
             Check(finish.SequenceEqual(Reply(done, "CSFJFINISH|")), "O02 duplicate DONE is idempotent");
+            Switch(host);
+            Check((int)StaticField(Mobs,"s_hostMobRegistryResendsRemaining")! == 0,"O07 duplicate DONE does not re-arm registry");
+            Switch(guest);
         }
         Receive(guest, finish, null, 1);
         clock.Stop();

@@ -90,6 +90,10 @@ internal static partial class CoopDifficultyHooks
         s_mobSkillsDispatch = CoopDifficultyDispatch<InitCall>.Bind(1019, skills, DispatchMobSkills);
         s_mobSkillsDispatch?.Activate();
 
+        HookHub.AddEvent(ModuleId.Difficulty, HookHub.Event(typeof(dc.pr.Hook_Game), nameof(dc.pr.Hook_Game.serialize)),
+            (dc.pr.Hook_Game.hook_serialize)WriteWorldHealth);
+        HookHub.AddEvent(ModuleId.Difficulty, HookHub.Event(typeof(dc.pr.Hook_Game), nameof(dc.pr.Hook_Game.unserialize)),
+            (dc.pr.Hook_Game.hook_unserialize)ReadWorldHealth);
         HookHub.AddEvent(ModuleId.Difficulty, HookHub.Event(typeof(Hook_Entity), nameof(Hook_Entity.unserialize)),
             (Hook_Entity.hook_unserialize)AfterEntityUnserialize);
         HookHub.AddEvent(ModuleId.Difficulty, HookHub.Event(typeof(Hook_GardenerBoss), nameof(Hook_GardenerBoss.initGfx)),
@@ -148,7 +152,13 @@ internal static partial class CoopDifficultyHooks
     {
         if (!Gate.Tripped && NeedsHealthHooks(Session.Run, host: true) && CheckHook())
         {
-            try { ScaleHealth(AsProxy<Mob>(self), nativeReset: true); }
+            try
+            {
+                if (s_hostMobSync) ScaleHealth(AsProxy<Mob>(self), nativeReset: true);
+                else if (HealthStates.Count != 0 && OwnsHealth() && AsProxy<Mob>(self) is { } mob &&
+                    s_nativeLifeWriter != mob.HashlinkPointer)
+                    HealthStates.Remove(mob.HashlinkPointer);
+            }
             catch (Exception ex) { Gate.Fail(ex); }
         }
     }
@@ -183,18 +193,15 @@ internal static partial class CoopDifficultyHooks
     private static void AfterEntityUnserialize(Hook_Entity.orig_unserialize orig, Entity self, Serializer reader)
     {
         orig(self, reader);
-        if (!HostHealthEnabled() || self is not Mob mob || !CheckHook())
+        if (self is not Mob || !OwnsHealth() || !CheckHook())
             return;
         try
         {
-            // The native save already has effective HP. The matching run profile comes
-            // from the slot metadata or pair HEAD, so preserve the serialized values.
+            // Entity loads before Mob.type. Until the complete world proves the base,
+            // keep effective HP (also for pre-P14 worlds) instead of guessing a factor.
             int maximum = self.maxLife;
-            if (maximum <= 1)
-                return;
-            double factor = MobFactor(mob);
-            int baseline = (int)Math.Round(maximum / factor, MidpointRounding.AwayFromZero);
-            HealthStates[self.HashlinkPointer] = new(self.__uid, new(baseline, maximum, factor), true);
+            if (maximum > 1)
+                HealthStates[self.HashlinkPointer] = new(self.__uid, new(0, maximum, 0), true);
         }
         catch (Exception ex) { Gate.Fail(ex); }
     }
@@ -354,14 +361,16 @@ internal static partial class CoopDifficultyHooks
 
     private static NativeLifeWriter BeginLifeWriter(Mob? mob, bool preserveSaved = false)
     {
-        if (mob == null || !HostHealthEnabled() || !CheckHook() || s_nativeLifeWriter == mob.HashlinkPointer)
+        if (mob == null || !(preserveSaved ? OwnsHealth() : HostHealthEnabled()) ||
+            !CheckHook() || s_nativeLifeWriter == mob.HashlinkPointer)
             return default;
         try
         {
             var before = Health.Read(mob);
             bool tracked = TryGetLife(mob, out var saved) && before.Max == saved.Scale.AppliedMax;
             bool keepSaved = tracked && preserveSaved && saved.Restored;
-            var vanilla = tracked && !keepSaved ? before.AtMaximum(saved.Scale.BaseMax) : before;
+            if (!s_hostMobSync && !keepSaved) return default;
+            var vanilla = tracked && !keepSaved && saved.Scale.BaseMax > 1 ? before.AtMaximum(saved.Scale.BaseMax) : before;
             if (vanilla != before)
                 vanilla.Write(mob, refreshBar: false);
             var scope = new NativeLifeWriter(mob, s_nativeLifeWriter, before, vanilla, tracked, keepSaved);
@@ -386,6 +395,12 @@ internal static partial class CoopDifficultyHooks
             try
             {
                 var written = Health.Read(mob);
+                if (!keepSaved && tracked && TryGetLife(mob, out var saved) && saved.Scale.BaseMax == 0)
+                {
+                    // Relative writers on an unmarked save already operated in effective units.
+                    HealthStates[mob.HashlinkPointer] = new(mob.__uid, new(0, written.Max, 0), true);
+                    return;
+                }
                 if (keepSaved || (tracked && written == vanilla))
                 {
                     if (written != before)
@@ -447,7 +462,9 @@ internal static partial class CoopDifficultyHooks
         return verdict.Boss;
     }
 
-    private static bool HostHealthEnabled() => s_hostMobSync && !Gate.Tripped && NeedsHealthHooks(Session.Run, host: true) &&
+    private static bool HostHealthEnabled() => s_hostMobSync && OwnsHealth();
+
+    private static bool OwnsHealth() => !Gate.Tripped && !UseLegacyHp && NeedsHealthHooks(Session.Run, host: true) &&
         LobbySession.NetRef is { IsHost: true, IsAlive: true };
 
     private static bool TryGetLife(Entity entity, out TrackedLife state) =>
@@ -533,6 +550,15 @@ internal static partial class CoopDifficultyHooks
             return;
         s_hostMobSync = enabled;
         net.SendDifficultyMobSync(enabled && !Gate.Tripped);
+        if (OwnsHealth() && CheckHook())
+        {
+            try
+            {
+                if (dc.pr.Game.Class.ME is { } game)
+                    VisitWorldHealth(game, HealthPass.Switch);
+            }
+            catch (Exception ex) { Gate.Fail(ex); }
+        }
         RefreshMushroomSync();
     }
 

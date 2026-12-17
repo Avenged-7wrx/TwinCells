@@ -34,7 +34,15 @@ public sealed partial class NetNode
         ForceNextPosition();
     }
     private int _forcePosition;
-    internal void ForceNextPosition() => Interlocked.Exchange(ref _forcePosition, 1);
+    private int _forceDownedReport = 1;
+    internal void ForceNextPosition()
+    {
+        // A downed player does not produce ordinary poses. Give the first report after
+        // a handshake, pair rebind or world cut its own wakeup, independent of TickSend.
+        Interlocked.Exchange(ref _forceDownedReport, 1);
+        Interlocked.Exchange(ref _forcePosition, 1);
+    }
+    internal bool TakeDownedRefresh() => Interlocked.Exchange(ref _forceDownedReport, 0) != 0;
 
     // Production samples Stopwatch. Offline transport fixtures supply the same clock to both ends.
     internal Func<long>? MotionClock;
@@ -94,9 +102,9 @@ public sealed partial class NetNode
         {
             var token = _cts?.Token ?? CancellationToken.None;
             await stream.WriteAsync(bytes.AsMemory(), token).ConfigureAwait(false);
+            NetTrafficDiagnostics.RecordSent(bytes);
             await stream.FlushAsync(token).ConfigureAwait(false);
             Interlocked.Increment(ref _positionWrites);
-            NetTrafficDiagnostics.RecordSent(bytes.Length);
         }
         catch (Exception ex)
         {
@@ -111,16 +119,15 @@ public sealed partial class NetNode
     {
         if (_steamBridge == null || !_steamBridge.TrySendPosition(peer, channel, bytes, out var written)) return false;
         Interlocked.Increment(ref _positionAdmissions);
-        _ = CompleteSteamPosition(written, bytes.Length, sequence);
+        _ = CompleteSteamPosition(written, sequence);
         return true;
     }
 
-    private async Task CompleteSteamPosition(Task<bool> written, int size, long sequence)
+    private async Task CompleteSteamPosition(Task<bool> written, long sequence)
     {
         if (await written.ConfigureAwait(false))
         {
             Interlocked.Increment(ref _positionWrites);
-            NetTrafficDiagnostics.RecordSent(size);
         }
         else PositionWriteFailed(sequence);
     }
@@ -217,6 +224,38 @@ public sealed partial class NetNode
         finally { _handlingPosition = previous; }
     }
 
+    private bool ReadPositionForApply(string line, int? senderId, out int id, out double x, out double y,
+        out int direction, out bool hasDirection, out string? level, out long sequence, out long segment,
+        out long slotBase, out long? generation, out long clock)
+    {
+        // Direct HandleLine calls and a line replaced by a prefix still parse their own text.
+        if (_handlingPosition is not { } item || !ReferenceEquals(item.Line, line) || item.Stamp.Parsed is not { } pose)
+            return TryParsePositionLine(line, senderId, out id, out x, out y, out direction, out hasDirection,
+                out level, out sequence, out segment, out slotBase, out generation, out clock);
+
+        id = pose.Id;
+        x = item.Stamp.X;
+        y = item.Stamp.Y;
+        direction = pose.Direction;
+        hasDirection = pose.HasDirection;
+        level = pose.Level;
+        sequence = pose.Sequence;
+        segment = item.Stamp.Segment;
+        slotBase = item.Stamp.SlotBase;
+        generation = pose.Generation;
+        clock = item.Stamp.SenderClock;
+        return true;
+    }
+
+    private bool NeedsPositionRelay(string line)
+    {
+        // A framed host apply holds the current sender's slot under _clientsLock.
+        // Direct callers still get the canonical forward line, including offline observers.
+        if (_handlingPosition is not { } item || !ReferenceEquals(item.Line, line) ||
+            !Monitor.IsEntered(_clientsLock)) return true;
+        return (_useSteamTransport ? _steamClients.Count : _clients.Count) > 1;
+    }
+
     internal bool TryReadPositionHistory(int id, long now, out double x, out double y)
     {
         lock (_sync)
@@ -230,12 +269,27 @@ public sealed partial class NetNode
 
     internal long PresentPosition(int id, long now, bool interpolate, double rawX, double rawY,
         double offset, Func<int,int,bool>? solid, bool freshSprite, bool pin,
-        out double x, out double y, out double opacity, bool downedView = false)
+        out double x, out double y, out double opacity, bool downedView, bool dialog, out bool preview)
     {
+        preview = false;
         lock (_sync)
         {
             if (_remotes.TryGetValue(id, out var peer))
             {
+                // Dialog presentation may read the last DOWN. Leave the edge queue,
+                // position history and the actual corpse exclusively to FakeDeath.
+                if (dialog && !downedView && !pin && peer.MotionDown && !peer.MotionLift &&
+                    peer.HasDisplayPosition && !string.IsNullOrEmpty(peer.LevelId) &&
+                    peer.DownedLevelId == peer.LevelId &&
+                    (peer.AnnouncedLevelId == null || peer.AnnouncedLevelId == peer.LevelId) &&
+                    double.IsFinite(peer.DownedX) && double.IsFinite(peer.DownedY))
+                {
+                    x = peer.DownedX;
+                    y = peer.DownedY;
+                    opacity = 1;
+                    preview = true;
+                    return 0;
+                }
                 if (freshSprite) peer.History.Reveal();
                 if (pin) peer.History.SetPin(true);
                 peer.History.Present(now, interpolate && !peer.MotionDown && !pin,

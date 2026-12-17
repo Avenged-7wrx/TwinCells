@@ -14,7 +14,7 @@ using TwinCells.Pairs;
 using Bytes=dc.haxe.io.Bytes;
 
 // Extension of the archived SL4 four-actor, three-process floor test. The
-// native serializer and PAIR door are the same. In protocol 110 the proposal
+// native serializer and PAIR door are the same. Since protocol 110 the proposal
 // must wait for a live CSF scope and an acknowledged money and hero cut.
 public static partial class SharedLootFix1
 {

@@ -10,6 +10,8 @@ internal interface ILootEffects
     LootRecord? Pick(LootRecord grant, LootSpawn spawn);
     // Null means the local hero is unavailable and native has not been called.
     string? GiveCells(int amount, bool disableStats);
+    // Optional, local-only receipt. A grant, a secondary award and a returned item are not pickups.
+    void ConfirmPickup(in LootRecord commit) { }
     void Release(string id);
     void Consume(string id);
     int SaleValue(string id) => -1;
@@ -190,7 +192,7 @@ internal sealed partial class LootChannel
         private readonly Dictionary<string,Child> offers = new(StringComparer.Ordinal);
         private readonly Dictionary<string,LootRecord> stagedOffers = new(StringComparer.Ordinal);
         private readonly int[] charged = new int[3];
-        private int serial, worldRequests, quarantinedLocal;
+        private int serial, worldRequests;
         private long order;
         private int Self => channel.IsHost ? 1 : 2;
         internal bool NeedsFrame => pendingAck || capturePending || open.Count != 0 || hostIntents.Count != 0 || waitingCells.Count != 0;
@@ -228,7 +230,7 @@ internal sealed partial class LootChannel
         internal bool Request(string id,ClaimAction action)
         {
             if (intakeClosed || closingSave || Departing || !channel.Settled || !TryPublication(id,out var row) || local.ContainsKey(id) ||
-                local.Count + quarantinedLocal >= LootWire.OutstandingClaims) return false;
+                local.Count >= LootWire.OutstandingClaims) return false;
             if (serial >= LootWire.RunReceipts) { channel.Fault("receipt-capacity"); return false; }
             string key = NextKey();
             var claim = new LootRecord(LootOp.Claim,id,key,Revision:row.Revision,Action:action);
@@ -245,7 +247,7 @@ internal sealed partial class LootChannel
             return key;
         }
 
-        internal void Advance()
+        internal void Advance(long deadline)
         {
             if (waitingCells.Count != 0)
             {
@@ -264,14 +266,16 @@ internal sealed partial class LootChannel
                     Unknown(expired,"timeout",true);
                 }
             }
-            AdvanceIntents();
+            AdvanceIntents(deadline, LootWire.SendsPerFrame);
             AdvanceFence();
         }
 
-        internal void AdvanceIntents()
+        internal void AdvanceIntents(long deadline, int limit)
         {
-            for (int i=0;i<LootWire.SendsPerFrame && hostIntents.TryPeek(out var next) && channel.Settled;i++)
+            for (int i=0;i<limit && hostIntents.TryPeek(out var next) && channel.Settled;i++)
             {
+                // Guarantee progress even when native disposal used the whole frame. Never pop a deferred request.
+                if (i != 0 && deadline != long.MaxValue && LootWire.Expired(deadline)) break;
                 if (effects.WaitingThrough(next.Through)) break;
                 hostIntents.Dequeue();
                 Claim(next.Claim,1);
@@ -543,6 +547,7 @@ internal sealed partial class LootChannel
             }
             QueueRecord(commit); // ordered before any secondary outcome
             if (channel.Faulted) return;
+            ConfirmLocal(in commit);
             Seal(commit.Id,Sequence(commit.Id),reserved:true);
             if (row.Spawn.Kind == SliceKind.Cell && sender != Self)
                 DeliverCells(commit,row.Spawn.Flag,d.Deadline);
@@ -574,6 +579,7 @@ internal sealed partial class LootChannel
                 commit.Revision <= row.Revision || !ValidReward(row.Spawn,commit.Action,commit)) return;
             awards.Add(slot,row.Spawn.Kind == SliceKind.Cell ? new(commit) : ConsumedWithoutAck);
             channel.Picked(commit,row.Spawn.Kind);
+            ConfirmLocal(in commit);
             Seal(commit.Id,slot+1);
             if (commit.Recipient == Self || row.Spawn.Kind != SliceKind.Cell) return;
             if (!sealedCells.TryGetValue(commit.Id,out var seal) || seal != (commit.Request,commit.Lease))
@@ -597,6 +603,13 @@ internal sealed partial class LootChannel
             var applied = new LootRecord(LootOp.Applied,commit.Id,commit.Request,commit.Lease,Part:"cells",Outcome:outcome ?? "unknown");
             if (channel.IsHost) Applied(applied,1);
             else QueueEncoded(awards.Get(Sequence(commit.Id)-1)!.Response = EncodeRecord(applied));
+        }
+
+        private void ConfirmLocal(in LootRecord commit)
+        {
+            if (commit.Recipient == Self && commit.Action == ClaimAction.PickUp &&
+                local.TryGetValue(commit.Id,out var claim) && claim.Request == commit.Request && claim.Action == commit.Action)
+                effects.ConfirmPickup(in commit);
         }
 
         private void Applied(LootRecord applied,int sender)
@@ -626,7 +639,9 @@ internal sealed partial class LootChannel
         private void Unknown(Decision d,string reason,bool send)
         {
             var r = d.Reply;
-            open.Remove(r.Request);
+            // The bounded floor receipts (awards/sealedCells) fence replays. Only live leases use slots.
+            if (!open.Remove(r.Request)) return;
+            charged[r.Recipient]--;
             if (r.Op == LootOp.Commit)
             {
                 d.Secondary = new(new(LootOp.Quarantine,r.Id,r.Request,r.Lease,r.Revision,++order,Part:"cells",Reason:reason));
@@ -665,7 +680,6 @@ internal sealed partial class LootChannel
             int slot = Sequence(r.Id)-1;
             if (r.Part != "pickup" || awards.Get(slot) != null) return;
             awards.Add(slot,new(r));
-            if (Member(r.Request) == Self) quarantinedLocal++;
             if (Member(r.Request) == Self && stagedOffers.Count != 0) DiscardOffers(r.Request);
             if (channel.IsHost && requests.Get(LootWire.RequestIndex(r.Request)) is { Children:not null } request)
                 foreach (var child in request.Children) effects.DiscardChild(child.Offer.Offer);
@@ -732,10 +746,10 @@ internal sealed partial class LootChannel
             lastPublication = null;
             publications.Clear(); executions.Clear(); awards.Clear(); sealedCells.Clear();
             Array.Clear(charged);
-            worldRequests = quarantinedLocal = 0;
+            worldRequests = 0;
         }
 
-        // Protocol 110 closes the door only after the peer has drained its claims,
+        // Protocol 111 closes the door only after the peer has drained its claims,
         // DONEs, secondary cell awards and wallet. Retain the issuing ledger for
         // unanswered old claims, never grant from it or touch a replacement floor.
         private LootLedger? exitLedger;

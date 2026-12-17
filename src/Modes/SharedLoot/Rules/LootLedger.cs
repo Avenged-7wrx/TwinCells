@@ -402,8 +402,8 @@ internal sealed partial class LootLedger
 
         if (e.Price != 0 || sharedCredit != 0)
             WalletRevision++;
+        if (e.State == LootState.Reserved) outstanding[e.Owner]--;
         e.State = LootState.Claimed;
-        outstanding[e.Owner]--;
         e.Revision++;
         transaction.Status = "COMMITTED";
         transaction.Revision = e.Revision;
@@ -440,6 +440,9 @@ internal sealed partial class LootLedger
             }
             else if (e.State != LootState.Reserved)
                 return false;
+            // Count only live reservations. An uncertain result retains its exact
+            // lease and holds, but a later settlement cannot release the slot twice.
+            if (e.State == LootState.Reserved) outstanding[e.Owner]--;
             // A timeout/disconnect isn't evidence that the engine did not award the item.
             if (e.NativeStarted && !confirmedNoEffect)
             {
@@ -453,7 +456,6 @@ internal sealed partial class LootLedger
                     HeldKeys[r.KeyKind] = HeldKeyCore(r.KeyKind) - r.KeyCount;
                 e.Price = 0;
                 e.State = LootState.Available;
-                outstanding[e.Owner]--;
                 e.Owner = 0;
                 e.NativeStarted = false;
                 r.Status = "ABORTED";

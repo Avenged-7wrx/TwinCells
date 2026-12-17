@@ -122,7 +122,8 @@ namespace TwinCells.Tests.Offline
             TestContext.True(rows.Any(c => c[0] == "internal" && c[1] == "18" && c[2] == "COOP_STEAM_INVITE_NONCE"), "COOP_STEAM_INVITE_NONCE declared (row 18)");
             string Count(string kind) => kind + "=" + rows.Count(c => c[0] == kind);
             // M2 BETA1 B4: + canonical TC_SHARED_LOOT_DISABLE; TC_QA_SHARED_LOOT moved from qa to retired
-            TestContext.Equal("canonical=34 alias=34 inner=109 innerPrefix=4 qa=4 internal=2 retired=3",
+            // M2 B11 GC: + inner COOP_FRAME_GCROOT_DISABLE (row 7)
+            TestContext.Equal("canonical=34 alias=34 inner=110 innerPrefix=4 qa=4 internal=2 retired=3",
                 string.Join(" ", new[] { "canonical", "alias", "inner", "innerPrefix", "qa", "internal", "retired" }.Select(Count)), "Describe() counts");
             // every name a row reads but does not declare is declared by another row
             foreach (var r in SwitchTable.Rows)

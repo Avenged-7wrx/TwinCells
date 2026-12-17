@@ -115,6 +115,9 @@
 07-Frame	parts	PlayerTint::BeforeRender	tint	the native dc.Hook_Boot.render handler (a DynamicMethod with BeforeRender and AfterRender): brackets mob drawing and applies player colours once per frame when tinting
 07-Frame	parts	HotPaths::BeforeBossPart	bossPart	the prefix on MobsSynchronization.IsBossOwnedTransientPart: the per-mob boss-part verdict memo (SRC HotPaths.cs:87, 127-161)
 07-Frame	parts	HotPaths::BeforeAffectPayload	affect	the replacing prefix on MobsSynchronization.BuildMobAffectPresencePayload: the statically typed payload with raw HashLink reads (SRC HotPaths.cs:115, 163-215, 364-384)
+# M2 B11 GC2: part 7's sub-feature gcRoot (COOP_FRAME_GCROOT_DISABLE, parts/07-Frame/GcRootTail.cs) has no patch method and so
+# no row: it is a DCCM IOnNativeEvent receiver (Priority -9998, right after HashlinkObjManager.NativeEventReceiver's SearchRoots),
+# not a Harmony prefix (a prefix on Native.GcScanManagedRef never ran: the JIT inlines it into its native GC hook).
 # M1 B8a: part 10. Five sub-features, its five sub-parts with their own switches and fault gates (port review 1.2, 1.3, 1.8;
 # migration design 2.2 row 10: "one module, five internal gates"): ui (COOP_LOBBY_UI_DISABLE; the render adapter counts through its probe
 # LobbyUi.BeforeRender), pages (COOP_LOBBY_PAGES_DISABLE, an optional step inside UI), cap (COOP_LOBBY_CAP_DISABLE), refresh
@@ -232,7 +235,7 @@
 19-SyncFixes	parts	CoopSyncFixes::FenceSnapshotDeaths	15-snapshot-fence	prefix Mobs.MobsSynchronization.MobsSynchronization::ApplyIncomingMobDies (SRC CoopSyncFixes.SnapshotFence.cs:13-18)
 19-SyncFixes	parts	CoopSyncFixes::FenceSnapshotHit	15-snapshot-fence	prefix Mobs.MobsSynchronization.MobsSynchronization::ResolveMobFromHitLocked (SRC CoopSyncFixes.SnapshotFence.cs:13-18)
 19-SyncFixes	parts	CoopSyncFixes::FenceSnapshotRegistry	15-snapshot-fence	postfix NetNode::TryConsumeMobRegistry (SRC CoopSyncFixes.SnapshotFence.cs:13-18)
-19-SyncFixes	parts	CoopSyncFixes::PinGeneratedRouteSeed	16-routes	prefix GameDataSync::TryWaitApplyRemoteLevelSeed (SRC CoopSyncFixes.RouteGeneratedGraphs.cs:61-63 (Harmony id CoopSyncFixes.RouteGeneratedGraphs))
+19-SyncFixes	parts	CoopSyncFixes::PinGeneratedRouteSeed	16-routes	prefix GameDataSync::TryWaitApplyRemoteLevelPair (SRC CoopSyncFixes.RouteGeneratedGraphs.cs:61-63 (Harmony id CoopSyncFixes.RouteGeneratedGraphs))
 19-SyncFixes	parts	CoopSyncFixes::BeginGeneratedRouteGraph	16-routes	probe event:dc.pr.Hook_Game::genSecretLevel (SRC CoopSyncFixes.RouteGeneratedGraphs.cs:64-77 (native hook N4, GeneratedRouteGraphHook))
 19-SyncFixes	parts	CoopSyncFixes::SecretParentMap	16-routes	probe event:dc.pr.Hook_Game::genSecretLevel (SRC CoopSyncFixes.SecretFamily.cs:64-77 (native hook N3, SecretFamilyHook))
 19-SyncFixes	parts	CoopSyncFixes::BeforeRouteMain	16-routes	probe event:dc.pr.Hook_Game::loadMainLevel (SRC CoopSyncFixes.Routes.cs:45, 54-64 (native hook N5, RouteHooks[0]))
@@ -334,6 +337,8 @@
 31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::OnMobInitialized	preset-hp	initial health after construction and team assignment
 31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::OnMobSkillsInitialized	preset-hp	clone skill reads native baseline before it splits
 31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::AroundGardenerInitGfx	preset-hp	Gardener maximum derived from its vanilla baseline
+31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::WriteWorldHealth	preset-hp	snapshot host baselines for this world
+31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::ReadWorldHealth	preset-hp	reconcile saved health after world load
 31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::AfterEntityUnserialize	preset-hp	preserve saved effective HP
 31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::AroundBossRushRegister	preset-hp	Boss Rush modifier reads native baseline
 31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::AroundVacuumUpgrade	preset-hp	Vacuum upgrade reads native baseline
@@ -407,3 +412,104 @@
 27-Pad	parts	DualSenseHooks::AfterLiftSound	dualsense-vibration	M2 local lift feedback at LevelAudio.playEventOn
 27-Pad	parts	DualSenseHooks::AroundTeleport	dualsense-vibration	M2 local Teleport.startTeleport feedback
 27-Pad	parts	DualSenseHooks::AroundChest	dualsense-vibration	M2 local TreasureChest.open feedback
+27-Pad	parts	DualSenseHooks::AroundGem	dualsense-vibration	Local feedback at dc.en.loot.Hook_Gem.pickUp
+27-Pad	parts	DualSenseHooks::AroundItemEffect	dualsense-vibration	Local feedback at dc.en.Hook_Hero.applyItemPickEffect
+27-Pad	parts	DualSenseHooks::AfterItemPickup	dualsense-vibration	Local feedback at dc.en.Hook_Hero.onAfterPickItem
+27-Pad	parts	DualSenseHooks::AroundScroll	dualsense-vibration	Local feedback at dc.en.inter.Hook_UpgradeShrine.onActivate
+27-Pad	parts	DualSenseHooks::AfterAttackInit	dualsense-vibration	Local feedback at dc.tool.atk.Hook_AttackData.init
+27-Pad	parts	DualSenseHooks::AfterParry	dualsense-vibration	Local feedback at dc.en.Hook_Hero.onPerfectParry
+27-Pad	parts	DualSenseHooks::AfterShieldCounter	dualsense-vibration	Local feedback at dc.tool.weap.Hook_BaseShield.onShieldCounterSuccessful
+27-Pad	parts	DualSenseHooks::AroundStomp	dualsense-vibration	Local feedback at dc.en.mob.boss.Hook_KingsHand.stompHit
+27-Pad	parts	DualSenseHooks::AroundGold	dualsense-vibration	Local feedback at dc.en.loot.Hook_GoldOre.pickUp
+27-Pad	parts	DualSenseHooks::AroundCell	dualsense-vibration	Local feedback at dc.en.loot.Hook_GenericCell.pickUp
+27-Pad	parts	DualSenseHooks::AfterFlaskStart	dualsense-vibration	Local feedback at dc.tool.mainSkills.Hook_HealFlask.onStart
+27-Pad	parts	DualSenseHooks::BeforeFlaskCancel	dualsense-vibration	Local feedback at dc.tool.mainSkills.Hook_HealFlask.onCancel
+27-Pad	parts	DualSenseHooks::AroundFlaskEnd	dualsense-vibration	Local feedback at dc.tool.mainSkills.Hook_HealFlask.onEnd
+27-Pad	parts	DualSenseHooks::AfterCollectorStart	dualsense-vibration	Local feedback at dc.tool.mainSkills.Hook_CollectorFlask.onStart
+27-Pad	parts	DualSenseHooks::BeforeCollectorCancel	dualsense-vibration	Local feedback at dc.tool.mainSkills.Hook_CollectorFlask.onCancel
+27-Pad	parts	DualSenseHooks::AroundCollectorEnd	dualsense-vibration	Local feedback at dc.tool.mainSkills.Hook_CollectorFlask.onEnd
+27-Pad	parts	DualSenseHooks::AfterHealCreated	dualsense-vibration	Local feedback at dc.pow.Hook__Heal.__constructor__
+27-Pad	parts	DualSenseHooks::BeforeHealEnd	dualsense-vibration	Local feedback at dc.pow.Hook_Heal.onEnd
+27-Pad	parts	DualSenseHooks::AfterLocalSample	dualsense-vibration	Local feedback at dc.en.Hook_Hero.postUpdate
+27-Pad	parts	DualSenseHooks::BeforeFatalFall	dualsense-vibration	Local feedback at dc.en.Hook_Hero.onFatalFallStart
+27-Pad	parts	DualSenseHooks::BeforeRelocation	dualsense-vibration	Local feedback at dc.en.Hook_Hero.onTeleportation
+27-Pad	parts	DualSenseHooks::AfterDiveStart	dualsense-vibration	Local feedback at dc.tool.mainSkills.Hook_DiveAttack.onStart
+27-Pad	parts	DualSenseHooks::AroundDiveImpact	dualsense-vibration	Local feedback at dc.tool.mainSkills.Hook_DiveAttack.onOwnerLand
+27-Pad	parts	DualSenseHooks::BeforeDiveEnd	dualsense-vibration	Local feedback at dc.tool.mainSkills.Hook_DiveAttack.onEnd
+27-Pad	parts	DualSenseHooks::BeforeDiveCancel	dualsense-vibration	Local feedback at dc.tool.mainSkills.Hook_DiveAttack.onCancel
+27-Pad	parts	DualSenseHooks::AroundHandContact	dualsense-vibration	Local feedback at dc.en.Hook_Hero.playClimbSfx
+27-Pad	parts	DualSenseHooks::AfterHandStop	dualsense-vibration	Local feedback at dc.en.Hook_Hero.stopClimbing
+27-Pad	parts	DualSenseHooks::AroundFloor	dualsense-vibration	Local feedback at dc.en.Hook_Hero.breakBreakableGround
+27-Pad	parts	DualSenseHooks::AfterFloorDeath	dualsense-vibration	Local feedback at dc.en.inter.Hook_BreakableGround.onDie
+27-Pad	parts	DualSenseHooks::AroundVineUse	dualsense-vibration	Local feedback at dc.en.inter.Hook_VineLadder.onActivate
+27-Pad	parts	DualSenseHooks::AroundVineGrowth	dualsense-vibration	Local feedback at dc.en.inter.Hook_VineLadder.activate
+27-Pad	parts	DualSenseHooks::AfterAffect	dualsense-vibration	Local feedback at dc.en.Hook_Hero.onAffectChange
+27-Pad	parts	DualSenseHooks::AroundCurse	dualsense-vibration	Local feedback at dc.en.Hook_Hero.curse
+27-Pad	parts	DualSenseHooks::AroundReduction	dualsense-vibration	Local feedback at dc.en.Hook_Hero.reduceCurse
+27-Pad	parts	DualSenseHooks::AfterCurseEnd	dualsense-vibration	Local feedback at dc.en.Hook_Hero.endCurse
+27-Pad	parts	DualSenseHooks::AroundMobDeath	dualsense-vibration	Local feedback at dc.en.Hook_Mob.onDie
+27-Pad	parts	DualSenseHooks::AfterDot	dualsense-vibration	Local feedback at dc.tool.atk.Hook__AttackUtils.createFromDot
+27-Pad	parts	DualSenseHooks::AroundBackGuard	dualsense-vibration	Local feedback at dc.en.mob.Hook_BackShield.applyAttackResult
+27-Pad	parts	DualSenseHooks::AroundEarthGuard	dualsense-vibration	Local feedback at dc.en.mob.Hook_Earthquaker.applyAttackResult
+27-Pad	parts	DualSenseHooks::AroundShieldResult	dualsense-vibration	Local feedback at dc.tool.weap.Hook_BaseShield.onOwnerAttackResultReceived
+27-Pad	parts	DualSenseHooks::AfterShieldBlock	dualsense-vibration	Local feedback at dc.tool.weap.Hook_BaseShield.onShieldBlock
+27-Pad	parts	DualSenseHooks::AroundTerminal	dualsense-vibration	Local feedback at dc.en.Hook_Mob.applyAttackResult
+27-Pad	parts	DualSenseHooks::AfterDeathNotice	dualsense-vibration	Local feedback at dc.en.Hook_Hero.onMobDeath
+27-Pad	parts	DualSenseHooks::AfterFlameTick	dualsense-vibration	Local feedback at dc.tool.weap.Hook_FlameThrower.tick
+27-Pad	parts	DualSenseHooks::AfterLightningTick	dualsense-vibration	Local feedback at dc.tool.weap.Hook_Lightning.tick
+27-Pad	parts	DualSenseHooks::AfterChainTick	dualsense-vibration	Local feedback at dc.tool.weap.Hook_WiggleWhip.tick
+27-Pad	parts	DualSenseHooks::AfterReleaseSfx	dualsense-vibration	Local feedback at dc.tool.Hook_Weapon.playReleaseSfx
+27-Pad	parts	DualSenseHooks::AfterSkillReleaseSfx	dualsense-vibration	Local feedback at dc.tool.skill.Hook_OldSkill.playReleaseSfx
+27-Pad	parts	DualSenseHooks::AroundElectricalHold	dualsense-vibration	Local feedback at dc.tool.weap.sh.Hook_ThunderShield.onShieldHolding
+27-Pad	parts	DualSenseHooks::AfterElectricalHold	dualsense-vibration	Local feedback at dc.tool.weap.sh.Hook_ThunderShield.onShieldReleased
+27-Pad	parts	DualSenseHooks::AroundWhipSwing	dualsense-vibration	Local feedback at dc.tool.weap.Hook_LightningWhip.onExecute
+27-Pad	parts	DualSenseHooks::AfterChargePrepare	dualsense-vibration	Local feedback at dc.tool.skill.Hook_OldSkill.prepare
+27-Pad	parts	DualSenseHooks::BeforeChargeExecute	dualsense-vibration	Local feedback at dc.tool.skill.Hook_OldSkill.execute
+27-Pad	parts	DualSenseHooks::AfterChargeReset	dualsense-vibration	Local feedback at dc.tool.skill.Hook_OldSkill.resetCharge
+27-Pad	parts	DualSenseHooks::BeforeChargeDispose	dualsense-vibration	Local feedback at dc.tool.skill.Hook_OldSkill.onDispose
+27-Pad	parts	DualSenseHooks::AfterWeaponInterrupt	dualsense-vibration	Local feedback at dc.tool.Hook_Weapon.interrupt
+27-Pad	parts	DualSenseHooks::AroundBossReady	dualsense-vibration	Local feedback at dc.en.mob.Hook_Boss.setReady
+27-Pad	parts	DualSenseHooks::AroundBossLevel	dualsense-vibration	Local feedback at dc.en.mob.Hook_Boss.bossLevelUp
+27-Pad	parts	DualSenseHooks::AfterBossDeath	dualsense-vibration	Local feedback at dc.en.mob.Hook_Boss.onDie
+27-Pad	parts	DualSenseHooks::AfterLighthouseStart	dualsense-vibration	Local feedback at dc.en.Hook_AmazonManager.onBossFightCinematicStarted
+27-Pad	parts	DualSenseHooks::AfterLighthouseActivation	dualsense-vibration	Local feedback at dc.en.Hook_AmazonManager.activateDeactivateAmazonsBossRoom
+27-Pad	parts	DualSenseHooks::AroundLighthouseDeath	dualsense-vibration	Local feedback at dc.en.Hook_AmazonManager.onAmazonDeath
+27-Pad	parts	DualSenseHooks::AfterLighthouseReset	dualsense-vibration	Local feedback at dc.en.Hook_AmazonManager.resetBossFightData
+27-Pad	parts	DualSenseHooks::AroundSpikes	dualsense-vibration	Local feedback at dc.en.ltrap.Hook_Spikes.goOut
+27-Pad	parts	DualSenseHooks::AroundTrapShot	dualsense-vibration	Local feedback at dc.en.ltrap.Hook_Shooter.trigger
+27-Pad	parts	DualSenseHooks::AfterAxes	dualsense-vibration	Local feedback at dc.en.ltrap.Hook_RotatingAxes.fixedUpdate
+27-Pad	parts	DualSenseHooks::AfterBall	dualsense-vibration	Local feedback at dc.en.ltrap.Hook_RotatingBall.fixedUpdate
+27-Pad	parts	DualSenseHooks::AfterFixedSpikes	dualsense-vibration	Local feedback at dc.en.ltrap.Hook_Spikes.fixedUpdate
+27-Pad	parts	DualSenseHooks::AroundWeather	dualsense-vibration	Local feedback at dc.level.disp.Hook_Cliff.thunder
+27-Pad	parts	DualSenseHooks::AroundArena	dualsense-vibration	Local feedback at dc.level.disp.Hook_DookuArena.thunderSoundDelay
+27-Pad	parts	DualSenseHooks::AroundRain	dualsense-vibration	Local feedback at dc.en.gr.Hook_HolyRain.init
+27-Pad	parts	DualSenseHooks::AroundBigBell	dualsense-vibration	Local feedback at dc.en.inter.Hook_BigBell.ring
+27-Pad	parts	DualSenseHooks::AroundClock	dualsense-vibration	Local feedback at dc.cine.Hook_GotoClockTower.update
+27-Pad	parts	DualSenseHooks::AroundBank	dualsense-vibration	Local feedback at dc.en.inter.elevator.Hook_MultiFloorElevator.onArrival
+27-Pad	parts	DualSenseHooks::BeforeCollector	dualsense-vibration	Local feedback at dc.en.inter.npc.Hook_CollectorPanelNpc.onActivate
+27-Pad	parts	DualSenseHooks::BeforeSmith	dualsense-vibration	Local feedback at dc.en.inter.npc.Hook_Blacksmith.onActivate
+27-Pad	parts	DualSenseHooks::BeforeSmallSmith	dualsense-vibration	Local feedback at dc.en.inter.npc.Hook_SmallBlacksmith.onActivate
+27-Pad	parts	DualSenseHooks::OpenForge	dualsense-vibration	Local feedback at dc.en.inter.npc.Hook_Blacksmith.openUI
+27-Pad	parts	DualSenseHooks::OpenSmith	dualsense-vibration	Local feedback at dc.en.inter.npc.Hook_SmallBlacksmith.openUI
+27-Pad	parts	DualSenseHooks::BindCollector	dualsense-vibration	Local feedback at dc.ui.Hook__CollectorPanel.__constructor__
+27-Pad	parts	DualSenseHooks::BindLegendary	dualsense-vibration	Local feedback at dc.ui.Hook__ForgeLegendary.__constructor__
+27-Pad	parts	DualSenseHooks::BindSmith	dualsense-vibration	Local feedback at dc.ui.Hook__ForgeUnderground.__constructor__
+27-Pad	parts	DualSenseHooks::CloseCollector	dualsense-vibration	Local feedback at dc.ui.Hook_CollectorPanel.onDispose
+27-Pad	parts	DualSenseHooks::CloseLegendary	dualsense-vibration	Local feedback at dc.ui.Hook_ForgeLegendary.onDispose
+27-Pad	parts	DualSenseHooks::CloseSmith	dualsense-vibration	Local feedback at dc.ui.Hook_ForgeUnderground.onDispose
+27-Pad	parts	DualSenseHooks::Invest	dualsense-vibration	Local feedback at dc.ui.Hook_CollectorPanel.tryInvest
+27-Pad	parts	DualSenseHooks::Forge	dualsense-vibration	Local feedback at dc.ui.Hook_ForgeLegendary.onTryToInvest
+27-Pad	parts	DualSenseHooks::AfterRatio	dualsense-vibration	Local feedback at dc.tool.Hook_ItemMetaManager.f_getIngameLootRatio
+27-Pad	parts	DualSenseHooks::Reforge	dualsense-vibration	Local feedback at dc.ui.Hook_ForgeUnderground.reforge
+27-Pad	parts	DualSenseHooks::AfterQuality	dualsense-vibration	Local feedback at dc.tool.Hook_InventItem.addAffix
+27-Pad	parts	DualSenseHooks::AfterEquipment	dualsense-vibration	Local feedback at dc.en.Hook_Hero.onEquipedItemsChange
+27-Pad	parts	DualSenseHooks::Purchase	dualsense-vibration	Local feedback at dc.en.inter.Hook_ShopBooth.buy
+27-Pad	parts	DualSenseHooks::AroundStartLevel	dualsense-vibration	Local feedback at dc.pr.Hook_Level.attachSpecialEquipments
+27-Pad	parts	DualSenseHooks::AroundBody	dualsense-vibration	Local feedback at dc.en.Hook_UsableBody.onActivateHomunculus
+27-Pad	parts	DualSenseHooks::AfterIntro	dualsense-vibration	Local feedback at dc.cine.Hook__HomunculusAnal.__constructor__
+27-Pad	parts	DualSenseHooks::AroundIntro	dualsense-vibration	Local feedback at dc.cine.Hook_HomunculusAnal.update
+27-Pad	parts	DualSenseHooks::AfterSpawn	dualsense-vibration	Local feedback at dc.cine.Hook_HomunculusAnal.spawnHero
+27-Pad	parts	DualSenseHooks::BeforeIntroDispose	dualsense-vibration	Local feedback at dc.cine.Hook_HomunculusAnal.onDispose
+27-Pad	parts	DualSenseHooks::ObserveQueuedAttack	dualsense-vibration	Local feedback at dc.en.Hook_Mob.queueAttack
+27-Pad	parts	DualSenseHooks::AroundAimedAttack	dualsense-vibration	Local feedback at dc.tool.skill.Hook_OldMobSkill.prepareOnOwnerTarget
+27-Pad	parts	DualSenseHooks::AfterWindup	dualsense-vibration	Local feedback at dc.tool.skill.Hook_OldMobSkill.prepare

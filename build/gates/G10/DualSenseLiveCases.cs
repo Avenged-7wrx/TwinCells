@@ -30,6 +30,7 @@ internal static partial class DualSenseLiveCases
     private static readonly MotorPulse Hit = MotorPulse.Dealt(HitWeight.Ordinary, false);
     private static readonly Hook_GamePad.orig_rumble StockOriginal = (_, _, _) => s_originals++;
     private static int s_life, s_originals, s_readyReads;
+    private static bool s_cooling;
     private static bool s_option = true, s_paused, s_modalHistory;
     private static int s_padIndex;
     private static dc.Viewport? s_soundViewport;
@@ -372,6 +373,7 @@ internal static partial class DualSenseLiveCases
 
         internal ProxyWorld()
         {
+            MobLife = -1;
             _oldFeedback = _active.GetValue(null);
             ModEntry.me = Hero;
             Patch(AccessTools.PropertyGetter(typeof(HaxeProxy.Runtime.HaxeProxyBase), "HashlinkPointer"), nameof(Default), typeof(nint));
@@ -394,7 +396,8 @@ internal static partial class DualSenseLiveCases
             Bool(typeof(Game), "destroyed", false);
             Patch(AccessTools.PropertyGetter(typeof(Level), "viewport"), nameof(SoundViewportForWorld));
             Return(typeof(Level), "map", Proxy<dc.level.LevelMap>());
-            Bool(typeof(Hero), "destroyed", false);
+            s_gone=null;
+            Patch(AccessTools.PropertyGetter(typeof(Hero),"destroyed"),nameof(Gone));
             Patch(AccessTools.PropertyGetter(typeof(Game), "paused"), nameof(Paused));
             Patch(AccessTools.PropertyGetter(typeof(Game), "wasModalPause"), nameof(ModalHistory));
             Return<GameCinematic?>(typeof(Game), "curCine", null); Return<dc.ui.HUD?>(typeof(Game), "hud", null);
@@ -445,11 +448,22 @@ internal static partial class DualSenseLiveCases
         internal void ExposeConnectedGamepad()
         {
             Return(typeof(Controller), "activeGamepads", Proxy<dc.hl.types.ArrayObj>());
-            Return(typeof(dc.hl.types.ArrayObj), "length", 1);
+            s_items = null;
+            Patch(AccessTools.PropertyGetter(typeof(dc.hl.types.ArrayObj),"length"),nameof(ArrayCount));
             Slot<object>.Value = GamePad;
             Patch(AccessTools.Method(typeof(dc.hl.types.ArrayObj), "getDyn"), nameof(Read), typeof(object));
         }
         internal void Options(bool open) => Slot<dc.ui.Options?>.Value = open ? Proxy<dc.ui.Options>() : null;
+        private static dc.hl.types.ArrayObj? s_items;
+        private static int s_itemCount;
+        internal void InventoryCount(dc.hl.types.ArrayObj items,int count) { s_items=items;s_itemCount=count; }
+        private static bool ArrayCount(dc.hl.types.ArrayObj __instance,ref int __result)
+        {
+            __result=ReferenceEquals(__instance,s_items)?s_itemCount:1;
+            return false;
+        }
+        internal void SetHero(Hero? value) => Slot<Hero>.Value=value!;
+        internal void Cinematic(GameCinematic? value) => Slot<GameCinematic?>.Value = value;
         internal void Transition(bool active) => Slot<GameCinematic?>.Value = active ? Proxy<dc.cine.LevelTransition>() : null;
 
         internal void Equip(DualSenseFeedback f)
@@ -476,10 +490,23 @@ internal static partial class DualSenseLiveCases
         private static bool Default<T>(ref T __result) { __result = default!; return false; }
         private static bool Yes(ref bool __result) { __result = true; return false; }
         private static bool No(ref bool __result) { __result = false; return false; }
-        private static bool Health(ref int __result) { __result = s_life; return false; }
+        internal static int MobLife = -1;
+        internal static void Result(HitResult? result,int damage)
+        {
+            Slot<HitResult?>.Value=result;
+            Slot<int>.Value=damage;
+        }
+        private static bool Health(dc.Entity __instance,ref int __result)
+        { __result = MobLife>=0 && __instance is dc.en.Mob ? MobLife : s_life; return false; }
         private static bool SoundViewportForWorld(ref dc.Viewport __result) => SoundViewport(ref __result);
         private static bool Maximum(ref int __result) { __result = 100; return false; }
         private static bool Option(ref bool __result) { __result = s_option; return false; }
+        internal static Entity? s_gone;
+        private static bool Gone(Entity __instance,ref bool __result)
+        {
+            __result=ReferenceEquals(__instance,s_gone);
+            return false;
+        }
         private static bool Paused(ref bool __result) { __result = s_paused; return false; }
         private static bool ModalHistory(ref bool __result) { __result = s_modalHistory; return false; }
         private static bool PadIndex(ref int __result) { __result = s_padIndex; return false; }
@@ -487,7 +514,7 @@ internal static partial class DualSenseLiveCases
         private static bool HeroLevel(ref Level? __result) { __result = s_heroLevel; return false; }
         private static bool SourceWeapon(ref Weapon? __result) { __result = s_weapon; return false; }
         private static bool WeaponOwner(ref Hero? __result) { __result = s_weaponOwner; return false; }
-        private static bool Ready(ref bool __result) { s_readyReads++; __result = true; return false; }
+        private static bool Ready(ref bool __result) { s_readyReads++; __result = !s_cooling; return false; }
         private void Return<T>(Type type, string property, T value)
         {
             Slot<T>.Value = value;

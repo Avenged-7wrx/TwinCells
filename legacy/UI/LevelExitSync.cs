@@ -65,13 +65,13 @@ public class LevelExitSync :
 
     private readonly ILogger _log;
 
-    private readonly Dictionary<string, DoorVisual> _doorVisuals = new(StringComparer.Ordinal);
+    private readonly Dictionary<(int Cx, int Cy), DoorVisual> _doorVisuals = new();
     private readonly Dictionary<int, PlayerExitState> _playerStates = new();
     private readonly HashSet<int> _activePlayerIds = new();
     private readonly HashSet<int> _activePlayerScratchIds = new();
     private readonly Dictionary<string, int> _readyPlayerCounts = new(StringComparer.Ordinal);
     private readonly List<int> _stalePlayerIds = new();
-    private readonly List<string> _staleDoorVisualKeys = new();
+    private readonly List<(int Cx, int Cy)> _staleDoorVisualKeys = new();
     private readonly Dictionary<string, Entity> _exitTargetsByDoorKey = new(StringComparer.Ordinal);
     private Pointer? _exitPointer;
     private string _exitPointerDoorKey = string.Empty;
@@ -414,6 +414,8 @@ public class LevelExitSync :
             return;
         }
 
+        // A stationary guest may still have the negative result from the boss fight.
+        InvalidateNearestExitCache();
         var targetDoorKey = BuildDoorKey(target.cx, target.cy);
         _localDoorKey = targetDoorKey;
         _localDoorCx = target.cx;
@@ -728,7 +730,7 @@ public class LevelExitSync :
                     commit.DestinationLevelId);
 
                 // Ask immediately for the host-authored destination seed/graph. The host may still
-                // be generating it; the LevelStruct/LevelGen gates will keep retrying while loading.
+                // be generating it. The transition callback retries on frame ticks before loading.
                 // Doing this at commit time narrows the transition race substantially on Steam and
                 // high-latency direct-IP links.
                 if (target is Exit && !string.IsNullOrWhiteSpace(commit.DestinationLevelId))
@@ -1612,10 +1614,11 @@ public class LevelExitSync :
             return false;
         if (entity is ZDoor { lockZDoor: true } || entity is EntranceTeleporter entrance && EntranceLink(entrance) == null)
             return false;
-        if (!SafeRead(() => entity!.visible, true))
-            return false;
-        if (entity is BossRushDoor bossDoor && SafeRead(() => bossDoor.locked, false))
-            return false;
+        try { if (!entity!.visible) return false; } catch { }
+        if (entity is BossRushDoor bossDoor)
+        {
+            try { if (bossDoor.locked) return false; } catch { }
+        }
         
         // Prevent boss arena doors from being available for clients during active boss fights
         var net = LobbySession.NetRef;
@@ -1653,18 +1656,22 @@ public class LevelExitSync :
 
     private DoorVisual EnsureDoorVisual(Entity target)
     {
-        var key = BuildDoorKey(target.cx, target.cy);
-        if (_doorVisuals.TryGetValue(key, out var existing))
+        var cell = (target.cx, target.cy);
+        if (_doorVisuals.TryGetValue(cell, out var existing))
         {
-            existing.Door = target;
-            existing.DoorKey = key;
-            return existing;
+            if (ReferenceEquals(existing.Door, target) || existing.Door?.HashlinkPointer == target.HashlinkPointer)
+            {
+                existing.Door = target;
+                return existing;
+            }
+            // A replacement at the same cell needs its own sprite children.
+            RemoveDoorVisual(cell);
         }
 
         var visual = new DoorVisual
         {
             Door = target,
-            DoorKey = key
+            DoorKey = KeyForCell(cell.cx, cell.cy)
         };
 
         var parent = target.spr;
@@ -1703,7 +1710,7 @@ public class LevelExitSync :
             }
         }
 
-        _doorVisuals[key] = visual;
+        _doorVisuals[cell] = visual;
         _doorVisualRefreshDirty = true;
         return visual;
     }
@@ -1881,9 +1888,8 @@ public class LevelExitSync :
             return false;
         if (!ReferenceEquals(entity!._level, level))
             return false;
-        if (SafeRead(() => entity.destroyed, false))
-            return false;
-        return true;
+        try { return !entity.destroyed; }
+        catch { return true; }
     }
 
     private Entity? FindNearestExitTarget(Hero hero, Level? level, out bool insideCircle)
@@ -2088,7 +2094,12 @@ public class LevelExitSync :
             var remove = door == null || currentLevel == null;
             if (!remove && door != null)
             {
-                remove = !ReferenceEquals(door._level, currentLevel) || SafeRead(() => door.destroyed, true);
+                try
+                {
+                    remove = !ReferenceEquals(door._level, currentLevel) || door.destroyed ||
+                        door.cx != pair.Key.Cx || door.cy != pair.Key.Cy;
+                }
+                catch { remove = true; }
             }
 
             if (!remove)
@@ -2107,7 +2118,7 @@ public class LevelExitSync :
         _exitPointerDirty = true;
     }
 
-    private void RemoveDoorVisual(string key)
+    private void RemoveDoorVisual((int Cx, int Cy) key)
     {
         if (!_doorVisuals.TryGetValue(key, out var visual))
             return;
@@ -2206,7 +2217,8 @@ public class LevelExitSync :
             insideCircle = _nearestExitCacheInsideCircle;
             return true;
         }
-        if (!IsTrackedExitTargetCandidate(level, target) || !IsAvailableExitTarget(target))
+        if (!IsTrackedExitTargetCandidate(level, target) || !IsAvailableExitTarget(target) ||
+            target.cx != _localDoorCx || target.cy != _localDoorCy)
         {
             InvalidateNearestExitCache();
             target = null;
@@ -2329,13 +2341,25 @@ public class LevelExitSync :
         _readyStateCacheDirty = false;
     }
 
+    private string KeyForCell(int cx, int cy)
+    {
+        if (cx == _localDoorCx && cy == _localDoorCy && !string.IsNullOrEmpty(_localDoorKey))
+            return _localDoorKey;
+        return _doorVisuals.TryGetValue((cx, cy), out var visual) ? visual.DoorKey : BuildDoorKey(cx, cy);
+    }
+
     private bool ApplyNearestExitSelection(Entity? nearestTarget, bool insideCircle)
     {
-        var newDoorKey = nearestTarget != null ? BuildDoorKey(nearestTarget.cx, nearestTarget.cy) : string.Empty;
         var newDoorCx = nearestTarget?.cx ?? 0;
         var newDoorCy = nearestTarget?.cy ?? 0;
-        var newDoorOutOfGame = nearestTarget == null || SafeRead(() => nearestTarget.isOutOfGame, false);
-        var newDoorOnScreen = nearestTarget != null && SafeRead(() => nearestTarget.isOnScreen, false);
+        var newDoorKey = nearestTarget != null ? KeyForCell(newDoorCx, newDoorCy) : string.Empty;
+        var newDoorOutOfGame = nearestTarget == null;
+        var newDoorOnScreen = false;
+        if (nearestTarget != null)
+        {
+            try { newDoorOutOfGame = nearestTarget.isOutOfGame; } catch { }
+            try { newDoorOnScreen = nearestTarget.isOnScreen; } catch { }
+        }
         var newInsideCircle = nearestTarget != null && insideCircle;
 
         if (string.Equals(_localDoorKey, newDoorKey, StringComparison.Ordinal) &&

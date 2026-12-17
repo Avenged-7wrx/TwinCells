@@ -15,6 +15,9 @@ internal sealed partial class NativeLoot
     private void Recycle(Hook_ItemDrop.orig_recycle orig, ItemDrop drop, Hero by)
     {
         var gate = LootGateway.Enter(GateEntry.Recycle, drop, by);
+        // A granted sale stages its children first in Init. Other sales have no peer
+        // occurrence: only their synchronous currency goes through the local wallet.
+        using var scope = new MoneyDropScope(this);
         // The bracket always closes, so a failed native call cannot leave later coins attributed to it.
         try { orig(drop, by); }
         finally { LootGateway.Exit(in gate, drop, by); }

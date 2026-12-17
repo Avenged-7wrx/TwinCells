@@ -25,6 +25,8 @@ internal static partial class LobbySession
     {
         _structuredLaunchCommitArrived = false;
         _structuredLaunchExecuteSequence = 0;
+        _clientLaunchFailures = 0;
+        _autoStartRetryAt = DateTime.MinValue;
     }
 
     internal static RunLaunchDescriptor BuildHostRunLaunchDescriptor(
@@ -93,6 +95,15 @@ internal static partial class LobbySession
         var descriptor = BuildHostRunLaunchDescriptor(seed, sequence, launchKind, bossRushType);
         if (net == null || !net.IsAlive || !net.IsHost)
             return descriptor;
+
+        // Both story barriers and difficulty consent have passed. Publish the manual id
+        // before RUNCOMMIT can arm the guest. PAIR and Boss Rush own their identities.
+        if (descriptor.LaunchKind == RunLaunchDescriptor.NewGameKind && !TwinCells.Pairs.PairMode.Enabled)
+        {
+            var intent = RunLaunchCoordinator.GetPendingLaunchIntent();
+            RememberPendingLaunch(PendingLaunchAction.NewGame, intent.Custom, intent.StreamEnabled,
+                sendToRemote: true, assignNewCoopWorld: true);
+        }
 
         ModEntry.Instance?.ObserveLevelCommit(net, "run", descriptor.InitialLevelId, descriptor.Sequence, Environment.TickCount64);
 
@@ -218,17 +229,18 @@ internal static partial class LobbySession
         if (localNet != null && localNet.IsAlive && !localNet.IsHost)
             RunLaunchCoordinator.EnsureClientRoleForIncomingLaunch();
 
+        var pair = localNet?.CurrentPairLink;
         var accepted = RunLaunchCoordinator.TryAcceptRemoteDescriptor(
             descriptor,
-            localNet?.CurrentPairLink,
+            pair,
             localNet == null || IsInActualRun() || localNet.MatchesPairLaunch(descriptor),
             out var ack,
             out var isNewCommit,
             out var resyncPair);
         var commitTick = accepted && isNewCommit ? Environment.TickCount64 : 0;
 
-        // ACK immediately from the receive path. The host waits on a worker so Steam packet polling stays alive.
-        localNet?.SendRunLaunchAck(ack, flush: true);
+        // Admit ACK to the reliable FIFO before any launch work, without waiting on the socket.
+        localNet?.SendRunLaunchAck(ack, resyncPair ? pair : null);
 
         if (!accepted)
         {
@@ -263,8 +275,10 @@ internal static partial class LobbySession
             if (isNewCommit)
             {
                 _structuredLaunchExecuteSequence = 0;
-                 _pendingAutoStart = false;
-                 _autoStartTriggered = false;
+                _pendingAutoStart = false;
+                _autoStartTriggered = false;
+                _clientLaunchFailures = 0;
+                _autoStartRetryAt = DateTime.MinValue;
                 // A genuinely new launch gets a fresh level-graph preference window; carrying the
                 // previous launch's expiry over would skip the wait for a graph that is about to
                 // arrive for this run.
@@ -378,7 +392,7 @@ internal static partial class LobbySession
         if (!reserveForDoor)
             MarkRemoteLaunchSequenceConsumed(sequence, "client_launch_queued");
 
-        net.SendRunLaunchQueued(queued, flush: !reserveForDoor);
+        net.SendRunLaunchQueued(queued, flush: false);
         _log?.Information("[NetMod][RunLaunch] Client sent RUNQUEUED seq={Sequence}", sequence);
         BossSyncDiag.Trace("launch queued role=client seq={Sequence}", sequence);
     }
@@ -501,7 +515,7 @@ internal static partial class LobbySession
         RunLaunchCoordinator.ReceiveRemoteReady(ready);
 
         // RUNREADY means "the sender is already playing this run". Receiving it as a client that is
-        // NOT yet in a run is the protocol-level definition of joining mid-run — no timing guess
+        // NOT yet in a run is the protocol-level definition of joining mid-run вЂ” no timing guess
         // required. The flag is consumed once, by the first level this client enters.
         lock (Sync)
         {

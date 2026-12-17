@@ -164,12 +164,43 @@ internal static class DualSenseNativeRouteCases
                 "AroundDoorDamage", "AroundDoorDeath" };
             string[] liftHooks = { "AroundSimpleLift", "AroundMultiLift", "AroundPurpleLift", "AroundLiftTick", "AroundLiftArrival" };
             string[] worldHooks = { "AroundTeleport", "AroundChest" };
+            string[] catalogueHooks =
+            {
+                "AroundGem", "AroundItemEffect", "AfterItemPickup", "AroundScroll",
+                "AfterAttackInit", "AfterParry", "AfterShieldCounter", "AroundStomp",
+                "AroundGold", "AroundCell", "AfterFlaskStart", "BeforeFlaskCancel",
+                "AroundFlaskEnd", "AfterCollectorStart", "BeforeCollectorCancel", "AroundCollectorEnd",
+                "AfterHealCreated", "BeforeHealEnd", "AfterLocalSample", "BeforeFatalFall",
+                "BeforeRelocation", "AfterDiveStart", "AroundDiveImpact", "BeforeDiveEnd",
+                "BeforeDiveCancel", "AroundHandContact", "AfterHandStop", "AroundFloor",
+                "AfterFloorDeath", "AroundVineUse", "AroundVineGrowth", "AfterAffect",
+                "AroundCurse", "AroundReduction", "AfterCurseEnd", "AroundMobDeath",
+                "AfterDot", "AroundBackGuard", "AroundEarthGuard", "AroundShieldResult",
+                "AfterShieldBlock", "AroundTerminal", "AfterDeathNotice", "AfterFlameTick",
+                "AfterLightningTick", "AfterChainTick", "AfterReleaseSfx", "AfterSkillReleaseSfx",
+                "AroundElectricalHold", "AfterElectricalHold", "AroundWhipSwing", "AfterChargePrepare",
+                "BeforeChargeExecute", "AfterChargeReset", "BeforeChargeDispose", "AfterWeaponInterrupt",
+                "AroundBossReady", "AroundBossLevel", "AfterBossDeath", "AfterLighthouseStart",
+                "AfterLighthouseActivation", "AroundLighthouseDeath", "AfterLighthouseReset", "AroundSpikes",
+                "AroundTrapShot", "AfterAxes", "AfterBall", "AfterFixedSpikes",
+                "AroundWeather", "AroundArena", "AroundRain", "AroundBigBell",
+                "AroundClock", "AroundBank", "BeforeCollector", "BeforeSmith",
+                "BeforeSmallSmith", "OpenForge", "OpenSmith", "BindCollector",
+                "BindLegendary", "BindSmith", "CloseCollector", "CloseLegendary",
+                "CloseSmith", "Invest", "Forge", "AfterRatio",
+                "Reforge", "AfterQuality", "AfterEquipment", "Purchase",
+                "AroundStartLevel", "AroundBody", "AfterIntro", "AroundIntro",
+                "AfterSpawn", "BeforeIntroDispose",
+            };
             var lines = HookHub.InstallLines().Skip(initial).ToArray();
-            foreach (string handler in bodyHooks.Concat(doorHooks).Concat(liftHooks).Concat(worldHooks))
+            foreach (string handler in bodyHooks.Concat(doorHooks).Concat(liftHooks).Concat(worldHooks).Concat(catalogueHooks))
                 sc.Equal(1,lines.Count(line=>line.Split((char)9)[5] == "DualSenseHooks::"+handler),handler+" installed once");
             sc.Equal(0,lines.Count(line=>line.Split((char)9)[5] == "DualSenseHooks::AfterDoorResource"),
                 "sound-only door loader stays detached on the motor route");
-            sc.Equal(c2NativeHooks+bodyHooks.Length+doorHooks.Length+liftHooks.Length+worldHooks.Length,lines.Length,"C2, local body, doors, lifts and world on motors");
+            foreach (string handler in new[] { "ObserveQueuedAttack", "AroundAimedAttack", "AfterWindup" })
+                sc.Equal(0,lines.Count(line=>line.Split((char)9)[5] == "DualSenseHooks::"+handler),handler+" warnings disabled");
+            sc.Equal(c2NativeHooks+bodyHooks.Length+doorHooks.Length+liftHooks.Length+worldHooks.Length+catalogueHooks.Length,
+                lines.Length,"C2 plus local catalogue without sound-only resources or warnings");
             sc.True(ModuleHost.ReleaseLateHooks(ModuleId.Pad, native: true), "detach releases the Pad native hooks");
             sc.Equal(initial, HookHub.InstallLines().Count, "detach clears the late subscription journal");
             CheckChargeCalls(sc, "after_detach", baseBow, heavyBow);

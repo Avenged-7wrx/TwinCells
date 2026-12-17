@@ -17,7 +17,7 @@ namespace DeadCellsMultiplayerMod.Tools
         private const string MatchPhrase = "Windblow";
         private const long FallbackPollIntervalMs = 500;
 
-        private static bool _hooksInstalled;
+        private static int _installedHooks;
         private static bool _loggedNewsSuppress;
         private static bool _loggedPopUpSuppress;
         private static long _nextFallbackTicks = -1;
@@ -44,21 +44,19 @@ namespace DeadCellsMultiplayerMod.Tools
 
         private static void EnsureHooks()
         {
-            if (_hooksInstalled)
+            if (_installedHooks == 7)
                 return;
 
             try
             {
-                Hook__NewsPanel.__constructor__ += OnNewsPanelConstructed;
-                Hook_NewsPanel.onData += OnNewsPanelOnData;
-                Hook_NewsPanel.updateVisible += OnNewsPanelUpdateVisible;
-                Hook_NewsPanel.update += OnNewsPanelUpdate;
-                Hook_NewsPanel.openNews += OnNewsPanelOpenNews;
-
-                Hook__UpdatePopUp.__constructor__ += OnUpdatePopUpConstructed;
-                Hook_UpdatePopUp.update += OnUpdatePopUpUpdate;
-
-                _hooksInstalled = true;
+                // Tick retries a failed add. Resume at that event, keeping earlier handlers single.
+                if (_installedHooks == 0) { Hook__NewsPanel.__constructor__ += OnNewsPanelConstructed; _installedHooks++; }
+                if (_installedHooks == 1) { Hook_NewsPanel.onData += OnNewsPanelOnData; _installedHooks++; }
+                if (_installedHooks == 2) { Hook_NewsPanel.updateVisible += OnNewsPanelUpdateVisible; _installedHooks++; }
+                if (_installedHooks == 3) { Hook_NewsPanel.update += OnNewsPanelUpdate; _installedHooks++; }
+                if (_installedHooks == 4) { Hook_NewsPanel.openNews += OnNewsPanelOpenNews; _installedHooks++; }
+                if (_installedHooks == 5) { Hook__UpdatePopUp.__constructor__ += OnUpdatePopUpConstructed; _installedHooks++; }
+                if (_installedHooks == 6) { Hook_UpdatePopUp.update += OnUpdatePopUpUpdate; _installedHooks++; }
                 Log.Debug("[NetMod] PlayPopupWindowGuard hooks installed (NewsPanel / UpdatePopUp)");
             }
             catch (Exception ex)

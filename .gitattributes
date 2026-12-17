@@ -108,6 +108,10 @@ src/Modes/SharedLoot/SharedLootRun.Transactions.cs text eol=lf
 src/Modes/SharedLoot/SharedLootRun.Departure.cs text eol=lf
 tests/offline/fixtures/SharedLootDeparture.cs text eol=lf
 
+# B11 STALL. Keep the tested document bytes for the guest pair wait and replay.
+legacy/GameDataSync/GameDataSync.LevelPairWait.cs text eol=lf
+tests/offline/fixtures/CastleTransitionFixture.cs text eol=lf
+
 # Binary files.
 *.mo binary
 *.pak binary

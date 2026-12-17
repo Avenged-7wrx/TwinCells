@@ -10,7 +10,12 @@ namespace TwinCells.Network;
 // None of the code under the gate calls back into the game or the transport.
 internal sealed class ReceiveInbox(int maxItems = 16_384, int maxBytes = 16 * 1024 * 1024)
 {
-    internal readonly record struct PoseStamp(long Time, long Epoch, long Segment, long SlotBase, double X, double Y, long SenderClock);
+    internal readonly record struct PoseStamp(long Time, long Epoch, long Segment, long SlotBase, double X, double Y, long SenderClock)
+    {
+        // Replaced together with the coordinates, even when the new pose overwrites a queued one.
+        internal PoseFields? Parsed { get; init; }
+    }
+    internal sealed record PoseFields(int Id, int Direction, bool HasDirection, string? Level, long Sequence, long? Generation);
     internal readonly record struct HistorySample(long Time, long Sequence, double X, double Y, long SenderClock);
 
     internal class Item(string line, int actor, string? world, long barrier, int bytes)

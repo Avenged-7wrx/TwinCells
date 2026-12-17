@@ -41,6 +41,7 @@ namespace DeadCellsMultiplayerMod.Ghost.GhostBase
         internal long MotionTransition;
         internal IntPtr MotionSprite;
         internal SpriteFade MotionFade;
+        internal DialogDownPose DialogDown;
 
         // A ghost belongs to the level that created it. Hold the managed array wrapper,
         // never a native address across frames. No map lookup or allocation on a draw.

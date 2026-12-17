@@ -30,7 +30,7 @@ public static class CoopPartyHudWire
     static PropertyInfo TcpComplete,SteamComplete;
     static FieldInfo ClientsLock,Clients,SteamClients;
     static ConditionalWeakTable<NetNode,object> CsfRejected;static bool CsfLooked;
-    static readonly ConcurrentQueue<R.Message> Inbox=new();static int InboxCount;
+    static readonly ConcurrentQueue<(R.Message Message,int Revision)> Inbox=new();static int InboxCount;
     static long Received,Dropped,Sent,SendFaults;
     public static long ReceivedCount=>Interlocked.Read(ref Received);
     public static long DroppedCount=>Interlocked.Read(ref Dropped);
@@ -89,15 +89,16 @@ public static class CoopPartyHudWire
             if(!CoopPartyHudPatch.Running||__instance==null||!ReferenceEquals(__instance,ModEntry._net)||!__instance.IsAlive)return false;
             if(!R.TryParse(line,out var m)){Interlocked.Increment(ref Dropped);return false;}
             bool host=__instance.IsHost;
+            int revision=__instance.SeatRevision(m.Sender);
             bool completed=host&&senderId.HasValue&&senderId.Value==m.Sender&&Connection(__instance,m.Sender,out _)!=null;   // looked up only where it decides
             if(!R.AcceptLine(host,__instance.id,senderId,m.Sender,completed)){Interlocked.Increment(ref Dropped);return false;}
             if(Interlocked.Increment(ref InboxCount)>R.InboxCap){Interlocked.Decrement(ref InboxCount);Interlocked.Increment(ref Dropped);return false;}
-            Inbox.Enqueue(m);Interlocked.Increment(ref Received);
+            Inbox.Enqueue((m,revision));Interlocked.Increment(ref Received);
         }
         catch(Exception error){CoopPartyHudPatch.Fault("stats line",error);}
         return false;
     }
-    internal static bool Dequeue(out R.Message m)
+    internal static bool Dequeue(out (R.Message Message,int Revision) m)
     {
         if(!Inbox.TryDequeue(out m))return false;
         Interlocked.Decrement(ref InboxCount);return true;

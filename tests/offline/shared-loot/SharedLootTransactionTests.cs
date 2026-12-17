@@ -65,6 +65,120 @@ public static class SharedLootTransactionTests
         public void Consume(string id)=>Consumed++;
     }
 
+    sealed class BurstEffects : ILootEffects
+    {
+        public readonly List<int> Picks = new();
+        public int Awarded, Released;
+        public bool Busy;
+        public bool WaitingThrough(long boundary) => Busy;
+        public bool CanReserve(string id, ClaimAction action) => true;
+        public LootRecord? Pick(LootRecord grant, LootSpawn spawn)
+        {
+            Picks.Add(spawn.X);
+            return LootChannel.Transactions.Witness(grant, "applied", cells:spawn.Value);
+        }
+        public string GiveCells(int amount, bool disableStats) { Awarded += amount; return "applied"; }
+        public void Release(string id) => Released++;
+        public void Consume(string id) { }
+    }
+
+    public static void TestLootFrameBudgetAndProbeReceipts(TestContext ctx)
+    {
+        foreach (bool probe in new[] { false, true })
+        {
+            var world = new LootWorld(Coop,7,new(Run,9,23,42,"floor",1));
+            var host = new BurstEffects();
+            var guest = new BurstEffects();
+            var a = new Queue<string>();
+            var b = new Queue<string>();
+            var log = new List<string>();
+            var h = new LootChannel(true,Coop,a.Enqueue,(_,_)=>{},log.Add) { TracePickups=probe };
+            var g = new LootChannel(false,Coop,b.Enqueue,(_,_)=>{},log.Add) { TracePickups=probe };
+            var th = h.InjectTransactions(host,()=>0,true);
+            var tg = g.InjectTransactions(guest,()=>0,true);
+            object link = new();
+            void Drain()
+            {
+                for (int i=0;i<16;i++)
+                {
+                    h.FlushUntil(long.MaxValue);
+                    g.FlushUntil(long.MaxValue);
+                    while (b.TryDequeue(out var reply)) h.Receive(link,2,reply.TrimEnd('\n'));
+                    while (a.TryDequeue(out var row)) g.Receive(link,1,row.TrimEnd('\n'));
+                }
+                Need(h.Settled && g.Settled && !h.Faulted && !g.Faulted, "both settled");
+            }
+            h.Enter(world,link);
+            g.Enter(world,link);
+            for (int i=1;i<=12;i++) Need(h.Author(new(SliceKind.Cell,i,2,1,false,1,null,"-"))==i);
+            Drain();
+            for (int i=1;i<=8;i++) Need(th.Request(h.Occurrence(i),ClaimAction.PickUp));
+            host.Busy = true;
+            h.FlushUntil(0);
+            Need(host.Picks.Count==0, "earlier effects block even first claim");
+            host.Busy = false;
+            for (int i=1;i<=8;i++)
+            {
+                h.FlushUntil(0);
+                Need(host.Picks.SequenceEqual(Enumerable.Range(1,i)), "expired flush must advance one in FIFO order");
+                if (i<8) Need(h.NeedsFrame, "queued pickups require another frame");
+            }
+            Drain();
+            Need(guest.Awarded==8 && guest.Picks.Count==0, "all eight awarded once");
+            foreach (string prefix in new[]{"author id=", "materialized id=", "picked id="})
+                Need(log.Count(x=>x.StartsWith(prefix,StringComparison.Ordinal))==(probe ? (prefix=="picked id=" ? 16 : 12) : 0), prefix);
+
+            // A later peer claim cannot pass a deferred local intent on receive.
+            Need(th.Request(h.Occurrence(9),ClaimAction.PickUp) && th.Request(h.Occurrence(10),ClaimAction.PickUp));
+            h.FlushUntil(0);
+            Need(tg.Request(h.Occurrence(10),ClaimAction.PickUp));
+            g.FlushUntil(long.MaxValue);
+            Drain();
+            Need(host.Picks.Count==10 && guest.Picks.Count==0 && guest.Awarded==10, "host before later claim");
+
+            // Lost grant. Replay the claim, then duplicate the late grant and DONE.
+            Need(tg.Request(h.Occurrence(11),ClaimAction.PickUp));
+            g.FlushUntil(long.MaxValue);
+            string claim = b.Dequeue().TrimEnd('\n');
+            h.Receive(link,2,claim);
+            h.FlushUntil(long.MaxValue);
+            string grant = a.Dequeue().TrimEnd('\n');
+            h.Receive(link,2,claim);
+            h.FlushUntil(long.MaxValue);
+            Need(a.Dequeue().TrimEnd('\n')==grant);
+            g.Receive(link,1,grant);
+            g.Receive(link,1,grant);
+            Drain();
+            Need(guest.Picks.SequenceEqual(new[]{11}) && host.Awarded==1, "retry never pays twice");
+            Need(th.Request(h.Occurrence(12),ClaimAction.PickUp));
+            var old = link;
+            h.Disconnect();
+            g.Disconnect();
+            link = new object();
+            var next = world with { Ticket=world.Ticket with { Floor=43 } };
+            h.Enter(next,link);
+            g.Enter(next,link);
+            Drain();
+            g.Receive(old,1,grant);
+            h.Receive(link,2,claim);
+            Drain();
+            Need(host.Picks.Count==10 && guest.Picks.Count==1 && host.Released>0 &&
+                host.Awarded==1 && guest.Awarded==10, "cut discards pending intent and rejects old floor and link");
+
+            // A whole outstanding window can span more than one normal send batch.
+            for (int i=1;i<=16;i++) Need(h.Author(new(SliceKind.Cell,i,2,1,false,1,null,"-"))==i);
+            Drain();
+            for (int i=1;i<=16;i++) Need(th.Request(h.Occurrence(i),ClaimAction.PickUp));
+            h.FlushUntil(0);
+            Need(tg.Request(h.Occurrence(16),ClaimAction.PickUp));
+            g.FlushUntil(long.MaxValue);
+            h.Receive(link,2,b.Dequeue().TrimEnd('\n'));
+            Drain();
+            Need(host.Picks.Skip(10).SequenceEqual(Enumerable.Range(1,16)) &&
+                guest.Picks.Count==1 && guest.Awarded==26, "no overtaking beyond the first batch");
+        }
+    }
+
     public static void TestLootSaveFenceAndOpeningAck(TestContext ctx)
     {
         long clock=0;
@@ -139,6 +253,44 @@ public static class SharedLootTransactionTests
         Need(a.Any(r=>r.StartsWith("LOOT_QUARANTINE|")) && h.Consumed==1 && sender.SaveExpired);
         sender.ReleaseSave();
         Need(!Poll() && !host.IdleSender,"new request after lease retirement");
+    }
+
+    public static void TestWalletReceiveBudgetAndFifo(TestContext ctx)
+    {
+        var link=new object();
+        var effects=new RemotePickerEffects {Opening=8};
+        var sent=new List<string>();
+        var host=new LootChannel(true,Coop,sent.Add,(_,_)=>{},_=>{});
+        host.InjectTransactions(effects,()=>0);
+        host.Enter(new(Coop,7,new(Run,9,23,42,"floor",1)),link);
+        host.Receive(link,2,"LOOT_READY|"+Scope);
+        host.FlushUntil(long.MaxValue);
+        sent.Clear();
+        var coin=new LootSpawn(SliceKind.Gold,4,5,10,false,1,null,"-");
+        for(int i=0;i<LootWire.SendsPerFrame;i++) Need(host.Author(coin)>0);
+        host.FlushUntil(long.MaxValue);
+        host.Receive(link,2,"LOOT_GAIN|"+Scope+"|10");
+        host.FinishReceive();
+        Need(effects.Money==10 && sent.Count==LootWire.SendsPerFrame && host.NeedsFrame,"ninth send or late HUD");
+        sent.Clear();
+        host.FlushUntil(long.MaxValue);
+        Need(sent.Single().EndsWith("|1|10|8|10|0|0"),"wallet lost at capacity");
+        sent.Clear();
+        Need(host.Author(coin)>0);
+        host.Receive(link,2,"LOOT_SPEND|"+Scope+"|1|3");
+        host.FinishReceive();
+        Need(effects.Money==7 && sent.Count==0,"jumped the FIFO");
+        host.FlushUntil(long.MaxValue);
+        Need(sent.Count==2 && sent[0].StartsWith("LOOT_SPAWN|") && sent[1].EndsWith("|2|7|8|10|0|1"));
+        sent.Clear();
+        effects.HoldProjection=true;
+        host.Receive(link,2,"LOOT_GAIN|"+Scope+"|11");
+        host.FinishReceive();
+        Need(effects.Money==7 && sent.Count==0 && host.NeedsFrame,"published without a live hero");
+        effects.HoldProjection=false;
+        host.FlushUntil(long.MaxValue);
+        host.FinishReceive();
+        Need(effects.Money==8 && sent.Single().EndsWith("|3|8|8|11|0|1"),"retry or duplicate");
     }
 
     public static void TestWalletDebitGapAndPhysicalRelink(TestContext ctx)

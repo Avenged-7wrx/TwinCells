@@ -37,10 +37,20 @@ internal readonly record struct GateReceipt(int Order, GateEntry Entry, GateActi
     public int Ordinal { get; init; }
 }
 
-// The single native decision point. PairNativeDrops.Install stays the only subscriber of the three
-// PAIR entries; the active Shared Loot run (if any) answers through SharedLootRun.Gate.
+// Installed only for a local feedback device. No observer can veto or replace a pickup.
+internal interface ILocalPickupObserver
+{
+    void Granted(dc.Entity actor, Hero hero, in LootRecord grant);
+    void Confirmed(in LootRecord commit);
+    void Released(string id);
+}
+
+// The single native decision point. PairNativeDrops.Install alone controls the three
+// PAIR entries (Pad only observes completed native effects); the active Shared Loot run (if any) answers through SharedLootRun.Gate.
 internal static class LootGateway
 {
+    internal static ILocalPickupObserver? Observer;
+
     internal static GateTicket Enter(GateEntry entry, dc.Entity actor, Hero? hero, bool longPress = false) =>
         SharedLootRun.Gate is { } run ? run.GateEnter(entry, actor, hero, longPress) : default;
 

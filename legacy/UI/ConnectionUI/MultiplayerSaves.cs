@@ -133,7 +133,8 @@ namespace DeadCellsMultiplayerMod
             }
             else if (returnRole == NetRole.Client)
             {
-                ShowClientWaitingMenu(self);
+                if (NetRef is { IsHost: false }) ShowClientWaitingMenu(self);
+                else ShowJoinTransportMenu(self);
                 self.ShouldAutoHideConnectionUI(true);
             }
         }

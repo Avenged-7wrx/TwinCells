@@ -25,7 +25,8 @@ using TwinCells.Platform;
 //     NameplateRules.Place, alpha = Alpha (only if different), posChanged = true. hook_boot_update (IL 34166) has no
 //     exception handler, so the whole postfix body is inside try/catch: a throw here would skip
 //     ProcessCameraSpectateInput and TickRemoteKingSubLevelTransitionGuard.
-// Read only: GhostHero._labels (Dictionary<dc.Entity, GhostHero.LabelState>, InitOnly), LabelState.Label (IL pinned).
+// The dictionary is read only. The postfix acknowledges placement on GhostHero.LabelState.
+// GhostHero._labels (Dictionary<dc.Entity, GhostHero.LabelState>, InitOnly), LabelState.Label (IL pinned).
 // GameProxy: the members the compiled part references, plus the two Haxe getters bound here by function index
 // (h2d.Text has TWO "int get_textWidth()" methods: the raw accessor of the never-written physical field and the Haxe
 // getter f@3389; same for get_textHeight / f@3388), are pinned symbolically by NameplateProxyCompatibility (generator
@@ -189,7 +190,7 @@ public static class NameplatePatch
         return -1;
     }
 
-    // Typed walk over Dictionary<dc.Entity, LabelState> (no per-frame allocation; LabelState is private to the base).
+    // Typed walk over Dictionary<dc.Entity, LabelState> (no per-frame allocation; LabelState holds the layout cache).
     static class Visitor<TState> where TState:class
     {
         public static Func<TState,dc.ui.Text> LabelOf=null;     // set once by Bind (reflection)
@@ -199,7 +200,8 @@ public static class NameplatePatch
             foreach(var kv in map)
             {
                 var state=kv.Value;
-                Apply(kv.Key,state==null?null:LabelOf(state));
+                if(state is GhostHero.LabelState layout && layout.NeedsPlacement)
+                    Apply(kv.Key,LabelOf(state),layout);
             }
         }
     }
@@ -229,7 +231,7 @@ public static class NameplatePatch
     }
     // Mirrors the base mod's own skip conditions (UpdateLabels IL_0052-IL_0068) and adds: the label still hangs under
     // the king's sprite. Anything else keeps the base mod's values for this frame.
-    static void Apply(dc.Entity king,dc.ui.Text label)
+    static void Apply(dc.Entity king,dc.ui.Text label,GhostHero.LabelState state)
     {
         if(king==null||label==null)return;
         var sprite=king.spr;if(sprite==null)return;
@@ -243,6 +245,7 @@ public static class NameplatePatch
         label.x=layout.X;label.y=layout.Y;
         if(label.alpha!=_alpha)label.alpha=_alpha;
         label.posChanged=true;
+        state.RememberPlacement();
         Interlocked.Increment(ref _labelsPlaced);
         var key=label.HashlinkPointer;
         if(_seenLabels.Contains(key))return;

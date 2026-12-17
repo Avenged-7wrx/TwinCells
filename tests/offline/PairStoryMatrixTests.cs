@@ -379,7 +379,7 @@ public static partial class PairTests
                 {
                     using var load=new PairSession(fixture.Store(pc,id,other),id==A,Codec);
                     load.Reconcile(floor.Hash); load.AcceptPlay(floor.Hash,Coop,true); load.BeginContinue();
-                    True(!File.Exists(Path.Combine(load.Store.Root,"loading")),"durable first receipt protects Continue before publication");
+                    True(!File.Exists(Path.Combine(load.Store.Root,"loading-v2")),"durable first receipt protects Continue before publication");
                     if ((mask&bit)==0) RestoreMatrixHero(load,id);
                 }
                 foreach (var (pc,id,other) in new[]{(hostPc,A,B),(peerPc,B,A)})

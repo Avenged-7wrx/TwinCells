@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory)][string]$Build,
     [string]$RefDir,
-    [int]$RemoteProtocol = 109,
+    [int]$RemoteProtocol = 110,
     [string]$OrdinaryWirePath,
     [switch]$CompatOnly
 )
@@ -15,6 +15,7 @@ $localWelcome = $nodeType.GetMethod('BuildWelcomeLine', $static).Invoke($null, $
 $localProtocol = [int]$localHello.Split('|')[1]
 $remoteBuild = switch ($RemoteProtocol) {
     19 { '0.8.91+TwinCells-Alpha2' }
+    111 { 'TwinCells-0.5.1-beta.1' }
     110 { 'TwinCells-0.5.0-beta.1' }
     { $_ -in 107,108 } { 'TwinCells-0.4.0-alpha' }
     109 { 'TwinCells-0.5.0-beta.1' }

@@ -54,7 +54,7 @@ public sealed partial class CoopSyncFixes : IOnFrameUpdate
     private static string HashText(string value)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
     private static void InitializeWorldJoin(Harmony harmony)
     {
-        if(Disabled("WORLD"))return;
+        if(Disabled("WORLD")){InitializeJoinLease(harmony);return;}
         HookHub.Patch(ModuleId.SyncFixes,harmony,HookHub.Method(typeof(NetNode),nameof(NetNode.HandleLine)),prefix:HookHub.Prefix(typeof(CoopSyncFixes),nameof(ReadWorldLine)));// M1 TARGET + HOOK (migration design 1.4)
         Patch(harmony,typeof(LobbySession),nameof(LobbySession.TryClaimClientAutoStartLocked),nameof(WaitForWorldSnapshot));// M1 HELPER (D-M1-23 b)
         Patch(harmony,typeof(LobbySession),nameof(LobbySession.SendRunReadyFromHero),nameof(WaitForFinalWorld));
@@ -215,6 +215,23 @@ public sealed partial class CoopSyncFixes : IOnFrameUpdate
     }
     private static void SendRequest(NetNode net,string line)
         =>typeof(NetNode).GetMethod("SendRaw",InstanceFlags).Invoke(net,new object[] {line});
+    // HOST-07: a guest sends one world control per second (NextRequest=now+1000 below) plus one at each stage change.
+    // CaptureWorld and the frozen resend are game-thread and bandwidth work, so each connection gets a burst of 10
+    // controls and then one per 500 ms; a control over the budget is dropped and the guest's own retry repeats it.
+    private sealed class WorldControlGate {public long RefillTick;public int Tokens=10;}
+    private static readonly ConditionalWeakTable<object,WorldControlGate> WorldControlGates=new();
+    private static bool ThrottleWorldControl(object connection)
+    {
+        var gate=WorldControlGates.GetValue(connection,_=>new WorldControlGate());var now=Environment.TickCount64;
+        lock(gate)
+        {
+            if(gate.Tokens==10)gate.RefillTick=now;
+            var refill=(now-gate.RefillTick)/500;
+            if(refill>0){gate.Tokens=(int)Math.Min(10,gate.Tokens+refill);gate.RefillTick+=refill*500;}
+            if(gate.Tokens==0)return true;
+            gate.Tokens--;return false;
+        }
+    }
     private static bool ReadWorldLine(NetNode __instance,string line,int? senderId,ref bool __result,ref string forwardLine)
     {
         if(line==null || !line.StartsWith("CSFJ",StringComparison.Ordinal))return true;
@@ -253,6 +270,7 @@ public sealed partial class CoopSyncFixes : IOnFrameUpdate
                 {AcknowledgeIssuedFinish(__instance,connection,parts);return false;}
                 if(parts[0]=="CSFJGET" && WorldTransfers.TryGetValue(connection,out var busy) && Volatile.Read(ref busy.Sending)!=0)
                 {Interlocked.Increment(ref busy.Coalesced);return false;}
+                if(ThrottleWorldControl(connection))return false;// HOST-07: capture is game-thread work
                 var header=CaptureWorld(__instance,effective,activation,out var graph,out var mobs);if(header==null)return false;
                 if(activation!=null)
                 {if(!ActivationTargetMatches(activation,header))return false;header.ActivationOnly=true;header.RequestToken=activation.Token;}

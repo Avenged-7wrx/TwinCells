@@ -295,6 +295,36 @@ public static partial class PairTests
         Reject<InvalidOperationException>(()=>Commit(repair,8));
     }
 
+    public static void TestPairBeta1StoreMigration(TestContext ctx)
+    {
+        using var f = new Fixture(ctx);
+        string root, tip, parent;
+        using (var old = f.Store("a",A,B))
+        {
+            root = old.Root;
+            parent = Commit(old,1).Hash;
+            tip = Commit(old,2).Hash;
+            File.WriteAllText(Path.Combine(root,"loading"),tip);
+        }
+        string legacy = Path.Combine(root,"loading"), current = Path.Combine(root,"loading-v2");
+        using (var next = f.Store("a",A,B))
+        {
+            Equal(tip,next.Head!.Hash,"Beta 1 interruption preserved the latest v1 checkpoint");
+            True(!File.Exists(legacy) && !File.Exists(current),"legacy marker migrated once");
+            Equal(tip,File.ReadAllText(Path.Combine(root,"load-retry")),"retry belongs to that checkpoint");
+            next.FinishLoad();
+            next.ArmLoad();
+            True(!File.Exists(legacy) && File.ReadAllText(current)==tip,"Beta 1 cannot quarantine this interrupted load");
+        }
+        File.WriteAllText(legacy,parent);
+        Reject<InvalidDataException>(()=>f.Store("a",A,B).Dispose());
+        True(File.ReadAllText(legacy)==parent && File.ReadAllText(current)==tip,"conflicting markers preserved");
+        File.WriteAllText(legacy,tip);
+        using var reopened = f.Store("a",A,B);
+        Equal(tip,reopened.Head!.Hash,"same checkpoint gets one retry, not a double failure");
+        True(reopened.HasObject(parent),"migration retains history");
+    }
+
     public static void TestPairFullDiskAndFailedLoad(TestContext ctx)
     {
         using var f=new Fixture(ctx);
@@ -306,7 +336,13 @@ public static partial class PairTests
             Reject<IOException>(()=>Commit(s,2)); Equal(old,s.Head!.Hash,"disk failure preserves HEAD");
             s.Checkpoint=null; Commit(s,3); s.ArmLoad();
         }
-        using var reopened=f.Store("a",A,B); reopened.RecoverInterruptedLoad();
+        using (var retry=f.Store("a",A,B))
+        {
+            retry.RecoverInterruptedLoad();
+            Equal((byte)3,retry.Head!.Files[PairStore.World][0],"first interruption allows a retry");
+            retry.ArmLoad();
+        }
+        using var reopened=f.Store("a",A,B);
         Equal(old,reopened.Head!.Hash,"native parse crash quarantines exact revision");
         Equal(1,Directory.GetFiles(Path.Combine(reopened.Root,"rejected")).Length,"quarantine evidence retained");
     }
@@ -452,11 +488,47 @@ public static partial class PairTests
             .Any(p=>File.ReadAllBytes(p).SequenceEqual(new byte[]{99})),"damaged bytes preserved");
     }
 
+    public static void TestPairBothInterruptedLoadsKeepTip(TestContext ctx)
+    {
+        foreach (bool resume in new[]{true,false})
+        foreach (int generation in new[]{1,2})
+        {
+            using var f=new Fixture(ctx);
+            string tip;
+            using (var host=f.Store("a",A,B))
+            using (var peer=f.Store("b",B,A))
+            {
+                for (byte i=1;i<=generation;i++)
+                {
+                    var revision=Commit(host,i);
+                    Copy(peer,revision); peer.Reconcile(revision.Hash);
+                }
+                tip=host.Head!.Hash;
+            }
+            foreach (bool finish in new[]{false,true,false})
+            {
+                foreach (var (pc,local,remote) in new[]{("a",A,B),("b",B,A)})
+                {
+                    using var s=new PairSession(f.Store(pc,local,remote),local==A);
+                    Equal(tip,s.Revision,"both interrupted PCs keep the same verified HEAD");
+                    s.Reconcile(tip);
+                    if (resume) s.BeginContinue(); else s.BeginNewGame();
+                    if (!finish) continue;
+                    if (resume) s.RestoreLocal(Summary.Seed,Summary.Run,(_,_)=>{}); else s.FinishProfile();
+                }
+                using var a=f.Store("a",A,B); using var b=f.Store("b",B,A);
+                True(a.Head?.Hash==tip && b.Head?.Hash==tip && !a.NeedsRepair && !b.NeedsRepair,
+                    $"interrupted resume={resume} G{generation} must survive on both PCs");
+            }
+        }
+    }
+
     public static void TestPairRepairInterruptedOnlyGeneration(TestContext ctx)
     {
         using var f=new Fixture(ctx); PairRevision one;
         using(var peer=f.Store("b",B,A)) { one=Commit(peer,1); }
         using(var s=f.Store("a",A,B)) { Copy(s,one); s.Reconcile(one.Hash); s.ArmLoad(); }
+        using(var retry=f.Store("a",A,B)) { Equal(one.Hash,retry.Head?.Hash,"one retry at G1"); retry.ArmLoad(); }
         using(var disk=f.Store("a",B,A))
         using(var recovering=new PairSession(disk,true))
             True(!recovering.CanContinue(out _),"only failed load is not launchable");
@@ -607,6 +679,46 @@ public static partial class PairTests
         host.PeerDisconnected();
         host.Flush();
         return (parent, host.Store.Waiting()!);
+    }
+
+    public static void TestPairCorruptWaitingBeforeFirstHead(TestContext ctx)
+    {
+        foreach (int previous in new[]{0,1,2})
+        {
+            using var f=new Fixture(ctx);
+            string bad,good="";
+            using (var s=new PairSession(f.Store("a",A,B),true))
+            {
+                s.SetWorld(Coop);
+                if (previous!=0)
+                {
+                    s.Save([7],Summary,Hero(A,1,7)); s.Flush();
+                    good=s.Store.Waiting()!.Hash;
+                }
+                s.Save([8],Summary,Hero(A,1,8)); s.Flush();
+                bad=s.Store.Waiting()!.Hash;
+                string FileOf(string hash)=>Path.Combine(s.Store.Root,"drafts",hash,PairStore.World);
+                File.WriteAllBytes(FileOf(bad),[99]);
+                if (previous==2) File.Delete(FileOf(good));
+            }
+            using (var store=f.Store("a",A,B))
+            using (var s=new PairSession(store,true))
+            {
+                True(store.DraftRecovered && s.Revision==null && s.HasPending==(previous==1),"recover before G1");
+                var evidence=Path.Combine(store.Root,"quarantine");
+                Equal(bad,File.ReadAllText(Directory.GetFiles(evidence,"WAITING",SearchOption.AllDirectories).Single()),"bad pointer");
+                Equal((byte)99,File.ReadAllBytes(Directory.GetFiles(evidence,PairStore.World,SearchOption.AllDirectories).Single()).Single(),"bad bytes");
+            }
+            using var reopened=new PairSession(f.Store("a",A,B),true);
+            reopened.Reconcile(null);
+            if (previous==1)
+            {
+                Equal(good,reopened.Store.Waiting()?.Hash,"PREVIOUS remains a draft after reopen");
+                Confirm(reopened,Hero(B,2,9)); reopened.Flush();
+                Equal((byte)7,reopened.Store.Head!.Files[PairStore.World].Single(),"fresh partner confirmation");
+            }
+            else { reopened.BeginNewGame(); reopened.FinishProfile(); }
+        }
     }
 
     public static void TestPairCorruptWaitingOpensVerifiedHead(TestContext ctx)

@@ -130,7 +130,6 @@ internal static partial class LobbySession
         {
             CommitHostRunLaunchFromHook(seed, sequence, launchKind, bossRushType);
             net.SendSeed(sequence, seed, launchKind);
-            net.SendControlAndFlush($"SEED|{sequence}|{seed}|{launchKind}", 500);
             _log?.Information(
                 "[NetMod][BossRushSeed] Precommitted seq={Sequence} seed={Seed} type={BossRushType} door={DoorCx}:{DoorCy}",
                 sequence,

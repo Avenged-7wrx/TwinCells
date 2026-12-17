@@ -106,7 +106,7 @@ internal sealed class LanIdentity : IDisposable
             }
             var player = PlayerId.Lan(Guid.TryParse(existingPlayerId, out var old) && old != Guid.Empty ? old : Guid.NewGuid());
             var secret = key.ExportPkcs8PrivateKey();
-            try { PairFiles.Atomic(path, JsonSerializer.SerializeToUtf8Bytes(new LocalFile(player.Value, secret)), replace: false); }
+            try { PairFiles.Atomic(path, JsonSerializer.SerializeToUtf8Bytes(new LocalFile(player.Value, secret)), replace: false, durable:true); }
             finally { CryptographicOperations.ZeroMemory(secret); }
             return new LanIdentity(player, key);
         }
@@ -156,7 +156,7 @@ internal sealed class LanIdentity : IDisposable
         Directory.CreateDirectory(directory);
         var pin = Path.Combine(directory, peer.Value[4..] + ".spki");
         using var lease = PairFiles.Lock(pin + ".lock");
-        if (!File.Exists(pin)) PairFiles.Atomic(pin, publicKey, replace: false);
+        if (!File.Exists(pin)) PairFiles.Atomic(pin, publicKey, replace: false, durable:true);
         else if (!PairFiles.Read(pin, 256).SequenceEqual(publicKey)) throw new InvalidDataException("LAN peer key changed");
         return pair;
     }

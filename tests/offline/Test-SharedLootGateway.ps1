@@ -3,7 +3,7 @@
 param([Parameter(Mandatory)][string]$Build, [string]$RefDir,
       [string]$HlbootDat=(Join-Path $PSScriptRoot '../../../TwinCells-verification-inputs/hlboot.dat'),
       [string]$WorkDir=(Join-Path ([IO.Path]::GetTempPath()) "tc-loot-gate-$PID"),
-      [ValidateSet('All','GateOrder','GateDeny','GateExclusions','GateRecycle','GateEquipment','GatePointer','ImageUnknown','ImageDuplicate','ImageMissing','Costs','R6CellDivergent','R6HostLinkLoss','R6HostNotification','R6FirstScope','R6GorgerReset','R6GorgerExit','R6GorgerOff','R6GorgerLive','TxHost','TxClient','TxSave','TxDepart','TxDepartAsk','TxDepartDeadline','TxDepartCross','TxDepartEnd','TxDepartLink','TxDepartFault','TxDepartOvertake','TxDepartLegacy','TxDepartOld','TxDepartStale','TxAbort','TxCancel','TxAfter','TxBounds','TxWalletHost','TxWalletClient','TxWalletReconnect','TxWalletCosts','TxRestart','TxDoor','TxCut','TxDeferred','TxChoices','TxNoEffect','TxPickerGoldHost','TxPickerGoldClient','TxPickerGemHost','TxPickerGemClient','TxPickerCellHost','TxPickerCellClient','TxPickerCellDoor','TxPickerDoorOrder','TxPickerDoorLateDone','TxPickerDoorLinkLoss','TxPickerDoorReturn','TxPickerGemBacklog','TxPickerEquipmentHost','TxPickerEquipmentClient','TxPickerMenuHost','TxPickerMenuClient','TxPickerMenuEarly','TxCosts','TxProfile','TxGemCut','TxEquipmentHost','TxEquipmentClient')][string]$Case='All',
+      [ValidateSet('All','GateOrder','GateDeny','GateExclusions','GateRecycle','GateEquipment','GatePointer','ImageUnknown','ImageDuplicate','ImageMissing','Costs','R6CellDivergent','R6HostLinkLoss','R6HostNotification','R6FirstScope','R6GorgerReset','R6GorgerExit','R6GorgerOff','R6GorgerLive','TxHost','TxClient','TxSave','TxDepart','TxDepartAsk','TxDepartDeadline','TxDepartCross','TxDepartEnd','TxDepartLink','TxDepartFault','TxDepartOvertake','TxDepartLegacy','TxDepartOld','TxDepartStale','TxAbort','TxCancel','TxAfter','TxBounds','TxRecut','TxTimeout','TxPickerMenuCancel','TxLocalSaleHost','TxLocalSaleClient','TxWalletHost','TxWalletClient','TxWalletReconnect','TxWalletCosts','TxRestart','TxDoor','TxCut','TxDeferred','TxChoices','TxNoEffect','TxPickerGoldHost','TxPickerGoldClient','TxPickerGemHost','TxPickerGemClient','TxPickerCellHost','TxPickerCellClient','TxPickerCellDoor','TxPickerDoorOrder','TxPickerDoorLateDone','TxPickerDoorLinkLoss','TxPickerDoorReturn','TxPickerGemBacklog','TxPickerEquipmentHost','TxPickerEquipmentClient','TxPickerMenuHost','TxPickerMenuClient','TxPickerMenuEarly','TxCosts','TxProfile','TxGemCut','TxEquipmentHost','TxEquipmentClient')][string]$Case='All',
       [int]$Generation=0, [switch]$ReversePlayers)
 $ErrorActionPreference='Stop'
 $exe=Join-Path $PSHOME 'pwsh.exe'
@@ -135,6 +135,20 @@ try {
         }
     }elseif($tx){
         $fixture::TransactionCase($caseName)
+        if ($caseName -eq 'TxBounds') {
+            foreach ($endpoint in $left,$right) {
+                Use-Side $endpoint.Side
+                $node=$endpoint.Side.Node
+                $link=$linkField.GetValue($node)
+                $off=$link.GetType().GetField('LootOff',$instance)
+                Assert-Value ($off.GetValue($link)) 'OFF must hold for the faulted run'
+                $node.GetType().GetMethod('PairAtTitle',$instance).Invoke($node,$null)
+                Assert-Value ($off.GetValue($link)) 'OFF cleared before the worker left PLAY'
+                Drain-Exchange $endpoint
+                Assert-Value (!$off.GetValue($link) -and $linkField.GetValue($node) -eq $link) 'OFF survived title on the same connection'
+            }
+            Write-Output 'VERIFIED both workers reset OFF at title on the original links'
+        }
         if ($caseName -in 'TxDepart','TxDepartAsk') {
             # ASK can reach the guest on either side of the loot receipt.
             $refresh=$exchangeType.GetMethod('Refresh',$instance)

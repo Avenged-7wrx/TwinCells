@@ -157,6 +157,15 @@ public static class EagerChallengeJoin
     static LevelMap NativeGenSecretLevel(Game self, Level refLevel, dc.tool.InventItem item)
     {
         if (scenario == Scenario.RestartRace) SetField(net, "_restartPending", 1);
+        if (scenario == Scenario.Applied)
+        {
+            // A cached pair from another visit must lose to the scoped child BEFORE graph import.
+            var stale = GraphJson(ChildLevel, ChildSequence - 1).Replace("0.25", "0.75");
+            Call(Csf, "PinOneWorldGraph", ChildLevel, ChildLevel + "|" + (ChildSequence - 1) + "|0.75", stale);
+            var rng = Blank<dc.libs.Rand>();
+            bool claimed = Call(Sync, "TryWaitApplyRemoteLevelPair", ChildLevel, rng, 0, 0) is true;
+            Check(claimed && rng.seed == 0.25, $"W07 eager child overrides stale pair, seed={rng.seed}");
+        }
         GenerateGraph(ChildLevel);
         return challengeMap;
     }
@@ -209,6 +218,7 @@ public static class EagerChallengeJoin
         Properties(typeof(dc.libs.Process), "destroyed");
         Properties(typeof(Level), "game map");
         Properties(typeof(LevelMap), "id seed rooms");
+        Properties(typeof(dc.libs.Rand), "seed");
         Properties(typeof(RoomNode), "struct");
         foreach (var name in new[] { nameof(Hook_Game.genSecretLevel), nameof(Hook_Game.loadMainLevel) })
             Stub(typeof(Hook_Game).GetEvent(name)!.GetAddMethod(true), nameof(Skip)); // no HashLink VM to subscribe to

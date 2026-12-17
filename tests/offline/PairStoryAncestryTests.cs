@@ -171,7 +171,7 @@ public static partial class PairTests
                 }
                 using var start=new PairSession(f.Store(pc,id,peer),id==A,Codec);
                 start.Reconcile(head); start.AcceptPlay(head,Coop,true); start.BeginContinue();
-                var marker=Path.Combine(start.Store.Root,"loading");
+                var marker=Path.Combine(start.Store.Root,"loading-v2");
                 True(!File.Exists(marker),"eligible ancestor protects the first Continue");
                 if ((mask&bit)==0) RestoreMatrixHero(start,id);
                 else File.WriteAllText(marker,head); // An earlier binary could already have armed this marker.
@@ -180,7 +180,7 @@ public static partial class PairTests
             {
                 using var cold=new PairSession(f.Store(pc,id,peer),id==A,Codec);
                 Equal(head,cold.Revision,"interrupted Continue cold-opened the exact kept HEAD without a partner");
-                True(!File.Exists(Path.Combine(cold.Store.Root,"loading")),"cold recovery retired the marker");
+                True(!File.Exists(Path.Combine(cold.Store.Root,"loading-v2")),"cold recovery retired the marker");
                 Check(cold,false);
             }
         }
@@ -326,7 +326,7 @@ public static partial class PairTests
         Equal(earned,new PairStoryStore(s,Coop,Codec).Checkpoint().Durable,"distant carry has the exact permit and commit");
         True(s.IsPublishedAncestor(first.Hash),"direct request for the distant header is provable");
         s.ArmLoad();
-        True(!File.Exists(Path.Combine(s.Root,"loading")),"distant receipt protects Continue");
+        True(!File.Exists(Path.Combine(s.Root,"loading-v2")),"distant receipt protects Continue");
     }
 
     public static void TestPairStoryInterruptedThinHeadRepairsBeforeAgreement(TestContext ctx)

@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Build, [string]$RefDir,
-    [ValidateSet('All','Benchmark','Framing','Ids','Dispatch','Coordinates','Packets','Graphs')]
+    [ValidateSet('All','Benchmark','Framing','Ids','Dispatch','Coordinates','Packets','Graphs','Wake')]
     [string]$Case = 'All')
 # Invoke in a fresh pwsh. The product readers use memory streams and managed bridge
 # doubles. The Steam packet test replaces the three SDK entry points before any poll.
@@ -131,6 +131,12 @@ Test-Group Dispatch {
     if ($failed) { throw "dispatch failed $failed/8" }
 }
 Test-Group Packets { $test::Packets() }
+Test-Group Wake {
+    foreach ($hostRole in $false,$true) {
+        $node = if ($hostRole) { New-TestServer } else { New-ReadyClient $true }
+        $test::WorkerWake($node, $hostRole)
+    }
+}
 Test-Group Ids {
     $failed = 0
     foreach ($first in $false,$true) {

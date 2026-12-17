@@ -37,7 +37,7 @@ namespace CoopSteamPresenceProposal
             nonce=ownerNonce;
         }
         public void Stop(){stopped=true;committed.Clear();order.Clear();}
-        public PresenceAck Apply(PresenceRequest request,Func<string,string,bool> api,Action<int> wait)
+        public PresenceAck Apply(PresenceRequest request,Func<string,string,bool> api)
         {
             if(stopped || request==null || request.Nonce!=nonce || request.Sequence<=0 || request.Key!="connect" || !ValidValue(request.Value))
                 return Ack(request,false,0,"Rejected owner or request");
@@ -50,8 +50,8 @@ namespace CoopSteamPresenceProposal
                 attempts++;
                 try{accepted=api(request.Key,request.Value);error=accepted?null:"API rejected presence";}
                 catch{error="Presence API exception";}
+                // Keep the three-attempt ACK. PresencePublisher owns the delay between commands.
                 if(accepted)break;
-                if(i<2)wait((i+1)*100);
             }
             var result=Ack(request,accepted,attempts,error);
             committed.Add(request.Sequence,new Committed{Request=new PresenceRequest{Nonce=request.Nonce,Sequence=request.Sequence,Key=request.Key,Value=request.Value},Ack=Clone(result)});

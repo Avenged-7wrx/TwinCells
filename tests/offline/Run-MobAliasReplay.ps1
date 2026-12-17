@@ -4,6 +4,7 @@ param(
   [Parameter(Mandatory)][string]$Build,
   [string]$ScratchRoot,
   [switch]$Freeze2,
+  [switch]$RegistryScan,
   [switch]$ReviewOnly,
   [switch]$NativeHookOnly,
   [switch]$PreinstalledRaw,
@@ -22,7 +23,7 @@ param(
 $ErrorActionPreference = 'Stop'
 # Exact counter and injected getter ordinals require stationary JIT call sites on
 # both sides. A CLR tier transition can legitimately make a cached attempt retry.
-# Set this only on the paired replay child. The focused patch tests also run on
+# Set this on the paired and registry replay children. The focused patch tests also run on
 # the default, tiered runtime.
 if (!$ReviewOnly -and !$NativeHookOnly -and !$PreinstalledRaw -and !$SyncProxy -and !$ThrowingTrace -and !$ColdListener -and !$ChannelChanges -and !$GlobalEvents -and !$SteadyOnly -and !$ReplacementEntry -and $env:DOTNET_TieredCompilation -ne '0') {
   $child = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
@@ -32,6 +33,7 @@ if (!$ReviewOnly -and !$NativeHookOnly -and !$PreinstalledRaw -and !$SyncProxy -
     $child.ArgumentList.Add($word)
   }
   if ($ScratchRoot) { $child.ArgumentList.Add('-ScratchRoot'); $child.ArgumentList.Add($ScratchRoot) }
+  if ($RegistryScan) { $child.ArgumentList.Add('-RegistryScan') }
   if ($Freeze2) { $child.ArgumentList.Add('-Freeze2') }
   if ($ColdWorldRetirement) { $child.ArgumentList.Add('-ColdWorldRetirement') }
   $process = [Diagnostics.Process]::Start($child)
@@ -69,6 +71,11 @@ try {
   $ctx = [Activator]::CreateInstance($assembly.GetType('TwinCells.Tests.Offline.TestContext'), [object[]]@($settings))
   $ctx.Note("DOTNET_TieredCompilation=$($env:DOTNET_TieredCompilation ?? 'runtime default')")
   $type = $assembly.GetType('TwinCells.Tests.Offline.NativeMobIdentityScanTests')
+  if ($RegistryScan) {
+    $type.GetMethod('ReplayRegistryScan').Invoke($null, [object[]]@($ctx))
+    "PASS NativeMobIdentityScanTests.TestRegistryScanMatchesUnfilteredSelection  [$($ctx.Notes -join '; ')]"
+    return
+  }
   $type.GetMethod('ReplayEnsure').Invoke($null, [object[]]@($ctx, ![bool]$Freeze2))
   "PASS NativeMobIdentityScanTests.TestEnsureMobTrackedAliasCache  [$($ctx.Notes -join '; ')]"
 }

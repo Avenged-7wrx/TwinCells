@@ -162,6 +162,7 @@ try {
   finally { Remove-Item -LiteralPath $proxyRef }
   $result = Join-Path $ReportDir 'result.json'
   $spec = [ordered]@{ harness = $image; dll = $Dll; harmony = $Harmony; refDir = $RefDir; grammar = $Grammar; result = $result; only = $OnlyIds }
+  $spec['child'] = Join-Path $GateDir 'G10Child.ps1'
   # M1 B11b (gap G10-B11-2): transpiler-chain-csf takes CoopSyncFixes' transpiler owner and part 16's after from the build data:
   # the repository's build/patch-targets.txt, accepted by the harness only when its data rows hash to the build's build.json
   # partsPass.patchTargetsSha256 (G-PATCH's build-data rule); without build.json the two keys are left out (the scenario fails)

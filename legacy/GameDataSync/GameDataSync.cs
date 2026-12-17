@@ -765,6 +765,9 @@ namespace DeadCellsMultiplayerMod
                         break;
                     _stagedLevelSeeds.Remove(oldest);
                 }
+                // A room cut clears cached graphs but keeps their sequence for restart
+                // admission. Staging a seed must not evict that independent watermark.
+                TrimReceivedSeedSequencesLocked(sender.RestartPending ? RestartLevel : ModEntry.Instance?.levelId);
                 Monitor.PulseAll(_levelGraphLock);
             }
         }

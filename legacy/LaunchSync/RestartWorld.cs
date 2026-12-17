@@ -97,8 +97,10 @@ namespace DeadCellsMultiplayerMod
         internal static void OnMainLaunchGame(dc.Hook_Main.orig_launchGame orig, dc.Main main,
             dc.LaunchMode mode, bool? fast, double? duration)
         {
+            var net = NetRef;
             if (!TwinCells.Story.ManualStoryRuntime.Barrier())
             {
+                FailClientAutoStart(net);
                 // Credits and story exits end the run (User.endMainGame) and save before this
                 // one-shot launch; nothing retries it. Leave that ended world for the title.
                 // Daily, Training and Boss Rush games never set mainGame and leave the same way.
@@ -106,7 +108,6 @@ namespace DeadCellsMultiplayerMod
                     MainThreadPump.EnqueueCriticalMainThreadCoalesced("story:ended-world", ForceExitToMainMenu);
                 return;
             }
-            var net = NetRef;
             if (net is { IsHost: true, IsAlive: true, RestartPending: false } && !IsInActualRun() &&
                 mode is (dc.LaunchMode.NewGame or dc.LaunchMode.LoadSave) &&
                 !CanLaunchHostDifficulty(net, mode is dc.LaunchMode.LoadSave ? PendingLaunchAction.LoadSave : PendingLaunchAction.NewGame))

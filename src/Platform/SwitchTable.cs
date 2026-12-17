@@ -290,7 +290,7 @@ namespace TwinCells.Platform
                 A("COOP_FLINT_GUARD_DISABLE"), None, None, None),
             new SwitchRow(7, "Frame", "CoopFrameFix", "TC_FRAME_DISABLE", A("COOP_PACK_FRAME_DISABLE"),
                 A("COOP_FRAME_CALLBACK_DISABLE", "COOP_FRAME_TINT_DISABLE", "COOP_FRAME_BOSSPART_DISABLE", "COOP_FRAME_AFFECT_DISABLE",
-                  "COOP_FRAME_POSGATE_DISABLE", "COOP_FRAME_STATS"),
+                  "COOP_FRAME_POSGATE_DISABLE", "COOP_FRAME_GCROOT_DISABLE", "COOP_FRAME_STATS"),
                 None, A("COOP_SYNC_DISABLE_COLORS"), None),
             new SwitchRow(8, "Inventory", "CoopInventoryFix", "TC_INVENTORY_DISABLE", A("COOP_PACK_INVENTORY_DISABLE"),
                 A("COOP_INVENTORY_SLOTS_DISABLE"), None, None, None),

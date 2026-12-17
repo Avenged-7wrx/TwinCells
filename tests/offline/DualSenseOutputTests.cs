@@ -449,6 +449,63 @@ public static class DualSenseOutputTests
         pad.Release();
     }
 
+    public static void TestBoundedCommandsDuringDriverStall(TestContext context)
+    {
+        var sdl = new FakeSdl { HasHaptic = false };
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var output = new DualSenseOutput(4, true, false, _ => { }, _ => 1, () => sdl);
+        output.WatchPads([1], 1);
+        output.Select(1, 1);
+        output.ClaimStock(1);
+        WaitFor(() => output.StockClaimed && DualSenseOutput.FeaturesOf(output.Status) != 0, "claimed");
+        sdl.BeforeRumble = () => { entered.Set(); release.Wait(10000); };
+        output.Publish(output.Status, new(TriggerSides.Left, TriggerSides.Left), MotorPulse.Dealt(HitWeight.Ordinary, false), false);
+        True(entered.Wait(5000), "worker blocked in fake SDL");
+        try
+        {
+            output.TraceCue(1, "hit", "coalesced");
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 65536; i++) output.TraceCue(1, "hit", "coalesced");
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - start;
+            context.Note($"P11 cues=65536 producerBytes={bytes}");
+            Equal(0L, bytes, "P11 bounded producer behind blocked worker");
+            long reset = output.RequestReset();
+            release.Set();
+            WaitFor(() => output.ResetAcknowledged(reset), "control behind overflow");
+            True(!output.Stopped && !output.MayHaveEffects, "diagnostic overflow preserves reset");
+        }
+        finally { release.Set(); output.Close(); }
+    }
+
+    public static void TestSaturatedControlsNeutralizeBeforeDiagnostics(TestContext context)
+    {
+        var sdl = new FakeSdl { HasHaptic = false };
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        bool drained = false, neutral = false;
+        using var output = new DualSenseOutput(4, true, false, line => {
+            if (line.Contains("state=backlog")) { drained = true; neutral = sdl.TriggerHandles == 0; }
+        }, _ => 1, () => sdl);
+        output.WatchPads([1], 1);
+        output.Select(1, 1);
+        output.ClaimStock(1);
+        WaitFor(() => output.StockClaimed && DualSenseOutput.FeaturesOf(output.Status) != 0, "claimed");
+        sdl.BeforeRumble = () => { entered.Set(); release.Wait(10000); };
+        output.Publish(output.Status, new(TriggerSides.Left, TriggerSides.Left), MotorPulse.Dealt(HitWeight.Ordinary, false), false);
+        True(entered.Wait(5000), "worker blocked in fake SDL");
+        try
+        {
+            output.TraceWorld(1, "backlog", "");
+            for (int i = 0; i < 10000; i++)
+                output.Publish(output.Status, new(TriggerSides.Left, TriggerSides.Left), null, false);
+            release.Set();
+            WaitFor(() => output.Stopped, "saturated controls stopped safely");
+            True(drained && neutral && !output.MayHaveEffects, "neutralized before draining diagnostics");
+        }
+        finally { release.Set(); output.Close(); }
+    }
+
     public static void TestJournalOverflowAndControlOrderingDuringDriverStall(TestContext context)
     {
         var sdl = new FakeSdl { HasHaptic = false };

@@ -46,6 +46,7 @@ public static class CoopTransitionGatePatch
         public long HeldAtMs,LastWaitMs,ReleasedAtMs;public int Holds;
     }
     static NetNode Session;static int PartnerId;static long PartnerSeenMs,CapSentMs,ResendMs;static string PartnerLevel;
+    static bool PartnerJoined;
     // Level instance = level id (LevelMap.id): a visit to a sub-level or secret room of the same map keeps the entries.
     static string LevelId;
     static readonly Dictionary<string,Entry> Entries=new(StringComparer.Ordinal);
@@ -264,13 +265,13 @@ public static class CoopTransitionGatePatch
     static void EnsureSession(NetNode net)
     {
         if(ReferenceEquals(net,Session))return;
-        Session=net;PartnerId=0;PartnerSeenMs=0;CapSentMs=0;ResendMs=0;PartnerLevel=null;PartnerDone.Clear();Entries.Clear();Left.Reset();LevelId=null;
+        Session=net;PartnerId=0;PartnerSeenMs=0;CapSentMs=0;ResendMs=0;PartnerLevel=null;PartnerDone.Clear();Entries.Clear();Left.Reset();LevelId=null;PartnerJoined=false;
         CoopTransitionGateWire.Clear();
     }
     static void EnsureLevel(string levelId)
     {
         if(string.IsNullOrWhiteSpace(levelId)||string.Equals(levelId,LevelId,StringComparison.Ordinal))return;
-        LevelId=levelId;Entries.Clear();Left.Reset();ResendMs=0;
+        LevelId=levelId;Entries.Clear();Left.Reset();ResendMs=0;PartnerJoined=false;
     }
 
     // Observe the peer before consuming DONE so a LEVEL and its gate key can arrive in the same frame.
@@ -279,13 +280,24 @@ public static class CoopTransitionGatePatch
         int partner=0;
         string announced=null;
         if(net.HasRemote)net.TryGetPrimaryRemotePresence(out partner,out announced);
-        if(partner!=PartnerId){PartnerId=partner;PartnerSeenMs=0;PartnerDone.Clear();PartnerLevel=null;Left.Reset();}
+        if(partner!=PartnerId){PartnerId=partner;PartnerSeenMs=0;PartnerDone.Clear();PartnerLevel=null;Left.Reset();PartnerJoined=false;}
         if(partner==0||string.IsNullOrWhiteSpace(localLevel))return false;
         if(!string.Equals(announced,PartnerLevel,StringComparison.Ordinal)){PartnerLevel=announced;PartnerDone.Clear();}
         bool known=!string.IsNullOrWhiteSpace(announced);
         bool wasLeft=Left.Latched;
-        Left.Step(known,string.Equals(announced,localLevel,StringComparison.Ordinal),now);
+        bool here=string.Equals(announced,localLevel,StringComparison.Ordinal);
+        PartnerJoined|=here;
+        Left.Step(known&&PartnerJoined,here,now);
         return !wasLeft&&Left.Latched;
+    }
+
+    // Retries are exact duplicates. The tolerance for applying a DONE to a local NPC
+    // must not merge distinct peer cells or the wildcard and a known branch here.
+    static bool AlreadyDone(R.GateKey key)
+    {
+        foreach(var k in PartnerDone)
+            if(k.Cx==key.Cx&&k.Cy==key.Cy&&k.Level==key.Level&&k.Branch==key.Branch&&k.Npc==key.Npc)return true;
+        return false;
     }
 
     // ---- frame tick ----
@@ -308,7 +320,7 @@ public static class CoopTransitionGatePatch
             {
                 if(m.Sender!=PartnerId||PartnerId<=0)continue;
                 PartnerSeenMs=now==0?1:now;
-                if(m.Kind==R.Kind.Done&&!PartnerDone.Any(k=>k.ToString()==m.Key.ToString()))
+                if(m.Kind==R.Kind.Done&&!AlreadyDone(m.Key))
                 {
                     PartnerDone.Add(m.Key);PartnerDoneCount++;
                     Info("pdone:"+m.Key,60000,"Partner {Partner} done at {Gate}",PartnerId,m.Key.ToString());
@@ -324,22 +336,31 @@ public static class CoopTransitionGatePatch
                     foreach(var e in Entries.Values)if(e.LocalDone)CoopTransitionGateWire.Send(net,PartnerId,R.Done(net.id,e.Key));
                 }
             }
-            foreach(var e in Entries.Values.ToList())
+            // Open can reenter setDoor and change Entries. Finish enumeration before any call out.
+            Entry? first=null;
+            List<Entry>? others=null;
+            foreach(var e in Entries.Values)
             {
                 if(!e.Held||e.Released)continue;
-                var verdict=R.Decide(InputsFor(net,e,e.LastWantOpen),out var reason);
-                if(R.OpenNow(e.Held,e.Released,e.LastWantOpen,verdict))
-                {
-                    Release(e,reason,net,now);
-                    var npc=FindNpc(level,e);
-                    if(npc!=null){OpenNowCalls++;Open(npc,e.Kind);}
-                }
+                if(first==null)first=e;
+                else (others??=new()).Add(e);
             }
+            if(first!=null)CheckHeld(net,level,first,now);
+            if(others!=null)foreach(var e in others)CheckHeld(net,level,e,now);
             Gate.Ok();
         }
         catch(Exception error){Fault("Gate tick",error);}
     }
-    static dc.en.inter.Npc FindNpc(Level level,Entry e)
+    static void CheckHeld(NetNode net,Level? level,Entry e,long now)
+    {
+        if(!e.Held||e.Released)return;
+        var verdict=R.Decide(InputsFor(net,e,e.LastWantOpen),out var reason);
+        if(!R.OpenNow(e.Held,e.Released,e.LastWantOpen,verdict))return;
+        Release(e,reason,net,now);
+        var npc=FindNpc(level,e);
+        if(npc!=null){OpenNowCalls++;Open(npc,e.Kind);}
+    }
+    static dc.en.inter.Npc FindNpc(Level? level,Entry e)
     {
         if(level?.entities==null||level.HashlinkPointer!=e.LevelPtr)return null;   // only while the hero is in the NPC's own level
         for(int i=0;i<level.entities.length;i++)

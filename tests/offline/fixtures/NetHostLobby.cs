@@ -562,6 +562,145 @@ public static partial class ChallengeSeedJoin
     }
 
 
+    static int controlWaits;
+    static void CountWait() => controlWaits++;
+    static bool FixedSeed(ref int __result) { __result = 123456; return false; }
+    static bool DoorCommit(int __0, int __1, string __2, ref RunLaunchDescriptor __result)
+    {
+        __result = RunLaunchCoordinator.CreateOrReuseHostDescriptor(__0, __1, __2, "BossRushZone",
+            null, 0, 0, 0, 1, 2, 0);
+        current!.Net.SendRunLaunchCommit(__result);
+        current.Net.SendRunLaunchExecute(RunLaunchCoordinator.MarkHostExecute(__result));
+        return false;
+    }
+
+    static void LaunchTraffic()
+    {
+        Stub(typeof(NetNode).GetMethod("WaitControlWrite", Inst), nameof(CountWait));
+        // Stand in for the native door and profile. Keep the actual precommit and both writers.
+        Stub(Lobby.GetMethod("ForceGenerateServerSeed", Static), nameof(FixedSeed));
+        Stub(Lobby.GetMethod("CommitHostRunLaunchFromHook", Static), nameof(DoorCommit));
+        foreach (bool steam in new[] { false, true })
+        {
+            var host = NewPeer("host", true, steam, 0);
+            var guest = NewPeer("guest", false, steam, 0);
+            Connect(host, guest);
+            ((HashSet<object>)GetField(host.Net, "_worldReplayed")!).Add(host.Connection!);
+            var writes = (NetNode.PeerWorldWrites)GetField(host.Connection!, "WorldWrites")!;
+            string[] Published()
+            {
+                writes.Tail.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+                return Drain(host, "202");
+            }
+            if (!steam) FlushTcp(guest);
+            Drain(guest, "101");
+            var run = Commit(host, false);
+            var launch = Published();
+            Use(guest);
+            LobbySession._inActualRun = false;
+            controlWaits = 0;
+            if (!steam) guest.Wire!.Park = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                LobbySession.ReceiveRunLaunchCommitPayload(GetField(host.Net, "_cachedHostRunCommitPayload")!.ToString()!);
+                var ackMs = clock.Elapsed.TotalMilliseconds;
+                LobbySession.ReceiveRunLaunchExecutePayload(GetField(host.Net, "_cachedHostRunExecutePayload")!.ToString()!);
+                clock.Restart();
+                LobbySession.NotifyClientLaunchQueued(run.Sequence);
+                var queuedMs = clock.Elapsed.TotalMilliseconds;
+                LobbySession.NotifyClientLaunchQueued(run.Sequence);
+                Console.WriteLine($"launch steam={steam} ACK_ms={ackMs:F4} QUEUED_ms={queuedMs:F4} waits={controlWaits}");
+                Check(controlWaits == 0, "NET-13 no synchronous control wait");
+            }
+            finally { guest.Wire?.Park?.TrySetResult(); }
+            if (!steam) FlushTcp(guest);
+            var replies = Drain(guest, "101").Where(l => l.StartsWith("RUN")).ToArray();
+            Check(replies.Length == 2 && replies[0].StartsWith("RUNACK|") && replies[1].StartsWith("RUNQUEUED|"),
+                $"NET-13 steam={steam} FIFO {string.Join(",", replies.Select(l => l.Split('|')[0]))}");
+            Use(host);
+            Check(host.Net.TryResendCachedHostRunLaunch(run.Sequence, out bool done) && !done &&
+                Published().SequenceEqual(launch), "NET-13 missing receipt keeps beacon active");
+            Receive(host, replies, host.Connection, 2);
+            Check(host.Net.TryResendCachedHostRunLaunch(run.Sequence, out done) && done &&
+                Published().Length == 0, "NET-13 delivered receipt stops beacon");
+
+            LobbySession.ResetRunLaunchCompatStateLocked();
+            LobbySession.RegisterHostRunSeed(RunSeed, run.LaunchKind, "fixture");
+            controlWaits = 0;
+            Check(LobbySession.PrecommitHostBossRushRunSeed("normal", 18, 7, out int seed, out int seq),
+                "LOBBY-O3 door precommit");
+            var first = Published();
+            host.Net.SendSeed(seq, seed, "dc.LaunchMode+BossRush"); // native User.newGame reusing the reservation
+            var repeat = Published();
+            int count = first.Concat(repeat).Count(l => l.StartsWith("SEED|"));
+            Check(count == 1 && first.Last().StartsWith("SEED|") && controlWaits == 0,
+                $"LOBBY-O3 steam={steam} precommit+reuse SEED={count} waits={controlWaits}");
+            Check(host.Net.TryResendCachedHostRunLaunch(seq, out done) && !done &&
+                Published().Count(l => l == $"SEED|{seq}|{seed}|dc.LaunchMode+BossRush") == 1,
+                "LOBBY-O3 loss recovery retains exactly one cached seed per beat");
+            host.Net.SendSeed(seq + 1, seed, "dc.LaunchMode+BossRush");
+            Check(Published().Length == 1, "LOBBY-O3 same seed in next sequence sent");
+            ExitRefresh(host, guest);
+            ExitRefresh(guest, host);
+        }
+    }
+
+    static void ExitRefresh(Peer seat, Peer other)
+    {
+        Use(seat);
+        var exits = Blank<DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync>();
+        var players = FieldOf(exits.GetType(), "_playerStates");
+        players.SetValue(exits, Activator.CreateInstance(players.FieldType));
+        SetField(exits, "_localDoorKey", "18:7");
+        SetField(exits, "_localDoorCx", 18);
+        SetField(exits, "_localDoorCy", 7);
+        long clock = System.Diagnostics.Stopwatch.Frequency;
+        seat.Net.MotionClock = () => clock;
+        string[] sent = [];
+        void Deliver(bool pressed)
+        {
+            Receive(other, sent, other.Connection, seat.Net.id);
+            Check(other.Net.TryConsumeExitReadyStates(out var states) && states.Count == 1 &&
+                states[0].UserId == seat.Net.id && states[0].Pressed == pressed && states[0].DoorCx == 18,
+                $"LOBBY-O4 {other.Name} recovered pressed={pressed} from repeat");
+            Use(seat);
+        }
+        int Tick(int elapsedMs, bool force = false)
+        {
+            clock += elapsedMs * System.Diagnostics.Stopwatch.Frequency / 1000;
+            SetField(exits, "_lastLocalStateSendTick", System.Diagnostics.Stopwatch.GetTimestamp() -
+                elapsedMs * System.Diagnostics.Stopwatch.Frequency / 1000);
+            CallOn(exits, "UpdateLocalPlayerState", seat.Net, force);
+            if (!seat.Steam) FlushTcp(seat);
+            sent = Drain(seat, seat.Host ? "202" : "101").Where(l => l.StartsWith("EXITREADY|")).ToArray();
+            return sent.Length;
+        }
+        Check(Tick(0) == 1, "LOBBY-O4 initial state");
+        int idle = 0;
+        for (int i = 0; i < 5; i++) idle += Tick(201);
+        Check(idle == 1, $"LOBBY-O4 {seat.Name} steam={seat.Steam} idle/1005ms={idle}");
+        SetField(exits, "_localPressed", true);
+        SetField(exits, "_localInsideCircle", true);
+        Check(Tick(0) == 1 && Tick(0, true) == 1 && Tick(210) == 1, "LOBBY-O4 press, force and rapid repeat");
+        Deliver(true); // drop the original press
+        SetField(exits, "_localPressed", false);
+        Check(Tick(0) == 1 && Tick(210) == 1, "LOBBY-O4 immediate release and one rapid repeat");
+        Deliver(false); // drop the original release
+        Check(Tick(210) == 0 && Tick(1010) == 1, "LOBBY-O4 idle after release");
+        SetField(exits, "_localDoorCx", 19);
+        Check(Tick(0) == 1, "LOBBY-O4 adjacent door immediate");
+        CallOn(seat.Net, "CutPositionWorld", true);
+        Check(Tick(210) == 1, "LOBBY-O4 new world with identical door immediate");
+        if (seat.Host)
+        {
+            SetField(seat.Connection!, "_handshakeComplete", 0);
+            seat.Net.CompleteHostHandshake(2);
+            Check(Tick(210) == 1, "LOBBY-O4 first snapshot after rejoin");
+        }
+        seat.Net.MotionClock = null;
+    }
+
     public static int RunHostLobby(string group, string folder)
     {
         using var logger = new LoggerConfiguration().MinimumLevel.Debug().WriteTo.Sink(Lines).CreateLogger();
@@ -578,6 +717,7 @@ public static partial class ChallengeSeedJoin
             case "Pair": RetryMatrix(folder); break;
             case "Health": Health(); break;
             case "Negotiation": Negotiation(); break;
+            case "LaunchTraffic": LaunchTraffic(); break;
             default: throw new ArgumentException(group);
         }
         Console.WriteLine($"{group} pass={passed} fail={failed}");

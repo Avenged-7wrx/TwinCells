@@ -519,15 +519,14 @@ internal sealed partial class PairExchange : IDisposable
     // Keep the 600674f walk, including the point at which the entry limit is
     // tested and the order in which the two parents are pushed.
     internal static string? NextInt6Header(Stack<string> work, HashSet<string> seen, string tip, long floor,
-        PairHistoryLimits limits, Func<string,bool> has, Func<string,PairManifest> read, Action<PairManifest> expand)
+        PairHistoryLimits limits, Func<string,PairManifest?> read, Action<PairManifest> expand)
     {
         while (work.TryPeek(out var h))
         {
             if (seen.Count >= limits.WalkEntries) { work.Clear(); break; }
-            if (!has(h)) return h;
-            work.Pop();
-            if (!seen.Add(h)) continue;
-            var manifest = read(h);
+            if (seen.Contains(h)) { work.Pop(); continue; }
+            if (read(h) is not { } manifest) return h;
+            work.Pop(); seen.Add(h);
             if (h != tip && manifest.Generation <= floor) continue;
             expand(manifest);
             foreach (var parent in PairStore.Parents(manifest)) work.Push(parent);
@@ -538,21 +537,21 @@ internal sealed partial class PairExchange : IDisposable
     // Only the archive walker stops at a certified prefix. Local reads consume
     // no network allowance, including when a peer bridges a hole in the store.
     internal static string? NextArchiveHeader(Stack<string> work, HashSet<string> seen, HashSet<string> refused,
-        Func<string,bool> covered, Func<string,bool> has, Func<string,PairManifest> read)
+        Func<string,bool> covered, Func<string,PairManifest?> read)
     {
         while (work.TryPeek(out var h))
         {
             if (covered(h) || seen.Contains(h) || refused.Contains(h)) { work.Pop(); continue; }
-            if (!has(h)) return h;
+            if (read(h) is not { } manifest) return h;
             work.Pop(); seen.Add(h);
-            foreach (var parent in PairStore.Parents(read(h))) work.Push(parent);
+            foreach (var parent in PairStore.Parents(manifest)) work.Push(parent);
         }
         return null;
     }
 
-    private PairManifest ReadDelta(string hash)
+    private PairManifest? ReadDelta(string hash)
     {
-        var bytes = Store.HeaderBytes(hash);
+        if (Store.FindHeaderBytes(hash) is not { } bytes) return null;
         if (!Store.StoryPreview)
         {
             historyBytes = checked(historyBytes + bytes.Length);
@@ -569,8 +568,8 @@ internal sealed partial class PairExchange : IDisposable
         // obtains the rest before comparison, even on a deep nonempty receiver.
         long floor = Store.Head?.Manifest.Generation ?? long.MaxValue;
         var missing = Store.StoryPreview
-            ? NextDirectHeader(history,remote!,Store.HasHeader,ReadDelta,expanded.Add)
-            : NextInt6Header(history,historySeen,remote!,floor,Store.Limits,Store.HasHeader,ReadDelta,expanded.Add);
+            ? NextDirectHeader(history,remote!,ReadDelta,expanded.Add)
+            : NextInt6Header(history,historySeen,remote!,floor,Store.Limits,ReadDelta,expanded.Add);
         if (missing != null) { BeginPull("header",missing); return false; }
         foreach (var m in expanded)
             if (PairStore.Parents(m).All(Store.HasHeader)) Store.ValidateParents(m);
@@ -578,14 +577,12 @@ internal sealed partial class PairExchange : IDisposable
         return true;
     }
 
-    internal static string? NextDirectHeader(Stack<string> work,string tip,Func<string,bool> has,
-        Func<string,PairManifest> read,Action<PairManifest> expand)
+    internal static string? NextDirectHeader(Stack<string> work,string tip,Func<string,PairManifest?> read,Action<PairManifest> expand)
     {
         while (work.TryPeek(out var hash))
         {
-            if (!has(hash)) return hash;
+            if (read(hash) is not { } manifest) return hash;
             work.Pop();
-            var manifest = read(hash);
             if (hash != tip) continue;
             expand(manifest);
             foreach (var parent in PairStore.Parents(manifest)) work.Push(parent);
@@ -593,9 +590,10 @@ internal sealed partial class PairExchange : IDisposable
         return null;
     }
 
-    private PairManifest ReadArchive(string hash)
+    private PairManifest? ReadArchive(string hash)
     {
-        var manifest = Store.ReadHeader(hash);
+        if (Store.FindHeaderBytes(hash) is not { } bytes) return null;
+        var manifest = Store.ReadHeader(hash,bytes);
         if (!rangeLookup && parentLookup)
         {
             archiveChildren.Remove(hash);
@@ -611,13 +609,16 @@ internal sealed partial class PairExchange : IDisposable
         {
             // A proven ancestor of our certified local HEAD is already covered.
             // Compare is needed for selection anyway. Reuse its result below.
-            if (Store.Head is { } head && head.Hash == Store.VerifiedPrefix && incomingManifest is { } older &&
-                older.Generation < head.Manifest.Generation && Store.Compare(remote!) == PairChoice.Local)
+            // After a local commit the peer can still advertise our formerly
+            // equal HEAD. There was no delta to populate incomingManifest.
+            if (Store.Head is { } head && head.Hash == Store.VerifiedPrefix &&
+                (head.Manifest.Parent == remote || incomingManifest is { } older && older.Generation < head.Manifest.Generation) &&
+                Store.Compare(remote!) == PairChoice.Local)
             { coveredLocal = remote; archivedTip = remote; return true; }
             archiving = true;
             history.Push(remote!);
         }
-        var missing = NextArchiveHeader(history,historySeen,skippedHeaders,h => h == Store.VerifiedPrefix,Store.HasHeader,ReadArchive);
+        var missing = NextArchiveHeader(history,historySeen,skippedHeaders,h => h == Store.VerifiedPrefix,ReadArchive);
         if (missing != null)
         {
             if (ReceivedHeaders >= Store.Limits.ReceivedEntries || ReceivedHistoryBytes >= Store.Limits.HistoryBytes)
@@ -633,7 +634,14 @@ internal sealed partial class PairExchange : IDisposable
                 return false;
             }
         }
-        if (!limitedArchive && skippedHeaders.Count == 0) Store.CoverPrefix(remote!);
+        if (!limitedArchive && skippedHeaders.Count == 0)
+        {
+            // Older stores may have fallen behind. A completed walk of the sole
+            // parent also covers our published child, just as in Publish.
+            var local = Store.Head;
+            Store.CoverPrefix(local != null && local.Manifest.MergeParent == null && local.Manifest.Parent == remote
+                ? local.Hash : remote!);
+        }
         archivedTip = remote; archiving = false;
         historySeen.Clear(); archiveChildren.Clear();
         return true;
@@ -643,6 +651,7 @@ internal sealed partial class PairExchange : IDisposable
     {
         if (pair == null || !remoteHeadSeen || partial != null || lookupChild != null || rangeStart != null || !MayTransfer || unavailableHeader != null) return;
         if ((pair.Revision ?? Empty) != announced) Advertise();
+        if (Store.RequiredParent() is { } parent) { BeginPull("header",parent); return; }
         if (archiving && !CollectRelayHistory()) return;
         if (remote == announced)
         {
@@ -721,8 +730,7 @@ internal sealed partial class PairExchange : IDisposable
     // headers use the normal hash-checked, resumable transfer.
     private string OfferParent(string? hash)
     {
-        if (hash == null || !Store.HasHeader(hash)) return "-";
-        var bytes = Store.HeaderBytes(hash);
+        if (hash == null || Store.FindHeaderBytes(hash) is not { } bytes || PairFiles.Hash(bytes) != hash) return "-";
         return bytes.Length <= PairWire.Chunk/2 ? Convert.ToBase64String(bytes) : "+";
     }
 
@@ -752,14 +760,19 @@ internal sealed partial class PairExchange : IDisposable
             switch (kind)
             {
                 case "header" when !Store.StoryPreview && (allowedHeaders.Contains(rev) || Store.IsPublishedAncestor(rev)):
-                    try { serving = Store.HeaderBytes(rev); }
-                    catch (FileNotFoundException) when (peerRequestedAddressOffers)
-                    { ReportMissingHeader(rev); return; }
-                    foreach (var parent in PairStore.Parents(Store.ReadHeader(rev))) allowedHeaders.Add(parent);
+                    var ordinary = Store.FindHeaderBytes(rev);
+                    if (ordinary == null || PairFiles.Hash(ordinary) != rev)
+                    {
+                        if (peerRequestedAddressOffers) ReportMissingHeader(rev);
+                        return;
+                    }
+                    foreach (var parent in PairStore.Parents(Store.ReadHeader(rev,ordinary))) allowedHeaders.Add(parent);
+                    serving = ordinary;
                     break;
                 // An int6 reader never requests offers and falls through to its original default.
                 case "header" when Store.StoryPreview || addressed || peerRequestedAddressOffers:
-                    if (!Store.HasHeader(rev))
+                    var bytes = Store.FindHeaderBytes(rev);
+                    if (bytes == null || PairFiles.Hash(bytes) != rev)
                     {
                         if (Store.StoryPreview) Emit("NOHEADER",rev,announced ?? Empty);
                         else ReportMissingHeader(rev);
@@ -770,7 +783,7 @@ internal sealed partial class PairExchange : IDisposable
                         Emit("BEGIN",rev,"address-header",announced ?? Empty,"0");
                         return;
                     }
-                    serving = Store.HeaderBytes(rev);
+                    serving = bytes;
                     break;
                 case "save" when rev == announced && Store.Head?.Hash == rev:
                     if (offset > 0 && offset == Store.Head.Manifest.Components.Sum(part=>part.Size))
@@ -923,12 +936,26 @@ internal sealed partial class PairExchange : IDisposable
         if (!File.Exists(EvidencePath)) return null;
         // The cached answer can belong to a retired preview draft. Its hero
         // is ordinary PAIR data. Interpret a lane only for the addressed r5 draft.
-        var saved = PairFiles.Decode<LocalEvidence<JsonElement?>>(PairFiles.Read(EvidencePath, PairWire.AnswerLimit + 4096));
-        if (saved.Draft != q.Draft) return null;
-        var lane = q.StoryAgreement != null && saved.Story is { } data ? PairFiles.Decode<PairStoryLane>(data) : null;
-        lane?.Validate(pair!.Players,pair.Players.Local);
-        if (lane?.Agreement() != q.StoryAgreement) return null;
-        return new(HeroRecord.Read(saved.Hero.Encode(), pair!.Players.Local),lane);
+        try
+        {
+            var saved = PairFiles.Decode<LocalEvidence<JsonElement?>>(PairFiles.Read(EvidencePath, PairWire.AnswerLimit + 4096));
+            if (saved.Draft != q.Draft)
+            {
+                // A normal subsequent save supersedes the last confirmed answer.
+                if (saved.Draft == Store.Head?.Manifest.ConfirmedDraft) return null;
+                throw new InvalidDataException("Unrelated pair answer");
+            }
+            var lane = q.StoryAgreement != null && saved.Story is { } data ? PairFiles.Decode<PairStoryLane>(data) : null;
+            lane?.Validate(pair!.Players,pair.Players.Local);
+            if (lane?.Agreement() != q.StoryAgreement) return null;
+            if (saved.Hero == null) throw new InvalidDataException("Missing pair hero");
+            return new(HeroRecord.Read(saved.Hero.Encode(), pair!.Players.Local),lane);
+        }
+        catch (Exception ex) when (PairFiles.Torn(ex))
+        {
+            PairFiles.QuarantineFile(Store.Root,EvidencePath,"local-confirmation",".json");
+            return null;
+        }
     }
     private void Answer(PairConfirmation q)
     {
@@ -961,7 +988,7 @@ internal sealed partial class PairExchange : IDisposable
         var bytes = record.Encode();
         PairPersonalAnswer.Read(bytes,pair!.Players.Local,q.StoryAgreement != null);
         if ((hero.Fields != null) != q.HasRun || (!q.HasRun && hero.Profile == null)) throw PairWire.Bad();
-        PairFiles.Atomic(EvidencePath, JsonSerializer.SerializeToUtf8Bytes(new LocalEvidence<PairStoryLane?>(q.Draft,hero,record.Story)));
+        PairFiles.Atomic(EvidencePath, JsonSerializer.SerializeToUtf8Bytes(new LocalEvidence<PairStoryLane?>(q.Draft,hero,record.Story)),durable:true);
         if (q.LootCut != null) pair!.AnsweredLootCut = q.LootCut;
         answer = bytes; answerHash = HeroAddress(q, bytes);
         OfferAnswer();

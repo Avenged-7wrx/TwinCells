@@ -342,6 +342,13 @@ namespace DeadCellsMultiplayerMod
             }
         }
 
+        // Passive observers. No protocol state, decisions or I/O on this path.
+        internal static Action<NetNode,int,bool>? LocalView;
+        internal static Action<NetNode,int,RemoteDownedState?>? LocalDownEdge;
+        // Pad may observe before branch visibility is installed. Keep all
+        // observers here so subscribing cannot initialize module 23's gates.
+        internal static Action<NetNode,RemoteDownedState,bool>? LocalCorpse;
+
         internal void ConsumeRemoteDownedStates(NetNode net)
         {
             if (!net.TryConsumePlayerDownStates(out var states))
@@ -369,6 +376,7 @@ namespace DeadCellsMultiplayerMod
                         if (_remoteDowned.Remove(state.UserId))
                             combatStateChanged = true;
                         _downedAnnouncements.Remove(state.UserId);
+                        LocalDownEdge?.Invoke(net,state.UserId,null);
 
                         // Dispose the corpse first: its onDispose restores the visibility state it
                         // captured at death time, which may already be false after a pit/lava fall.
@@ -395,7 +403,8 @@ namespace DeadCellsMultiplayerMod
                         combatStateChanged = true;
                     }
 
-                    if (_downedAnnouncements.Add(state.UserId))
+                    bool firstAnnouncement = _downedAnnouncements.Add(state.UserId);
+                    if (firstAnnouncement)
                         NotifyRemotePlayerDowned(net, state.UserId);
 
                     existing.X = state.X;
@@ -408,6 +417,8 @@ namespace DeadCellsMultiplayerMod
                     existing.LevelId = state.LevelId ?? string.Empty;
                     existing.ReceivedAtTicks = state.ReceivedAtTicks;
                     existing.UpdatedAtTicks = Stopwatch.GetTimestamp();
+                    if (firstAnnouncement)
+                        LocalDownEdge?.Invoke(net,state.UserId,existing);
 
                     if (TryGetClientIndex(localId, state.UserId, out var downedIdx))
                     {
@@ -1117,7 +1128,7 @@ namespace DeadCellsMultiplayerMod
                 if (next < 0)
                     next = 0;
                 heal.set_healings(next);
-                heal.setFlaskGlow();
+                try { heal.setFlaskGlow(); } catch { } // The charge has already been paid.
 
                 try
                 {
@@ -1151,24 +1162,19 @@ namespace DeadCellsMultiplayerMod
             }
 
             var now = Stopwatch.GetTimestamp();
-            var resend = (long)(Stopwatch.Frequency * DownedStateResendSeconds);
-            if (isDowned && headX.HasValue && headY.HasValue)
-            {
-                var fastResend = (long)(Stopwatch.Frequency * DownedHeadStateResendSeconds);
-                if (fastResend > 0 && (resend <= 0 || fastResend < resend))
-                    resend = fastResend;
-            }
-            if (!force && _nextDownedStateSendTicks != 0 && now < _nextDownedStateSendTicks)
-                return;
-
             var level = isDowned
                 ? (!string.IsNullOrWhiteSpace(_localDownedLevelId) ? _localDownedLevelId : GetCurrentLevelId())
                 : GetCurrentLevelId();
             var x = isDowned ? _localDownedX : (me?.spr?.x ?? _localDownedX);
             var y = isDowned ? _localDownedY : (me?.spr?.y ?? _localDownedY);
 
+            var report = (net.id, isDowned, x, y, level, headX, headY, headAnim);
+            if (!net.TakeDownedRefresh() && !force && now < _nextDownedStateSendTicks && report == _lastDownedReport)
+                return;
+
             net.SendPlayerDownState(isDowned, x, y, level, headX, headY, headAnim);
-            _nextDownedStateSendTicks = now + resend;
+            _lastDownedReport = report;
+            _nextDownedStateSendTicks = now + (long)(Stopwatch.Frequency * DownedStateResendSeconds);
         }
 
         private string GetCurrentLevelId()

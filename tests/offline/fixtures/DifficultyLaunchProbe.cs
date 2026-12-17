@@ -86,8 +86,8 @@ public static class DifficultyLaunchProbe
     private static bool SaveRoot(ref string __result) { __result = saveRoot; return false; }
     private static bool HasSave(ref bool __result, ref string __0) { __result = true; __0 = ""; return false; }
     private static bool Language(ref bool __result) { __result = Russian; return false; }
-    private static bool Continue() { CountNative(); return false; }
-    private static bool NewGame() { ClientNewGames++; return false; }
+    private static bool Continue(ref bool __result) { CountNative(); __result = true; return false; }
+    private static bool NewGame(ref bool __result) { ClientNewGames++; __result = true; return false; }
     private static bool Skip() => false;
     private static bool SourceText(string __0, ref string __result) { __result = __0; return false; }
     private static void CountNative() => NativeCalls++;

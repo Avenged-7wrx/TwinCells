@@ -314,6 +314,7 @@ namespace TwinCells.Tests.Parts.G10
             for (int r = 1; r <= 30; r++)
                 yield return OwnerOf(r);
             yield return "twincells.g10.direct";
+            yield return Scenarios.WorkerParentOwner;
         }
     }
 

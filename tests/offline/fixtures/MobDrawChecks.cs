@@ -296,6 +296,44 @@ public static partial class MobDrawChecks
             try { test(); Pass(name); }
             catch (Exception ex) { failures.Add(name); Console.WriteLine("FAIL " + name + " | " + ex.GetBaseException().Message); }
         }
+        Check("B11 WORLD W08 newest position keeps the last explicit animation and reset", () =>
+        {
+            NetNode.MobStateSnapshot Packet(int gen, int tick, string anim, string state) =>
+                new(3, tick + 40, 100, 1, 120 - tick, 100, anim, "", state, gen, tick, 0, 0);
+            void Apply(params NetNode.MobStateSnapshot[] batch) => M("ApplyIncomingHostMobStates", (object)batch);
+            object Read(string field)
+            {
+                var target = Map("clientMobTargets")[mob]!;
+                return target.GetType().GetField(field, Any)!.GetValue(target)!;
+            }
+            Apply(Packet(7, 20, "idle", "old"));
+            Assert((string)Read("StatePayload") == "old", "missing starting state");
+            Apply(Packet(7, 21, "run", ""), Packet(7, 22, "", "~"),
+                Packet(6, 23, "obsolete", "wrong"), Packet(7, 24, "", ""));
+            Assert((int)Read("Life") == 96 && (double)Read("X") == 64, "stale health or position");
+            Assert((string)Read("StatePayload") == "" && (string)Read("AnimPayload") == "run",
+                $"lost delta state={Read("StatePayload")} anim={Read("AnimPayload")}");
+        });
+        Check("B11 WORLD W10 unsent last move stays eligible at the next interval", () =>
+        {
+            var priority = Enum.Parse(ms.GetNestedType("HostMobSyncPriority", Any)!, "Active");
+            object?[] snapshot = {mob, 3, true, null, null, null, priority, "walk"};
+            Assert((bool)M("TryBuildHostMobDeltaSnapshot", snapshot)! && (bool)snapshot[3]!, "initial state");
+            Map("hostLastSendFrameBySyncId")[3] = level.ftime;
+            mob.setPosPixel(64, 105);
+            level.ftime += .25;
+            object?[] delta = {mob, 3, false, null, null, null, priority, "walk"};
+            Assert(!(bool)M("IsHostMobMoveDue", mob, 3)!, "move should be delayed");
+            bool early = (bool)M("TryBuildHostMobDeltaSnapshot", delta)!;
+            Assert(!(bool)delta[3]!, "move only");
+            level.ftime += 12;
+            Assert((bool)M("IsHostMobMoveDue", mob, 3)!, "move should be due");
+            Assert((bool)M("TryBuildHostMobDeltaSnapshot", delta)! && !(bool)delta[3]!, "final MOVE suppressed");
+            Assert(!early && ((NetNode.MobMoveSnapshot)delta[5]!).X == 64, "incorrect throttled position");
+            M("RecordHostMobSendFrame", 3);
+            Assert(!(bool)M("TryBuildHostMobDeltaSnapshot", delta)!, "committed stop resent");
+            Map("hostLastSendFrameBySyncId").Remove(3);
+        });
         Check("B1 scene sync uses the eased pivot and contact spends the shader offset", () =>
         {
             Offset();

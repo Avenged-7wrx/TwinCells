@@ -35,7 +35,9 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
             public dc.ui.Text? LabelText { get; set; }
             public dc.ui.Text? StatusText { get; set; }
             public string? LastLabel { get; set; }
-            public string? LastStatus { get; set; }
+            internal string? RawLabel;
+            internal dc.ui.Text? LabelTarget, StatusTarget;
+            internal int LastPercent = -1;
             public int LastLife { get; set; } = int.MinValue;
             public int LastMaxLife { get; set; } = int.MinValue;
             public int LastLif { get; set; } = int.MinValue;
@@ -286,6 +288,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
             var displayName = ModEntry.GetClientLabel(slotIndex);
             if (string.IsNullOrWhiteSpace(displayName))
                 displayName = "Guest";
+            var rawName = displayName;
             displayName = FitDisplayName(displayName);
 
             dc.ui.Text nameText = Assets.Class.makeText(
@@ -323,7 +326,10 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
                 LabelText = nameText,
                 StatusText = statusText,
                 LastLabel = displayName,
-                LastStatus = "0%"
+                RawLabel = rawName,
+                LabelTarget = nameText,
+                StatusTarget = statusText,
+                LastPercent = 0
             };
             DrawPartyChip(slot, 0, 1, 0);
             return slot;
@@ -365,15 +371,20 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
         {
             if (string.IsNullOrWhiteSpace(displayName))
                 displayName = "Guest";
-            displayName = FitDisplayName(displayName);
+            var label = slot.LabelText;
+            if (label == null || (ReferenceEquals(slot.LabelTarget, label) && slot.RawLabel == displayName))
+                return;
 
-            if (slot.LabelText != null && slot.LastLabel != displayName)
+            var fitted = FitDisplayName(displayName);
+            if (!ReferenceEquals(slot.LabelTarget, label) || slot.LastLabel != fitted)
             {
-                slot.LabelText.set_text(displayName.AsHaxeString());
-                slot.LabelText.onResize();
-                CenterText(slot.LabelText, displayName, 0.0, NamePlateW);
-                slot.LastLabel = displayName;
+                label.set_text(fitted.AsHaxeString());
+                label.onResize();
+                CenterText(label, fitted, 0.0, NamePlateW);
+                slot.LastLabel = fitted;
             }
+            slot.LabelTarget = label;
+            slot.RawLabel = displayName;
         }
 
         internal static void UpdateLifeBar(LifeSlot slot, int life, int maxLife, int lif, int bonusLife, int recover)
@@ -382,27 +393,29 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
             var safeLife = System.Math.Max(0, System.Math.Min(life, safeMaxLife));
             var safeLif = System.Math.Max(0, System.Math.Min(lif <= 0 ? safeLife : lif, safeMaxLife));
             var percent = safeMaxLife <= 0 ? 0 : (int)System.Math.Round((safeLife * 100.0) / safeMaxLife);
-            var status = $"{percent}%";
+            bool sameStatus = slot.LastPercent == percent && ReferenceEquals(slot.StatusTarget, slot.StatusText);
 
             if (slot.LastLife == safeLife &&
                 slot.LastMaxLife == safeMaxLife &&
                 slot.LastLif == safeLif &&
                 slot.LastBonusLife == bonusLife &&
                 slot.LastRecover == recover &&
-                string.Equals(slot.LastStatus, status, StringComparison.Ordinal))
+                sameStatus)
             {
                 return;
             }
 
             DrawPartyChip(slot, safeLife, safeMaxLife, percent);
 
-            if (slot.StatusText != null && !string.Equals(slot.LastStatus, status, StringComparison.Ordinal))
+            if (slot.StatusText != null && !sameStatus)
             {
+                var status = $"{percent}%";
                 slot.StatusText.set_text(status.AsHaxeString());
                 slot.StatusText.textColor = percent <= 25 ? 0xFF9B8A : percent <= 50 ? 0xFFE0A6 : 0xF4F8FF;
                 slot.StatusText.onResize();
                 CenterText(slot.StatusText, status, PartyBarX, PartyBarW);
-                slot.LastStatus = status;
+                slot.LastPercent = percent;
+                slot.StatusTarget = slot.StatusText;
             }
 
             slot.LastLife = safeLife;
@@ -584,6 +597,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
 
         private sealed class PendingSystemMessage
         {
+            public readonly long QueuedAt = Environment.TickCount64;
             public string Text = string.Empty;
             public double LifetimeSeconds;
             public double FadeSeconds;
@@ -594,6 +608,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
         private static readonly List<SystemMessageEntry> ActiveSystemMessages = new();
 
         private const int MaxSystemMessages = 8;
+        private const int PendingMessageTtlMs = 15000;
         private const double DefaultSystemMsgLifetimeSeconds = 10.0;
         private const double DefaultSystemMsgFadeSeconds = 2.5;
         private const double SystemMsgXOffsetPx = 20.0;
@@ -609,6 +624,8 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
             var normalizedFade = System.Math.Max(0.15, System.Math.Min(fadeSeconds, normalizedLifetime));
             lock (SystemMsgSync)
             {
+                if (PendingSystemMessages.Count >= MaxSystemMessages)
+                    PendingSystemMessages.Dequeue();
                 PendingSystemMessages.Enqueue(new PendingSystemMessage
                 {
                     Text = message.Trim(),
@@ -702,8 +719,9 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
 
             lock (SystemMsgSync)
             {
-                while (PendingSystemMessages.Count > 0)
-                    EnqueueSystemMessageInternal(PendingSystemMessages.Dequeue());
+                while (PendingSystemMessages.TryDequeue(out var pending))
+                    if (Environment.TickCount64 - pending.QueuedAt < PendingMessageTtlMs)
+                        EnqueueSystemMessageInternal(pending);
             }
 
             if (ActiveSystemMessages.Count == 0)

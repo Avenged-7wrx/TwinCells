@@ -25,7 +25,8 @@
 //   Hook_Boot.render handler and the later takeover of CoopSyncFixes' Hook_HSprite.draw handler; hot paths: the prefixes on
 //   MobsSynchronization.IsBossOwnedTransientPart and BuildMobAffectPresencePayload, with COOP_FRAME_STATS=1 a reverse
 //   patch of the latter; position gate: the postfix on ModEntry.ResetLocalHeroPositionSendCache and the prefix on
-//   NetNode.TickSend); a sub-feature failure is logged and swallowed by the entry, as in Alpha2.
+//   NetNode.TickSend; M2 B11 GC root tail: a DCCM IOnNativeEvent receiver right after SearchRoots, no patch); a
+//   sub-feature failure is logged and swallowed by the entry, as in Alpha2.
 //   row 8 Inventory (B6a): parts/08-Inventory/CoopInventoryFix.cs; no events: Initialize installs the three reported
 //   transpilers on NetNode.HandleLine, TryConsumeRemoteWeaponSnapshots and ClearRemoteRoomMarkers.
 //   row 9 Load (B6a): parts/09-Load/CoopLoadFix.cs; no events (its optional COOP_LOAD_STATS timer is its own, as in Alpha2):

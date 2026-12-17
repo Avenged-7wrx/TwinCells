@@ -223,7 +223,11 @@ namespace DeadCellsMultiplayerMod
                     if (accepted) RememberHostPeer(item.Peer);
                     return accepted;
                 });
-                if (sent) return;
+                if (sent)
+                {
+                    Network.NetTrafficDiagnostics.RecordSent(item.Packet);
+                    return;
+                }
                 if (!SteamOutboundQueue.RetryRejected(item.Mode, attempt, ref deadline))
                     throw new IOException($"Steam send failed to {item.Peer} ({item.Mode}, ch={item.Channel})");
             }
@@ -317,6 +321,7 @@ namespace DeadCellsMultiplayerMod
                     });
                     if (!read || bytesRead == 0 || bytesRead > _receiveBuffer.Length)
                         continue;
+                    Network.NetTrafficDiagnostics.RecordReceived(_receiveBuffer.AsSpan(0, (int)bytesRead), datagram: true);
                     if (_role == NetRole.Client && remote.m_SteamID != _hostSteamId)
                         continue;
 

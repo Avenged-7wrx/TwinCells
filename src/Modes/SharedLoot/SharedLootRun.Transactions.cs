@@ -131,7 +131,13 @@ internal sealed partial class SharedLootRun : ILootEffects
         InventItem? sourceItem = null;
         if (entry == GateEntry.Item && actor is ItemDrop item)
         {
-            if (id == null || native.StockAtActivation(item)) return false;
+            if (id == null)
+            {
+                if (!native.AwaitingEquipmentScan(item) || native.StockAtActivation(item)) return false;
+                ticket = new(GateRoute.Denied,entry,GateAction.None,null,0,0,0,0);
+                return true;
+            }
+            if (native.StockAtActivation(item)) return false;
             var action = LootGateway.ItemAction(item,longPress);
             claimAction = action == GateAction.Recycle ? ClaimAction.Recycle : ClaimAction.PickUp;
             sourceItem = item.item;
@@ -188,6 +194,7 @@ internal sealed partial class SharedLootRun : ILootEffects
         native.NextFrame(); // retire the proximity caller's veto before entering the granted native call
         try
         {
+            if (grant.Action == ClaimAction.PickUp) LootGateway.Observer?.Granted(intent.Actor,hero,in grant);
             if (intent.Actor is ItemDrop item) return ActivateChoice(grant,intent,item);
             if (intent.Actor is GenericCell cell)
             {
@@ -220,9 +227,12 @@ internal sealed partial class SharedLootRun : ILootEffects
         return hero.cells-before == amount ? "applied" : "unknown";
     }
 
+    void ILootEffects.ConfirmPickup(in LootRecord commit) => LootGateway.Observer?.Confirmed(in commit);
+
     void ILootEffects.Release(string id)
     {
         if (!pickups!.Remove(id,out var intent)) return;
+        LootGateway.Observer?.Released(id);
         intent.ClearPending();
         if (intent.Entry == GateEntry.Cell) pendingCells--;
         if (intent.Entry == GateEntry.Item)
@@ -237,6 +247,7 @@ internal sealed partial class SharedLootRun : ILootEffects
     private LootSubscriptions? ChoiceHooks;
     private readonly Dictionary<(IntPtr,int),Choice> choices = new();
     private Choice? choiceContext;
+    private List<Choice>? guestMenus;
 
     private sealed class Choice(LootRecord grant,PickupIntent intent,InventItem item)
     {
@@ -306,6 +317,11 @@ internal sealed partial class SharedLootRun : ILootEffects
             if (bound?.HashlinkPointer != drop.HashlinkPointer || bound.__uid != intent.Uid) continue;
             native.AssignMenuDrop(grant.Id,drop);
             choice.Finished = true;
+            if (!net.IsHost)
+            {
+                choice.Menu = menu;
+                (guestMenus ??= new()).Add(choice);
+            }
             // This process is personal now. Do not intercept validation while DONE is in flight.
             choices.Remove((intent.Item,intent.ItemUid));
             return LootChannel.Transactions.Witness(grant,"applied");
@@ -328,6 +344,31 @@ internal sealed partial class SharedLootRun : ILootEffects
             { choice.Menu = (dc.libs.Process)menu; return null; }
         }
         return LootChannel.Transactions.Witness(grant,"unknown");
+    }
+
+    // A validated choice destroys the source. A closed menu with the exact source
+    // still on the guest floor must return it to the host before the next save.
+    private void ReturnDeclinedDrops()
+    {
+        for (int i=guestMenus!.Count-1;i>=0;i--)
+        {
+            var choice = guestMenus[i];
+            var intent = choice.Intent;
+            var drop = (ItemDrop)intent.Actor;
+            if (ReferenceEquals(intent.Floor,native.FloorToken))
+            {
+                if (!native.Enabled || !channel.Settled) continue;
+                if (!drop.destroyed && drop.__uid == intent.Uid && SameLevel(drop._level,level))
+                {
+                    if (!choice.Menu!.destroyed) continue;
+                    var item = drop.item;
+                    if (item?.HashlinkPointer == intent.Item && item.__uid == intent.ItemUid &&
+                        native.IsPersonal((drop.HashlinkPointer,intent.Uid)) && !native.StockAtActivation(drop) &&
+                        !candidate!.Offer(null,0,native.ChildImage(drop),drop)) channel.Fault("child-stage");
+                }
+            }
+            guestMenus.RemoveAt(i);
+        }
     }
 
     private void ChoiceCompleted(Choice choice,Hero hero,InventItem picked,IntPtr pointer,int uid,GateIntent intent,bool gone)

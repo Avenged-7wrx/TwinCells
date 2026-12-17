@@ -11,18 +11,20 @@ namespace DeadCellsMultiplayerMod
         //      networked launch parses it (LoadingLevel phase).
         //   2. Arms a sentinel for the parse window, cleared once the hero initializes
         //      (Playing) or the session returns to Lobby/Faulted without launching.
-        //   3. On the next startup after a crash inside that window, restores the newest
-        //      backup automatically and quarantines the corrupt file for inspection.
+        //   3. After an interrupted parse, keep both generations until the slot reaches
+        //      Playing. The newest backup may be identical to the suspect live file.
 
         internal const string MultiplayerSaveGuardSentinelName = "launch_guard.txt";
 
         // Backup rotation copies the whole slot file twice. It runs on the game main thread from
-        // the session state machine at every LoadingLevel transition, i.e. once per biome, so
+        // the session state machine at each launch's LoadingLevel transition, so
         // repeating it when the save has not changed since the last rotation is pure stall for no
         // added protection. Identity is (length, last write time) of the live file.
         internal static long _lastRotatedSaveLength = -1;
         internal static long _lastRotatedSaveWriteTicks = -1;
         internal static int _lastRotatedSaveSlot = -1;
+        private static int _interruptedSaveSlot = -1;
+        private static int _armedSaveSlot = -1;
 
         internal static string GetMultiplayerSaveGuardSentinelPath()
             => GetAbsoluteSavePath(MultiplayerSaveFolderName + "/" + MultiplayerSaveGuardSentinelName);
@@ -40,6 +42,10 @@ namespace DeadCellsMultiplayerMod
                         ArmMultiplayerSaveGuard();
                         break;
                     case "Playing":
+                        if (_armedSaveSlot == _interruptedSaveSlot && !TwinCells.Pairs.PairMode.Enabled)
+                            _interruptedSaveSlot = -1;
+                        DisarmMultiplayerSaveGuard();
+                        break;
                     case "Lobby":
                     case "Faulted":
                     case "Disconnected":
@@ -61,7 +67,7 @@ namespace DeadCellsMultiplayerMod
                 var slot = ResolveSaveSlotNumber(null);
                 var live = GetMultiplayerSaveLivePath(slot);
 
-                if (System.IO.File.Exists(live))
+                if (slot != _interruptedSaveSlot && System.IO.File.Exists(live))
                 {
                     var bak = live + ".bak";
                     var bak2 = live + ".bak2";
@@ -97,6 +103,7 @@ namespace DeadCellsMultiplayerMod
                 System.IO.File.WriteAllText(
                     GetMultiplayerSaveGuardSentinelPath(),
                     slot + "|" + System.DateTime.UtcNow.ToString("o"));
+                _armedSaveSlot = slot;
                 _log?.Debug("[NetMod][SaveGuard] armed slot={Slot}", slot);
             }
             catch (System.Exception ex)
@@ -108,11 +115,14 @@ namespace DeadCellsMultiplayerMod
         internal static void DisarmMultiplayerSaveGuard()
         {
             if (TwinCells.Pairs.PairMode.Enabled) return; // Disarm only after restoring the right local hero.
+            // Role changes also publish Lobby, even before the first launch of this process.
+            if (_armedSaveSlot < 0 || _armedSaveSlot == _interruptedSaveSlot) return;
             try
             {
                 var sentinel = GetMultiplayerSaveGuardSentinelPath();
                 if (System.IO.File.Exists(sentinel))
                     System.IO.File.Delete(sentinel);
+                _armedSaveSlot = -1;
             }
             catch
             {
@@ -130,60 +140,13 @@ namespace DeadCellsMultiplayerMod
                 if (!System.IO.File.Exists(sentinel))
                     return;
 
-                var slot = ResolveSaveSlotNumber(null);
-                try
+                var payload = System.IO.File.ReadAllText(sentinel);
+                var sep = payload.IndexOf('|');
+                if (sep > 0 && int.TryParse(payload.AsSpan(0, sep), out var slot) && slot >= 0)
                 {
-                    var payload = System.IO.File.ReadAllText(sentinel);
-                    var sep = payload.IndexOf('|');
-                    if (sep > 0 && int.TryParse(payload.AsSpan(0, sep), out var parsedSlot) && parsedSlot >= 0)
-                        slot = parsedSlot;
+                    _interruptedSaveSlot = slot;
+                    log?.Warning("[NetMod][SaveGuard] Interrupted launch for slot {Slot}. Keeping both backups until Playing.", slot);
                 }
-                catch
-                {
-                }
-
-                var live = GetMultiplayerSaveLivePath(slot);
-                var bak = live + ".bak";
-                var bak2 = live + ".bak2";
-                var source = System.IO.File.Exists(bak) ? bak : (System.IO.File.Exists(bak2) ? bak2 : null);
-
-                if (source == null)
-                {
-                    log?.Warning(
-                        "[NetMod][SaveGuard] Previous multiplayer launch crashed while reading slot {Slot}, but no backup exists yet. Save left untouched.",
-                        slot);
-                }
-                else
-                {
-                    try
-                    {
-                        if (System.IO.File.Exists(live))
-                        {
-                            var quarantine = live + ".corrupt-" + System.DateTime.UtcNow.ToString("yyyyMMddHHmmss");
-                            System.IO.File.Move(live, quarantine);
-                            log?.Warning("[NetMod][SaveGuard] Quarantined suspect save: {Path}", quarantine);
-                        }
-
-                        System.IO.File.Copy(source, live, overwrite: true);
-                        log?.Warning(
-                            "[NetMod][SaveGuard] Previous multiplayer launch crashed while reading slot {Slot}; restored the save from backup.",
-                            slot);
-                        try
-                        {
-                            MultiplayerModUI.lifeUI.MultiplayerUI.PushSystemMessage(
-                                "Multiplayer save was restored from backup after a crash.");
-                        }
-                        catch
-                        {
-                        }
-                    }
-                    catch (System.Exception ex)
-                    {
-                        log?.Warning("[NetMod][SaveGuard] restore failed: {Message}", ex.Message);
-                    }
-                }
-
-                try { System.IO.File.Delete(sentinel); } catch { }
             }
             catch (System.Exception ex)
             {

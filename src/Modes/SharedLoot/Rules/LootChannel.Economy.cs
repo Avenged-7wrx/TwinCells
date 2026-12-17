@@ -80,6 +80,20 @@ internal sealed partial class LootChannel
     }
     internal void ObserveMoney(long delta) => economy?.Observe(delta);
 
+    // A replay can change the bank after FlushUntil. Coalesce the entire drain.
+    // Never pass a cut, COMMIT or queued send, or spend a ninth send slot.
+    internal void FinishReceive()
+    {
+        if (Faulted || economy is not { ReceivedChange: true, Published: true } e) return;
+        bool slot = IdleSender && !sendRecut && !sendRecutAck && snapshot == null &&
+            immediateSends + previousBatch < LootWire.SendsPerFrame;
+        if (e.SendWallet(slot))
+        {
+            immediateSends++;
+            FlushPickupPacket?.Invoke();
+        }
+    }
+
     private sealed class Economy(LootChannel channel,ILootEffects effects,bool framed)
     {
         // Keep the original gain/debit order until the authoritative watermarks cover it.
@@ -93,6 +107,7 @@ internal sealed partial class LootChannel
         internal LootBank? Bank { get; private set; }
         internal bool Active { get; private set; }
         internal bool Published { get; private set; }
+        internal bool ReceivedChange { get; private set; }
         internal bool Applied(long revision) => hasWallet && !project && last.Revision == revision && count == 0;
         internal bool Ready { get; private set; }
         internal bool NeedsFrame => project || Ready && (publish || replayAfterDrain || sent < count);
@@ -130,7 +145,7 @@ internal sealed partial class LootChannel
 
         internal void ResetExchange()
         {
-            Published = Ready = publish = project = replayAfterDrain = false;
+            ReceivedChange = Published = Ready = publish = project = replayAfterDrain = false;
             sent = 0;
         }
 
@@ -188,6 +203,7 @@ internal sealed partial class LootChannel
                 if (charged != report.Debit)
                     channel.LogOverspend(member,report.Debit,charged);
             }
+            if (member == 2) ReceivedChange = true;
             publish = true;
             return true;
         }
@@ -213,11 +229,13 @@ internal sealed partial class LootChannel
             }
         }
 
-        internal bool SendWallet()
+        internal bool SendWallet(bool canSend = true)
         {
             if (!publish || !Ready || !channel.IsHost) return false;
             var w = Bank!.Wallet;
             if (!effects.ProjectMoney(w.Balance)) return false;
+            ReceivedChange = false;
+            if (!canSend) return false; // Keep publish set for the regular FIFO slice.
             publish = false;
             Published = true;
             if (channel.WriteWallet is { } write) write(WireScope,w);

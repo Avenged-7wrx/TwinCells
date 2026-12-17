@@ -30,6 +30,22 @@ public sealed partial class CoopSyncFixes
         [JsonProperty(DefaultValueHandling=DefaultValueHandling.Populate)] public bool? MobSyncDisabled=false;
         public int V=2,Generation,HighWatermark;public string Level;public double Seed,Frame;public long Epoch,Revision;
         public List<MobBirth> Entries=new();
+
+        // Only active host manifests use this index, under Gate. Entries are append-only,
+        // including retained deaths. Keep the first match as in the original ordered walk.
+        [JsonIgnore] private Dictionary<int,MobBirth> byId;
+        [JsonIgnore] private int indexed;
+        internal MobBirth FindHostBirth(int id)
+        {
+            byId??=new Dictionary<int,MobBirth>(Entries.Count);
+            while(indexed<Entries.Count)
+            {
+                var item=Entries[indexed];
+                byId.TryAdd(item.Id,item);
+                indexed++;
+            }
+            return byId.GetValueOrDefault(id);
+        }
     }
     private sealed class HostManifestStore
     {
@@ -85,7 +101,7 @@ public sealed partial class CoopSyncFixes
     private static void CaptureBirth(MobManifest manifest,Mob mob,int id,bool bootstrap,MapHistory history)
     {
         if(mob==null || id<=0)return;
-        foreach(var old in manifest.Entries)if(old.Id==id)
+        if(manifest.FindHostBirth(id) is { } old)
         {
             old.Bootstrap|=bootstrap;
             // Registration can precede native init. TryGetMobSyncId also visits here
@@ -109,7 +125,7 @@ public sealed partial class CoopSyncFixes
         var net=ModEntry._net;if(!__result || net==null || !net.IsHost || !HostManifests.TryGetValue(net,out var store))return;
         lock(Gate)
         {
-            if(store.Active==null || store.Active.Generation!=(int)Field("s_levelIdentityToken"))return;
+            if(store.Active==null || store.Active.Generation!=CsfMobLive.LevelIdentityToken())return;
             CaptureBirth(store.Active,mob,syncId,false,store.Current);
         }
     }
@@ -119,7 +135,7 @@ public sealed partial class CoopSyncFixes
         lock(Gate)
         {
             var active=store.Active;if(active==null || active.Generation!=generation)return;
-            foreach(var record in active.Entries)if(record.Id==id)
+            if(active.FindHostBirth(id) is { } record)
             {
                 var reward=MS.StoryFinisher(id,generation);
                 if(!record.Dead || (reward!=0 && record.StoryReward!=reward))

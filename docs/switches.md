@@ -79,6 +79,7 @@ canonical name an alias stands for; default; when it is read; effect. Order: as 
 | `COOP_FRAME_BOSSPART_DISABLE` | inner | 7 | CoopFrameFix | - | unset | install (part) | keeps the per-frame boss-part type test: the bossPart hot path is not installed |
 | `COOP_FRAME_AFFECT_DISABLE` | inner | 7 | CoopFrameFix | - | unset | install (part) | keeps the dynamic affect payload builder: the affect hot path is not installed |
 | `COOP_FRAME_POSGATE_DISABLE` | inner | 7 | CoopFrameFix | - | unset | install (part) | sends the position line on every hero update: the position gate is not installed |
+| `COOP_FRAME_GCROOT_DISABLE` | inner | 7 | CoopFrameFix | - | unset | install (part) | keeps DCCM's GC root table handling: the gcRoot receiver is not registered, the last dead slot SearchRoots leaves is not freed |
 | `COOP_FRAME_STATS` | inner | 7 | CoopFrameFix | - | unset (1 = on); test runs use the R kit value on both builds | install (part) | counters every 5 s; every 32nd affect payload is also built by the original and compared |
 | `TC_INVENTORY_DISABLE` | canonical | 8 | CoopInventoryFix | - | unset | install (ModuleHost) | part 8 installs nothing |
 | `COOP_PACK_INVENTORY_DISABLE` | alias | 8 | CoopInventoryFix | `TC_INVENTORY_DISABLE` | unset | install (ModuleHost) | pack row switch; switches the module off |
@@ -250,3 +251,20 @@ Part 27 reads these settings at startup. The game's Vibrations option also contr
 | `TC_DUALSENSE_TRIGGER_STRENGTH` | 4 | Choose 1–8 for ready skills. |
 | `TC_DUALSENSE_VIBRATION_STRENGTH` | 100 | Choose 0–100 percent. Zero disables custom motor output. |
 | `TC_DUALSENSE_XBOX_RUMBLE` | unset | Set to 1 to enable motor feedback on an identified physical Xbox pad with rumble. |
+| `TC_DUALSENSE_HAPTICS` | auto | Select auto, hd or motors. Motor mode silences the HD-only cues. |
+| `TC_DUALSENSE_MOVEMENT` | 1 | Set to 0 to mute movement and surface cues. |
+| `TC_DUALSENSE_ENVIRONMENT` | 1 | Set to 0 to mute doors, lifts, chests and traps. |
+| `TC_DUALSENSE_COMBAT` | 1 | Set to 0 to mute catalogue combat and skill cues. |
+| `TC_DUALSENSE_STATES` | 1 | Set to 0 to mute flask and status cues. |
+| `TC_DUALSENSE_WORLD` | 1 | Set to 0 to mute pickups, bosses, weather, trade and the opening scene. |
+| `TC_DUALSENSE_COOP` | 1 | Set to 0 to mute the partner-down signal and rescue feedback. |
+| `TC_DUALSENSE_WARNINGS` | 0 | Set to 1 to subscribe to aimed Archer and Runner wind-ups on HD. |
+| `TC_DUALSENSE_SOUND_HAPTICS` | 1 | Set to 0 to use synthesis for catalogue cues. |
+| `TC_DUALSENSE_SOUND_STEPS` | 1 | Set to 0 to mute step sounds in haptics. |
+| `TC_DUALSENSE_SOUND_LAND` | 1 | Set to 0 to mute landing sounds in haptics. |
+| `TC_DUALSENSE_SOUND_HITS` | 1 | Set to 0 to mute hit sounds in haptics. |
+| `TC_DUALSENSE_SOUND_EXPLOSIONS` | 1 | Set to 0 to mute explosion sounds in haptics. |
+| `TC_DUALSENSE_SOUND_OFFSET_MS` | 0 | Adjust onset trim by −100 to +100 ms. |
+
+VERIFIED in `src/Platform/Haptics/MotionHaptics.cs` (MotionSettings), `SoundBank.cs` (SoundSettings),
+`parts/27-Pad/DualSenseHooks.cs` (InstallFeedbackHooks) and `DualSenseWarnings.cs` (Aim).

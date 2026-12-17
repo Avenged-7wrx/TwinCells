@@ -204,7 +204,9 @@ public static partial class SharedLootFix1
     }
     static void Evidence(NetNode host,NetNode client,string dir)
     {
-        var h=Open(host);for(int i=0;i<2;i++)Observe(h.Native,GoldAt(4,1));h.Channel.Flush();
+        var h=Open(host);
+        h.Channel.TracePickups=true; // Capture the same receipts as the COOP_PROBE floor witness.
+        for(int i=0;i<2;i++)Observe(h.Native,GoldAt(4,1));h.Channel.Flush();
         var logs=Trace.Where(s=>s.StartsWith("author id=")).ToArray();
         var lines=Sent.Where(l=>l.StartsWith("LOOT_SPAWN|")).ToArray();
         var ids=lines.Select(l=>l.Split('|')[1]).ToArray();
@@ -221,6 +223,7 @@ public static partial class SharedLootFix1
             File.WriteAllText(Path.Combine(dir,name+".json"),JsonSerializer.Serialize(row));
         }
         Capture(true,"host-floor");EndRow();var c=Open(client);
+        c.Channel.TracePickups=true;
         foreach(var l in lines)c.Channel.Receive(c.Link,1,l);
         Capture(false,"client-floor");
         File.WriteAllLines(Path.Combine(dir,"client.log"),Trace.Where(s=>s.StartsWith("materialized id=")).Select(s=>"[SharedLoot] "+s));

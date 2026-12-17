@@ -79,17 +79,19 @@ namespace DeadCellsMultiplayerMod
                 reason = string.Empty;
                 try
                 {
-                    var rooms = new Dictionary<string, RoomNode>(StringComparer.Ordinal);
+                    var rooms = new Dictionary<string, RoomNode>(sync.Nodes.Count, StringComparer.Ordinal);
                     var all = target.all;
+                    var index = target.nodes;
                     if (all.length != sync.Nodes.Count || target.zLinkId != sync.ZLinkId || sync.ZLinkId < 0)
                         throw new InvalidOperationException("room count or Z-link counter differs");
-                    for (int i = 0; i < all.length; i++)
+                    for (int i = 0; i < sync.Nodes.Count; i++)
                     {
                         source = sync.Nodes[i];
                         room = all.getDyn(i) as RoomNode;
+                        var uid = room?.uid;
                         if (room == null || string.IsNullOrWhiteSpace(source?.Uid) ||
-                            room.uid?.ToString() != source.Uid || !rooms.TryAdd(source.Uid, room) ||
-                            !SameRoom(target.nodes.get(room.uid) as RoomNode, room))
+                            uid?.ToString() != source.Uid || !rooms.TryAdd(source.Uid, room) ||
+                            !SameRoom(index.get(uid) as RoomNode, room))
                             throw new InvalidOperationException("missing, duplicate or out-of-order room");
                     }
                     if (root == null || (sync.RootUid != null && !SameRoom(root, rooms[sync.RootUid])))

@@ -47,7 +47,7 @@ internal static partial class DualSenseHooks
             AppDomain.CurrentDomain.ProcessExit += ProcessExit;
     }
 
-    internal const int NativeFeedbackSteps = 56;
+    internal const int NativeFeedbackSteps = 157;
     // The feedback frame claims the stock route at this step, after the controller-result observer of step 0.
     internal const int StockHookStep = 1;
 
@@ -65,7 +65,7 @@ internal static partial class DualSenseHooks
         }
     }
 
-    internal static void InstallFeedbackHooks(PadFeedback features, int step)
+    internal static bool InstallFeedbackHooks(PadFeedback features, int step)
     {
         switch (step)
         {
@@ -148,13 +148,13 @@ internal static partial class DualSenseHooks
             case 25 when (features & PadFeedback.Triggers) != 0 && Active?.InstallSound == true:
                 HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(Hook_Manager), nameof(Hook_Manager.fillSoundBuffer)), (Hook_Manager.hook_fillSoundBuffer)AfterFill);
                 break;
-            case 26 when (features & PadFeedback.Triggers) != 0 && Active?.InstallSound == true:
+            case 26 when (features & PadFeedback.Triggers) != 0 && Active?.InstallMarkers == true:
                 HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(Hook_LevelAudio), nameof(Hook_LevelAudio.playEvent)), (Hook_LevelAudio.hook_playEvent)AfterSoundRequest);
                 break;
             case 27 when (features & PadFeedback.Triggers) != 0 && Active?.InstallSound == true:
                 HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(Hook_Grenade), nameof(Hook_Grenade.fixedUpdate)), (Hook_Grenade.hook_fixedUpdate)AroundGrenade);
                 break;
-            case 28 when (features & PadFeedback.Triggers) != 0 && Active?.InstallSound == true:
+            case 28 when (features & PadFeedback.Triggers) != 0 && Active?.InstallSoundMarkers == true:
                 HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(Hook_LevelAudio), nameof(Hook_LevelAudio.playEventAt)), (Hook_LevelAudio.hook_playEventAt)AfterWorldSound);
                 break;
             case 29 when (features & PadFeedback.Triggers) != 0 && Active?.InstallSound == true:
@@ -236,7 +236,312 @@ internal static partial class DualSenseHooks
             case 54 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
                 HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.inter.Hook_TreasureChest), nameof(dc.en.inter.Hook_TreasureChest.open)), (dc.en.inter.Hook_TreasureChest.hook_open)AroundChest);
                 break;
-            case 55 when (features & PadFeedback.Motors) != 0:
+            case 55 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.loot.Hook_Gem), nameof(dc.en.loot.Hook_Gem.pickUp)), (dc.en.loot.Hook_Gem.hook_pickUp)AroundGem);
+                TwinCells.Modes.SharedLoot.LootGateway.Observer = Active;
+                if (Active is { ObservePartners: true } feedback) ObserveParty(feedback);
+                break;
+            case 56 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.Hook_Hero), nameof(dc.en.Hook_Hero.applyItemPickEffect)), (dc.en.Hook_Hero.hook_applyItemPickEffect)AroundItemEffect);
+                break;
+            case 57 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.Hook_Hero), nameof(dc.en.Hook_Hero.onAfterPickItem)), (dc.en.Hook_Hero.hook_onAfterPickItem)AfterItemPickup);
+                break;
+            case 58 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.inter.Hook_UpgradeShrine), nameof(dc.en.inter.Hook_UpgradeShrine.onActivate)), (dc.en.inter.Hook_UpgradeShrine.hook_onActivate)AroundScroll);
+                break;
+            case 59 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.tool.atk.Hook_AttackData), nameof(dc.tool.atk.Hook_AttackData.init)), (dc.tool.atk.Hook_AttackData.hook_init)AfterAttackInit);
+                break;
+            case 60 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.Hook_Hero), nameof(dc.en.Hook_Hero.onPerfectParry)), (dc.en.Hook_Hero.hook_onPerfectParry)AfterParry);
+                break;
+            case 61 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.tool.weap.Hook_BaseShield), nameof(dc.tool.weap.Hook_BaseShield.onShieldCounterSuccessful)), (dc.tool.weap.Hook_BaseShield.hook_onShieldCounterSuccessful)AfterShieldCounter);
+                break;
+            case 62 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.mob.boss.Hook_KingsHand), nameof(dc.en.mob.boss.Hook_KingsHand.stompHit)), (dc.en.mob.boss.Hook_KingsHand.hook_stompHit)AroundStomp);
+                break;
+            case 63 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.loot.Hook_GoldOre), nameof(dc.en.loot.Hook_GoldOre.pickUp)), (dc.en.loot.Hook_GoldOre.hook_pickUp)AroundGold);
+                break;
+            case 64 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.loot.Hook_GenericCell), nameof(dc.en.loot.Hook_GenericCell.pickUp)), (dc.en.loot.Hook_GenericCell.hook_pickUp)AroundCell);
+                break;
+            case 65 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.tool.mainSkills.Hook_HealFlask), nameof(dc.tool.mainSkills.Hook_HealFlask.onStart)), (dc.tool.mainSkills.Hook_HealFlask.hook_onStart)AfterFlaskStart);
+                break;
+            case 66 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.tool.mainSkills.Hook_HealFlask), nameof(dc.tool.mainSkills.Hook_HealFlask.onCancel)), (dc.tool.mainSkills.Hook_HealFlask.hook_onCancel)BeforeFlaskCancel);
+                break;
+            case 67 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.tool.mainSkills.Hook_HealFlask), nameof(dc.tool.mainSkills.Hook_HealFlask.onEnd)), (dc.tool.mainSkills.Hook_HealFlask.hook_onEnd)AroundFlaskEnd);
+                break;
+            case 68 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.tool.mainSkills.Hook_CollectorFlask), nameof(dc.tool.mainSkills.Hook_CollectorFlask.onStart)), (dc.tool.mainSkills.Hook_CollectorFlask.hook_onStart)AfterCollectorStart);
+                break;
+            case 69 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.tool.mainSkills.Hook_CollectorFlask), nameof(dc.tool.mainSkills.Hook_CollectorFlask.onCancel)), (dc.tool.mainSkills.Hook_CollectorFlask.hook_onCancel)BeforeCollectorCancel);
+                break;
+            case 70 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.tool.mainSkills.Hook_CollectorFlask), nameof(dc.tool.mainSkills.Hook_CollectorFlask.onEnd)), (dc.tool.mainSkills.Hook_CollectorFlask.hook_onEnd)AroundCollectorEnd);
+                break;
+            case 71 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.pow.Hook__Heal), nameof(dc.pow.Hook__Heal.__constructor__)), (dc.pow.Hook__Heal.hook___constructor__)AfterHealCreated);
+                break;
+            case 72 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.pow.Hook_Heal), nameof(dc.pow.Hook_Heal.onEnd)), (dc.pow.Hook_Heal.hook_onEnd)BeforeHealEnd);
+                break;
+            case 73 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.Hook_Hero), nameof(dc.en.Hook_Hero.postUpdate)), (dc.en.Hook_Hero.hook_postUpdate)AfterLocalSample);
+                break;
+            case 74 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.Hook_Hero), nameof(dc.en.Hook_Hero.onFatalFallStart)), (dc.en.Hook_Hero.hook_onFatalFallStart)BeforeFatalFall);
+                break;
+            case 75 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.Hook_Hero), nameof(dc.en.Hook_Hero.onTeleportation)), (dc.en.Hook_Hero.hook_onTeleportation)BeforeRelocation);
+                break;
+            case 76 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.tool.mainSkills.Hook_DiveAttack), nameof(dc.tool.mainSkills.Hook_DiveAttack.onStart)), (dc.tool.mainSkills.Hook_DiveAttack.hook_onStart)AfterDiveStart);
+                break;
+            case 77 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.tool.mainSkills.Hook_DiveAttack), nameof(dc.tool.mainSkills.Hook_DiveAttack.onOwnerLand)), (dc.tool.mainSkills.Hook_DiveAttack.hook_onOwnerLand)AroundDiveImpact);
+                break;
+            case 78 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.tool.mainSkills.Hook_DiveAttack), nameof(dc.tool.mainSkills.Hook_DiveAttack.onEnd)), (dc.tool.mainSkills.Hook_DiveAttack.hook_onEnd)BeforeDiveEnd);
+                break;
+            case 79 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.tool.mainSkills.Hook_DiveAttack), nameof(dc.tool.mainSkills.Hook_DiveAttack.onCancel)), (dc.tool.mainSkills.Hook_DiveAttack.hook_onCancel)BeforeDiveCancel);
+                break;
+            case 80 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.Hook_Hero), nameof(dc.en.Hook_Hero.playClimbSfx)), (dc.en.Hook_Hero.hook_playClimbSfx)AroundHandContact);
+                break;
+            case 81 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.Hook_Hero), nameof(dc.en.Hook_Hero.stopClimbing)), (dc.en.Hook_Hero.hook_stopClimbing)AfterHandStop);
+                break;
+            case 82 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.Hook_Hero), nameof(dc.en.Hook_Hero.breakBreakableGround)), (dc.en.Hook_Hero.hook_breakBreakableGround)AroundFloor);
+                break;
+            case 83 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.inter.Hook_BreakableGround), nameof(dc.en.inter.Hook_BreakableGround.onDie)), (dc.en.inter.Hook_BreakableGround.hook_onDie)AfterFloorDeath);
+                break;
+            case 84 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.inter.Hook_VineLadder), nameof(dc.en.inter.Hook_VineLadder.onActivate)), (dc.en.inter.Hook_VineLadder.hook_onActivate)AroundVineUse);
+                break;
+            case 85 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.inter.Hook_VineLadder), nameof(dc.en.inter.Hook_VineLadder.activate)), (dc.en.inter.Hook_VineLadder.hook_activate)AroundVineGrowth);
+                break;
+            case 86 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.Hook_Hero), nameof(dc.en.Hook_Hero.onAffectChange)), (dc.en.Hook_Hero.hook_onAffectChange)AfterAffect);
+                break;
+            case 87 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.Hook_Hero), nameof(dc.en.Hook_Hero.curse)), (dc.en.Hook_Hero.hook_curse)AroundCurse);
+                break;
+            case 88 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.Hook_Hero), nameof(dc.en.Hook_Hero.reduceCurse)), (dc.en.Hook_Hero.hook_reduceCurse)AroundReduction);
+                break;
+            case 89 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.Hook_Hero), nameof(dc.en.Hook_Hero.endCurse)), (dc.en.Hook_Hero.hook_endCurse)AfterCurseEnd);
+                break;
+            case 90 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.Hook_Mob), nameof(dc.en.Hook_Mob.onDie)), (dc.en.Hook_Mob.hook_onDie)AroundMobDeath);
+                break;
+            case 91 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.tool.atk.Hook__AttackUtils), nameof(dc.tool.atk.Hook__AttackUtils.createFromDot)), (dc.tool.atk.Hook__AttackUtils.hook_createFromDot)AfterDot);
+                break;
+            case 92 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.mob.Hook_BackShield), nameof(dc.en.mob.Hook_BackShield.applyAttackResult)), (dc.en.mob.Hook_BackShield.hook_applyAttackResult)AroundBackGuard);
+                break;
+            case 93 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.mob.Hook_Earthquaker), nameof(dc.en.mob.Hook_Earthquaker.applyAttackResult)), (dc.en.mob.Hook_Earthquaker.hook_applyAttackResult)AroundEarthGuard);
+                break;
+            case 94 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.tool.weap.Hook_BaseShield), nameof(dc.tool.weap.Hook_BaseShield.onOwnerAttackResultReceived)), (dc.tool.weap.Hook_BaseShield.hook_onOwnerAttackResultReceived)AroundShieldResult);
+                break;
+            case 95 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.tool.weap.Hook_BaseShield), nameof(dc.tool.weap.Hook_BaseShield.onShieldBlock)), (dc.tool.weap.Hook_BaseShield.hook_onShieldBlock)AfterShieldBlock);
+                break;
+            case 96 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.Hook_Mob), nameof(dc.en.Hook_Mob.applyAttackResult)), (dc.en.Hook_Mob.hook_applyAttackResult)AroundTerminal);
+                break;
+            case 97 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.Hook_Hero), nameof(dc.en.Hook_Hero.onMobDeath)), (dc.en.Hook_Hero.hook_onMobDeath)AfterDeathNotice);
+                break;
+            case 98 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.tool.weap.Hook_FlameThrower), nameof(dc.tool.weap.Hook_FlameThrower.tick)), (dc.tool.weap.Hook_FlameThrower.hook_tick)AfterFlameTick);
+                break;
+            case 99 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.tool.weap.Hook_Lightning), nameof(dc.tool.weap.Hook_Lightning.tick)), (dc.tool.weap.Hook_Lightning.hook_tick)AfterLightningTick);
+                break;
+            case 100 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.tool.weap.Hook_WiggleWhip), nameof(dc.tool.weap.Hook_WiggleWhip.tick)), (dc.tool.weap.Hook_WiggleWhip.hook_tick)AfterChainTick);
+                break;
+            case 101 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.tool.Hook_Weapon), nameof(dc.tool.Hook_Weapon.playReleaseSfx)), (dc.tool.Hook_Weapon.hook_playReleaseSfx)AfterReleaseSfx);
+                break;
+            case 102 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.tool.skill.Hook_OldSkill), nameof(dc.tool.skill.Hook_OldSkill.playReleaseSfx)), (dc.tool.skill.Hook_OldSkill.hook_playReleaseSfx)AfterSkillReleaseSfx);
+                break;
+            case 103 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.tool.weap.sh.Hook_ThunderShield), nameof(dc.tool.weap.sh.Hook_ThunderShield.onShieldHolding)), (dc.tool.weap.sh.Hook_ThunderShield.hook_onShieldHolding)AroundElectricalHold);
+                break;
+            case 104 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.tool.weap.sh.Hook_ThunderShield), nameof(dc.tool.weap.sh.Hook_ThunderShield.onShieldReleased)), (dc.tool.weap.sh.Hook_ThunderShield.hook_onShieldReleased)AfterElectricalHold);
+                break;
+            case 105 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.tool.weap.Hook_LightningWhip), nameof(dc.tool.weap.Hook_LightningWhip.onExecute)), (dc.tool.weap.Hook_LightningWhip.hook_onExecute)AroundWhipSwing);
+                break;
+            case 106 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.tool.skill.Hook_OldSkill), nameof(dc.tool.skill.Hook_OldSkill.prepare)), (dc.tool.skill.Hook_OldSkill.hook_prepare)AfterChargePrepare);
+                break;
+            case 107 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.tool.skill.Hook_OldSkill), nameof(dc.tool.skill.Hook_OldSkill.execute)), (dc.tool.skill.Hook_OldSkill.hook_execute)BeforeChargeExecute);
+                break;
+            case 108 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.tool.skill.Hook_OldSkill), nameof(dc.tool.skill.Hook_OldSkill.resetCharge)), (dc.tool.skill.Hook_OldSkill.hook_resetCharge)AfterChargeReset);
+                break;
+            case 109 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.tool.skill.Hook_OldSkill), nameof(dc.tool.skill.Hook_OldSkill.onDispose)), (dc.tool.skill.Hook_OldSkill.hook_onDispose)BeforeChargeDispose);
+                break;
+            case 110 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.tool.Hook_Weapon), nameof(dc.tool.Hook_Weapon.interrupt)), (dc.tool.Hook_Weapon.hook_interrupt)AfterWeaponInterrupt);
+                break;
+            case 111 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.mob.Hook_Boss), nameof(dc.en.mob.Hook_Boss.setReady)), (dc.en.mob.Hook_Boss.hook_setReady)AroundBossReady);
+                break;
+            case 112 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.mob.Hook_Boss), nameof(dc.en.mob.Hook_Boss.bossLevelUp)), (dc.en.mob.Hook_Boss.hook_bossLevelUp)AroundBossLevel);
+                break;
+            case 113 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.mob.Hook_Boss), nameof(dc.en.mob.Hook_Boss.onDie)), (dc.en.mob.Hook_Boss.hook_onDie)AfterBossDeath);
+                break;
+            case 114 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.Hook_AmazonManager), nameof(dc.en.Hook_AmazonManager.onBossFightCinematicStarted)), (dc.en.Hook_AmazonManager.hook_onBossFightCinematicStarted)AfterLighthouseStart);
+                break;
+            case 115 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.Hook_AmazonManager), nameof(dc.en.Hook_AmazonManager.activateDeactivateAmazonsBossRoom)), (dc.en.Hook_AmazonManager.hook_activateDeactivateAmazonsBossRoom)AfterLighthouseActivation);
+                break;
+            case 116 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.Hook_AmazonManager), nameof(dc.en.Hook_AmazonManager.onAmazonDeath)), (dc.en.Hook_AmazonManager.hook_onAmazonDeath)AroundLighthouseDeath);
+                break;
+            case 117 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.Hook_AmazonManager), nameof(dc.en.Hook_AmazonManager.resetBossFightData)), (dc.en.Hook_AmazonManager.hook_resetBossFightData)AfterLighthouseReset);
+                break;
+            case 118 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.ltrap.Hook_Spikes), nameof(dc.en.ltrap.Hook_Spikes.goOut)), (dc.en.ltrap.Hook_Spikes.hook_goOut)AroundSpikes);
+                break;
+            case 119 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.ltrap.Hook_Shooter), nameof(dc.en.ltrap.Hook_Shooter.trigger)), (dc.en.ltrap.Hook_Shooter.hook_trigger)AroundTrapShot);
+                break;
+            case 120 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.ltrap.Hook_RotatingAxes), nameof(dc.en.ltrap.Hook_RotatingAxes.fixedUpdate)), (dc.en.ltrap.Hook_RotatingAxes.hook_fixedUpdate)AfterAxes);
+                break;
+            case 121 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.ltrap.Hook_RotatingBall), nameof(dc.en.ltrap.Hook_RotatingBall.fixedUpdate)), (dc.en.ltrap.Hook_RotatingBall.hook_fixedUpdate)AfterBall);
+                break;
+            case 122 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.ltrap.Hook_Spikes), nameof(dc.en.ltrap.Hook_Spikes.fixedUpdate)), (dc.en.ltrap.Hook_Spikes.hook_fixedUpdate)AfterFixedSpikes);
+                break;
+            case 123 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.level.disp.Hook_Cliff), nameof(dc.level.disp.Hook_Cliff.thunder)), (dc.level.disp.Hook_Cliff.hook_thunder)AroundWeather);
+                break;
+            case 124 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.level.disp.Hook_DookuArena), nameof(dc.level.disp.Hook_DookuArena.thunderSoundDelay)), (dc.level.disp.Hook_DookuArena.hook_thunderSoundDelay)AroundArena);
+                break;
+            case 125 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.gr.Hook_HolyRain), nameof(dc.en.gr.Hook_HolyRain.init)), (dc.en.gr.Hook_HolyRain.hook_init)AroundRain);
+                break;
+            case 126 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.inter.Hook_BigBell), nameof(dc.en.inter.Hook_BigBell.ring)), (dc.en.inter.Hook_BigBell.hook_ring)AroundBigBell);
+                break;
+            case 127 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.cine.Hook_GotoClockTower), nameof(dc.cine.Hook_GotoClockTower.update)), (dc.cine.Hook_GotoClockTower.hook_update)AroundClock);
+                break;
+            case 128 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.inter.elevator.Hook_MultiFloorElevator), nameof(dc.en.inter.elevator.Hook_MultiFloorElevator.onArrival)), (dc.en.inter.elevator.Hook_MultiFloorElevator.hook_onArrival)AroundBank);
+                break;
+            case 129 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.inter.npc.Hook_CollectorPanelNpc), nameof(dc.en.inter.npc.Hook_CollectorPanelNpc.onActivate)), (dc.en.inter.npc.Hook_CollectorPanelNpc.hook_onActivate)BeforeCollector);
+                break;
+            case 130 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.inter.npc.Hook_Blacksmith), nameof(dc.en.inter.npc.Hook_Blacksmith.onActivate)), (dc.en.inter.npc.Hook_Blacksmith.hook_onActivate)BeforeSmith);
+                break;
+            case 131 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.inter.npc.Hook_SmallBlacksmith), nameof(dc.en.inter.npc.Hook_SmallBlacksmith.onActivate)), (dc.en.inter.npc.Hook_SmallBlacksmith.hook_onActivate)BeforeSmallSmith);
+                break;
+            case 132 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.inter.npc.Hook_Blacksmith), nameof(dc.en.inter.npc.Hook_Blacksmith.openUI)), (dc.en.inter.npc.Hook_Blacksmith.hook_openUI)OpenForge);
+                break;
+            case 133 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.inter.npc.Hook_SmallBlacksmith), nameof(dc.en.inter.npc.Hook_SmallBlacksmith.openUI)), (dc.en.inter.npc.Hook_SmallBlacksmith.hook_openUI)OpenSmith);
+                break;
+            case 134 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.ui.Hook__CollectorPanel), nameof(dc.ui.Hook__CollectorPanel.__constructor__)), (dc.ui.Hook__CollectorPanel.hook___constructor__)BindCollector);
+                break;
+            case 135 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.ui.Hook__ForgeLegendary), nameof(dc.ui.Hook__ForgeLegendary.__constructor__)), (dc.ui.Hook__ForgeLegendary.hook___constructor__)BindLegendary);
+                break;
+            case 136 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.ui.Hook__ForgeUnderground), nameof(dc.ui.Hook__ForgeUnderground.__constructor__)), (dc.ui.Hook__ForgeUnderground.hook___constructor__)BindSmith);
+                break;
+            case 137 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.ui.Hook_CollectorPanel), nameof(dc.ui.Hook_CollectorPanel.onDispose)), (dc.ui.Hook_CollectorPanel.hook_onDispose)CloseCollector);
+                break;
+            case 138 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.ui.Hook_ForgeLegendary), nameof(dc.ui.Hook_ForgeLegendary.onDispose)), (dc.ui.Hook_ForgeLegendary.hook_onDispose)CloseLegendary);
+                break;
+            case 139 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.ui.Hook_ForgeUnderground), nameof(dc.ui.Hook_ForgeUnderground.onDispose)), (dc.ui.Hook_ForgeUnderground.hook_onDispose)CloseSmith);
+                break;
+            case 140 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.ui.Hook_CollectorPanel), nameof(dc.ui.Hook_CollectorPanel.tryInvest)), (dc.ui.Hook_CollectorPanel.hook_tryInvest)Invest);
+                break;
+            case 141 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.ui.Hook_ForgeLegendary), nameof(dc.ui.Hook_ForgeLegendary.onTryToInvest)), (dc.ui.Hook_ForgeLegendary.hook_onTryToInvest)Forge);
+                break;
+            case 142 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.tool.Hook_ItemMetaManager), nameof(dc.tool.Hook_ItemMetaManager.f_getIngameLootRatio)), (dc.tool.Hook_ItemMetaManager.hook_f_getIngameLootRatio)AfterRatio);
+                break;
+            case 143 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.ui.Hook_ForgeUnderground), nameof(dc.ui.Hook_ForgeUnderground.reforge)), (dc.ui.Hook_ForgeUnderground.hook_reforge)Reforge);
+                break;
+            case 144 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.tool.Hook_InventItem), nameof(dc.tool.Hook_InventItem.addAffix)), (dc.tool.Hook_InventItem.hook_addAffix)AfterQuality);
+                break;
+            case 145 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.Hook_Hero), nameof(dc.en.Hook_Hero.onEquipedItemsChange)), (dc.en.Hook_Hero.hook_onEquipedItemsChange)AfterEquipment);
+                break;
+            case 146 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.inter.Hook_ShopBooth), nameof(dc.en.inter.Hook_ShopBooth.buy)), (dc.en.inter.Hook_ShopBooth.hook_buy)Purchase);
+                break;
+            case 147 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.pr.Hook_Level), nameof(dc.pr.Hook_Level.attachSpecialEquipments)), (dc.pr.Hook_Level.hook_attachSpecialEquipments)AroundStartLevel);
+                break;
+            case 148 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.Hook_UsableBody), nameof(dc.en.Hook_UsableBody.onActivateHomunculus)), (dc.en.Hook_UsableBody.hook_onActivateHomunculus)AroundBody);
+                break;
+            case 149 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.cine.Hook__HomunculusAnal), nameof(dc.cine.Hook__HomunculusAnal.__constructor__)), (dc.cine.Hook__HomunculusAnal.hook___constructor__)AfterIntro);
+                break;
+            case 150 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.cine.Hook_HomunculusAnal), nameof(dc.cine.Hook_HomunculusAnal.update)), (dc.cine.Hook_HomunculusAnal.hook_update)AroundIntro);
+                break;
+            case 151 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.cine.Hook_HomunculusAnal), nameof(dc.cine.Hook_HomunculusAnal.spawnHero)), (dc.cine.Hook_HomunculusAnal.hook_spawnHero)AfterSpawn);
+                break;
+            case 152 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.cine.Hook_HomunculusAnal), nameof(dc.cine.Hook_HomunculusAnal.onDispose)), (dc.cine.Hook_HomunculusAnal.hook_onDispose)BeforeIntroDispose);
+                break;
+            case 153 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors) && Active?.Warnings == true:
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.Hook_Mob), nameof(dc.en.Hook_Mob.queueAttack)), (dc.en.Hook_Mob.hook_queueAttack)ObserveQueuedAttack);
+                break;
+            case 154 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors) && Active?.Warnings == true:
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.tool.skill.Hook_OldMobSkill), nameof(dc.tool.skill.Hook_OldMobSkill.prepareOnOwnerTarget)), (dc.tool.skill.Hook_OldMobSkill.hook_prepareOnOwnerTarget)AroundAimedAttack);
+                break;
+            case 155 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors) && Active?.Warnings == true:
+                HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.tool.skill.Hook_OldMobSkill), nameof(dc.tool.skill.Hook_OldMobSkill.prepare)), (dc.tool.skill.Hook_OldMobSkill.hook_prepare)AfterWindup);
+                break;
+            case 156 when (features & PadFeedback.Motors) != 0:
                 HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(Hook_OldSkill), nameof(Hook_OldSkill.interrupt)), (Hook_OldSkill.hook_interrupt)AfterSkillInterrupt);
                 break;
             case NativeFeedbackSteps:
@@ -253,7 +558,10 @@ internal static partial class DualSenseHooks
                 HookHub.Patch(ModuleId.Pad, harmony, revived, postfix: HookHub.Postfix(typeof(DualSenseHooks), nameof(AfterRevived)));
                 break;
             }
+            default:
+                return false;
         }
+        return true;
     }
 
     internal static void Frame(double dt)
@@ -267,10 +575,39 @@ internal static partial class DualSenseHooks
 
     internal static void Uninstall() => StopFeedback(waitForWorker: true);
 
+    // A triggers-only process can reach CLR shutdown without ever loading
+    // the co-op transport. Resolve ModEntry and the typed callbacks only
+    // for a subscription which actually observed the partner.
+    private static int s_partyObserved;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ObserveParty(DualSenseFeedback feedback)
+    {
+        Volatile.Write(ref s_partyObserved, 1);
+        ModEntry.LocalView = feedback.PartnerView;
+        ModEntry.LocalDownEdge = feedback.PartnerEdge;
+        ModEntry.LocalCorpse = feedback.PartnerRoom;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ForgetParty()
+    {
+        ModEntry.LocalView = null;
+        ModEntry.LocalDownEdge = null;
+        ModEntry.LocalCorpse = null;
+    }
+
+    internal static void ClearObservers()
+    {
+        DeadCellsMultiplayerMod.Interaction.InteractionSync.LocalLiftRequested = null;
+        TwinCells.Modes.SharedLoot.LootGateway.Observer = null;
+        if (Interlocked.Exchange(ref s_partyObserved, 0) != 0) ForgetParty();
+    }
+
     private static void StopFeedback(bool waitForWorker)
     {
         DualSenseExitPump.Stop();
-        DeadCellsMultiplayerMod.Interaction.InteractionSync.LocalLiftRequested = null;
+        ClearObservers();
         DualSenseOutput[] pending;
         lock (RetiringOutputs)
         {
@@ -622,13 +959,15 @@ internal static partial class DualSenseHooks
         if (feedback == null || feedback.InLanding) { orig(self, height); return; }
         var previous = s_contact;
         s_contact = new() { Family = feedback.SoundOwner?.Sound.Enabled == true ? SoundFamily.Land : SoundFamily.None };
+        feedback.ClearImpact();
         feedback.InLanding = true;
         ContactScope contact;
         try { orig(self, height); contact = s_contact; }
         finally { feedback.InLanding = false; s_contact = previous; }
         try
         {
-            if (height > 0 && double.IsFinite(height) && feedback.LocalMovement(self) is { } motion && !feedback.OnLift(self, motion))
+            if (!feedback.ReplaceLanding(self) && height > 0 && double.IsFinite(height) &&
+                feedback.LocalMovement(self) is { } motion && !feedback.OnLift(self, motion))
                 FinishContact(feedback, motion, contact, height, true);
         }
         catch (Exception e) { feedback.Fault(e); }
@@ -660,35 +999,44 @@ internal static partial class DualSenseHooks
     {
         var feedback = Active;
         int before = 0, maximum = 0;
+        bool dot = false;
+        dc.DamageType.Indexes kind = default;
         if (feedback != null)
         {
             try
             {
-                if (feedback.LocalHero(self))
+                dot = feedback.TakeDot(self, attack, out kind);
+                if (dot || feedback.LocalHero(self))
                 {
                     before = self.life;
-                    maximum = self.maxLife;
+                    if (!dot) maximum = self.maxLife;
                 }
                 else feedback.OtherHeroDamage();
             }
-            catch (Exception e) { feedback.Fault(e); }
+            catch (Exception e) { dot = false; feedback.Fault(e); }
         }
-        if (maximum <= 0)
+        if (!dot && maximum <= 0)
         {
             orig(self, attack);
             return;
         }
         var previous = feedback!.DamageEvent;
         var previousHero = feedback.DamageHero;
+        bool previousShock = feedback.ShockContact;
+        feedback.ShockContact = false;
         feedback.DamageHero = self;
         feedback.DamageEvent = (true, false, false, 0, 0, null);
         try
         {
             orig(self, attack);
-            try { feedback.Hurt(before, maximum, self, attack); }
+            try
+            {
+                if (dot) feedback.EndDot(self, kind, before);
+                else feedback.Hurt(before, maximum, self, attack);
+            }
             catch (Exception e) { feedback.Fault(e); }
         }
-        finally { feedback.DamageEvent = previous; feedback.DamageHero = previousHero; }
+        finally { feedback.DamageEvent = previous; feedback.DamageHero = previousHero; feedback.ShockContact = previousShock; }
     }
 
     private static void AroundHurtFeedback(Hook_Hero.orig_damageFeedback orig, Hero self, AttackData attack, double share)
@@ -762,12 +1110,12 @@ internal static partial class DualSenseHooks
         catch (Exception e) { feedback.Fault(e); }
     }
 
-    private static void AfterRevived()
+    private static void AfterRevived(NetNode __0)
     {
         var feedback = Active;
         if (feedback == null)
             return;
-        try { feedback.LifeChanged(Game.Class.ME?.hero, false); }
+        try { feedback.LifeChanged(Game.Class.ME?.hero, false, __0); }
         catch (Exception e) { feedback.Fault(e); }
     }
 

@@ -26,11 +26,14 @@ namespace DeadCellsMultiplayerMod
                 ZLinkId = graph.zLinkId
             };
 
-            var seenUids = new HashSet<string>(StringComparer.Ordinal);
             var all = graph.all;
+            int length = all?.length ?? 0;
+            int count = System.Math.Clamp(length, 0, MaxRemoteLevelGraphNodes);
+            sync.Nodes.EnsureCapacity(count);
+            var seenUids = new HashSet<string>(count, StringComparer.Ordinal);
             if (all != null)
             {
-                for (int i = 0; i < all.length; i++)
+                for (int i = 0; i < length; i++)
                 {
                     TryCaptureLevelGraphNode(all.getDyn(i), sync, seenUids);
                 }
@@ -131,7 +134,7 @@ namespace DeadCellsMultiplayerMod
             if (nodes == null)
                 return result;
 
-            for (int i = 0; i < nodes.length; i++)
+            for (int i = 0, count = nodes.length; i < count; i++)
             {
                 try
                 {
@@ -156,7 +159,7 @@ namespace DeadCellsMultiplayerMod
             if (npcs == null)
                 return result;
 
-            for (int i = 0; i < npcs.length; i++)
+            for (int i = 0, count = npcs.length; i < count; i++)
             {
                 try
                 {
@@ -177,7 +180,7 @@ namespace DeadCellsMultiplayerMod
             if (zLinks == null)
                 return result;
 
-            for (int i = 0; i < zLinks.length; i++)
+            for (int i = 0, count = zLinks.length; i < count; i++)
             {
                 try
                 {
@@ -262,9 +265,11 @@ namespace DeadCellsMultiplayerMod
                 target.all = (ArrayObj)ArrayUtils.CreateDyn().array;
                 target.zLinkId = sync.ZLinkId;
 
-                var byUid = new Dictionary<string, RoomNode>(StringComparer.Ordinal);
-                var syncByUid = new Dictionary<string, LevelGraphNodeSync>(StringComparer.Ordinal);
-                var orderedNodes = new List<RoomNode>(sync.Nodes.Count);
+                var byUid = new Dictionary<string, RoomNode>(sync.Nodes.Count, StringComparer.Ordinal);
+                // Both map passes use the original host UID, even if a native setter
+                // subsequently changes the room. Keep one Haxe string per imported UID.
+                var syncByUid = new Dictionary<string, (LevelGraphNodeSync Source, dc.String Key)>(
+                    sync.Nodes.Count, StringComparer.Ordinal);
 
                 for (int i = 0; i < sync.Nodes.Count; i++)
                 {
@@ -276,9 +281,11 @@ namespace DeadCellsMultiplayerMod
                         continue;
 
                     var ctorGroup = src.Group;
-                    var node = new RoomNode(src.RType.AsHaxeString(), Ref<int>.From(ref ctorGroup), target, null);
-                    node.uid = src.Uid.AsHaxeString();
-                    node.rType = src.RType.AsHaxeString();
+                    var type = src.RType.AsHaxeString();
+                    var node = new RoomNode(type, Ref<int>.From(ref ctorGroup), target, null);
+                    var key = src.Uid.AsHaxeString();
+                    node.uid = key;
+                    node.rType = type;
                     node.group = src.Group;
                     node.id = src.Id;
                     node.flags = src.Flags;
@@ -309,7 +316,7 @@ namespace DeadCellsMultiplayerMod
                         }
 
                         // Keep payload fields authoritative even if native forceTemplate mutates them.
-                        node.rType = src.RType.AsHaxeString();
+                        node.rType = type;
                         node.group = src.Group;
                     }
 
@@ -332,12 +339,11 @@ namespace DeadCellsMultiplayerMod
 
                     ApplyLevelGraphGenData(node, src.GenData);
 
-                    orderedNodes.Add(node);
                     byUid[src.Uid] = node;
-                    syncByUid[src.Uid] = src;
+                    syncByUid[src.Uid] = (src, key);
                 }
 
-                var earlyAll = ArrayUtils.CreateDyn();
+                var earlyAll = (ArrayObj)ArrayUtils.CreateDyn().array;
                 var earlyNodes = new StringMap();
                 for (int i = 0; i < sync.Nodes.Count; i++)
                 {
@@ -346,10 +352,10 @@ namespace DeadCellsMultiplayerMod
                         continue;
                     if (!byUid.TryGetValue(src.Uid, out var node))
                         continue;
-                    earlyAll.array.pushDyn(node);
-                    earlyNodes.set(src.Uid.AsHaxeString(), node);
+                    earlyAll.pushDyn(node);
+                    earlyNodes.set(syncByUid[src.Uid].Key, node);
                 }
-                target.all = (ArrayObj)earlyAll.array;
+                target.all = earlyAll;
                 target.nodes = earlyNodes;
 
                 for (int i = 0; i < sync.Nodes.Count; i++)
@@ -388,7 +394,7 @@ namespace DeadCellsMultiplayerMod
                     string? childDoorId = null;
                     if (syncByUid.TryGetValue(src.ParentUid, out var parentSrc))
                     {
-                        if (TryFindZLinkSync(parentSrc.ZLinks, src.Uid, out var parentToChild))
+                        if (TryFindZLinkSync(parentSrc.Source.ZLinks, src.Uid, out var parentToChild))
                         {
                             parentDoorId = parentToChild.DoorId;
                             if (parentToChild.ContentClue.HasValue)
@@ -424,8 +430,12 @@ namespace DeadCellsMultiplayerMod
                     if (!byUid.TryGetValue(src.Uid, out var node))
                         continue;
 
-                    node.children = BuildRoomNodeArrayByUid(src.ChildrenUids, byUid);
-                    node.zChildren = BuildRoomNodeArrayByUid(src.ZChildrenUids, byUid);
+                    // RoomNode creates its own arrays. Keep an empty one only if the
+                    // host also expects it empty and native parent/door setup left it so.
+                    if (src.ChildrenUids is { Count: > 0 } || node.children?.length != 0)
+                        node.children = BuildRoomNodeArrayByUid(src.ChildrenUids, byUid);
+                    if (src.ZChildrenUids is { Count: > 0 } || node.zChildren?.length != 0)
+                        node.zChildren = BuildRoomNodeArrayByUid(src.ZChildrenUids, byUid);
                 }
 
                 for (int i = 0; i < sync.Nodes.Count; i++)
@@ -442,7 +452,7 @@ namespace DeadCellsMultiplayerMod
                         node.subTeleportTo = null;
                 }
 
-                var rebuiltAll = ArrayUtils.CreateDyn();
+                var rebuiltAll = (ArrayObj)ArrayUtils.CreateDyn().array;
                 var rebuiltNodes = new StringMap();
                 for (int i = 0; i < sync.Nodes.Count; i++)
                 {
@@ -452,11 +462,11 @@ namespace DeadCellsMultiplayerMod
                     if (!byUid.TryGetValue(src.Uid, out var node))
                         continue;
 
-                    rebuiltAll.array.pushDyn(node);
-                    rebuiltNodes.set(src.Uid.AsHaxeString(), node);
+                    rebuiltAll.pushDyn(node);
+                    rebuiltNodes.set(syncByUid[src.Uid].Key, node);
                 }
 
-                target.all = (ArrayObj)rebuiltAll.array;
+                target.all = rebuiltAll;
                 target.nodes = rebuiltNodes;
 
                 if (!string.IsNullOrWhiteSpace(sync.RootUid) && byUid.TryGetValue(sync.RootUid, out var explicitRoot))
@@ -729,9 +739,9 @@ namespace DeadCellsMultiplayerMod
 
         private static ArrayObj BuildRoomNodeArrayByUid(List<string>? orderedUids, Dictionary<string, RoomNode> byUid)
         {
-            var arr = ArrayUtils.CreateDyn();
+            var arr = (ArrayObj)ArrayUtils.CreateDyn().array;
             if (orderedUids == null)
-                return (ArrayObj)arr.array;
+                return arr;
 
             for (int i = 0; i < orderedUids.Count; i++)
             {
@@ -741,10 +751,10 @@ namespace DeadCellsMultiplayerMod
                 if (!byUid.TryGetValue(uid, out var node))
                     continue;
 
-                arr.array.pushDyn(node);
+                arr.pushDyn(node);
             }
 
-            return (ArrayObj)arr.array;
+            return arr;
         }
     }
 }

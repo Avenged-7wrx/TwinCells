@@ -20,6 +20,24 @@ namespace TwinCells.Tests.Parts.G10
 {
     public static class Scenarios
     {
+        // Each ReceiptRig measures the full and added cost of its hooks after its own warmup.
+        internal static IEnumerable<(string Id, Action<Sc> Body)> ReceiptCases()
+        {
+            yield return ("dualsense-pickups", DualSenseLiveCases.PickupCues);
+            yield return ("dualsense-counters", DualSenseLiveCases.CounterCues);
+            yield return ("dualsense-flask", DualSenseLiveCases.FlaskCues);
+            yield return ("dualsense-traversal", DualSenseLiveCases.Traversal);
+            yield return ("dualsense-states", DualSenseLiveCases.States);
+            yield return ("dualsense-contacts", DualSenseLiveCases.Contacts);
+            yield return ("dualsense-channels", DualSenseLiveCases.Channels);
+            yield return ("dualsense-encounters", DualSenseLiveCases.Encounters);
+            yield return ("dualsense-warnings", DualSenseLiveCases.Warnings);
+            yield return ("dualsense-partners", DualSenseLiveCases.Partners);
+            yield return ("dualsense-intro", DualSenseLiveCases.Intro);
+            yield return ("dualsense-trade", DualSenseLiveCases.Trade);
+            yield return ("dualsense-weather", DualSenseLiveCases.Weather);
+        }
+
         public static IEnumerable<(string Id, Action<Sc> Body)> All()
         {
             yield return ("order", Order);
@@ -75,6 +93,8 @@ namespace TwinCells.Tests.Parts.G10
             yield return ("dualsense-doors", DualSenseLiveCases.Doors);
             yield return ("dualsense-lifts", DualSenseLiveCases.Lifts);
             yield return ("dualsense-world", DualSenseLiveCases.WorldCues);
+            foreach (var receipt in ReceiptCases())
+                yield return receipt;
             yield return ("dualsense-late-world", DualSenseLiveCases.LateWorld);
             yield return ("qa-frame", QaFrame);
             yield return ("qa-frame-refused", sc => QaRefused(sc, "CoopDiag@frame", "CoopDiag has no frame forwarding"));
@@ -166,12 +186,16 @@ namespace TwinCells.Tests.Parts.G10
             int health = Subscriptions("InstallHealthHooks");
             int summons = Subscriptions("InstallMushroomHook");
             int damage = Subscriptions("InstallDamageHook");
-            sc.Equal(11, health, "host health writers and spawn boundaries");
+            // P14 adds the two world snapshot hooks to the eleven health and spawn hooks.
+            sc.Equal(13, health, "host health writers, spawn boundaries and world snapshots");
+            var healthBody = Il.Read(HookMethod("InstallHealthHooks"));
+            foreach (string handler in new[] { "WriteWorldHealth", "ReadWorldHealth" })
+                sc.Equal(1, healthBody.Count(i => i.Method?.Name == handler), "one host snapshot handler for " + handler);
             sc.Equal(1, summons, "one non-mob summon hook on each peer with host scaling");
             sc.Equal(1, damage, "one Hard damage hook");
             foreach (var (level, host, client) in new[]
             {
-                (CoopDifficulty.Easy, 0, 0), (CoopDifficulty.Normal, 12, 1), (CoopDifficulty.Hard, 13, 2),
+                (CoopDifficulty.Easy, 0, 0), (CoopDifficulty.Normal, 14, 1), (CoopDifficulty.Hard, 15, 2),
             })
             {
                 int damageCount = CoopDifficultyHooks.NeedsDamageHook(level) ? damage : 0;
@@ -1174,28 +1198,42 @@ namespace TwinCells.Tests.Parts.G10
             sc.Equal(5, hub.Count(l => l.StartsWith("transpiler report", StringComparison.Ordinal)), "five reports, none from part 16 alone (it failed before its report)");
         }
 
-        // ------------------------------------------------------------ adoption (1.4 item 8)
+        // P12: the direct installer is SteamInvite's worker parent. A concurrent Harmony owner
+        // must keep its patch, even when the transaction rolls back.
+        private static void DirectPrefix() =>
+            new Harmony(WorkerParentOwner).Patch(Targets.Named("Direct"), prefix: new HarmonyMethod(typeof(Patches).GetMethod(nameof(Patches.PDirect))));
+
+        private static string AdoptedPrefix => "^CoopSteamInviteFix adopted prefix " + K(Targets.Named("Direct")) + " " +
+            Regex.Escape(WorkerParentOwner) + "::" + MK(typeof(Patches), nameof(Patches.PDirect)) + " \\(installed outside HookHub during its transaction\\)$";
+
         private static void Adoption(Sc sc, bool fail)
         {
-            World.PlanFor(12).AfterInit = e =>
+            var unrelated = new Harmony("twincells.g10.direct");
+            World.PlanFor(18).AfterInit = e =>
             {
-                new Harmony("twincells.g10.direct").Patch(Targets.Named("Direct"), prefix: new HarmonyMethod(typeof(Patches).GetMethod(nameof(Patches.PDirect))));
+                DirectPrefix();
                 if (fail)
-                    throw new InvalidOperationException("stub Network failed after a direct patch");
+                {
+                    unrelated.Patch(Targets.Named("X2"), prefix: new HarmonyMethod(typeof(Patches).GetMethod(nameof(Patches.PX))));
+                    throw new InvalidOperationException("stub SteamInvite failed after a direct patch");
+                }
             };
             sc.Install();
-            sc.One(sc.Hub(), "^CoopNetworkFixes adopted prefix " + K(Targets.Named("Direct")) + " twincells\\.g10\\.direct::" + MK(typeof(Patches), nameof(Patches.PDirect)) + " \\(installed outside HookHub during its transaction\\)$", "the adoption line");
+            sc.One(sc.Hub(), AdoptedPrefix, "the adoption line");
             if (!fail)
             {
-                ExpectTerminals(sc, Defaults(new Dictionary<int, string> { [12] = Installed(12, 2, 0, 0, 1) }));
+                ExpectTerminals(sc, Defaults(new Dictionary<int, string> { [18] = Installed(18, 2, 0, 0, 1) }));
                 ExpectSummary(sc, Sum(harmonyDelta: 1, adopted: 1));
                 sc.Equal(5, Call(Targets.Named("Direct"), 1), "the adopted patch stays");
                 sc.Equal(1, World.ExtraHits, "and runs");
             }
             else
             {
-                ExpectTerminals(sc, Defaults(new Dictionary<int, string> { [12] = Failed(12, "stub Network failed after a direct patch", "rollback complete \\(2/2 steps\\)") }));
+                ExpectTerminals(sc, Defaults(new Dictionary<int, string> { [18] = Failed(18, "stub SteamInvite failed after a direct patch", "rollback complete \\(2/2 steps\\)") }));
                 sc.True(!Patched(Targets.Named("Direct")), "the adopted patch is rolled back with the module");
+                sc.None(sc.Hub(), " adopted .* " + Regex.Escape(unrelated.Id) + "::", "a foreign owner is never adopted");
+                sc.True(Patched(Targets.Named("X2"), unrelated.Id), "the foreign prefix survives the rollback");
+                unrelated.UnpatchSelf();
             }
         }
 
@@ -1282,7 +1320,17 @@ namespace TwinCells.Tests.Parts.G10
             sc.Advance(2);
             ModuleHost.Frame(0.016);
             var key = Regex.Escape("CoopCorpseRotationFix/prefix/" + HookHub.TargetKey(Targets.Of(1)) + "/" + HookHub.MethodKey(typeof(Patches).GetMethod("P01")!));
-            sc.One(sc.Hub(), "^hits (.* )?" + key + "=\\+3( .*)?$", "the 5-s delta line (3 calls)");
+            if (probe)
+                sc.One(sc.Hub(), "^hits (.* )?" + key + "=\\+3( .*)?$", "the 5-s delta line (3 calls)");
+            else
+            {
+                // The two Frame calls above also invoke each of the five frame stubs' counted targets.
+                sc.Equal(3L, PatchCounters.Read(1), "three explicit calls");
+                foreach (int row in new[] { 18, 19, 21, 22, 27 })
+                    sc.Equal(2L, PatchCounters.Read(row), "two frame calls for row " + row);
+                sc.One(sc.Hub(), "^hits changed=6 total=13$", "the 5-s player summary (3 explicit + 10 frame calls)");
+                sc.None(sc.Hub(), "^hits .*?=\\+", "no per-key lines for players");
+            }
             if (probe)
                 sc.One(sc.Hub(), "^mob alias observer post-start notifications=3 generation=15 canCertify=False channelFallbacks=2$", "observer delta and channel fallback count");
             else
@@ -1489,7 +1537,7 @@ namespace TwinCells.Tests.Parts.G10
         // module back through HookHub (every adopted record) and checks that no patch of the worker's owner is left. The
         // worker's InitializeParent runs once per process, so install-once-switch switches row 18 off (TC_STEAM_INVITE_DISABLE)
         // instead of row 3. Steam is never called (no lobby, no overlay, no native steam_api64 load).
-        private const string WorkerParentOwner = "local.deadcells.steaminvite.parent.1";
+        internal const string WorkerParentOwner = "local.deadcells.steaminvite.parent.1";
 
         private static IReadOnlyList<string>? ReadDllResource(string name)
         {
@@ -1955,6 +2003,10 @@ namespace TwinCells.Tests.Parts.G10
         // HookHub.Unpatch; REFRESH (LobbyRefresh.Boot, the explicit step before CAP) and CAP install; COLOR refuses without
         // COOP_SYNC_DISABLE_COLORS=1 before any patch. Part 10's five gates are built in row 10's call with the reviewed Sink (gap G2-B8-1).
         // install-once-switch switches part 7 off by its canonical switch and part 10 by its alias.
+        // M2 B11 GC2: part 7 also installs its GC root tail repair, a DCCM IOnNativeEvent receiver (Priority -9998, right after
+        // HashlinkObjManager's SearchRoots; its HashlinkSharp.dll check is the same EnvironmentPins.FileMatches as the callback
+        // finalization's). It patches nothing, so part 7 keeps four Harmony records (M2 B11 GC's prefix on Native.GcScanManagedRef was
+        // never called: the JIT inlines that method into DCCM's native GC hook).
         private const string CallbackOwner = "CoopFrameFix.CallbackFinalization.20261110";
         private const string BossPartOwner = "CoopFrameFix.HotPaths.20261110.BossPart";
         private const string AffectOwner = "CoopFrameFix.HotPaths.20261110.Affect";
@@ -2003,6 +2055,9 @@ namespace TwinCells.Tests.Parts.G10
             var pos = FramePosTargets();
             sc.True(!OwnersOn(pos[0], "postfix").Contains(PosGateOwner), "forced sends are invalidated directly");
             sc.True(!OwnersOn(pos[1], "prefix").Contains(PosGateOwner), "position admission runs once in TickSend");
+            // M2 B11 GC2: the GC root tail receiver (no Harmony record; registered in ModCore's EventSystem)
+            sc.True(global::GcRootTail.Ready && !global::GcRootTail.Disabled && global::GcRootTail.InitializationError == null, "part 7's GC root tail repair is ready: error " + (global::GcRootTail.InitializationError ?? "none"));
+            sc.True(ModCore.Events.EventSystem.FindReceivers<ModCore.Events.Interfaces.IOnNativeEvent>().Count(r => r.GetType().DeclaringType == typeof(global::GcRootTail) && ((ModCore.Events.IEventReceiver)r).Priority == -9998) == 1, "part 7's GC root tail receiver is registered once with Priority -9998");
             sc.Equal(4, lines.Count(l => l.StartsWith("07\t", O) && l.Contains("\tinstalled\t", O)), "part 7's four installed records");
             sc.True(lines.All(l => !l.StartsWith("07\t", O) || !l.Contains("\tnative\t", O)), "part 7 holds no native record (the render subscription failed before it was made)");
             sc.True(global::CallbackFinalization.Ready && !global::CallbackFinalization.Disabled && global::CallbackFinalization.InitializationError == null, "part 7's callback finalization is ready (its HashlinkSharp.dll check passed): error " + (global::CallbackFinalization.InitializationError ?? "none"));
@@ -2435,7 +2490,8 @@ namespace TwinCells.Tests.Parts.G10
             expect[27] = switchOne ? Off(27, "COOP_PACK_PAD_DISABLE", "TC_PAD_DISABLE") : "^" + P(27) + " " + Ver(27) + " failed: Object reference not set to an instance of an object\\.; rollback complete \\(0/0 steps\\)$";
             expect[29] = switchOne ? Off(29, "TC_REVIVE_COST_DISABLE", null) : "^" + P(29) + " " + Ver(29) + " installed in \\d+ ms: harmony=4 transpilers=0 hooks=0 adopted=0$";
             // M1 B8a: part 7 installs four Harmony patches (its player colours fail at their native subscription offline and the entry
-            // swallows it, as in Alpha2); part 10 installs REFRESH (3) and CAP (6); its UI undid its own patches, COLOR refused
+            // swallows it, as in Alpha2); part 10 installs REFRESH (3) and CAP (6); its UI undid its own patches, COLOR refused.
+            // M2 B11 GC2: part 7's GC root tail receiver is no Harmony patch (four)
             expect[7] = switchOne ? Off(7, "TC_FRAME_DISABLE", null) : "^" + P(7) + " " + Ver(7) + " installed in \\d+ ms: harmony=4 transpilers=0 hooks=0 adopted=0$";
             expect[10] = switchOne ? Off(10, "COOP_PACK_LOBBY_DISABLE", "TC_LOBBY_DISABLE") : "^" + P(10) + " " + Ver(10) + " installed in \\d+ ms: harmony=9 transpilers=0 hooks=0 adopted=0$";
             // M1 B8b: part 28 installs five Harmony patches; part 30 fails closed offline at its first native subscription (the GameProxy
@@ -2592,6 +2648,7 @@ namespace TwinCells.Tests.Parts.G10
                 var left = Harmony.GetAllPatchedMethods().Where(mm => Patched(mm, WorkerParentOwner)).Select(mm => HookHub.TargetKey(mm)).ToList();
                 sc.True(left.Count == 0, "no patch of " + WorkerParentOwner + " left: " + string.Join(", ", left));
                 // M1 B8a: parts 7 and 10 roll back first, through HookHub (their prefixes share NetNode.HandleLine and ModEntry.OnFrameUpdate with parts 8 and 3, 4, 23, whose "nothing left" checks follow) (4 steps; part 10's records: its UI's own undone ones are no-op steps)
+                // M2 B11 GC2: part 7 has 4 steps again (its GC root tail receiver is outside the HookHub journal and stays registered)
                 var rb7 = HookHub.Rollback(ModuleId.Frame);
                 sc.True(rb7.Complete && rb7.Steps == 4 && rb7.Done == 4, "part 7 rolls back: " + rb7.Text);
                 var rb10 = HookHub.Rollback(ModuleId.Lobby);
@@ -2768,16 +2825,26 @@ namespace TwinCells.Tests.Parts.G10
         /// still committed (adoption), so the adopted patch is rolled back with the rest of the module.</summary>
         private static void GameInitAdoptThenThrow(Sc sc)
         {
-            World.PlanFor(16).GameInit = e =>
+            // Only row 18 owns direct patches. Defer that stub for this test so the real
+            // game-init transaction reopens its journal. Run it alone to keep G16 unshared.
+            var table = sc.Table().ToArray();
+            var row = ModuleTable.Row(ModuleId.SteamInvite);
+            table[row.Number - 1] = new ModuleRow(row.Id, row.Version, ModuleEvents.GameInit, row.WireRelevant, ctx =>
             {
-                new Harmony("twincells.g10.direct").Patch(Targets.Named("Direct"), prefix: new HarmonyMethod(typeof(Patches).GetMethod(nameof(Patches.PDirect))));
+                var entry = new StubEntry(ctx);
+                return new ModuleInstance(entry, entry.Initialize, gameInit: entry.OnGameInit);
+            });
+            World.PlanFor(18).GameInit = e =>
+            {
+                DirectPrefix();
                 throw new InvalidOperationException("stub game init failed after a direct patch");
             };
-            sc.Install();
+            sc.Install(table, 18);
+            sc.True(Patched(Targets.Of(18)) && !Patched(Targets.Named("Direct")), "only the Initialize patch is installed before game init");
             ModuleHost.GameInit();
-            sc.One(sc.Hub(), "^CoopShrineDeathFix adopted prefix " + K(Targets.Named("Direct")) + " twincells\\.g10\\.direct::" + MK(typeof(Patches), nameof(Patches.PDirect)) + " \\(installed outside HookHub during its transaction\\)$", "adopted at the game-init commit");
-            sc.One(sc.Modules(), "^CoopShrineDeathFix failed at game init: stub game init failed after a direct patch; rollback complete \\(3/3 steps\\)$", "the Initialize patch, the game-init patch and the adopted patch");
-            sc.True(!Patched(Targets.Named("Direct")) && !Patched(Targets.Named("G16")) && !Patched(Targets.Of(16)), "everything of row 16 undone");
+            sc.One(sc.Hub(), AdoptedPrefix, "adopted at the game-init commit");
+            sc.One(sc.Modules(), "^CoopSteamInviteFix failed at game init: stub game init failed after a direct patch; rollback complete \\(3/3 steps\\)$", "the Initialize patch, the game-init patch and the adopted patch");
+            sc.True(!Patched(Targets.Named("Direct")) && !Patched(Targets.Named("G16")) && !Patched(Targets.Of(18)), "everything of row 18 undone");
         }
 
         /// <summary>Add, add, remove of one handler: Remove undoes one subscription (the last added), and the module's
@@ -2801,33 +2868,33 @@ namespace TwinCells.Tests.Parts.G10
             sc.Seq(new[] { "rolledBack", "undone" }, states, "the first subscription rolled back, the removed one (the last added) undone by the part");
         }
 
-        /// <summary>During row 12's transaction, row 5 (committed) installs late: a late record of row 5, nothing adopted by
-        /// row 12, and row 12's rollback leaves row 5's patch.</summary>
+        /// <summary>Row 5 holds a late install under the otherwise adoptable owner during row 18's transaction.
+        /// Only the global held set prevents a second claim. Row 18's rollback must leave row 5's patch.</summary>
         private static void ForeignLateDuringTx(Sc sc)
         {
-            World.PlanFor(12).AfterInit = e => HookHub.Patch(ModuleId.DownedAnchor, World.Entries[5]!.Harmony, Targets.Named("X3"), prefix: HookHub.Prefix(typeof(Patches), nameof(Patches.PX)));
+            World.PlanFor(18).AfterInit = e => HookHub.Patch(ModuleId.DownedAnchor, new Harmony(WorkerParentOwner), Targets.Named("X3"), prefix: HookHub.Prefix(typeof(Patches), nameof(Patches.PX)));
             sc.Install();
-            sc.One(sc.Hub(), "^CoopDownedAnchorFix late prefix " + K(Targets.Named("X3")) + " twincells\\.g10\\.r05::" + MK(typeof(Patches), nameof(Patches.PX)) + "$", "a late record of row 5");
-            sc.None(sc.Hub(), " adopted ", "row 12 adopts nothing");
+            sc.One(sc.Hub(), "^CoopDownedAnchorFix late prefix " + K(Targets.Named("X3")) + " " + Regex.Escape(WorkerParentOwner) + "::" + MK(typeof(Patches), nameof(Patches.PX)) + "$", "a late record of row 5");
+            sc.None(sc.Hub(), " adopted ", "row 18 adopts nothing");
             ExpectTerminals(sc, Defaults());
-            var rb = HookHub.Rollback(ModuleId.Network);
-            sc.True(rb.Complete && rb.Steps == 1 && rb.Done == 1, "row 12's rollback holds only its own record: " + rb.Text);
-            sc.True(Patched(Targets.Named("X3"), World.OwnerOf(5)), "row 5's late patch stays");
+            var rb = HookHub.Rollback(ModuleId.SteamInvite);
+            sc.True(rb.Complete && rb.Steps == 1 && rb.Done == 1, "row 18's rollback holds only its own record: " + rb.Text);
+            sc.True(Patched(Targets.Named("X3"), WorkerParentOwner), "row 5's late patch stays");
         }
 
         /// <summary>A reported transpiler of the module's row installed outside HookHub.Patch during its transaction: its
         /// report decides nothing (early), Commit adopts it and fails the module because the slot was never decided.</summary>
         private static void TranspilerAdoptedUnreported(Sc sc)
         {
-            sc.Overrides.Transpilers = new[] { TRow(1, 8, "A", "Tr", 2) };
-            var p = World.PlanFor(8);
+            sc.Overrides.Transpilers = new[] { TRow(1, 18, "A", "Tr", 2) };
+            var p = World.PlanFor(18);
             p.NoDefaultPatch = true;
-            p.AfterInit = e => e.Harmony.Patch(Targets.Named("Tr"), transpiler: new HarmonyMethod(typeof(Transpilers).GetMethod(nameof(Transpilers.A))));
+            p.AfterInit = e => new Harmony(WorkerParentOwner).Patch(Targets.Named("Tr"), transpiler: new HarmonyMethod(typeof(Transpilers).GetMethod(nameof(Transpilers.A))));
             sc.Install();
             var hub = sc.Hub();
-            sc.One(hub, "^CoopInventoryFix transpiler 1 on " + TrKey + ": early sites=2/2 ok \\(outside its owner's install; not a decision\\)$", "the report outside HookHub.Patch decides nothing");
-            sc.One(hub, "^CoopInventoryFix adopted transpiler " + TrKey + " twincells\\.g10\\.r08::" + MK(typeof(Transpilers), nameof(Transpilers.A)) + " \\(installed outside HookHub during its transaction\\)$", "the transpiler is adopted");
-            ExpectTerminals(sc, Defaults(new Dictionary<int, string> { [8] = Failed(8, "transpiler 1 on " + TrKey + " did not report its count in its install", "rollback complete \\(1/1 steps\\)") }));
+            sc.One(hub, "^CoopSteamInviteFix transpiler 1 on " + TrKey + ": early sites=2/2 ok \\(outside its owner's install; not a decision\\)$", "the report outside HookHub.Patch decides nothing");
+            sc.One(hub, "^CoopSteamInviteFix adopted transpiler " + TrKey + " " + Regex.Escape(WorkerParentOwner) + "::" + MK(typeof(Transpilers), nameof(Transpilers.A)) + " \\(installed outside HookHub during its transaction\\)$", "the transpiler is adopted");
+            ExpectTerminals(sc, Defaults(new Dictionary<int, string> { [18] = Failed(18, "transpiler 1 on " + TrKey + " did not report its count in its install", "rollback complete \\(1/1 steps\\)") }));
             sc.True(!Patched(Targets.Named("Tr")), "the adopted transpiler is rolled back with the module");
         }
 

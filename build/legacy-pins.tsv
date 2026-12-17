@@ -49,7 +49,7 @@ relied-on	29-ReviveCost	NetNode::HasAnyConnection|Boolean()	7646FFF5321F43D9990E
 relied-on	29-ReviveCost	NetNode::get_id|Int32()	7AF9D313E6766671BBA910B3F4D115F1610F3559B06A19FBAC7CDEF74A9AB16A	-	SRC CoopReviveCostRules.cs:123 (the own id SendPlayerReviveRequest tests; CoopReviveCostPatch.cs:225)
 relied-on	29-ReviveCost	NetNode::SendPlayerReviveRequest|Void(Int32)	6ACDAA40E16F0995CF88B1B446C9D3E83D99E190A3A930BEA25A859E59640481	-	SRC CoopReviveCostRules.cs:124 (the request whose two silent drops CoopReviveCostRules.Decide mirrors)
 relied-on	29-ReviveCost	DeadCellsMultiplayerMod.RemoteDownedCorpse::SetInteractionLabel|Void(String)	C8A0925708E46B9B6E710AC6E0645AE1CE4C2A400AF3B42C9BAD302F1D0095DD	-	SRC CoopReviveCostRules.cs:125 (the label sink of the hint prefix; returns early for an unchanged text)
-relied-on	29-ReviveCost	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI::PushSystemMessage|Void(String,Double,Double)	6F52D4465C0AEDB503E526507D6A5F3CFC00A1027359FD6FD3A537BB1FDA3A27	-	SRC CoopReviveCostRules.cs:126 (the message sink of a payment)
+relied-on	29-ReviveCost	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI::PushSystemMessage|Void(String,Double,Double)	3FBB19DEB6189F7E47509878A388AC960AE4DB987CECE360B263CF14C99397F7	-	SRC CoopReviveCostRules.cs:126 (the message sink of a payment)
 # M1 B8b: the relied-on rows of parts 28 and 30 (migration design 2.4 and 4.1 row B8: part 28's MultiplayerUI.DrawPartyChip and KingLifeUpdate)
 # and the four of part 24 (gap G7-B8-3 of offline verification, handed to B8b by B8a). Rule (handover G7-P-3): a body SRC looks up only
 # to pin, or lists under its "relied on" comment, is a relied-on row. Part 28: SRC CoopPartyHudPins.cs:28-36 lists eight bodies "relied on

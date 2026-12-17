@@ -38,6 +38,29 @@ bind	07-Frame	Hashlink.Wrapper.Callbacks.HlCallback::routerPtr	the IntPtr the Th
 bind	07-Frame	Hashlink.Wrapper.Callbacks.HlCallback::precode	the shape check only (SRC CallbackFinalization.cs:75-76); private field
 bind	07-Frame	Hashlink.Wrapper.Callbacks.HlCallback::Finalize	the finalizer the part makes lazy, checked to exist (SRC CallbackFinalization.cs:79)
 bind	07-Frame	Hashlink.Proxy.Clousre.HashlinkClosure::callback	the callback field the ClosureCallback probe reads (DynamicMethod ldfld), found on HookOrigClosure's base type (SRC CallbackFinalization.cs:83-86, 94-97); protected field
+# M2 B11 GC: part 07's GcRootTail (parts/07-Frame/GcRootTail.cs) binds, by name, the table's cursor, the receiver's root count and
+# the slot struct of the pinned HashlinkSharp 207FC8DD (nested types with '/'). M2 B11 GC2: no DCCM target any more (its prefix on
+# Native.GcScanManagedRef never ran: the JIT inlines that method into the native GC hook); the repair is a DCCM IOnNativeEvent
+# receiver (Priority -9998) that reads the members below through DynamicMethods and delegates bound once in GcRootTail.BindSlots.
+bind	07-Frame	Hashlink.Marshaling.ObjHandle.HashlinkObjManager::handlePages	the page list, read to step the cursor back one page (GcRootTail.BindSlots, a DynamicMethod ldsfld); private static field
+bind	07-Frame	Hashlink.Marshaling.ObjHandle.HashlinkObjManager::currentHandlePage	the cursor page, read (ldsfld) and written (FieldInfo.SetValue) (GcRootTail.BindSlots); private static field
+bind	07-Frame	Hashlink.Marshaling.ObjHandle.HashlinkObjManager::currentHandlePageIndex	the cursor page index, read (ldsfld) and written (FieldInfo.SetValue) (GcRootTail.BindSlots); private static field
+bind	07-Frame	Hashlink.Marshaling.ObjHandle.HashlinkObjManager::currentPageStartIndex	the cursor page start, read (ldsfld) and written (FieldInfo.SetValue) (GcRootTail.BindSlots); private static field
+bind	07-Frame	Hashlink.Marshaling.ObjHandle.HashlinkObjManager::currentIndex	the cursor index, read (ldsfld) and written (FieldInfo.SetValue) (GcRootTail.BindSlots); private static field
+bind	07-Frame	Hashlink.Marshaling.ObjHandle.HashlinkObjManager::gcLock	the table's lock, its read lock taken once at Install to read the table outside any collection, as AllocObjHandle does (GcRootTail.BindSlots, ldsfld; Table.Settle); private static field
+bind	07-Frame	Hashlink.Marshaling.ObjHandle.HashlinkObjManager::CalcPageStartIndex	called after a page step, as SearchRoots does (GcRootTail.BindSlots, a Func<int>); private static method
+bind	07-Frame	Hashlink.Marshaling.ObjHandle.HashlinkObjManager/NativeEventReceiver::rootsArray	its length, read: 0 until the first SearchRoots (GcRootTail.BindSlots, ldsfld); private static field
+bind	07-Frame	Hashlink.Marshaling.ObjHandle.HashlinkObjManager/NativeEventReceiver::rootsCount	the nroots SearchRoots reported, read (GcRootTail.BindSlots, ldsfld); private static field
+bind	07-Frame	Hashlink.Marshaling.ObjHandle.HashlinkObjManager/NativeEventReceiver::SearchRoots	the shape check only (GcRootTail.BindSlots); private static method
+bind	07-Frame	Hashlink.Marshaling.ObjHandle.HashlinkObjManager/ObjHandle::valid	read on the leftover slot by reference (GcRootTail.BindSlots, a DynamicMethod ldfld); public field of a private struct
+bind	07-Frame	Hashlink.Marshaling.ObjHandle.HashlinkObjManager/ObjHandle::hlPtr	the shape check only (GcRootTail.BindSlots); public field of a private struct
+bind	07-Frame	Hashlink.Marshaling.ObjHandle.HashlinkObjManager/ObjHandle::weakRef	read on the leftover slot by reference, its IsAllocated and Target through the BCL handle type (the name row below for Target) (GcRootTail.BindSlots, a DynamicMethod ldfld); public field of a private struct
+bind	07-Frame	Hashlink.Marshaling.ObjHandle.HashlinkObjManager/ObjHandle::strongRef	read on the leftover slot by reference (GcRootTail.BindSlots, a DynamicMethod ldfld); public field of a private struct
+bind	07-Frame	Hashlink.Marshaling.ObjHandle.HashlinkObjManager/ObjHandle::Free	called on the leftover slot in its page (an open-instance delegate, the slot by reference) while its object is still allocated (GcRootTail.BindSlots); public method of a private struct
+name	07-Frame	GcRootTail::BindSlots "Target"	the Target property of the BCL handle type of ObjHandle.weakRef (looked up on weak.FieldType), not a DCCM member
+bind	07-Frame	ModCore.Events.Interfaces.IOnNativeEvent/Event_gc_roots::roots	the shape check only: a pointer field first (GcRootTail.BindSlots; the repair reads the event's roots word with Marshal.ReadIntPtr); public field of a public struct
+bind	07-Frame	ModCore.Events.Interfaces.IOnNativeEvent/Event_gc_roots::nroots	the shape check only: an int after the pointer (GcRootTail.BindSlots; the repair reads it with Marshal.ReadInt32 at IntPtr.Size); public field of a public struct
+name	07-Frame	GcRootTail/Table`1::Settle "Write"	the table's own Write method (compiled before the receiver's first event with RuntimeHelpers.PrepareMethod), not a DCCM member
 # M1 B11-pre (G3-P-3 / G6-B7-2 / G9-P-9, reviewed by hand against parts/20-Opt; the completeness rule is still not added): part 20 reads,
 # by name, the hook-manager table of ModCore's HashlinkHooks and four members of the manager type (OptHost.BindHookManagers, SRC
 # OptHost.cs:454-467; OptMinimap.BindHookManagers, SRC OptMinimap.cs:417-425) and ModCore.Core.MainThread (both ResolveGameThread, SRC

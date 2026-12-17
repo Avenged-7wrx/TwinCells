@@ -1,12 +1,12 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Build, [Parameter(Mandatory)][string]$RefDir,
-    [ValidateSet('Cache','TcpActivation','SteamActivation','Custom','Pair','Health','Negotiation')][string]$Case)
+    [ValidateSet('Cache','TcpActivation','SteamActivation','Custom','Pair','Health','Negotiation','LaunchTraffic')][string]$Case)
 # B16A. No game process, socket, Steam client or player files. Each group owns its Harmony hooks.
 $ErrorActionPreference = 'Stop'
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 if (!$Case) {
     $failures = 0
-    foreach ($group in 'Cache','TcpActivation','SteamActivation','Custom','Pair','Health','Negotiation') {
+    foreach ($group in 'Cache','TcpActivation','SteamActivation','Custom','Pair','Health','Negotiation','LaunchTraffic') {
         & "$PSHOME/pwsh.exe" -NoProfile -File $PSCommandPath -Build $Build -RefDir $RefDir -Case $group
         Write-Output "CASE $group exit=$LASTEXITCODE"
         if ($LASTEXITCODE -ne 0) { $failures++ }

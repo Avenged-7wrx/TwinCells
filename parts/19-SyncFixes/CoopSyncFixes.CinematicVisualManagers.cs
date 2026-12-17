@@ -240,7 +240,9 @@ public sealed partial class CoopSyncFixes
  }
  private static bool CineVisualShouldUpdate(AnimManager self)
  {
-  if(self==null)return true;var pointer=self.HashlinkPointer;
+  // The immutable snapshot is published before installing a shadow sprite.
+  // Ordinary animations need no native pointer when there are no leases.
+  if(self==null || Volatile.Read(ref CineVisualManagerSnapshot).Count==0)return true;var pointer=self.HashlinkPointer;
   if(CineVisualOwnerThread!=Environment.CurrentManagedThreadId){if(Volatile.Read(ref CineVisualManagerSnapshot).Contains(pointer)){Interlocked.Increment(ref CineVisualCrossThread);return false;}return true;}
   if(!CineVisualByManager.TryGetValue(pointer,out var lease))return true;
   try{
@@ -253,7 +255,8 @@ public sealed partial class CoopSyncFixes
  private static void CineVisualUpdateCompleted(AnimManager self)
  {
   // Called only AFTER the native original returned; never catches its exception.
-  if(self!=null && Volatile.Read(ref CineVisualManagerSnapshot).Contains(self.HashlinkPointer))Interlocked.Increment(ref CineVisualUpdatesCompleted);
+  var snapshot=Volatile.Read(ref CineVisualManagerSnapshot);
+  if(self!=null && snapshot.Count!=0 && snapshot.Contains(self.HashlinkPointer))Interlocked.Increment(ref CineVisualUpdatesCompleted);
  }
  private static AnimManager GetCineVisualManager(HSprite sprite)
  {

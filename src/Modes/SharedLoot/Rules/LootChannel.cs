@@ -158,7 +158,7 @@ internal sealed partial class LootChannel(bool host, string coop, Action<string>
         live.Add(id,line);
         published.Add(id,item);
         if (ready) Queue(line);
-        log(FormattableString.Invariant($"author id={occurrence} kind={item.Kind} x={item.X} y={item.Y} value={item.Value}"));
+        if (TracePickups) log(FormattableString.Invariant($"author id={occurrence} kind={item.Kind} x={item.X} y={item.Y} value={item.Value}"));
         return id;
     }
 
@@ -306,7 +306,9 @@ internal sealed partial class LootChannel(bool host, string coop, Action<string>
             awaitRecut = false;
             return;
         }
-        if (host && transactions != null) transactions.AdvanceIntents();
+        // A competing claim must not overtake older local requests deferred by the last flush.
+        if (host && transactions != null)
+            transactions.AdvanceIntents(long.MaxValue, tag is "LOOT_CLAIM" ? LootWire.OutstandingClaims : LootWire.SendsPerFrame);
         if (transactions != null && tag is "LOOT_DEPART" or "LOOT_SAVED")
         {
             if (host == (tag is "LOOT_DEPART") && rest.Length > scope.Length && rest[scope.Length] == '|' &&
@@ -398,7 +400,7 @@ internal sealed partial class LootChannel(bool host, string coop, Action<string>
             else seen.Add(id,(item,members.AddLast(id)));
             // Reserve before crossing the native boundary. An unknown outcome is never retried.
             if (transactions?.BindPublished(record,id) != true) spawn(occurrence, item);
-            log(FormattableString.Invariant($"materialized id={occurrence} kind={item.Kind} x={item.X} y={item.Y} value={item.Value}"));
+            if (TracePickups) log(FormattableString.Invariant($"materialized id={occurrence} kind={item.Kind} x={item.X} y={item.Y} value={item.Value}"));
         }
         else if (tag.SequenceEqual("LOOT_OPEN") && !opened && rest.Length >= 2 && rest[0] == '|' &&
             int.TryParse(rest[1..], NumberStyles.None, CultureInfo.InvariantCulture, out int n) && n is >= 0 and <= LootLedger.MaxWorldEntries)
@@ -463,7 +465,7 @@ internal sealed partial class LootChannel(bool host, string coop, Action<string>
             send("LOOT_OFF|" + coop);
             return;
         }
-        transactions?.Advance();
+        transactions?.Advance(deadline);
         if (ended && !complete && !LootWire.Expired(deadline)) FinishCut(deadline,LootWire.CutSteps);
         if (preparing && !LootWire.Expired(deadline))
         {

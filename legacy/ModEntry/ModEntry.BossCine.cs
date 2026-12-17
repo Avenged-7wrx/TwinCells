@@ -18,7 +18,7 @@ namespace DeadCellsMultiplayerMod
     {
         private void DetectAndSendBossCine()
         {
-            if (_netRole == NetRole.None || _net == null || !_net.IsAlive)
+            if (_netRole != NetRole.Host || _net == null || !_net.IsAlive)
                 return;
 
             var currentLevelId = string.IsNullOrWhiteSpace(levelId) ? null : levelId.Trim();
@@ -29,17 +29,7 @@ namespace DeadCellsMultiplayerMod
 
             var game = dc.pr.Game.Class.ME;
             var cine = game?.curCine;
-            if (cine == null || cine.destroyed)
-                return;
-
-            if (cine is DeadBase || cine is RemoteDownedCorpse)
-                return;
-
-            if (cine is HeroDeath || cine is HeroDeathBase || cine is HeroDeathContinue ||
-                cine is HeroDeathRespawn || cine is HeroDeathDLCP)
-                return;
-            var deathTypeName = cine.GetType().FullName ?? string.Empty;
-            if (deathTypeName.IndexOf("HeroDeath", StringComparison.OrdinalIgnoreCase) >= 0)
+            if (cine == null || cine.destroyed || !IsBossIntroCinematic(cine))
                 return;
 
             if (TrySendBossCinePayload(BuildBossCinePayload(currentLevelId, null)))
@@ -198,7 +188,9 @@ namespace DeadCellsMultiplayerMod
                 finalDir = parsedFinalDir;
             }
 
-            return true;
+            // A present coordinate must be a wire coordinate (NetNode.IsWireCoord), as in every NetNode parser.
+            static bool Coord(double? v) => v is not { } d || double.IsFinite(d) && System.Math.Abs(d) <= 1e7;
+            return Coord(snapX) && Coord(snapY) && Coord(finalX) && Coord(finalY);
         }
 
         private static void TryCaptureBossCineHeroPosition(Hero? hero, out double? x, out double? y, out int? dir)
@@ -244,7 +236,9 @@ namespace DeadCellsMultiplayerMod
                     for (int i = 0; i < levelIds.Count; i++)
                     {
                         var receivedPayload = levelIds[i];
-                        if (!TryParseBossCinePayload(receivedPayload, out var receivedLevelId, out var receivedGenericEventId, out var receivedSnapX, out var receivedSnapY, out var _, out var _, out var _, out var _))
+                        if (!TryParseBossCinePayload(receivedPayload, out var receivedLevelId, out var receivedGenericEventId,
+                            out var receivedSnapX, out var receivedSnapY, out var receivedDir,
+                            out var receivedFinalX, out var receivedFinalY, out var receivedFinalDir))
                             continue;
 
                         ClearBossCineCompleted(receivedLevelId);
@@ -256,11 +250,11 @@ namespace DeadCellsMultiplayerMod
                             .Replace("\n", string.Empty, StringComparison.Ordinal)
                             .Trim();
 
-                        var expiry = defaultExpiry;
-                        if (_pendingBossCineApplyByLevel.TryGetValue(normalized, out var oldExpiry) && oldExpiry > expiry)
-                            expiry = oldExpiry;
-
-                        _pendingBossCineApplyByLevel[normalized] = expiry;
+                        if (_pendingBossCineApplyByLevel.TryGetValue(normalized, out var old))
+                            _pendingBossCineApplyByLevel[normalized] = old with { Expiry = System.Math.Max(old.Expiry, defaultExpiry) };
+                        else
+                            _pendingBossCineApplyByLevel[normalized] = (defaultExpiry, receivedLevelId, receivedGenericEventId,
+                                receivedSnapX, receivedSnapY, receivedDir, receivedFinalX, receivedFinalY, receivedFinalDir);
                     }
                 }
                 finally
@@ -278,14 +272,8 @@ namespace DeadCellsMultiplayerMod
             foreach (var kv in _pendingBossCineApplyByLevel)
             {
                 var pendingPayload = kv.Key;
-                var expiryTicks = kv.Value;
+                var (expiryTicks, pendingLevelId, genericEventId, snapX, snapY, snapDir, finalX, finalY, finalDir) = kv.Value;
                 if (now >= expiryTicks)
-                {
-                    (remove ??= new List<string>()).Add(pendingPayload);
-                    continue;
-                }
-
-                if (!TryParseBossCinePayload(pendingPayload, out var pendingLevelId, out var genericEventId, out var snapX, out var snapY, out var snapDir, out var finalX, out var finalY, out var finalDir))
                 {
                     (remove ??= new List<string>()).Add(pendingPayload);
                     continue;
@@ -341,12 +329,12 @@ namespace DeadCellsMultiplayerMod
                     if (HasAppliedBossHeroTeleport(currentLevelId))
                         continue;
 
-                    MarkBossHeroTeleportApplied(currentLevelId);
                     SuppressBossCineSend(currentLevelId);
                     _suppressBossTriggerNetSendUntilTick =
                         Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * BossHeroTeleportEchoSuppressSeconds);
                     localHero.cancelVelocities();
                     localHero.setPosPixel(teleport.X, teleport.Y - BossHeroTeleportYOffsetPx);
+                    MarkBossHeroTeleportApplied(currentLevelId);
                     net.MarkPositionTeleport();
                     localHero.dir = teleport.Dir;
                 }
@@ -447,6 +435,17 @@ namespace DeadCellsMultiplayerMod
                     var entries = entitiesByClass.get(triggerClid) as dc.hl.types.ArrayObj;
                     if (entries != null)
                     {
+                        // Without an event id the host position is the only room identity.
+                        // A used trigger or one in a different Boss Rush room cannot stand in.
+                        bool anonymous = string.IsNullOrWhiteSpace(genericEventId);
+                        nint room = 0;
+                        if (anonymous)
+                        {
+                            if (snapX is not double x || snapY is not double y || !double.IsFinite(x) || !double.IsFinite(y))
+                                return false;
+                            room = level.map?.getRoomAt((int)System.Math.Floor(x / 24), (int)System.Math.Floor(y / 24))?.HashlinkPointer ?? 0;
+                            if (room == 0) return false;
+                        }
                         HiddenTrigger? usedReplayCandidate = null;
                         for (var i = 0; i < entries.length; i++)
                         {
@@ -456,12 +455,13 @@ namespace DeadCellsMultiplayerMod
                             var evId = ht.genericEventId?.ToString();
                             if (string.IsNullOrEmpty(evId))
                                 continue;
-                            if (!string.IsNullOrWhiteSpace(genericEventId))
+                            if (!anonymous)
                             {
                                 if (!string.Equals(evId, genericEventId, StringComparison.Ordinal))
                                     continue;
                             }
-                            else if (!BossRoomGenericEventIds.Contains(evId))
+                            else if (ht.used || !BossRoomGenericEventIds.Contains(evId) ||
+                                level.map?.getRoomAt(ht.cx, ht.cy)?.HashlinkPointer != room)
                             {
                                 continue;
                             }
@@ -533,18 +533,16 @@ namespace DeadCellsMultiplayerMod
                 if (GameHasAnyCinematic(game))
                     return false;
 
-                trigger.used = false;
-                TrySnapHeroToBossCinePosition(hero, snapX, snapY, snapDir);
-                RunWithSuppressedBossCineSend(() => trigger.trigger(hero));
-
-                if (DidBossTriggerStart(game, trigger))
+                try
                 {
+                    trigger.used = false;
+                    TrySnapHeroToBossCinePosition(hero, snapX, snapY, snapDir);
+                    RunWithSuppressedBossCineSend(() => trigger.trigger(hero));
+                    if (!DidBossTriggerStart(game, trigger)) return false;
                     TrySnapHeroToBossCinePosition(hero, finalX, finalY, finalDir);
                     return true;
                 }
-
-                trigger.used = wasUsed;
-                return false;
+                finally { trigger.used = wasUsed; }
             }
             catch
             {
@@ -981,6 +979,7 @@ namespace DeadCellsMultiplayerMod
 
         private dc.GameCinematic? _watchedBossIntroCine;
         private long _watchedBossIntroCineStartTick;
+        private double _watchedBossIntroActiveSeconds;
         private const double BossIntroCineHardCapSeconds = 30.0;
 
         /// <summary>
@@ -993,7 +992,7 @@ namespace DeadCellsMultiplayerMod
         {
             try
             {
-                var game = dc.pr.Game.Class.ME;
+                var game = _netRole != NetRole.None && _net is { IsAlive: true } ? dc.pr.Game.Class.ME : null;
                 var cine = game?.curCine;
                 var isIntro = cine != null && !cine.destroyed && IsBossOwnedCinematic(cine);
                 if (!isIntro)
@@ -1003,18 +1002,24 @@ namespace DeadCellsMultiplayerMod
                     return;
                 }
 
+                // Accumulate only unpaused intervals. A pause can outlast the entire cap.
                 if (!ReferenceEquals(_watchedBossIntroCine, cine))
                 {
                     _watchedBossIntroCine = cine;
-                    _watchedBossIntroCineStartTick = Stopwatch.GetTimestamp();
+                    _watchedBossIntroActiveSeconds = 0;
+                    _watchedBossIntroCineStartTick = 0;
+                }
+                if (game!.paused)
+                {
+                    _watchedBossIntroCineStartTick = 0;
                     return;
                 }
 
-                if (_watchedBossIntroCineStartTick == 0)
-                    return;
-
-                var elapsed = Stopwatch.GetElapsedTime(_watchedBossIntroCineStartTick).TotalSeconds;
-                if (elapsed < BossIntroCineHardCapSeconds)
+                var now = Stopwatch.GetTimestamp();
+                if (_watchedBossIntroCineStartTick != 0)
+                    _watchedBossIntroActiveSeconds += Stopwatch.GetElapsedTime(_watchedBossIntroCineStartTick, now).TotalSeconds;
+                _watchedBossIntroCineStartTick = now;
+                if (_watchedBossIntroActiveSeconds < BossIntroCineHardCapSeconds)
                     return;
 
                 _watchedBossIntroCine = null;

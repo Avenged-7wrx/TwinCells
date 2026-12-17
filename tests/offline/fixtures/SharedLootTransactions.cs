@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Diagnostics;
+using System.Text.Json;
 using System.Threading.Tasks;
 using HarmonyLib;
 using DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit;
@@ -19,6 +20,26 @@ using DeadCellsMultiplayerMod;
 
 public static partial class SharedLootFix1
 {
+    // A recorder on the real grant/COMMIT boundary. Both seats run in this
+    // process so a stray partner or duplicate confirmation is directly visible.
+    sealed class CreditTrace : ILocalPickupObserver
+    {
+        internal int Grants, Awards, Credits;
+        internal Seat GrantedTo, PaidTo;
+        internal LootRecord Grant;
+        public void Granted(Entity actor,Hero hero,in LootRecord grant)
+        {
+            Grants++;GrantedTo=activeSeat;Grant=grant;
+        }
+        public void Confirmed(in LootRecord commit)
+        {
+            Want(commit.Op==LootOp.Commit && commit.Id==Grant.Id && commit.Request==Grant.Request &&
+                commit.Lease==Grant.Lease && hostCalls+clientCalls==1,"confirmation must match the completed native pickup");
+            PaidTo=activeSeat;Awards++;Credits+=commit.Cells;
+        }
+        public void Released(string id) { }
+    }
+
     static int hostCalls,clientCalls,partners;
     static bool receivedFlag;
     static long clockMs;
@@ -135,6 +156,7 @@ public static partial class SharedLootFix1
         Console.WriteLine($"PASS pre-hero RUNCANCEL host={host}, closed before frame, released on first frame");
     }
 
+    sealed record SavedFloorDrop(int Uid,int Perma,bool Fresh,int X,int Y,string Item);
     static int retries;
     static bool RetrySaveEdge(dc.User __0,bool __1)
     {
@@ -142,7 +164,11 @@ public static partial class SharedLootFix1
         Want(!__1,"lost full save");
         Want(SharedLootRun.RequestSave(pair,__1,out var bank,out var proof),"full data recapture");
         Want(SharedLootRun.CheckCapture(proof),"unsettled cut");
-        pair.Save(new byte[]{1,2,3},new("fixture",123,9,0,false,DateTimeOffset.UnixEpoch.ToString("O"),2,1),
+        var map=level.map.id.ToString();
+        var world=Living().OfType<ItemDrop>().Select(d=>new SavedFloorDrop(
+            d.__uid,d.item.permanentId,d.isNew,d.cx,d.cy,LootEquipment.Pack(d.item))).ToArray();
+        pair.Save(JsonSerializer.SerializeToUtf8Bytes(world),new(map,123,9,0,false,DateTimeOffset.UnixEpoch.ToString("O"),2,1)
+            {LootOrigins=SharedLootRun.SaveOrigins(map)},
             SavedHero(pair.Players.Local),loot:bank,proof:proof);
         retries++;
         return false;
@@ -234,7 +260,8 @@ public static partial class SharedLootFix1
         if(row.StartsWith("TxWallet")){WalletCase(row);return;}
         if(row=="TxRestart"){WalletRestart();return;}
         if(row=="TxDoor"){WalletDoor();return;}
-        if(row=="TxBounds"){BoundedTransactions();return;}
+        if(row is "TxBounds" or "TxRecut" or "TxTimeout"){BoundedTransactions(row);return;}
+        if(row.StartsWith("TxLocalSale")){LocalSale(row=="TxLocalSaleHost"?server:peer);return;}
         if(row=="TxCut"){LostPickupReceipt();return;}
         if(row=="TxDeferred"){DeferredPartner();return;}
         if(row=="TxNoEffect"){ActivationRefusals();return;}
@@ -248,6 +275,8 @@ public static partial class SharedLootFix1
         PumpGame();
         SeatOn(peer);var replica=Living().OfType<GenericCell>().Single();
         Want(server.Native.TryOccurrence(bundle,out var id)&&peer.Native.TryOccurrence(replica,out var right)&&id==right,"canonical binding");
+        var trace=new CreditTrace();
+        LootGateway.Observer=trace;
         TouchCell(peer,replica);
         var claim=Outbound(peer).Single(l=>l.StartsWith("LOOT_CLAIM|"));
         // Change only physical admission order. The host frame can run before a queued
@@ -276,6 +305,10 @@ public static partial class SharedLootFix1
         Want(hostHero.cells==5&&peerHero.cells==5&&partners==1&&receivedFlag,"both recipients and pinned stats flag");
         Want(hostCalls==(hostFirst?1:0)&&clientCalls==(hostFirst?0:1),"one native picker");
         Want(server.Channel.Ledger.TryGet(id,out var entry)&&entry.State==LootState.Claimed,"sealed occurrence");
+        LootGateway.Observer=null;
+        Want(trace.Grants==1 && trace.Awards==1 && trace.Credits==5 &&
+            trace.GrantedTo==(hostFirst?server:peer) && trace.PaidTo==trace.GrantedTo,"only picker after settlement");
+        Console.WriteLine($"PICKUP-OBSERVER seat={(hostFirst?"host":"client")} native={hostCalls+clientCalls} commits={trace.Awards} cells={trace.Credits}");
         MoneyTransactions(hostFirst);
         peerHero.cells-=3;
         Me(server); SharedLootRun.CommitExit(server.Net);
@@ -618,6 +651,56 @@ public static partial class SharedLootFix1
             Want(outboundFrames==0 && visible,"contact/grant batching or missing pending visual");
         }
         var hostOutput=guestFirst?Array.Empty<string>():Outbound(server);
+        if(row=="TxPickerMenuCancel")
+        {
+            for(int i=0;i<8;i++)WireTurn();
+            clockMs+=31000;
+            var drop=(ItemDrop)replica;
+            var image=LootEquipment.Pack(drop.item);
+            Want(original.destroyed && !drop.destroyed && ReferenceEquals(pickerMenu.source,drop),"menu ownership");
+            // The mock destroy() only marks the actor dead. Deliver its Entity hook too.
+            Me(server);KillAt(server,original);
+            Me(peer);
+            PairNativeFixture.Set(pickerMenu,true,"destroyed");
+            AfterPick(peer,guestHero,drop.item); // false branch of the native choice
+            AfterPick(peer,guestHero,drop.item);
+            var offers=Outbound(peer);
+            Want(offers.Count(l=>l.StartsWith("LOOT_OFFER|"))==1,"declined guest item has no single return to host");
+            Incoming(server,offers);Incoming(server,offers);
+            for(int i=0;i<10;i++)WireTurn();
+            Me(server);
+            var restored=Living().OfType<ItemDrop>().Single();
+            Want(server.Native.TryOccurrence(restored,out var next) && next!=id &&
+                peer.Native.TryOccurrence(drop,out var same) && same==next && !peer.Native.IsPersonal((drop.HashlinkPointer,drop.__uid)) &&
+                LootEquipment.Pack(restored.item)==image && !Holds(guestHero,drop.item),"returned item must have one shared identity");
+            // Read the confirmed PAIR from disk. Only the native world codec is a stand-in.
+            SaveCut();
+            Me(server);
+            var store=server.Pair.Store;
+            var head=store.Read(store.Head.Hash);
+            var origins=head.Manifest.Summary.LootOrigins;
+            var saved=JsonSerializer.Deserialize<SavedFloorDrop[]>(head.Files[PairStore.World]).Single();
+            Console.WriteLine($"OBSERVED saved drop fresh={saved.Fresh} match={saved.Item==image} origins={origins?.Count} uid={saved.Uid} perma={saved.Perma}");
+            Want(!saved.Fresh && saved.Item==image && origins?.Count==1,"missing drop or provenance in HEAD");
+            restored.destroy();
+            var copy=Blank<ItemDrop>();
+            ItemAtCtor(copy,level,saved.X,saved.Y,LootEquipment.Unpack(saved.Item,game),saved.Fresh);
+            PairNativeFixture.Set(copy,saved.Uid,"__uid");
+            PairNativeFixture.Set(copy.item,saved.Perma,"permanentId");
+            for(int n=0;n<2;n++)
+            {
+                var published=new List<LootSpawn>();
+                var cold=new NativeLoot(true,s=>{published.Add(s);return published.Count;},_=>{},e=>throw e,_=>{})
+                    {Enabled=true,Restoring=origins,PublishedId=i=>"cold:"+i};
+                cold.Enter(level);
+                for(int frame=0;!cold.AdvanceScan(long.MaxValue);frame++)
+                    Want(frame<4,"cold scan failed to settle");
+                Want(published.Single().Item==image,"Continue missed the declined item");
+                origins=cold.FloorOrigins;
+            }
+            Console.WriteLine("OBSERVED guest cancel after 31s, duplicate callback and OFFER, one shared drop from confirmed HEAD on two cold scans");
+            return;
+        }
         if(row=="TxPickerMenuEarly")
         {
             Want(server.Channel.Ledger.TryGet(id,out var pending) && pending.State==LootState.Reserved &&
@@ -710,7 +793,7 @@ public static partial class SharedLootFix1
         Console.WriteLine("OBSERVED gold=11 gem=13 combo=7 ledger=24, later native payout=7 ledger=31 paidOnce=True");
     }
 
-    static void BoundedTransactions()
+    static void BoundedTransactions(string row)
     {
         var coins=new List<GoldOre>();
         Me(server);for(int i=0;i<17;i++){var coin=GoldAt(4+i,1); Init(server.Native,coin);coins.Add(coin);}
@@ -723,10 +806,18 @@ public static partial class SharedLootFix1
         Want(requests.Count==16&&copies.All(c=>!c.destroyed),"seventeenth contact survives");
         Incoming(server,requests.ToArray());
         var id=server.Channel.Occurrence(17);
-        Incoming(server,$"LOOT_CLAIM|{id}|p:17|1|P");
+        Incoming(server,$"LOOT_CLAIM|{id}|p:100|1|P");
         var replies=new List<string>();
         for(int i=0;i<3;i++){var frame=Outbound(server);Want(frame.Length<=8,"grant frame limit");replies.AddRange(frame);}
         Want(replies.Count(l=>l.StartsWith("LOOT_GRANT|"))==16&&replies.Count(l=>l.StartsWith("LOOT_DENY|"))==1,"independent host cap");
+        if(row=="TxRecut")
+        {
+            CloseWire();OpenWire();PumpGame();
+            Incoming(server,requests[0]);
+            Want(Outbound(server).Single().EndsWith("|pickup|cut"),"old grant not sealed at RECUT");
+            NextClaim();
+            return;
+        }
         clockMs=29999;Want(Outbound(server).Length==0,"early timeout");
         clockMs=30000;
         var expired=new List<string>();
@@ -734,12 +825,47 @@ public static partial class SharedLootFix1
         Want(expired.Count==16&&expired.All(l=>l.StartsWith("LOOT_QUARANTINE|")),"30s quarantine");
         Incoming(peer,expired.ToArray());Incoming(peer,replies.Where(l=>l.StartsWith("LOOT_GRANT|")).ToArray());
         Want(hostCalls+clientCalls==0,"expired permission executed");
+        if(row=="TxTimeout"){NextClaim();return;}
         Me(server); for(int i=0;i<257;i++)Init(server.Native,GoldAt(8,1));
         var off=Outbound(server);
         Want(off.Length==1&&off[0].StartsWith("LOOT_OFF|"),"overflow emits a single OFF");
         Incoming(peer,off);for(int i=0;i<80;i++)WireTurn();
         Want(SharedLootRun.Gate==null&&peer.Native.Hooks.Count==0&&peer.Net.CurrentPairLink!=null,"sticky off releases gateway");
         Console.WriteLine("OBSERVED 16/17 sender and host cap, 29999/30000 ms, eight writes/frame, 16 quarantines, late native=0, 257 => one OFF");
+
+        void NextClaim()
+        {
+            Me(peer);TouchMoney(peer,Living().OfType<GoldOre>().Single());
+            var next=Outbound(peer);
+            Want(next.Length==1 && next[0].StartsWith("LOOT_CLAIM|"),"guest slots lost after 16 quarantines");
+            Incoming(server,next);
+            var issued=Outbound(server);
+            Want(issued.Length==1 && issued[0].StartsWith("LOOT_GRANT|"),"host slots lost after 16 quarantines");
+            Incoming(peer,issued);
+            for(int i=0;i<6;i++)WireTurn();
+            Want(clientCalls==1 && server.Channel.Ledger.Balance==1,"next pickup must settle once");
+            Console.WriteLine("OBSERVED 16 quarantines, next guest pickup granted and paid once");
+        }
+    }
+
+    static void LocalSale(Seat owner)
+    {
+        Me(owner);
+        var drop=(ItemDrop)HostDrop(SliceKind.Equipment);
+        PairNativeFixture.Set(drop,false,"isNew");Sell(drop,30);
+        Call(owner.Native,"InitDrop",(Hook_ItemDrop.orig_init)(_=>{}),drop);
+        Want(!owner.Native.TryOccurrence(drop,out _),"expected a personal source");
+        Activate(owner,drop,true,null);
+        var coins=Living().OfType<GoldOre>().ToArray();
+        Want(drop.destroyed && coins.Length==6 && Money==0,"local recycle witness");
+        var pick=(Hook_GoldOre.hook_pickUp)pairHooks["Hook_GoldOre.pickUp"];
+        foreach(var coin in coins){pick((g,h)=>NativeAdd(h,g.value),coin,Me(owner));KillAt(owner,coin);}
+        Want(Money==30 && coins.All(c=>c.destroyed),"unpaired recycle coins could not be collected locally");
+        for(int i=0;i<8;i++)WireTurn();
+        Want(server.Channel.Ledger.Balance==30 && Me(peer)!=null && Money==30,"local sale did not settle once");
+        Me(server);var later=GoldAt(30,2);Init(server.Native,later);
+        Want(server.Native.TryOccurrence(later,out _),"sale bracket leaked into ordinary gold");
+        Console.WriteLine("OBSERVED unbound sale, six local coins, bank +30 once, next world coin still shared");
     }
 
     static void LostPickupReceipt()
@@ -925,6 +1051,28 @@ public static partial class SharedLootFix1
     {
         var picker=hostPicks?server:peer;
         var other=hostPicks?peer:server;
+        if (!hostPicks)
+        {
+            var guest=Me(peer);
+            var early=(ItemDrop)HostDrop(SliceKind.Equipment);
+            PairNativeFixture.Set(early,++mintedUid,"__uid");
+            PairNativeFixture.Set(early,true,"initDone");
+            ReadyItem(early);
+            peer.Native.StartScan(level);
+            Want(early.initDone && early.isNew && peer.Native.Enabled && !peer.Native.StockAtActivation(early)
+                && !peer.Native.TryOccurrence(early,out _),"fresh guest floor weapon awaiting scan");
+            int calls=0;
+            void Activate() => PairNativeDrops.ActivateItem((_,_,_)=>calls++,early,guest,false);
+            Activate();
+            Console.WriteLine($"L09 guest before scan native={calls}");
+            Want(calls==0,"unbound fresh equipment may not bypass the host during scan");
+            PairNativeFixture.Set(early,false,"isNew");
+            Activate();
+            Want(calls==1,"ordinary equipment ejection remains personal");
+            early.destroy();
+            for(int frame=0;!peer.Native.AdvanceScan(long.MaxValue);frame++)
+                Want(frame<8,"equipment scan did not finish");
+        }
         var sources=PublishWeapons(3);
         var replicas=Replicas();
         foreach(var d in sources.Concat(replicas))ReadyItem(d);

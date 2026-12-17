@@ -58,7 +58,7 @@ sealed class LobbyUiView
     UiLayout _l;int _w,_h;double _unit,_lastProbe;string _lang="";
     List<LobbyUiButton> _buttons=new();bool _hostBar;string _modeLabel,_difficultyLabel,_continueDifficulty,_difficultyNotice,_pairHead,_exitLabel;
     string _headSig,_swSig,_modeSig,_hintShown,_stateKey,_stateText="";
-    object _hoverOwner;string _hoverText;string _notice;double _noticeUntil;string _refusalSeen;// M1 (D-M1-14): the host refusal notice BuildMode last drew
+    object _hoverOwner;string _hoverText;string _notice;double _noticeUntil;
     bool _localReady,_allReady;int _localCard=-1;string _otherName="";
     readonly double _born=Now;
 
@@ -186,7 +186,7 @@ sealed class LobbyUiView
         string key=LobbyColorState.CanPick&&LobbyColorState.Pending>=0?"colorPending":_hostBar?(_allReady?"allReady":"notAllReady"):"waitHost";
         if(key!=_stateKey){_stateKey=key;_stateText=LobbyText.Get(key);}
         var consentNotice=_pairHead!=null&&!_hostBar?_difficultyNotice:null;
-        SetHint(consentNotice??LobbyUiRules.Hint(_hoverText,_notice,(_hostBar?_continueDifficulty:null)??_stateText));if(_l!=null&&_hostBar&&!ReferenceEquals(_refusalSeen,DeadCellsMultiplayerMod.LobbySession._hostRefusalNotice))BuildMode();// M1 (D-M1-14, the M0b host refusal bridge): M0b sets or clears the notice without a mode-label change
+        SetHint(consentNotice??LobbyUiRules.Hint(_hoverText,_notice,(_hostBar?_continueDifficulty:null)??_stateText));
     }
 
     void TickCard(Card c,double dt,double tmod,double now)
@@ -396,7 +396,8 @@ sealed class LobbyUiView
         }
         for(int i=0;i<_statusLines.Length;i++)
         {
-            var line=Text(_headRoot,_statusLines[i],HintColor,UiLayout.SizeHint,_l.L(UiLayout.StageW-24));
+            var refusal=_hostBar&&_statusLines[i]==DeadCellsMultiplayerMod.LobbySession._hostRefusalNotice;
+            var line=Text(_headRoot,_statusLines[i],refusal?RefusalColor:HintColor,UiLayout.SizeHint,_l.L(UiLayout.StageW-24));
             Put(line,mid-TW(line)/2,_l.Y(UiLayout.StageH+i*UiLayout.StatusStep));
         }
         _headSig=sig;
@@ -465,11 +466,11 @@ sealed class LobbyUiView
 
     void BuildMode()
     {
-        string text=null;int color=ModeColor;_refusalSeen=DeadCellsMultiplayerMod.LobbySession._hostRefusalNotice;// M1 (D-M1-14): the notice this call draws
+        string text=null;
         if(!_hostBar&&_modeLabel!=null)
         {
             text=LobbyText.Format("hostMode",LocalizedMode());
-        }else if(_hostBar&&!string.IsNullOrEmpty(_refusalSeen)){text=_refusalSeen;color=RefusalColor;}// M1 (D-M1-14): the host sees M0b's refusal notice (LobbySession._hostRefusalNotice, widened private -> internal) as a red line on the mode row; the client's row is unchanged
+        }
         string first=text??_difficultyLabel;
         string second=_hostBar?null:text!=null?_difficultyLabel:_continueDifficulty;
         string sig=first+"\n"+second;
@@ -477,7 +478,7 @@ sealed class LobbyUiView
         _modeSig=null;
         _modeRoot.removeChildren();
         if(first!=null)
-            DrawModeLine(first,color,second!=null?UiLayout.ModeTop-3:UiLayout.ModeTop);
+            DrawModeLine(first,ModeColor,second!=null?UiLayout.ModeTop-3:UiLayout.ModeTop);
         if(second!=null)
             DrawModeLine(second,ModeColor,UiLayout.ModeTop+12);
         _modeSig=sig;

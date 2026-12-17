@@ -21,11 +21,12 @@ public partial class InteractionSync
         if (self == null)
             return;
 
-        _doorStableAnchors[self] = ComputeDoorStableAnchor(self);
         var net = LobbySession.NetRef;
-        if (net != null && net.IsAlive)
+        if (net != null && net.IsAlive && self._level is { } level)
         {
-            _doorHadAutoClose[self] = SafeRead(() => self.autoClose, false);
+            var state = Latches(level, net);
+            state.Anchors[self] = ComputeDoorStableAnchor(self);
+            state.AutoClose.TryAdd(self, SafeRead(() => self.autoClose, false));
             self.autoClose = false;
         }
     }
@@ -33,14 +34,16 @@ public partial class InteractionSync
     private void Hook_Door_open(Hook_Door.orig_open orig, Door self, int durationMs, int? finalRatio, double? _tween)
     {
         orig(self, durationMs, finalRatio, _tween);
-        _openedDoors.Add(self);
+        if (LobbySession.NetRef is { IsAlive: true } net && self._level is { } level)
+            Latches(level, net).Open.Add(self);
         TrySendDoorEvent(self, "open");
     }
 
     private void Hook_Door_close(Hook_Door.orig_close orig, Door self, Ref<int> delayMs)
     {
+        var level = self._level;
         orig(self, delayMs);
-        _openedDoors.Remove(self);
+        if (level != null && _latches.TryGetValue(level, out var state)) state.Open.Remove(self);
         TrySendDoorEvent(self, "close");
     }
 
@@ -52,8 +55,9 @@ public partial class InteractionSync
 
     private void Hook_Door_onDie(Hook_Door.orig_onDie orig, Door self)
     {
+        var level = self._level;
         orig(self);
-        _openedDoors.Remove(self);
+        if (level != null && _latches.TryGetValue(level, out var state)) state.Open.Remove(self);
         TrySendDoorEvent(self, "die");
     }
 
@@ -81,11 +85,14 @@ public partial class InteractionSync
         if (door == null)
             return (0, 0);
 
-        if (_doorStableAnchors.TryGetValue(door, out var anchor))
+        if (door._level is not { } level || LobbySession.NetRef is not { IsAlive: true } net)
+            return ComputeDoorStableAnchor(door);
+        var anchors = Latches(level, net).Anchors;
+        if (anchors.TryGetValue(door, out var anchor))
             return anchor;
 
         anchor = ComputeDoorStableAnchor(door);
-        _doorStableAnchors[door] = anchor;
+        anchors[door] = anchor;
         return anchor;
     }
 
@@ -438,8 +445,11 @@ public partial class InteractionSync
     private void CheckAndCloseDoorsWhenNoOneNearby()
     {
         var level = ModEntry.me?._level;
-        if (level == null)
+        if (level == null || _openedDoors.Count == 0 || !_latches.TryGetValue(level, out var state))
             return;
+
+        static bool Destroyed(Door d) { try { return d.destroyed; } catch { return true; } }
+        static bool Broken(Door d) { try { return d.broken; } catch { return false; } }
 
         _scratchDoorsToRemove.Clear();
         _scratchDoorsToClose.Clear();
@@ -447,12 +457,12 @@ public partial class InteractionSync
         {
             try
             {
-                if (door == null || SafeRead(() => door.destroyed, true) || SafeRead(() => door.broken, false))
+                if (door == null || Destroyed(door) || Broken(door))
                 {
                     _scratchDoorsToRemove.Add(door!);
                     continue;
                 }
-                if (!_doorHadAutoClose.TryGetValue(door, out var hadAutoClose) || !hadAutoClose)
+                if (!state.AutoClose.TryGetValue(door, out var hadAutoClose) || !hadAutoClose)
                     continue;
                 if (!ReferenceEquals(door._level, level))
                     continue;
@@ -460,7 +470,7 @@ public partial class InteractionSync
                 var (doorX, doorY) = GetDoorStableAnchor(door);
                 if (IsAnyPlayerNearby(level, doorX, doorY))
                     continue;
-                if (SafeRead(() => door.broken, false))
+                if (Broken(door))
                     continue;
 
                 _scratchDoorsToClose.Add(door);

@@ -9,10 +9,10 @@
 // and one line per target (subs 1..n, in ordinal order of the target key). HookHub picks a generated entry at install
 // time, and the entry forwards its constant sub-slot. An invalid sub-slot counts in "unmatched", and an unknown slot
 // counts in "unconfigured".
-// Cells are a padded long[] (one 64-byte cache line per cell, so two hot patch methods never share a line); Hit is one
-// volatile read, a bounds check and one Interlocked.Increment, or nothing when TC_PATCH_COUNTERS_DISABLE=1. Keys are
+// Concurrent hits use a padded atomic cell. Single-use hits on the first frame thread have a separate single-writer
+// cell in the same State. Readers sum both. TC_PATCH_COUNTERS_DISABLE=1 still skips both paths. Keys are
 // "<Part>/<kind>/<target>/<method>" with the Alpha2 part name of the folder (SwitchTable). ModuleHost (B3) logs
-// DeltaLines every 5 s ("[TwinCells.HookHub] hits <key>=+n ...", at most 20 keys per line) and, with COOP_PROBE=1,
+// a summary every 5 s (with COOP_PROBE=1, DeltaLines instead, at most 20 keys per line) and, with COOP_PROBE=1,
 // writes TableLines to coremod/logs/twincells-counters.tsv.
 // M1 B3a (gap G2-B3-1 item 4): HookHub finds the key of each install (PatchCounterLayout.Find) and marks its cell installed
 // (SetInstalled; cleared at a rollback or an uninstall), so the harness can tell an installed owner key from one that was
@@ -285,6 +285,7 @@ namespace TwinCells.Platform
                 Layout = layout;
                 Disabled = disabled;
                 Cells = new long[layout.CellCount * Stride];
+                FrameCells = new long[layout.CellCount];
                 Reported = new long[layout.CellCount];
                 Installed = new int[layout.CellCount];
                 Bound = new MethodBase?[layout.SlotCount + 1][];
@@ -295,7 +296,19 @@ namespace TwinCells.Platform
             public readonly PatchCounterLayout Layout;
             public readonly bool Disabled;
             public readonly long[] Cells;
+            public readonly long[] FrameCells;
+            public Thread? FrameWriter;
+            public long Total(int cell) =>
+                Volatile.Read(ref Cells[cell * Stride]) + Volatile.Read(ref FrameCells[cell]);
             public readonly long[] Reported;
+            // Both display modes consume the same baseline under lock (this).
+            public long TakeDelta(int cell)
+            {
+                long now = Total(cell);
+                long delta = now - Reported[cell];
+                if (delta != 0) Reported[cell] = now;
+                return delta;
+            }
             public readonly MethodBase?[][] Bound;
 
             // M1 B3a: per cell, the number of HookHub installs that use it now (gap G2-B3-1 item 4: which keys are installed)
@@ -303,6 +316,14 @@ namespace TwinCells.Platform
         }
 
         private static volatile State s_state = new State(PatchCounterLayout.Empty, false);
+
+        // Bind once per layout. Even if frames migrate, a different Thread can only use the atomic cells.
+        internal static void BindFrameWriter()
+        {
+            var s = s_state;
+            if (Volatile.Read(ref s.FrameWriter) == null)
+                Interlocked.CompareExchange(ref s.FrameWriter, Thread.CurrentThread, null);
+        }
 
         /// <summary>A counted method with one use (inserted by the parts pass). Never throws.</summary>
         public static void Hit(int slot)
@@ -312,6 +333,12 @@ namespace TwinCells.Platform
                 return;
             var single = s.Layout.SingleCell;
             int cell = (uint)slot < (uint)single.Length ? single[slot] : 0;
+            if (cell != 0 && !s.Layout.Multi[slot] && Volatile.Read(ref s.FrameWriter) == Thread.CurrentThread)
+            {
+                ref long hits = ref s.FrameCells[cell];
+                Volatile.Write(ref hits, hits + 1);
+                return;
+            }
             Interlocked.Increment(ref s.Cells[cell * Stride]);
         }
 
@@ -458,7 +485,7 @@ namespace TwinCells.Platform
             long sum = 0;
             foreach (var k in s.Layout.Keys)
                 if (k.Slot == slot)
-                    sum += Interlocked.Read(ref s.Cells[k.Cell * Stride]);
+                    sum += s.Total(k.Cell);
             return sum;
         }
 
@@ -468,7 +495,7 @@ namespace TwinCells.Platform
             var s = s_state;
             foreach (var k in s.Layout.Keys)
                 if (k.Slot == slot && k.Sub == sub)
-                    return Interlocked.Read(ref s.Cells[k.Cell * Stride]);
+                    return s.Total(k.Cell);
             throw new ArgumentOutOfRangeException(nameof(sub), sub, "no counter cell " + slot + "/" + sub);
         }
 
@@ -481,9 +508,27 @@ namespace TwinCells.Platform
             var s = s_state;
             var list = new List<CounterReading>(s.Layout.Keys.Count + 1);
             foreach (var k in s.Layout.Keys)
-                list.Add(new CounterReading(k.Key, k.Slot, k.Sub, Interlocked.Read(ref s.Cells[k.Cell * Stride])));
+                list.Add(new CounterReading(k.Key, k.Slot, k.Sub, s.Total(k.Cell)));
             list.Add(new CounterReading(UnconfiguredKey, 0, Single, Interlocked.Read(ref s.Cells[0])));
             return list;
+        }
+
+        internal static string? DeltaSummary()
+        {
+            var s = s_state;
+            int changed = 0;
+            long total = 0;
+            lock (s)
+            {
+                for (int cell = 0; cell < s.Reported.Length; cell++)
+                {
+                    long delta = s.TakeDelta(cell);
+                    if (delta == 0) continue;
+                    changed++;
+                    total += delta;
+                }
+            }
+            return changed == 0 ? null : string.Create(CultureInfo.InvariantCulture, $"hits changed={changed} total={total}");
         }
 
         /// <summary>The cells that changed since the previous call, as "hits &lt;key&gt;=+&lt;n&gt; ..." lines of at most
@@ -500,11 +545,9 @@ namespace TwinCells.Platform
                 int inLine = 0;
                 void Take(string key, int cell)
                 {
-                    long now = Interlocked.Read(ref s.Cells[cell * Stride]);
-                    long delta = now - s.Reported[cell];
+                    long delta = s.TakeDelta(cell);
                     if (delta == 0)
                         return;
-                    s.Reported[cell] = now;
                     if (inLine == maxKeysPerLine)
                     {
                         lines.Add(sb.ToString());

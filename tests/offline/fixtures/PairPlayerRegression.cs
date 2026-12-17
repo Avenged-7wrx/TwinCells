@@ -86,6 +86,8 @@ public static partial class PairNativeFixture
                 Row("PLAYER-P04 bossFirst="+guestFirst,()=>LockedDoor(log,guestFirst));
             }
             InstallDowned();
+            foreach (bool host in new[]{false,true})
+                Row("PLAYER-O04 host="+host,()=>DownReports(host));
             foreach (bool hostFirst in new[]{false,true})
             foreach (string mode in new[]{"split","same","drag","revive","age"})
                 Row("PLAYER-P01 "+mode+" hostFirst="+hostFirst,()=>DoubleDown(hostFirst,mode));
@@ -356,6 +358,7 @@ public static partial class PairNativeFixture
 
     static void InstallDowned()
     {
+        Stub(typeof(DeadBase),"TryGetCorpsePixelPosition",nameof(ReportHead));
         Clock(typeof(ModEntry),"ConsumeRemoteDownedStates","PruneRemoteDownedStates","EnterLocalFakeDeath",
             "HasAliveRemoteTeammate","MaintainLocalFakeDeath","HandleAllPlayersDowned","SendLocalDownedState");
         foreach (var m in new[]{"AbortLocalDiveStateForFakeDeath","ResolveLocalDownedAnchor","StartLocalDeadCine",
@@ -417,6 +420,48 @@ public static partial class PairNativeFixture
             Focus();
             return (bool)typeof(ModEntry).GetMethod("HasAliveRemoteTeammate",All).Invoke(entry,new object[]{Net});
         }
+    }
+
+    static double headOffset;
+    public static bool ReportHead(ref double __0,ref double __1,ref bool __result)
+    {
+        __0=500+headOffset; __1=300; __result=true; return false;
+    }
+
+    static void DownReports(bool host)
+    {
+        downLines.Clear();
+        var net=Node(host);
+        int id=host?1:2;
+        Field(net,"ID",id);
+        LobbySession.NetRef=net;
+        var entry=Blank<ModEntry>();
+        Field(entry,"_localDownedX",500d); Field(entry,"_localDownedY",300d);
+        Field(entry,"_localDownedLevelId","A"); Field(entry,"_localDeadCine",Blank<DeadBase>());
+        var send=typeof(ModEntry).GetMethod("SendLocalDownedState",All).CreateDelegate<Action<NetNode,bool,bool>>(entry);
+        headOffset=0;
+        nowMs=20000;
+        send(net,true,true);
+        string first=downLines.Dequeue(); // lose this one
+        nowMs+=399;
+        send(net,true,false);
+        Check(downLines.Count==0,"no unchanged body before 400 ms");
+        nowMs++;
+        send(net,true,false);
+        Check(downLines.Count==1 && downLines.Dequeue()==first,"retry the lost body at 400 ms");
+        headOffset++;
+        send(net,true,false);
+        Field(entry,"_localDownedX",501d);
+        send(net,true,false);
+        Field(entry,"_localDownedLevelId","B");
+        send(net,true,false);
+        net.ForceNextPosition();
+        send(net,true,false);
+        send(net,true,false);
+        var lines=downLines.ToArray();
+        Console.WriteLine($"O04 first={first} updates={string.Join(",",lines)}");
+        Check(lines.Length==4 && lines[0]!=first && lines[1]!=lines[0] && lines[2].Contains("|B|") &&
+            lines[3]==lines[2],"immediate head, body, level and rebind, then quiet");
     }
 
     static void DoubleDown(bool hostFirst,string mode)

@@ -290,7 +290,6 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 statePayload = BuildHostMobStatePayload(mob);
             }
 
-            var current = new HostMobSentState(x, y, dir, life, maxLife, animPayload, mobType, statePayload);
             var resolvedPriority = priorityHint ?? GetHostMobSyncPriority(mob);
             var positionEpsilon = GetHostStatePositionEpsilon(resolvedPriority);
             var lifeChanged = !hadPrevious || previous.Life != life || previous.MaxLife != maxLife;
@@ -316,18 +315,23 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 return false;
             }
 
-            lock (Sync)
-            {
-                hostLastSentMobStatesBySyncId[mobSyncId] = current;
-            }
-
             // Ordinary movement can use the droppable MOBMOVE stream. Teleports/warps must use a
             // reliable MOBSTATE keyframe so one lost realtime packet cannot leave the peer at the
             // pre-teleport position for the rest of the fight.
-            if (!forceFullState && hadPrevious && !lifeChanged && !payloadChanged &&
-                !teleportDiscontinuity && (positionChanged || animChanged))
+            bool moveOnly = !forceFullState && hadPrevious && !lifeChanged && !payloadChanged &&
+                            !teleportDiscontinuity && (positionChanged || animChanged);
+            sendStateSnapshot = !moveOnly;
+            // Return a deferred MOVE before advancing the baseline. Its caller requeues the original flags.
+            if (moveOnly && (!animChanged || string.IsNullOrEmpty(animPayload)) && !IsHostMobMoveDue(mob, mobSyncId))
+                return false;
+
+            lock (Sync)
             {
-                sendStateSnapshot = false;
+                hostLastSentMobStatesBySyncId[mobSyncId] = new HostMobSentState(x, y, dir, life, maxLife, animPayload, mobType, statePayload);
+            }
+
+            if (moveOnly)
+            {
                 moveSnapshot = new NetNode.MobMoveSnapshot(
                     mobSyncId,
                     x,
@@ -375,6 +379,10 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 ft,
                 dx,
                 dy);
+            // The dirty queue passes no priority hint. It may have been promoted to full
+            // metadata by a teleport or the sleeping-motion prefix after reading its flags.
+            if (!priorityHint.HasValue && sendFullMetadata)
+                s_hostFullStateIds.Add(mobSyncId);
             return true;
         }
 

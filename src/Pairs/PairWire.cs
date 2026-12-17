@@ -82,7 +82,7 @@ internal sealed class PairProof : IDisposable
         if (Players.Local != local || Players.Peer != peer) throw PairWire.Bad();
         var h = host ? nonce : peerNonce;
         var c = host ? peerNonce : nonce;
-        Connection = PairFiles.Hash([.."TwinCells/pair/110"u8, ..Convert.FromHexString(Players.Key), ..h, ..c]);
+        Connection = PairFiles.Hash([.."TwinCells/pair/111"u8, ..Convert.FromHexString(Players.Key), ..h, ..c]);
         string sig = "-";
         if (signer != null)
         {
@@ -105,30 +105,46 @@ internal sealed class PairProof : IDisposable
 
 // Partial files contain consecutive verified chunks. Unflushed tails after a process
 // crash are truncated to the last durable receipt. Each kind has just one resumable slot.
-internal sealed class PairPartial
+internal sealed partial class PairPartial
 {
+    static partial void DiskStep(string operation, string path);
     private sealed record Receipt(string Revision, int Offset);
     private readonly string data, receipt, revision;
+    private readonly bool hero;
+    private byte[]? wholeAnswer;
+    private bool hasPartial;
     internal int Offset { get; private set; }
     internal bool Staged { get; private set; }
     internal PairPartial(string root, string kind, string revision)
     {
         PairWire.Limit(kind);
         this.revision = PairWire.Hash(revision);
-        string folder = Directory.CreateDirectory(Path.Combine(root, "receive")).FullName;
+        hero = kind == "hero";
+        string folder = Path.Combine(root, "receive");
         data = Path.Combine(folder, kind + ".part");
         receipt = data + ".json";
         bool hadReceipt = File.Exists(receipt);
-        if (hadReceipt && File.Exists(data))
+        bool hadData = File.Exists(data);
+        hasPartial = hadReceipt || hadData;
+        if (hadReceipt && hadData)
         {
-            var r = PairFiles.Decode<Receipt>(PairFiles.Read(receipt, 256));
-            if (r.Revision == revision && r.Offset >= 0 && r.Offset <= PairWire.Limit(kind) && new FileInfo(data).Length >= r.Offset)
-                Offset = r.Offset;
+            try
+            {
+                var r = PairFiles.Decode<Receipt>(PairFiles.Read(receipt, 256));
+                if (r.Revision == revision && r.Offset >= 0 && r.Offset <= PairWire.Limit(kind) && new FileInfo(data).Length >= r.Offset)
+                    Offset = r.Offset;
+            }
+            catch (Exception ex) when (PairFiles.Torn(ex)) { Offset = 0; }
         }
-        if (File.Exists(data))
+        if (hadData)
         {
-            using var file = new FileStream(data, FileMode.Open, FileAccess.Write, FileShare.None);
-            if (file.Length != Offset) file.SetLength(Offset);
+            bool truncate;
+            using (var file = new FileStream(data, FileMode.Open, FileAccess.Write, FileShare.None))
+            {
+                truncate = file.Length != Offset;
+                if (truncate) file.SetLength(Offset);
+            }
+            if (truncate) DiskStep("truncate",data);
         }
         // A new pull has no durable offset to record. Retire a stale address
         // before any new bytes can be mistaken for its resumable prefix.
@@ -141,19 +157,34 @@ internal sealed class PairPartial
             PairFiles.Hash(bytes) != digest) throw PairWire.Bad();
         // For a complete immutable header or save, its verified object is also
         // its durable resume point. END still gates reconciliation and ACK.
-        if (pos == 0 && bytes.Length == size && stageWhole != null)
+        if (pos == 0 && bytes.Length == size && (stageWhole != null || hero))
         {
-            stageWhole(bytes);
-            Offset = size; Staged = true;
+            // A whole answer is bound to this live challenge. After a crash the
+            // owner reopens WAITING with a fresh challenge and the answering
+            // seat still has local-confirmation.json. END must still validate both.
+            if (hero) wholeAnswer = bytes;
+            else { stageWhole!(bytes); Staged = true; }
+            Offset = size;
             return;
         }
-        using var file = new FileStream(data, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
-        file.Position = Offset;
-        file.Write(bytes);
-        file.Flush(true);
+        if (!hasPartial) Directory.CreateDirectory(Path.GetDirectoryName(data)!);
+        hasPartial = true;
+        using (var file = new FileStream(data, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None))
+        {
+            file.Position = Offset;
+            file.Write(bytes);
+            file.Flush(true);
+        }
+        DiskStep("append",data);
+        DiskStep("flush",data);
         Offset += bytes.Length;
         Record();
     }
-    internal byte[] Read(int size) => Offset == size ? PairFiles.Read(data, size) : throw PairWire.Bad();
-    internal void Clear() { File.Delete(receipt); File.Delete(data); }
+    internal byte[] Read(int size) => Offset == size ? wholeAnswer ?? PairFiles.Read(data, size) : throw PairWire.Bad();
+    internal void Clear()
+    {
+        if (!hasPartial) return;
+        File.Delete(receipt); DiskStep("delete",receipt);
+        File.Delete(data); DiskStep("delete",data);
+    }
 }

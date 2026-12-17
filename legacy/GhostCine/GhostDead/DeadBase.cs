@@ -151,17 +151,15 @@ namespace DeadCellsMultiplayerMod
             var originalBlueprints = hero.blueprints;
             try
             {
-                originalCells = hero.cells;
-                capturedCells = true;
-                hero.cells = 0;
-                hero.blueprints = (dc.hl.types.ArrayObj)ArrayUtils.CreateDyn().array;
-            }
-            catch
-            {
-            }
+                try
+                {
+                    originalCells = hero.cells;
+                    capturedCells = true;
+                    hero.cells = 0;
+                    hero.blueprints = (dc.hl.types.ArrayObj)ArrayUtils.CreateDyn().array;
+                }
+                catch { return null; } // A visual corpse must never see the live inventory.
 
-            try
-            {
                 var corpse = new HeroDeadCorpse(this, hero);
                 corpse.init();
                 try { corpse.cells = 0; } catch { }

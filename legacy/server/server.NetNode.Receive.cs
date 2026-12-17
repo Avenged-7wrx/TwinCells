@@ -175,14 +175,18 @@ public sealed partial class NetNode
         {
             pairedGeneration = PairedPositionGeneration;
             if (epoch != Volatile.Read(ref _positionWorld) || RestartPending || !TryParsePositionLine(line, senderId, out int id, out double x, out double y,
-                out _, out bool hasDir, out world, out sequence, out long segment, out long slotBase, out long? generation, out long senderClock) ||
+                out int direction, out bool hasDir, out world, out sequence, out long segment, out long slotBase, out long? generation, out long senderClock) ||
                 (generation.HasValue && generation.Value != pairedGeneration))
             {
                 // A stale/future generation must never advance the inbox sequence watermark.
                 ReceiveLog.PoseDrop();
                 return default;
             }
-            stamp = new(arrival, epoch, segment, peer == null ? slotBase : 0, x, y, senderClock);
+            // Keep the original level even when a long or unkeyed line must use the FIFO.
+            stamp = new(arrival, epoch, segment, peer == null ? slotBase : 0, x, y, senderClock)
+            {
+                Parsed = new(id, direction, hasDir, world, sequence, generation)
+            };
             if (hasDir && sequence > 0)
             {
                 if (peer is ClientConnection { HandshakeComplete: true } or SteamClientConnection { HandshakeComplete: true })

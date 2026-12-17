@@ -8,6 +8,7 @@ using dc.en.loot;
 using dc.en.inter;
 using dc.tool;
 using dc.tool.weap;
+using DeadCellsMultiplayerMod;
 using DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit;
 using HarmonyLib;
 using HaxeProxy.Runtime;
@@ -49,12 +50,11 @@ public static partial class SharedLootFix1
         int Wallet(Seat seat) { Me(seat); return Money; }
         void Both(int n) { Want(ledger.Balance==n && Wallet(server)==n && Wallet(peer)==n,
             $"expected {n}, bank={ledger.Balance}, host={Wallet(server)}, peer={Wallet(peer)}"); }
-        void Settle(){ for(int i=0;i<5;i++)WireTurn(); }
 
         Both(20);
         Want(hudMoney[peer]==20,"opening wallet did not refresh the remote HUD");
-        Me(server); Init(server.Native,GoldAt(30,7)); Settle();
-        Me(first); TouchMoney(first,Living().OfType<GoldOre>().Single()); Settle(); Both(27);
+        Me(server); Init(server.Native,GoldAt(30,7)); SettleWallet();
+        Me(first); TouchMoney(first,Living().OfType<GoldOre>().Single()); SettleWallet(); Both(27);
         NativeAdd(Me(first),2); NativeAdd(Me(first),3);
         var gain=Outbound(first);
         if(first==peer)
@@ -63,19 +63,19 @@ public static partial class SharedLootFix1
             Incoming(server,gain[0],gain[0],gain[0][..^2]+"23");
         }
         else Incoming(peer,gain);
-        Settle(); Both(32);
+        SettleWallet(); Both(32);
         NativeSpend(Me(first),24);
         NativeAdd(Me(second),-11);
         if(first==peer) { var spend=Outbound(peer).Single(); Incoming(server,spend,spend); }
-        Settle(); Both(0);
+        SettleWallet(); Both(0);
         Want(ledger.WalletRevision==(hostFirst?5:4),$"accepted changes and nested debit revision {ledger.WalletRevision}");
         long rev=ledger.WalletRevision;
         string scope=server.Channel.Scope;
         Incoming(server,$"LOOT_SPEND|{scope}|1|11");
-        Settle(); Both(0); Want(ledger.WalletRevision==rev,"duplicate clamped debit");
+        SettleWallet(); Both(0); Want(ledger.WalletRevision==rev,"duplicate clamped debit");
         // Positive native sources after a cut and the next debit must retain their order.
         CloseWire(); NativeAdd(Me(peer),9);NativeSpend(Me(peer),4);NativeAdd(Me(peer),2);
-        OpenWire(); Settle(); Both(7);
+        OpenWire(); ReplayWallet(ledger,rev+3,7,hostFirst); Both(7);
         // Replay an absolute zero at its original revision after a newer bank.
         Incoming(peer,$"LOOT_WALLET|{scope}|1|0|20|20|0|0");
         Both(7);
@@ -87,7 +87,7 @@ public static partial class SharedLootFix1
         hook((g,h)=>NativeAdd(h,g.value),drop,Me(server));
         Want(Money==44 && !PairNativeDrops.OwnsActor(drop),"PAIR reward/ticket");
         Want(Outbound(server).Length==0 && ledger.Balance==7,"death reward entered bank");
-        NativeAdd(Me(server),1);Settle();Both(8);
+        NativeAdd(Me(server),1);SettleWallet();Both(8);
         CarryWalletToNextFloor(ledger);
         PersonalMoney(first);
         Both(12);
@@ -95,6 +95,64 @@ public static partial class SharedLootFix1
         Both(27);
         Want(hudMoney[server]==27 && hudMoney[peer]==27,"HUD disagrees with settled wallets");
         Console.WriteLine($"OBSERVED {row} New 20/73 -> 20/20, claimed 7, gain 5, nested/negative debit 24+11 -> 0, recut +9/-4/+2 -> 7, PAIR death 37 excluded, reconciled=8/8");
+    }
+
+    static void SettleWallet()
+    {
+        for(int i=0;i<4000;i++)
+        {
+            WireTurn();
+            if(server.Channel.Settled && peer.Channel.Settled &&
+                !server.Channel.NeedsFrame && !peer.Channel.NeedsFrame) return;
+        }
+        throw new Exception("wallet did not settle");
+    }
+
+    // Let snapshot preparation take as many slices as it needs. Delay the actual
+    // report batch, not a particular turn number. Do not run another host Frame
+    // between accepting the final report and inspecting its absolute reply.
+    static void ReplayWallet(LootLedger ledger,long revision,int expected,bool delay)
+    {
+        for(int turn=1;turn<=4000;turn++)
+        {
+            Incoming(peer,Outbound(server));
+            var reports=Outbound(peer);
+            if(!reports.Any(l=>l.StartsWith("LOOT_GAIN|") || l.StartsWith("LOOT_SPEND|")))
+            { Incoming(server,reports); continue; }
+            if(delay)
+            {
+                Incoming(peer,Outbound(server));
+                reports=reports.Concat(Outbound(peer)).ToArray();
+            }
+            // The lobby can leave critical work in the first reserved network turn.
+            // A single such callback can spend the 1 ms frame before the last gain.
+            // Quiesce setup before submitting ANY report, never after accepting one.
+            Me(server);
+            int setup=0;
+            using(MainThreadPump.EnterFrame())
+            {
+                int n;
+                while((n=MainThreadPump.ProcessNetworkFrame())!=0)
+                    Want((setup+=n)<=64,"pre-replay control queue did not drain");
+            }
+            Incoming(server,reports[..^1]);
+            Ingress(server,reports[^1]);
+            int drained;
+            using(MainThreadPump.EnterFrame()) drained=MainThreadPump.ProcessNetworkFrame();
+            Want(drained==1,"expected one final wallet report in the receive frame");
+            var reply=readWire(true).Where(x=>x.StartsWith("LOOT_")).ToArray();
+            int Wallet(Seat seat) { Me(seat); return Money; }
+            Console.WriteLine($"OBSERVED replay turn={turn} delay={(delay?1:0)} bank={ledger.Balance} host={Wallet(server)} peer={Wallet(peer)} HUD={hudMoney[server]}/{hudMoney[peer]} rev={ledger.WalletRevision} replies={reply.Length} setup={setup} drained={drained}");
+            Want(ledger.Balance==expected && ledger.WalletRevision==revision && Wallet(server)==expected &&
+                hudMoney[server]==expected,"host HUD lagged the accepted replay");
+            Want(reply.Length==1 && reply[0].StartsWith("LOOT_WALLET|") &&
+                reply[0].Split('|')[2]==revision.ToString(),"missing or stale replay wallet");
+            Incoming(peer,reply);
+            Want(Wallet(peer)==expected && hudMoney[peer]==expected,"replay wallet did not reach both HUDs");
+            SettleWallet();
+            return;
+        }
+        throw new Exception("no replay reports after opening wallet");
     }
 
     static NetNode.PairLink retiredHost, retiredClient;
@@ -138,8 +196,7 @@ public static partial class SharedLootFix1
         SeatOn(peer);
         SharedLootRun.Receive(peer.Net,retiredClient,1,$"LOOT_WALLET|{retainedScope}|50|999|20|26|0|1");
         Want(Money==22,"retired client wallet applied to the new reader");
-        PumpGame();
-        for(int i=0;i<6;i++)WireTurn();
+        ReplayWallet(originalLedger,2,22,true);
         Want(ReferenceEquals(originalLedger,server.Channel.Ledger) && server.Channel.Scope==retainedScope &&
             originalLedger.Balance==22 && originalLedger.WalletRevision==2 && originalLedger.CreditCursor(2)==26,
             $"reconnected ledger bank={originalLedger.Balance} rev={originalLedger.WalletRevision} gain={originalLedger.CreditCursor(2)}");
@@ -227,7 +284,7 @@ public static partial class SharedLootFix1
             Want((bool)CsfCall("FillWireWorldHeader",server.Net,header),"new host floor manifest");
         } finally {field.SetValue(null,priorDescriptor);}
         SeatOn(peer); OpenWire();
-        PumpGame();for(int i=0;i<5;i++)WireTurn();
+        SettleWallet();
         var next=server.Channel.Ledger;
         Incoming(server,stale);
         Want(next!=old && server.Channel.Scope!=prior && next.Balance==5 && old.Balance==5 &&

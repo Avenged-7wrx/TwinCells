@@ -122,7 +122,7 @@ function Await-HostWire($transport, [bool]$steam, [string]$prefix) {
     throw "host did not send $prefix"
 }
 
-function Test-Join([bool]$steam) {
+function Test-Join([bool]$steam, [bool]$deferHello = $false) {
     $sink.Lines.Clear()
     $coordinator.GetMethod('Initialize', $static).Invoke($null, @([Serilog.Log]::Logger))
     $client = New-Client $steam
@@ -150,8 +150,13 @@ function Test-Join([bool]$steam) {
     }
 
     $hello = $nodeType.GetMethod('BuildHelloLine', $static).Invoke($null, $null).TrimEnd()
-    Apply-Wire $server $steam @($hello) $peer 2
-    Assert-Value $peer.HandshakeComplete 'host did not accept the real HELLO'
+    if ($deferHello) {
+        $probe::Feed($server, $false, "$hello`n", $peer, 2)
+        Assert-Value (!$peer.HandshakeComplete) 'HELLO bypassed the host frame pump'
+    } else {
+        Apply-Wire $server $steam @($hello) $peer 2
+        Assert-Value $peer.HandshakeComplete 'host did not accept the real HELLO'
+    }
     # Steam starts its production snapshot in the HELLO handler. TCP uses the same
     # replay/receipt methods from AcceptLoop, with the connected socket replaced by memory.
     if (!$steam) {
@@ -181,7 +186,16 @@ function Test-Join([bool]$steam) {
         $ack = $clientWire.LastLine
     }
     Assert-Value ($ack -ceq 'RESTART|ack|0') 'client did not write the baseline ACK'
-    Apply-Wire $server $steam @($ack) $peer 2
+    if ($deferHello) {
+        $active.SetValue($null, $server)
+        $probe::Feed($server, $false, "$ack`n$ack`n", $peer, 2)
+        Assert-Value (!$baseline.IsCompleted -and !$peer.HandshakeComplete) 'early receipt admitted an unvalidated seat'
+        $null = Invoke-Node $server 'RunOneReceive' @($false)
+        $pending = $nodeType.GetField('_replayingWorld', $instance).GetValue($server)[$peer]
+        $receipt = $pending.GetType().GetField('BaselineAck', $instance).GetValue($pending)
+        Assert-Value ($peer.HandshakeComplete -and $receipt.Task.IsCompletedSuccessfully) 'lost early TCP receipt after HELLO'
+        Write-Host 'PASS duplicate early TCP ACK held until compatible HELLO and consumed on first frame'
+    } else { Apply-Wire $server $steam @($ack) $peer 2 }
     if (!$steam) {
         Assert-Value (Wait-Write $baseline) 'host did not accept the TCP baseline ACK'
         Wait-Write (Invoke-Node $server 'SendReplayLine' @($peer, $replay[1], "ID|2`n"))
@@ -222,14 +236,16 @@ function Test-MixedBuildRefusal([bool]$steam) {
     # Every earlier Twin Cells revision with the build it advertises: 100-106 the branch builds, 107 INT8 fix 2 and the
     # public Alpha 4 (f406116), 108 INT8 merge 5 (c76d48c) plain and with the story preview; then this build's own story
     # preview (TC_STORY_PREVIEW=1: the same protocol, another build). Each is refused by the host and by the guest.
-    $rows = @('19|0.8.91', '19|0.8.91+TwinCells-Alpha2') + @(100..106 | ForEach-Object { "$_|TwinCells-0.3.0-alpha.$($_ - 100)" }) + @(
+    $rows = @('110|TwinCells-0.5.0-beta.1', '19|0.8.91', '19|0.8.91+TwinCells-Alpha2') + @(100..106 | ForEach-Object { "$_|TwinCells-0.3.0-alpha.$($_ - 100)" }) + @(
         '107|TwinCells-0.3.0-alpha.7', '107|TwinCells-0.4.0-alpha', '108|TwinCells-0.4.0-alpha',
         '108|TwinCells-0.4.0-alpha+story1r5', '109|TwinCells-0.5.0-beta.1', '109|TwinCells-0.5.0-beta.1+story1r5',
-        '110|TwinCells-0.3.0-alpha.7', "$version|TwinCells-0.5.0-beta.1+story1r5")
-    Assert-Value ($rows.Count -eq 17 -and $version -eq 110) 'expected 17 mismatched identities against protocol 110'
+        '110|TwinCells-0.5.0-beta.1+story1r5',
+        '110|TwinCells-0.5.1-beta.1', '111|TwinCells-0.5.0-beta.1',
+        '111|TwinCells-0.3.0-alpha.7', '111|TwinCells-0.5.1-beta.1+story1r5')
+    Assert-Value ($rows.Count -eq 21) 'expected 21 mismatched identities'
     foreach ($row in $rows) {
         $protocol = $row.Substring(0, $row.IndexOf('|'))
-        $notice = if ($protocol -eq '19') { 'Both players need Twin Cells 0.5.0-beta.1.' }
+        $notice = if ($protocol -eq '19') { 'Both players need Twin Cells 0.5.1-beta.1.' }
                   else { 'Both players need the same Twin Cells build.' }
         $identity = if ($row -eq '19|0.8.91') { $row } else { "$row+csf1.3a+csfcine1+csfelev1+csfelev2" }
         $server = New-TestServer
@@ -251,6 +267,42 @@ function Test-MixedBuildRefusal([bool]$steam) {
         Assert-Value ($shown.GetValue($client) -eq 1) "guest missed incompatible WELCOME $row"
         Write-Host "PASS framed refusal steam=$steam peerProtocol=$protocol peerBuild=$($row.Substring($protocol.Length + 1)) hostHandshake=False clientRefusal=True"
     }
+}
+
+function Test-ReceiptIsolation {
+    $server = New-TestServer
+    $nodeType.GetField('_useSteamTransport', $instance).SetValue($server, $false)
+    $peers = $nodeType.GetField('_clients', $instance).GetValue($server)
+    $replays = $nodeType.GetField('_replayingWorld', $instance).GetValue($server)
+    $hello = $nodeType.GetMethod('BuildHelloLine', $static).Invoke($null, $null)
+    foreach ($attempt in 'refused','replacement') {
+        $wire = $tcpStream::Create()
+        $wire.Lines = [Collections.Concurrent.ConcurrentQueue[string]]::new()
+        $peer = New-TcpPeer $server 2 $wire
+        $replay = @($peer, 0L, $null)
+        Assert-Value (Invoke-Node $server 'StartReplayLocked' $replay) 'receipt isolation setup'
+        $pending = $replays[$peer]
+        $receipt = $pending.GetType().GetField('BaselineAck', $instance).GetValue($pending)
+        if ($attempt -eq 'refused') {
+            Apply-Wire $server $false @('HELLO|109|wrong','RESTART|ack|0') $peer 2
+            Assert-Value (!$receipt.Task.IsCompleted -and !$peer.HandshakeComplete) 'receipt bypassed refusal'
+            $old = $peer
+            $null = $peers.Remove(2)
+            $null = $replays.Remove($old)
+        } else {
+            $baseline = Invoke-Node $server 'AwaitBaselineReceipt' @($peer, $replay[1], $replay[2], [Threading.CancellationToken]::None)
+            $null = Await-HostWire $wire $false 'RESTART|baseline|'
+            $null = Invoke-Node $server 'ReceiveJoinReceipt' @($old, 'RESTART|ack|0')
+            Apply-Wire $server $false @($hello.TrimEnd(),'RESTART|ack|1') $peer 2
+            Assert-Value ($peer.HandshakeComplete -and !$receipt.Task.IsCompleted) 'stale peer or generation completed replay'
+            $deadline = [Environment]::TickCount64 + 4000
+            while ($wire.Lines.Count -lt 2 -and [Environment]::TickCount64 -lt $deadline) { Start-Sleep -Milliseconds 10 }
+            Assert-Value ($wire.Lines.Count -ge 2 -and !$receipt.Task.IsCompleted) 'no retry after lost receipt'
+            Apply-Wire $server $false @('RESTART|ack|0') $peer 2
+            Assert-Value (Wait-Write $baseline) 'late retry ACK did not release its own replay'
+        }
+    }
+    Write-Host 'PASS TCP refusal, same-slot reconnect, stale generation, lost ACK and late receipt'
 }
 
 function Test-LobbyCap {
@@ -279,8 +331,11 @@ foreach ($steam in $false, $true) {
     }
     finally { $current.SetValue($null, $null) }
 }
+try { Test-Join $false $true; Test-ReceiptIsolation }
+catch { $failed++; Write-Host "FAIL TCP early receipt $($_.Exception.Message)" }
+finally { $current.SetValue($null, $null) }
 try { Test-LobbyCap }
 catch { $failed++; Write-Host "FAIL memory TCP LobbyCap $($_.Exception.Message)" }
 finally { $current.SetValue($null, $null); [Serilog.Log]::CloseAndFlush() }
-Write-Host "patched join: $(3 - $failed)/3 passed"
+Write-Host "patched join: $(4 - $failed)/4 passed"
 exit [int]($failed -ne 0)

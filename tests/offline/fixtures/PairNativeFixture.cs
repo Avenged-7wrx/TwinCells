@@ -316,7 +316,7 @@ public static partial class PairNativeFixture
         finally { Hooks.Unpatch(route,HarmonyPatchType.Transpiler,Hooks.Id); }
         Check(session.Host && saved && !armed && prepared && customOrigCalls==1 && screen.user.itemMeta!=null &&
             screen.user.mainGame==null && screen.user.mainGameData==null && screen.user.userId==fixtureProfile.userId &&
-            !File.Exists(Path.Combine(session.Store.Root,"loading")), "existing pair Custom Mode prepared the bound owner's profile with one verified native read");
+            !File.Exists(Path.Combine(session.Store.Root,"loading-v2")), "existing pair Custom Mode prepared the bound owner's profile with one verified native read");
         var calls=0;
         try { PairNativeIO.TryLoad(()=>{calls++;return screen.user;}); } catch(InvalidOperationException) {}
         Check(calls==0 && !session.NeedsRestore && !session.ProfileLaunch,"Custom Mode releases read scope and leaves direct native launch disarmed");
@@ -1192,12 +1192,12 @@ public static partial class PairNativeFixture
             });
             foreach(bool ru in new[]{true,false})Row("5-version-dialog-"+(ru?"ru":"en"),()=>{
                 smokeRussian=ru;panel.Clear();buttons.Clear();
-                LobbySession.NotifyProtocolMismatch("peer-build",107,"local-build",110,NetRole.Client);
+                LobbySession.NotifyProtocolMismatch("TwinCells-0.5.0-beta.1",110,"TwinCells-0.5.1-beta.1",111,NetRole.Client);
                 var q=(Dictionary<string,Action>)typeof(MainThreadPump).GetField("_coalescedMainThreadActions",All).GetValue(null);
                 q["ui:protocol-mismatch"]();
                 var text=panel.Cast<object>().Select(i=>(string)i.GetType().GetField("Text",All).GetValue(i));
-                Must(text.Contains(ru?"Другой игрок: peer-build (протокол 107). Вы: local-build (протокол 110).":
-                    "Other player: peer-build (protocol 107). You: local-build (protocol 110)."),"dialog detail wrong language or identity");
+                Must(text.Contains(ru?"Другой игрок: TwinCells-0.5.0-beta.1 (протокол 110). Вы: TwinCells-0.5.1-beta.1 (протокол 111).":
+                    "Other player: TwinCells-0.5.0-beta.1 (protocol 110). You: TwinCells-0.5.1-beta.1 (protocol 111)."),"dialog detail wrong language or identity");
             });
         }
         finally {PairMode.Leave();foreach(var p in Buffers)Marshal.FreeHGlobal(p);}
@@ -1356,7 +1356,7 @@ public static partial class PairNativeFixture
         }
         var newHost=Load();
         PairNativeIO.RestoreReady(newHost,newHost.hero);
-        Check(!File.Exists(Path.Combine(session.Store.Root,"loading")) && !session.NeedsRestore,"SaveGuard cleared only after local restore");
+        Check(!File.Exists(Path.Combine(session.Store.Root,"loading-v2")) && !session.NeedsRestore,"SaveGuard cleared only after local restore");
         var failures=new List<string>();
         void Decision(Action test)
         {

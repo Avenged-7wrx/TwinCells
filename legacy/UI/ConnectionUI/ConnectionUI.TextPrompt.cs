@@ -74,6 +74,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
         private Action<string>? _promptOnOk;
         private Action? _promptOnCancel;
         private HlAction<Event>? _promptWindowHandler;
+        private Window? _promptWindow;
         private double _promptCaretBlink;
         private bool _promptBackspaceHandledFrame;
         private bool _promptCharFromEventFrame;
@@ -297,12 +298,25 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                 var win = Window.Class.getInstance();
                 if (win == null)
                     return;
-                this._promptWindowHandler = new HlAction<Event>(OnPromptWindowEvent);
-                win.addEventTarget(this._promptWindowHandler);
+                var handler = new HlAction<Event>(OnPromptWindowEvent);
+                win.addEventTarget(handler);
+                _promptWindow = win;
+                _promptWindowHandler = handler;
             }
             catch
             {
             }
+        }
+
+        private void RemovePromptWindowHook()
+        {
+            var handler = _promptWindowHandler;
+            if (handler == null)
+                return;
+            try { _promptWindow?.removeEventTarget(handler); }
+            catch { }
+            _promptWindowHandler = null;
+            _promptWindow = null;
         }
 
         private bool PromptHasSelection => this._promptSelEnd > this._promptSelStart;

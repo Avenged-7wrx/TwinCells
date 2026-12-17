@@ -172,11 +172,12 @@ public static class SessionExitRaces
         if (lobbyId==101) resolved.Set();
         return false;
     }
-    static bool MockJoinStart(NetRole role)
+    static bool MockJoinStart(NetRole role, ref bool __result)
     {
         joinStarts++;
         joinDestination=LobbySession._steamHostSteamId;
         Start(role);
+        __result=true;
         return false;
     }
     static void ApplyingInvite(SteamConnect.JoinLobbyResult join)

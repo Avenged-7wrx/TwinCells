@@ -33,8 +33,11 @@ using Newtonsoft.Json.Linq;
 //   title-continue  on the title screen: the loaded co-op mod's own continue launch (LobbySession.TryLaunchContinue of
 //                   DeadCellsMultiplayerMod on R, of TwinCells' legacy copy on C; same type name), found by name at call
 //                   time, never referenced at build time.
-public sealed class CoreQaExtras : ModBase, IOnFrameUpdate
+public sealed partial class CoreQaExtras : ModBase, IOnFrameUpdate
 {
+    // Omitted by the original single-source build. See ../b11/Build-B11Extras.ps1.
+    partial void TickB11();
+    partial void RequestB11(JObject request, JObject result);
     const BindingFlags S = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
     const BindingFlags I = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
     static readonly long Born = Process.GetCurrentProcess().StartTime.ToUniversalTime().Ticks;
@@ -511,6 +514,7 @@ public sealed class CoreQaExtras : ModBase, IOnFrameUpdate
         var now = Stopwatch.GetTimestamp();
         ClearExpiredRefusal();
         TickDoor(now);
+        TickB11();
         if (now < nextPoll) return;
         nextPoll = now + Stopwatch.Frequency / 10;
         if (pendingActor!=IntPtr.Zero && dc.pr.Game.Class.ME?.curLevel?.HashlinkPointer!=pendingLevel)
@@ -565,7 +569,10 @@ public sealed class CoreQaExtras : ModBase, IOnFrameUpdate
                     int count = (int?)request["count"] ?? 0;
                     if (count != 256 && count != 257) throw new ArgumentOutOfRangeException("count");
                     result["fixture"] = LootAction("OverflowBurst", count); break;
-                default: throw new InvalidOperationException("Unknown CoreQaExtras action");
+                default:
+                    RequestB11(request, result);
+                    if (result["fixture"] == null) throw new InvalidOperationException("Unknown CoreQaExtras action");
+                    break;
             }
         }
         catch (Exception ex) { result["ok"] = false; result["error"] = ex.GetBaseException().ToString(); }

@@ -101,11 +101,11 @@ public sealed partial class NetNode
 
     private bool TryHandleClientFastPathLine(string line)
     {
+        if (!TryGetFastPathRegistration(line, FastPathRole.Client, out var registration))
+            return false;
+
         try
         {
-            if (!TryGetFastPathRegistration(line, FastPathRole.Client, out var registration))
-                return false;
-
             var payload = line[registration.Prefix.Length..];
             switch (registration.Kind)
             {
@@ -128,6 +128,7 @@ public sealed partial class NetNode
         catch (Exception ex)
         {
             _log.Warning("[NetNode] Client fast-path line handling failed: {msg}", ex.Message);
+            return true; // Already dispatched. Do not retry the same payload on the game thread.
         }
 
         return false;

@@ -220,6 +220,9 @@ namespace TwinCells.Platform
             type.GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic, args)!;
         internal static T Handler<T>(Type type, string name) where T : Delegate => (T)Registered[Event(type, name)];
 
+        internal static T? Optional<T>(Type type, string name) where T : Delegate =>
+            Registered.GetValueOrDefault(Event(type, name)) as T;
+
         internal static void AddEvent(ModuleId module, EventInfo ev, Delegate handler, MethodBase? probe = null)
         {
             Registered.Add(ev, handler);

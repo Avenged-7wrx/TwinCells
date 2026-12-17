@@ -209,12 +209,15 @@ namespace TwinCells.Compat
                 !int.TryParse(protocolRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var protocol) ||
                 protocol != Product.Protocol ||
                 !string.Equals(build, TwinCells.Story.StoryProtocol.Build, StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(tcBuild, TwinCells.Story.StoryProtocol.Build, StringComparison.OrdinalIgnoreCase))
+                (!string.IsNullOrWhiteSpace(tcBuild) && !string.Equals(tcBuild, TwinCells.Story.StoryProtocol.Build, StringComparison.OrdinalIgnoreCase)))
             {
                 error = LobbyRefusalTag + "kind=other-build tc_proto=" + tcProto + " tc_build=" + tcBuild +
                         " protocol=" + protocolRaw + " build=" + build + " local=" + TwinCells.Story.StoryProtocol.Build;
                 return LobbyVerdict.RefuseOtherBuild;
             }
+
+            if (string.IsNullOrWhiteSpace(tcBuild))
+                return LobbyVerdict.Wait;
 
             if (string.Equals(joinable, "0", StringComparison.Ordinal))
             {

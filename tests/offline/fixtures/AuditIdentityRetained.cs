@@ -258,5 +258,66 @@ public static partial class PairNativeFixture
         client.HandleLine("ZROOM|1|SecondBiome|0", 1, out _);
         open((_,__)=>{},mainChest,hero);
         Check(sentInteractionCount == frames+6, "a warm tagged main never sends to a peer without branch support");
+        RetainedDoorAndLatches(sync, hero);
+    }
+
+    static void RetainedDoorAndLatches(InteractionSync sync, Hero hero)
+    {
+        Properties(typeof(dc.Entity),"xr yr destroyed");
+        Properties(typeof(Door),"autoClose broken");
+        var host=Node(true);
+        Field(host,"ID",1);
+        host.HandleLine("ZROOM|2|Castle|0|b=0",2,out _);
+        var a=FixtureLevel(false);
+        var b=LinkedSibling(77);
+        RetainRooms(a,b);
+        var type=typeof(InteractionSync);
+        T Bind<T>(string name) where T:Delegate => type.GetMethod(name,All).CreateDelegate<T>(sync);
+        var enter=Bind<Action<Level>>("EnsureInteractionRuntimeLevel");
+        var init=Bind<Hook_Door.hook_init>("Hook_Door_init");
+        var open=Bind<Hook_Door.hook_open>("Hook_Door_open");
+        bool Tracked(Door d) => ((HashSet<Door>)type.GetField("_openedDoors",All).GetValue(sync)).Contains(d);
+        var beat=Bind<Action<NetNode>>("BroadcastAuthoritativePersistentInteractions");
+        Door MakeDoor(Level level,bool timed)
+        {
+            var d=AtFixture<Door>(level);
+            d.autoClose=timed; d.cx=13;
+            init(_=>{},d);
+            Check(!d.autoClose,"coop took ownership of door");
+            open((_,_,_,_)=>{},d,0,null,null);
+            return d;
+        }
+        // Door.init can precede the very first hero update of either room.
+        var first=MakeDoor(a,true);
+        var manual=MakeDoor(a,false);
+        hero._level=a; enter(a);
+        Bind<Action<VineLadder>>("RememberHostLatchedVineLadder")(AtFixture<VineLadder>(a));
+        Bind<Action<Teleport>>("RememberHostLatchedTeleport")(AtFixture<Teleport>(a));
+        int before=sentInteractionCount;
+        beat(host);
+        Check(sentInteractionCount==before+2,"both initial latches");
+        var second=MakeDoor(b,true);
+        hero._level=b; enter(b);
+        before=sentInteractionCount;
+        beat(host);
+        Check(!Tracked(first) && Tracked(second) && sentInteractionCount==before,"no cross-room close or latch");
+        hero._level=a; enter(a);
+        first.cx=90;
+        var anchor=Bind<Func<Door,(double X,double Y)>>("GetDoorStableAnchor")(first);
+        beat(host); beat(host);
+        Console.WriteLine($"P08 A-B-A open={Tracked(first)} anchor={anchor.X} latches={sentInteractionCount-before}");
+        Check(Tracked(first) && !Tracked(second) && anchor.X==312 && sentInteractionCount==before+2,"retained door, anchor and both latches");
+        Bind<Action<Level>>("DisposeInteractionLevel")(b);
+        var states=(System.Collections.IDictionary)type.GetField("_latches",All).GetValue(sync);
+        Check(!states.Contains(b) && states.Contains(a) && !first.autoClose,"only B released");
+        LobbySession.NetRef=null;
+        ((ModCore.Events.Interfaces.Game.Hero.IOnHeroUpdate)sync).OnHeroUpdate(0);
+        Check(first.autoClose && !manual.autoClose && !second.autoClose,"solo restoration");
+        LobbySession.NetRef=host;
+        enter(a);
+        before=sentInteractionCount;
+        beat(host);
+        Check(sentInteractionCount==before,"new connection starts without latches");
+        Console.WriteLine("PASS P08 inactive disposal, solo autoClose restoration and clean session");
     }
 }

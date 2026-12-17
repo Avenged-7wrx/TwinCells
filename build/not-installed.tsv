@@ -122,6 +122,12 @@
 31-Difficulty	event:dc.Hook_Entity::unserialize	env:TC_DIFFICULTY_DISABLE=1	legacy health control
 31-Difficulty	event:dc.Hook_Entity::unserialize	role:host	authoritative HP only
 31-Difficulty	event:dc.Hook_Entity::unserialize	profile:hp=1	neutral HP run
+31-Difficulty	event:dc.pr.Hook_Game::serialize	env:TC_DIFFICULTY_DISABLE=1	legacy health control
+31-Difficulty	event:dc.pr.Hook_Game::serialize	role:host	authoritative HP only
+31-Difficulty	event:dc.pr.Hook_Game::serialize	profile:hp=1	neutral HP run
+31-Difficulty	event:dc.pr.Hook_Game::unserialize	env:TC_DIFFICULTY_DISABLE=1	legacy health control
+31-Difficulty	event:dc.pr.Hook_Game::unserialize	role:host	authoritative HP only
+31-Difficulty	event:dc.pr.Hook_Game::unserialize	profile:hp=1	neutral HP run
 31-Difficulty	event:dc.tool.bossRush.Hook_BossRushMode::registerBoss	env:TC_DIFFICULTY_DISABLE=1	legacy health control
 31-Difficulty	event:dc.tool.bossRush.Hook_BossRushMode::registerBoss	role:host	authoritative HP only
 31-Difficulty	event:dc.tool.bossRush.Hook_BossRushMode::registerBoss	profile:hp=1	neutral HP run
@@ -266,3 +272,208 @@
 27-Pad	event:dc.en.inter.Hook_Teleport::startTeleport	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
 27-Pad	event:dc.en.inter.Hook_TreasureChest::open	post-p1	M2 DualSense target outside the archived M1 P1 schema
 27-Pad	event:dc.en.inter.Hook_TreasureChest::open	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.loot.Hook_Gem::pickUp	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.loot.Hook_Gem::pickUp	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.Hook_Hero::applyItemPickEffect	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.Hook_Hero::applyItemPickEffect	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.Hook_Hero::onAfterPickItem	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.Hook_Hero::onAfterPickItem	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.inter.Hook_UpgradeShrine::onActivate	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.inter.Hook_UpgradeShrine::onActivate	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.tool.atk.Hook_AttackData::init	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.tool.atk.Hook_AttackData::init	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.Hook_Hero::onPerfectParry	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.Hook_Hero::onPerfectParry	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.tool.weap.Hook_BaseShield::onShieldCounterSuccessful	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.tool.weap.Hook_BaseShield::onShieldCounterSuccessful	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.mob.boss.Hook_KingsHand::stompHit	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.mob.boss.Hook_KingsHand::stompHit	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.loot.Hook_GoldOre::pickUp	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.loot.Hook_GoldOre::pickUp	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.loot.Hook_GenericCell::pickUp	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.loot.Hook_GenericCell::pickUp	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.tool.mainSkills.Hook_HealFlask::onStart	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.tool.mainSkills.Hook_HealFlask::onStart	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.tool.mainSkills.Hook_HealFlask::onCancel	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.tool.mainSkills.Hook_HealFlask::onCancel	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.tool.mainSkills.Hook_HealFlask::onEnd	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.tool.mainSkills.Hook_HealFlask::onEnd	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.tool.mainSkills.Hook_CollectorFlask::onStart	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.tool.mainSkills.Hook_CollectorFlask::onStart	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.tool.mainSkills.Hook_CollectorFlask::onCancel	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.tool.mainSkills.Hook_CollectorFlask::onCancel	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.tool.mainSkills.Hook_CollectorFlask::onEnd	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.tool.mainSkills.Hook_CollectorFlask::onEnd	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.pow.Hook__Heal::__constructor__	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.pow.Hook__Heal::__constructor__	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.pow.Hook_Heal::onEnd	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.pow.Hook_Heal::onEnd	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.Hook_Hero::postUpdate	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.Hook_Hero::postUpdate	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.Hook_Hero::onFatalFallStart	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.Hook_Hero::onFatalFallStart	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.Hook_Hero::onTeleportation	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.Hook_Hero::onTeleportation	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.tool.mainSkills.Hook_DiveAttack::onStart	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.tool.mainSkills.Hook_DiveAttack::onStart	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.tool.mainSkills.Hook_DiveAttack::onOwnerLand	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.tool.mainSkills.Hook_DiveAttack::onOwnerLand	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.tool.mainSkills.Hook_DiveAttack::onEnd	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.tool.mainSkills.Hook_DiveAttack::onEnd	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.tool.mainSkills.Hook_DiveAttack::onCancel	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.tool.mainSkills.Hook_DiveAttack::onCancel	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.Hook_Hero::playClimbSfx	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.Hook_Hero::playClimbSfx	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.Hook_Hero::stopClimbing	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.Hook_Hero::stopClimbing	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.Hook_Hero::breakBreakableGround	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.Hook_Hero::breakBreakableGround	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.inter.Hook_BreakableGround::onDie	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.inter.Hook_BreakableGround::onDie	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.inter.Hook_VineLadder::onActivate	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.inter.Hook_VineLadder::onActivate	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.inter.Hook_VineLadder::activate	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.inter.Hook_VineLadder::activate	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.Hook_Hero::onAffectChange	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.Hook_Hero::onAffectChange	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.Hook_Hero::curse	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.Hook_Hero::curse	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.Hook_Hero::reduceCurse	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.Hook_Hero::reduceCurse	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.Hook_Hero::endCurse	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.Hook_Hero::endCurse	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.Hook_Mob::onDie	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.Hook_Mob::onDie	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.tool.atk.Hook__AttackUtils::createFromDot	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.tool.atk.Hook__AttackUtils::createFromDot	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.mob.Hook_BackShield::applyAttackResult	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.mob.Hook_BackShield::applyAttackResult	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.mob.Hook_Earthquaker::applyAttackResult	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.mob.Hook_Earthquaker::applyAttackResult	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.tool.weap.Hook_BaseShield::onOwnerAttackResultReceived	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.tool.weap.Hook_BaseShield::onOwnerAttackResultReceived	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.tool.weap.Hook_BaseShield::onShieldBlock	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.tool.weap.Hook_BaseShield::onShieldBlock	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.Hook_Mob::applyAttackResult	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.Hook_Mob::applyAttackResult	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.Hook_Hero::onMobDeath	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.Hook_Hero::onMobDeath	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.tool.weap.Hook_FlameThrower::tick	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.tool.weap.Hook_FlameThrower::tick	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.tool.weap.Hook_Lightning::tick	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.tool.weap.Hook_Lightning::tick	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.tool.weap.Hook_WiggleWhip::tick	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.tool.weap.Hook_WiggleWhip::tick	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.tool.Hook_Weapon::playReleaseSfx	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.tool.Hook_Weapon::playReleaseSfx	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.tool.skill.Hook_OldSkill::playReleaseSfx	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.tool.skill.Hook_OldSkill::playReleaseSfx	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.tool.weap.sh.Hook_ThunderShield::onShieldHolding	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.tool.weap.sh.Hook_ThunderShield::onShieldHolding	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.tool.weap.sh.Hook_ThunderShield::onShieldReleased	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.tool.weap.sh.Hook_ThunderShield::onShieldReleased	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.tool.weap.Hook_LightningWhip::onExecute	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.tool.weap.Hook_LightningWhip::onExecute	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.tool.skill.Hook_OldSkill::prepare	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.tool.skill.Hook_OldSkill::prepare	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.tool.skill.Hook_OldSkill::execute	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.tool.skill.Hook_OldSkill::execute	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.tool.skill.Hook_OldSkill::resetCharge	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.tool.skill.Hook_OldSkill::resetCharge	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.tool.skill.Hook_OldSkill::onDispose	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.tool.skill.Hook_OldSkill::onDispose	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.tool.Hook_Weapon::interrupt	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.tool.Hook_Weapon::interrupt	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.mob.Hook_Boss::setReady	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.mob.Hook_Boss::setReady	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.mob.Hook_Boss::bossLevelUp	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.mob.Hook_Boss::bossLevelUp	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.mob.Hook_Boss::onDie	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.mob.Hook_Boss::onDie	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.Hook_AmazonManager::onBossFightCinematicStarted	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.Hook_AmazonManager::onBossFightCinematicStarted	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.Hook_AmazonManager::activateDeactivateAmazonsBossRoom	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.Hook_AmazonManager::activateDeactivateAmazonsBossRoom	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.Hook_AmazonManager::onAmazonDeath	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.Hook_AmazonManager::onAmazonDeath	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.Hook_AmazonManager::resetBossFightData	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.Hook_AmazonManager::resetBossFightData	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.ltrap.Hook_Spikes::goOut	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.ltrap.Hook_Spikes::goOut	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.ltrap.Hook_Shooter::trigger	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.ltrap.Hook_Shooter::trigger	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.ltrap.Hook_RotatingAxes::fixedUpdate	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.ltrap.Hook_RotatingAxes::fixedUpdate	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.ltrap.Hook_RotatingBall::fixedUpdate	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.ltrap.Hook_RotatingBall::fixedUpdate	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.ltrap.Hook_Spikes::fixedUpdate	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.ltrap.Hook_Spikes::fixedUpdate	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.level.disp.Hook_Cliff::thunder	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.level.disp.Hook_Cliff::thunder	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.level.disp.Hook_DookuArena::thunderSoundDelay	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.level.disp.Hook_DookuArena::thunderSoundDelay	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.gr.Hook_HolyRain::init	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.gr.Hook_HolyRain::init	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.inter.Hook_BigBell::ring	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.inter.Hook_BigBell::ring	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.cine.Hook_GotoClockTower::update	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.cine.Hook_GotoClockTower::update	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.inter.elevator.Hook_MultiFloorElevator::onArrival	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.inter.elevator.Hook_MultiFloorElevator::onArrival	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.inter.npc.Hook_CollectorPanelNpc::onActivate	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.inter.npc.Hook_CollectorPanelNpc::onActivate	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.inter.npc.Hook_Blacksmith::onActivate	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.inter.npc.Hook_Blacksmith::onActivate	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.inter.npc.Hook_SmallBlacksmith::onActivate	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.inter.npc.Hook_SmallBlacksmith::onActivate	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.inter.npc.Hook_Blacksmith::openUI	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.inter.npc.Hook_Blacksmith::openUI	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.inter.npc.Hook_SmallBlacksmith::openUI	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.inter.npc.Hook_SmallBlacksmith::openUI	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.ui.Hook__CollectorPanel::__constructor__	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.ui.Hook__CollectorPanel::__constructor__	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.ui.Hook__ForgeLegendary::__constructor__	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.ui.Hook__ForgeLegendary::__constructor__	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.ui.Hook__ForgeUnderground::__constructor__	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.ui.Hook__ForgeUnderground::__constructor__	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.ui.Hook_CollectorPanel::onDispose	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.ui.Hook_CollectorPanel::onDispose	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.ui.Hook_ForgeLegendary::onDispose	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.ui.Hook_ForgeLegendary::onDispose	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.ui.Hook_ForgeUnderground::onDispose	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.ui.Hook_ForgeUnderground::onDispose	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.ui.Hook_CollectorPanel::tryInvest	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.ui.Hook_CollectorPanel::tryInvest	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.ui.Hook_ForgeLegendary::onTryToInvest	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.ui.Hook_ForgeLegendary::onTryToInvest	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.tool.Hook_ItemMetaManager::f_getIngameLootRatio	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.tool.Hook_ItemMetaManager::f_getIngameLootRatio	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.ui.Hook_ForgeUnderground::reforge	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.ui.Hook_ForgeUnderground::reforge	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.tool.Hook_InventItem::addAffix	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.tool.Hook_InventItem::addAffix	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.Hook_Hero::onEquipedItemsChange	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.Hook_Hero::onEquipedItemsChange	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.inter.Hook_ShopBooth::buy	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.inter.Hook_ShopBooth::buy	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.pr.Hook_Level::attachSpecialEquipments	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.pr.Hook_Level::attachSpecialEquipments	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.Hook_UsableBody::onActivateHomunculus	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.Hook_UsableBody::onActivateHomunculus	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.cine.Hook__HomunculusAnal::__constructor__	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.cine.Hook__HomunculusAnal::__constructor__	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.cine.Hook_HomunculusAnal::update	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.cine.Hook_HomunculusAnal::update	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.cine.Hook_HomunculusAnal::spawnHero	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.cine.Hook_HomunculusAnal::spawnHero	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.cine.Hook_HomunculusAnal::onDispose	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.cine.Hook_HomunculusAnal::onDispose	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.Hook_Mob::queueAttack	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.en.Hook_Mob::queueAttack	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.tool.skill.Hook_OldMobSkill::prepareOnOwnerTarget	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.tool.skill.Hook_OldMobSkill::prepareOnOwnerTarget	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.tool.skill.Hook_OldMobSkill::prepare	post-p1	M2 DualSense target outside the archived M1 P1 schema
+27-Pad	event:dc.tool.skill.Hook_OldMobSkill::prepare	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
+27-Pad	event:dc.en.Hook_Mob::queueAttack	env:TC_DUALSENSE_WARNINGS=0	wind-up warning subscription disabled by default
+27-Pad	event:dc.tool.skill.Hook_OldMobSkill::prepareOnOwnerTarget	env:TC_DUALSENSE_WARNINGS=0	wind-up warning subscription disabled by default
+27-Pad	event:dc.tool.skill.Hook_OldMobSkill::prepare	env:TC_DUALSENSE_WARNINGS=0	wind-up warning subscription disabled by default

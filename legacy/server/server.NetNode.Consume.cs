@@ -121,17 +121,14 @@ public sealed partial class NetNode
     {
         lock (_sync)
         {
-            if (_remotes.Count == 0)
-            {
-                snapshot = EmptyListCache<RemoteSnapshot>.Instance;
-                return false;
-            }
-
-            snapshot = RentConsumedList<RemoteSnapshot>(_remotes.Count);
+            snapshot = EmptyListCache<RemoteSnapshot>.Instance;
             foreach (var state in _remotes.Values)
             {
                 if (!state.HasRemote || !state.HasDisplayPosition)
                     continue;
+
+                if (ReferenceEquals(snapshot, EmptyListCache<RemoteSnapshot>.Instance))
+                    snapshot = RentConsumedList<RemoteSnapshot>(_remotes.Count);
 
                 var hasAnim = state.TryTakeAnimation(out var anim);
                 var hasHeadAnim = state.HasHeadAnim;
@@ -169,17 +166,14 @@ public sealed partial class NetNode
     {
         lock (_sync)
         {
-            if (_remotes.Count == 0)
-            {
-                snapshot = EmptyListCache<RemoteWeaponSnapshot>.Instance;
-                return false;
-            }
-
-            snapshot = RentConsumedList<RemoteWeaponSnapshot>(_remotes.Count);
+            snapshot = EmptyListCache<RemoteWeaponSnapshot>.Instance;
             foreach (var state in _remotes.Values)
             {
                 if (!state.HasRemote || !state.HasPosition || !state.HasWeaponUpdate)
                     continue;
+
+                if (ReferenceEquals(snapshot, EmptyListCache<RemoteWeaponSnapshot>.Instance))
+                    snapshot = RentConsumedList<RemoteWeaponSnapshot>(_remotes.Count);
 
                 int? ammo = state.WeaponAmmo != int.MinValue ? state.WeaponAmmo : (int?)null;
                 snapshot.Add(new RemoteWeaponSnapshot(state.Id, state.WeaponKind, state.WeaponSlot, state.WeaponPermanentId, ammo));

@@ -69,7 +69,8 @@ hookhub.rollback-step-failed	hookhub	g10	src/Platform/HookHub.Journal.cs	{Part} 
 hookhub.unknown-slot	hookhub	g10	src/Platform/HookHub.Journal.cs	transpiler report for unknown slot {slot}: sites={n} (ignored)	a report with a slot no transpilers.tsv row has
 hookhub.unknown-target	hookhub	g10	src/Platform/HookHub.Journal.cs	transpiler report for unknown slot {slot} on {target}: sites={n} (ignored)	M1 B7a (gap G3-P-4): a report Matched(slot, n, original) of a transpiler with a row per target whose original is no target of a row of that transpiler (or a slot no row has)
 hookhub.no-slot	hookhub	g10	src/Platform/HookHub.cs	transpiler report without a slot: sites={n} (ignored; the build inserts the slot)	the source form Matched(n) reached run time
-hookhub.hits	hookhub	g10	src/Platform/PatchCounters.cs;src/Platform/ModuleHost.cs	hits {counts}	every 5 s from ModuleHost.Frame: changed counters "<Part>/<kind>/<target>/<method>=+n", at most 20 per line
+hookhub.hits	hookhub	g10	src/Platform/PatchCounters.cs;src/Platform/ModuleHost.cs	hits {counts}	COOP_PROBE=1 every 5 s from ModuleHost.Frame. Changed counters "<Part>/<kind>/<target>/<method>=+n", at most 20 per line
+hookhub.hits-summary	hookhub	g10	src/Platform/PatchCounters.cs;src/Platform/ModuleHost.cs	hits changed={n} total={n2}	Players every 5 s from ModuleHost.Frame. Number of changed keys and sum of deltas. Silent when idle
 hookhub.mob-alias-observer	hookhub	g10	src/Platform/ModuleHost.cs	mob alias observer post-start notifications={count} generation={generation} canCertify={canCertify} channelFallbacks={channelFallbacks}	COOP_PROBE=1, every 5 s and at exit. Notifications since the first observed frame and total full lookups due to an unverified listener list.
 # ---- files written with COOP_PROBE=1 every 30 s and at process exit (coremod/logs)
 file.counters-header	file:twincells-counters.tsv	g10	src/Platform/PatchCounters.cs	# key\tslot\tsub\thits	PatchCounters.TableLines header (B2 text)

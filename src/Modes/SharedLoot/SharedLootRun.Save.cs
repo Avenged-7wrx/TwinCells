@@ -34,7 +34,7 @@ internal sealed partial class SharedLootRun
     }
 
     private bool SafeFloor => native.Enabled && !closed && !exitCommitted && !unsafeFloor &&
-        !native.NeedsFrame && permission == null && choiceContext == null && moneyDepth == 0 &&
+        !native.NeedsFrame && permission == null && choiceContext == null && guestMenus is not { Count:>0 } && moneyDepth == 0 &&
         connection != null && net.LootLink == connection && net.PairCheckpointReady &&
         !net.HasEarlierLootEffects() && PairMode.Bound is { AwaitingLootHero:false } pair &&
         pair.CoopId == coop && !pair.NeedsRestore && !pair.ProfileLaunch && !pair.ProfilePreview;

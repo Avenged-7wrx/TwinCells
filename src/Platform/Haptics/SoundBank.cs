@@ -31,11 +31,28 @@ internal static class SoundCatalog
     internal static SoundFamily MatchAction(ReadOnlySpan<char> root, ReadOnlySpan<char> folder, ReadOnlySpan<char> file)
     {
         if (!root.SequenceEqual("sfx")) return SoundFamily.None;
+        if (folder.SequenceEqual("cine"))
+        {
+            if (file is "intro_slime_penetration.wav") return SoundFamily.Splat;
+            if (file is "intro_alive.wav") return SoundFamily.Alive;
+        }
+        if (folder.SequenceEqual("env") && file is "trap_spike.wav" or "trap_shot.wav") return SoundFamily.Trap;
+        if (folder.SequenceEqual("env") && file is "cliff_thunder1.wav" or "cliff_thunder2.wav" or
+            "cliff_thunder3.wav" or "cliff_thunder4.wav") return SoundFamily.Weather;
+        if (folder.SequenceEqual("inter"))
+        {
+            if (file is "clock_bell2.wav") return SoundFamily.Clock;
+            if (file is "bank_elevator_bell1.wav" or "bank_elevator_bell2.wav" or "bank_elevator_bell3.wav" or
+                "bank_elevator_bell4.wav" or "bank_elevator_bell5.wav") return SoundFamily.Bank;
+        }
         if (folder.SequenceEqual("hero")) return file switch
         {
             "jump.wav" or "xmas_jump.wav" or "xmas_jump2.wav" => SoundFamily.Jump,
             "roll.wav" or "xmas_roll.wav" => SoundFamily.Roll,
-            "climb1.wav" or "climb2.wav" => SoundFamily.Ledge, _ => SoundFamily.None
+            "climb1.wav" or "climb2.wav" => SoundFamily.Ledge,
+            "use_potion.wav" => SoundFamily.Flask, "stomp_floorbreak.wav" => SoundFamily.BreakFloor,
+            "stomp_char1.wav" or "stomp_char2.wav" => SoundFamily.Dive,
+            _ => ClimbMaterial(file) != 0 ? SoundFamily.Climb : SoundFamily.None
         };
         if (folder.SequenceEqual("inter")) return file switch
         {
@@ -44,14 +61,59 @@ internal static class SoundCatalog
             "door_break.wav" => SoundFamily.DoorBreak,
             "elevator.wav" => SoundFamily.LiftStart, "elevator_loop.wav" => SoundFamily.LiftChain,
             "elevator_stop.wav" => SoundFamily.LiftStop,
-            "portal_use1.wav" => SoundFamily.Teleport, "chest_open1.wav" => SoundFamily.Chest, _ => SoundFamily.None
+            "portal_use1.wav" => SoundFamily.Teleport, "chest_open1.wav" => SoundFamily.Chest,
+            "gold_1.wav" => SoundFamily.Gold, "absorb.wav" => SoundFamily.Cell,
+            "pick_weapon.wav" or "pick_active.wav" or "pick_talisman.wav" or "pick_book.wav" or
+                "pick_food.wav" or "pick_precious.wav" or "pick_flask.wav" => SoundFamily.Item,
+            "pick_power.wav" => SoundFamily.Scroll, "rune_grow.wav" => SoundFamily.Vine, _ => SoundFamily.None
         };
+        if (folder.SequenceEqual("enm") && file.SequenceEqual("stomp_char2.wav")) return SoundFamily.Stomp;
+        if (folder.SequenceEqual("weapon"))
+        {
+            var channel = file switch
+            {
+                "fire_spell2_loop.wav" => SoundFamily.Flame,
+                "spell_thunder.wav" => SoundFamily.Lightning,
+                "weapon_electricshield_loop.wav" => SoundFamily.Thunder,
+                "weapon_electricwhip_release1.wav" or "weapon_electricwhip_release2.wav" => SoundFamily.Whip,
+                "weapon_club_charge1.wav" or "weapon_club_charge2.wav" or "weapon_club_charge3.wav" or
+                "weapon_katana_charge2.wav" or "weapon_finger_charge.wav" => SoundFamily.Charge,
+                _ => SoundFamily.None
+            };
+            if (channel != SoundFamily.None) return channel;
+        }
+        if (folder.SequenceEqual("weapon") && file is "weapon_shield_block.wav" or "weapon_shield_block2.wav" or
+            "weapon_shield_block3.wav" or "weapon_bumphield_block.wav" or "weapon_iceshield_hit.wav") return SoundFamily.Parry;
         if (folder.SequenceEqual("active")) return file switch
         {
             "active_feather_dash.wav" => SoundFamily.Roll,
             "active_etheral_door_open.wav" => SoundFamily.DoorOpen, _ => SoundFamily.None
         };
         return SoundFamily.None;
+    }
+
+    // Called only after Match confirmed a shipped step variant.
+    internal static CatalogueCue StepMaterial(ReadOnlySpan<char> file) => file[..^5] switch
+    {
+        "step_water" => CatalogueCue.Water,
+        "step_wet" or "step_pipe_wet" or "step_wood_wet" => CatalogueCue.Wet,
+        "step_wood" => CatalogueCue.Wood, _ => 0
+    };
+
+    internal static CatalogueCue ClimbMaterial(ReadOnlySpan<char> file)
+    {
+        if (file.Length < 15 || !file.EndsWith(".wav", StringComparison.Ordinal)) return 0;
+        int n = file[^5] - '0';
+        if (n is < 1 or > 4) return 0;
+        return file[..^5] switch
+        {
+            "climb_plant" when n <= 3 => CatalogueCue.Climb,
+            "climb_pipe" when n <= 3 => CatalogueCue.ClimbMetal,
+            "climb_chain" => CatalogueCue.ClimbMetal,
+            "climb_wood" when n <= 3 => CatalogueCue.ClimbWood,
+            "climb_rope" or "climb_rope_wood" => CatalogueCue.ClimbWood,
+            _ => 0
+        };
     }
 
     internal static SoundFamily Match(ReadOnlySpan<char> root, ReadOnlySpan<char> folder, ReadOnlySpan<char> file)
@@ -122,7 +184,13 @@ internal sealed class SoundBank
         return i;
     }
 
-    internal SoundClip? Find(long key) => key == 0 ? null : Volatile.Read(ref _clips[Slot(key)]);
+    internal SoundClip? Find(long key)
+    {
+        if (key == 0) return null;
+        // The worker can fill a vacant slot between the probe and this read.
+        var clip = Volatile.Read(ref _clips[Slot(key)]);
+        return clip?.Key == key ? clip : null;
+    }
 
     // Leave room inside the 100 us callback budget for the last page, native getters and return.
     private static readonly long CopyTicks = Math.Max(1, Stopwatch.Frequency * 32 / 1_000_000);
@@ -172,13 +240,14 @@ internal sealed class SoundBank
 
     private void Work()
     {
+        var scratch = new SoundDsp.Workspace();
         while (Volatile.Read(ref _stop) == 0)
         {
             if (Volatile.Read(ref _busy) != 2) { Thread.Sleep(8); continue; }
             try
             {
                 var pcm = Resample(_bytes.AsSpan(0, _size), _format, _channels, _rate);
-                var samples = SoundDsp.Build(pcm, _channels, _family, true, out int trim);
+                var samples = SoundDsp.Build(pcm, _channels, _family, true, out int trim, scratch);
                 var clip = new SoundClip(_key, _family, samples, trim);
                 int bytes = (samples.Length + clip.Wave.Peaks.Length) * sizeof(float);
                 if (bytes <= CacheBytes - _used)

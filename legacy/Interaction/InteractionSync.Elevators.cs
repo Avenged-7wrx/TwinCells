@@ -137,7 +137,9 @@ public partial class InteractionSync
         if (level == null || events == null || events.Count == 0)
             return;
 
-        var localId = LobbySession.NetRef?.id ?? 0;
+        var net = LobbySession.NetRef;
+        UseSequenceConnection(net);
+        var localId = net?.id ?? 0;
         _applyingRemoteElevatorStateEvents = true;
         try
         {
@@ -152,9 +154,15 @@ public partial class InteractionSync
                 if (elevator == null)
                     continue;
 
+                // The activation and the position share a sequence, but arrive independently.
+                var key = (elevator, ev.UserId);
+                bool ordered = ev.Sequence > 0 && ev.UserId > 0;
+                if (ordered && _elevatorLastStateSequence.TryGetValue(key, out var last) && ev.Sequence <= last)
+                    continue;
                 try
                 {
                     TryApplyElevatorRemoteState(elevator, ev);
+                    if (ordered) _elevatorLastStateSequence[key] = ev.Sequence;
                 }
                 catch (Exception ex)
                 {

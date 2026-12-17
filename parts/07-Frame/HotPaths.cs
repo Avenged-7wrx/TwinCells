@@ -39,7 +39,9 @@ public static class HotPaths
     // M1 PIN (migration design 2.1 row 7, port review 4.4): the base-release pin 378BE6B0 is deleted (TwinCells.dll is the base now).
     public const string Owner="CoopFrameFix.HotPaths.20261110";
     const BindingFlags S=BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.DeclaredOnly;
-    sealed class Verdict{public bool TypePart;public int Calls;}
+    // Stagger the first recheck (1..64 calls after learning). Later periods stay exactly 64.
+    static int PartPhase;
+    sealed class Verdict{public bool TypePart;public int Calls=Interlocked.Increment(ref PartPhase)&63;}
     static readonly ConditionalWeakTable<Mob,Verdict> PartVerdicts=new();
     static Func<Mob,string> SafePartType,MobTypeId;
     static Func<string,bool> IsBossRelatedEntity;

@@ -27,8 +27,12 @@ namespace DeadCellsMultiplayerMod.Ghost
         private int pendingAttacks;
         private int pendingInterrupts;
         private int pendingSlot = -1;
+        private const int MaxQueuedActions = 6;
+        private readonly Queue<(int Slot, bool Interrupt)> queuedActions = new(MaxQueuedActions);
         private long _shieldLastPulseTicks;
         private bool _shieldActive;
+        private bool _idleShieldClean, _idleVisualOnly;
+        private int _idleSlot, _idlePermanentId;
         private long _lastShieldReleaseTimestamp;
         private string _activeKindId = string.Empty;
         private bool _meleeSwingActive;
@@ -76,17 +80,29 @@ namespace DeadCellsMultiplayerMod.Ghost
             if(inventory == null && inv != null)
                 inventory = inv;
 
+            SelectPendingSlot();
             var item = GetWeaponItem(pendingSlot);
-            if(item == null || item.kind?.Index == InventItemKind.Indexes.Meta) return;
+            if(item == null || item.kind?.Index == InventItemKind.Indexes.Meta)
+            {
+                _idleShieldClean = false;
+                return;
+            }
 
             var kindId = GetWeaponKindId(item) ?? string.Empty;
-            if(KingWeaponSupport.RequiresVisualOnlyRemoteReplay(kindId))
+            bool unsafeKind = KingWeaponSupport.RequiresVisualOnlyRemoteReplay(kindId);
+            bool quarantine = kindId.Length > 0 && _quarantinedKinds.Contains(kindId);
+            if(_idleShieldClean && weapon == null && !_shieldActive && pendingAttacks == 0 && pendingInterrupts == 0 &&
+                ReferenceEquals(weaponItem, item) && _activeKindId == kindId && _idleSlot == pendingSlot &&
+                _idlePermanentId == item.permanentId && _idleVisualOnly == (unsafeKind || quarantine) && ShieldBucketsEmpty())
+                return;
+            _idleShieldClean = false;
+            if(unsafeKind)
             {
                 EnterVisualOnlyMode(item, kindId, "known-unsafe");
                 return;
             }
 
-            if(kindId.Length > 0 && _quarantinedKinds.Contains(kindId))
+            if(quarantine)
             {
                 EnterVisualOnlyMode(item, kindId, "runtime-quarantine");
                 return;
@@ -103,13 +119,14 @@ namespace DeadCellsMultiplayerMod.Ghost
                 _shieldLastPulseTicks = 0;
                 _lastShieldReleaseTimestamp = 0;
                 _meleeSwingActive = false;
-                ClearShieldAffects();
+                bool cleared = ClearShieldAffects();
 
                 // Do not construct an idle detached weapon merely because the remote player equipped it.
                 // A runtime is needed only when an actual remote attack arrives. Flint's sender never
                 // requests that duplicated execution, so its powered-feedback runtime is never created.
                 if(pendingAttacks <= 0)
                 {
+                    RememberIdleCleanup(item, false, cleared);
                     pendingInterrupts = 0;
                     return;
                 }
@@ -286,18 +303,35 @@ namespace DeadCellsMultiplayerMod.Ghost
             }
         }
 
-        public void queueAttack(int slot = -1)
+        public void queueAttack(int slot = -1) => QueueAction(slot, false);
+
+        public void queueInterrupt(int slot = -1) => QueueAction(slot, true);
+
+        private void QueueAction(int slot, bool interrupt)
         {
-            if(slot >= 0) pendingSlot = slot;
-            if(pendingAttacks < 3)
-                pendingAttacks++;
+            if(queuedActions.Count == MaxQueuedActions)
+                queuedActions.Dequeue();
+            queuedActions.Enqueue((slot, interrupt));
         }
 
-        public void queueInterrupt(int slot = -1)
+        // Advance only one runtime per frame. Coalesce successive pulses for the same slot.
+        private void SelectPendingSlot()
         {
-            if(slot >= 0) pendingSlot = slot;
-            if(pendingInterrupts < 3)
-                pendingInterrupts++;
+            if(!queuedActions.TryPeek(out var first)) return;
+            if(first.Slot >= 0 && first.Slot != pendingSlot)
+            {
+                pendingSlot = first.Slot;
+                pendingAttacks = pendingInterrupts = 0;
+            }
+            while(queuedActions.TryPeek(out var next) && (next.Slot < 0 || next.Slot == pendingSlot))
+            {
+                queuedActions.Dequeue();
+                if(next.Interrupt)
+                {
+                    if(pendingInterrupts < 3) pendingInterrupts++;
+                }
+                else if(pendingAttacks < 3) pendingAttacks++;
+            }
         }
 
         /// <summary>Disposes the managed weapon and clears shield state; call when GhostKing is torn down to avoid use-after-dispose.</summary>
@@ -307,6 +341,7 @@ namespace DeadCellsMultiplayerMod.Ghost
             DisposeCurrentWeaponSafely();
             weaponItem = null!;
             _activeKindId = string.Empty;
+            queuedActions.Clear();
             pendingAttacks = 0;
             pendingInterrupts = 0;
             pendingSlot = -1;
@@ -345,7 +380,7 @@ namespace DeadCellsMultiplayerMod.Ghost
             _shieldActive = false;
             _shieldLastPulseTicks = 0;
             _lastShieldReleaseTimestamp = 0;
-            ClearShieldAffects();
+            RememberIdleCleanup(item, true, ClearShieldAffects());
 
             var logKey = string.IsNullOrWhiteSpace(kindId) ? "<unknown>" : kindId;
             if(_visualOnlyNoticeKinds.Add(logKey))
@@ -367,6 +402,7 @@ namespace DeadCellsMultiplayerMod.Ghost
                 _quarantinedKinds.Add(kindId);
 
             DisposeCurrentWeaponSafely();
+            queuedActions.Clear();
             pendingAttacks = 0;
             pendingInterrupts = 0;
             pendingSlot = -1;
@@ -428,11 +464,39 @@ namespace DeadCellsMultiplayerMod.Ghost
             return null;
         }
 
-        private void ClearShieldAffects()
+        private void RememberIdleCleanup(InventItem item, bool visualOnly, bool cleared)
         {
-            try { king.removeAllAffects(ShieldAffectClearBlockOrHold0); } catch { }
-            try { king.removeAllAffects(ShieldAffectClearBlockOrHold1); } catch { }
-            try { king.removeAllAffects(ShieldAffectClearBlockOrHold2); } catch { }
+            _idleSlot = pendingSlot;
+            _idlePermanentId = item.permanentId;
+            _idleVisualOnly = visualOnly;
+            _idleShieldClean = cleared;
+        }
+
+        // Native code can add affects between ticks, even without an incoming replay.
+        // Match GhostKing.HasAffect's bucket representation. Unreadable state retries cleanup.
+        private bool ShieldBucketsEmpty()
+        {
+            try
+            {
+                var affects = king.affects;
+                var buckets = affects?.array;
+                if(buckets == null) return false;
+                int length = affects!.length;
+                bool Empty(int id) => id >= length || buckets[id] is null or dc.hl.types.ArrayObj { length: 0 };
+                return Empty(ShieldAffectClearBlockOrHold0) && Empty(ShieldAffectClearBlockOrHold1) &&
+                    Empty(ShieldAffectClearBlockOrHold2);
+            }
+            catch { return false; }
+        }
+
+        private bool ClearShieldAffects()
+        {
+            _idleShieldClean = false;
+            bool ok = true;
+            try { king.removeAllAffects(ShieldAffectClearBlockOrHold0); } catch { ok = false; }
+            try { king.removeAllAffects(ShieldAffectClearBlockOrHold1); } catch { ok = false; }
+            try { king.removeAllAffects(ShieldAffectClearBlockOrHold2); } catch { ok = false; }
+            return ok;
         }
 
         private void ReleaseShield(long now)

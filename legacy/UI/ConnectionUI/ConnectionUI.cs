@@ -343,7 +343,6 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                 try { instance._menuRoot.visible = false; } catch { }
             }
             instance.onResize();
-            instance.UpdateLobbyIdLabel(forceRefreshText: true);
         }
 
         // ================================================================ screen build
@@ -418,7 +417,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
 
             if (this._keepLobbyVisible)
             {
-                EnsureLobbyPanel();
+                // onResize already built the lobby panel, including the code footer.
                 // Actions stay left; lobby card is top-right — no longer stacked under the list.
                 cursorY = 22.0 * uiScale;
             }
@@ -1179,7 +1178,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             this.lastLobbyIdLabelText = string.Empty;
         }
 
-        private void UpdateLobbyIdLabel(bool forceRefreshText)
+        private void UpdateLobbyIdLabel()
         {
             if (!(this._mode == UiMode.Lobby || this._keepLobbyVisible))
             {
@@ -1193,16 +1192,12 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             if (this._lobbyPanelRoot == null)
                 return;
 
-            if (!forceRefreshText)
+            if (this._lobbyCodeProbeCountdown > 0)
             {
-                if (this._lobbyCodeProbeCountdown > 0)
-                {
-                    this._lobbyCodeProbeCountdown--;
-                    return;
-                }
-
-                this._lobbyCodeProbeCountdown = LayoutMetricProbeIntervalFrames;
+                this._lobbyCodeProbeCountdown--;
+                return;
             }
+            this._lobbyCodeProbeCountdown = LayoutMetricProbeIntervalFrames;
 
             string? lobbyCode = null;
             try
@@ -1219,7 +1214,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             }
 
             var next = lobbyCode ?? string.Empty;
-            if (!forceRefreshText && string.Equals(this.lastLobbyIdLabelText, next, StringComparison.Ordinal))
+            if (string.Equals(this.lastLobbyIdLabelText, next, StringComparison.Ordinal))
                 return;
 
             // Code appeared/changed — rebuild the card so the footer updates.
@@ -1230,6 +1225,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
 
         private void clean()
         {
+            RemovePromptWindowHook();
             ClearLobbyCodeUi();
             ClearLobbyPanel();
             ClearHoverBorder();
@@ -1285,8 +1281,6 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
 
             if (this._mode == UiMode.Menu && this._menuVisible)
                 RebuildMenuScreen();
-
-            UpdateLobbyIdLabel(forceRefreshText: true);
 
             // Display-mode / resolution changes rebuild the panel on top of an open prompt.
             // Re-draw the prompt last so it stays above and matches the new size.
@@ -1401,13 +1395,13 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                 if (NeedsLobbySlotsRefresh(slots))
                     RebuildLobbyPanelContent(slots);
                 else
-                    UpdateLobbyIdLabel(forceRefreshText: false);
+                    UpdateLobbyIdLabel();
 
                 FlushPendingLobbyBeheadedSkinApply();
             }
             else if (this._menuVisible)
             {
-                UpdateLobbyIdLabel(forceRefreshText: false);
+                UpdateLobbyIdLabel();
             }
 
             // After skin rebind: step idle, then place heads on this frame's headBone.

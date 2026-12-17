@@ -31,8 +31,77 @@ namespace DeadCellsMultiplayerMod
         }
     }
 
+    internal struct DialogDownPose
+    {
+        internal bool Requested, Active;
+        internal IntPtr Sprite, Group, Head;
+        internal string? Label;
+    }
+
     public partial class ModEntry
     {
+        // Only used on the game thread, inside RunFramePresence.
+        private static bool s_dialogPresence, s_dialogPoses;
+
+        private static void FinishDialogPoses()
+        {
+            s_dialogPoses = false;
+            for (int i = 0; i < clients.Length; i++)
+            {
+                var king = clients[i];
+                if (king == null) continue;
+                ref var pose = ref king.DialogDown;
+                if (!pose.Requested && !pose.Active) continue;
+                bool show = pose.Requested;
+                pose.Requested = false;
+                if (king.destroyed || king.spr is not { destroyed: false } sprite)
+                {
+                    pose = default;
+                    continue;
+                }
+                s_dialogPoses |= show;
+                try
+                {
+                    var label = clientLabels[i];
+                    bool changed = !pose.Active || pose.Sprite != sprite.HashlinkPointer;
+                    if (changed || !show || pose.Label != label)
+                    {
+                        _ghost.SetLabel(king, show ? (label ?? "Guest") + " [KO]" : label);
+                        pose.Label = label;
+                    }
+                    // On UP never replace a newer movement. Skins without the group
+                    // keep the full avatar and the KO label.
+                    bool ownsGroup = !changed && pose.Group != IntPtr.Zero &&
+                        pose.Group == sprite.groupName?.HashlinkPointer;
+                    bool play = show ? changed || (pose.Group != IntPtr.Zero && !ownsGroup) : ownsGroup;
+                    if (play)
+                    {
+                        var name = (show ? "lethalSlam" : "idle").AsHaxeString();
+                        pose.Group = IntPtr.Zero;
+                        if (sprite._animManager is { } manager && sprite.lib?.groups?.exists(name) == true)
+                        {
+                            var anim = manager.play(name, null, null);
+                            if (show) anim.stopOnLastFrame(Ref<bool>.Null);
+                            else anim.loop(null);
+                            pose.Group = sprite.groupName?.HashlinkPointer ?? IntPtr.Zero;
+                            clientLastBodyAnims[i] = null;
+                        }
+                    }
+                    var head = clientHeads[i];
+                    if (play || !show || pose.Head != (head?.HashlinkPointer ?? IntPtr.Zero))
+                    {
+                        head?.HideDialogHead(show && pose.Group != IntPtr.Zero);
+                        pose.Head = head?.HashlinkPointer ?? IntPtr.Zero;
+                        MarkGhostHeadDirty(i, immediate: true);
+                    }
+                    pose.Sprite = sprite.HashlinkPointer;
+                }
+                catch (Exception ex) { Serilog.Log.Warning(ex, "Dialog partner pose skipped"); }
+                if (!show) pose = default;
+                else pose.Active = true;
+            }
+        }
+
         private long _ignoreRemoteCombatUntilTicks;
 
         private bool IsRemoteCombatGraceActive()
@@ -524,7 +593,9 @@ namespace DeadCellsMultiplayerMod
             if (sprite == null) return;
             king.MotionTransition = net.PresentPosition(id, now, interpolate, rawX, rawY, yOffset,
                 king.MotionSolid, king.MotionSprite != sprite.HashlinkPointer, pin,
-                out double x, out double y, out double opacity, downedView);
+                out double x, out double y, out double opacity, downedView,
+                s_dialogPresence || king.DialogDown.Active, out king.DialogDown.Requested);
+            if (king.DialogDown.Requested) s_dialogPoses = true;
             king.MotionSprite = sprite.HashlinkPointer;
             king.MotionFade.Apply(sprite, opacity);
             sprite.x = x;
@@ -647,6 +718,7 @@ namespace DeadCellsMultiplayerMod
                     PlaceMotionSprite(net, remote.Id, client, drawTime, drawX, drawY, -0.2d,
                         !useDownedOffset && !wasUsingDownedOffset && !IsRemoteReviveVisibilityGraceActive(remote.Id),
                         false, useDownedOffset);
+                    LocalView?.Invoke(net, remote.Id, downed == null && hadClientBefore && remote.HasRoom);
                     var visibleX = client.spr?.x ?? drawX;
                     var visibleY = client.spr?.y ?? drawY;
                     var posChanged = rLastX[index] != visibleX || rLastY[index] != visibleY;
@@ -705,10 +777,12 @@ namespace DeadCellsMultiplayerMod
                         !string.Equals(clientLastHeadAnims[index], remote.HeadAnim, StringComparison.Ordinal))
                     {
                         var headAnimStart = RuntimeHitchWatch.Start();
-                        PlayGhostHeadAnim(client, remote.HeadAnim);
-                        clientLastHeadAnims[index] = remote.HeadAnim;
-                        playedHeadAnims++;
-                        headDirty = true;
+                        if (PlayGhostHeadAnim(client, remote.HeadAnim))
+                        {
+                            clientLastHeadAnims[index] = remote.HeadAnim;
+                            playedHeadAnims++;
+                            headDirty = true;
+                        }
                         if (perfEnabled)
                             LogGhostRuntimeStepIfSlow(
                                 "ModEntry.ReceiveGhostCoords.PlayGhostHeadAnim",
@@ -1760,13 +1834,15 @@ namespace DeadCellsMultiplayerMod
             return false;
         }
 
-        private void PlayGhostHeadAnim(GhostKing client, string anim)
+        private bool PlayGhostHeadAnim(GhostKing client, string anim)
         {
-            if (client == null || client?.head == null || client?.head?.customHeadSpr._animManager == null) return;
-            if (string.IsNullOrWhiteSpace(anim)) return;
-            var animManager = client.head.customHeadSpr._animManager;
-            animManager.play(anim.AsHaxeString(), null, null).loop(null);
+            var animManager = client?.head?.customHeadSpr?._animManager;
+            if (animManager == null || string.IsNullOrWhiteSpace(anim)) return false;
+            var playing = animManager.play(anim.AsHaxeString(), null, null);
+            if (playing == null) return false;
+            playing.loop(null);
             animManager.genSpeed = 0.4;
+            return true;
         }
 
         private void SendHeroAnim(string anim, int? queueAnim, bool? g, bool force = false)

@@ -19,6 +19,7 @@ public partial class ModEntry
     private LevelLoad? _levelLoad;
     private LevelAssetReadAhead? _levelAssetReadAhead;
     private bool _clientLevelReadAheadHooks;
+    private bool _clientTransitionHook;
     private nint _readAheadCine;
 
     private sealed class LevelLoad(NetNode connection, string kind, string target, long sequence, long commitTick,
@@ -52,20 +53,26 @@ public partial class ModEntry
     {
         // The native fallbacks cover story transitions without a co-op commit.
         // The probe already observes those entry points when enabled.
-        if (s_traceLevelLoads || enabled == _clientLevelReadAheadHooks) return;
-        if (enabled)
+        if (s_traceLevelLoads || (enabled == _clientLevelReadAheadHooks && enabled == _clientTransitionHook)) return;
+        // Record each successful subscription independently so a retry can resume after a throw.
+        if (enabled && !_clientLevelReadAheadHooks)
         {
             Hook_Game.loadMainLevel += Hook_LoadMainLevel;
-            Hook__LevelTransition.__constructor__ += Hook_LevelTransitionConstruct;
+            _clientLevelReadAheadHooks = true;
         }
-        else
+        if (enabled != _clientTransitionHook)
         {
-            Hook_Game.loadMainLevel -= Hook_LoadMainLevel;
-            Hook__LevelTransition.__constructor__ -= Hook_LevelTransitionConstruct;
+            if (enabled) Hook__LevelTransition.__constructor__ += Hook_LevelTransitionConstruct;
+            else Hook__LevelTransition.__constructor__ -= Hook_LevelTransitionConstruct;
+            _clientTransitionHook = enabled;
+        }
+        if (!enabled)
+        {
+            if (_clientLevelReadAheadHooks) Hook_Game.loadMainLevel -= Hook_LoadMainLevel;
+            _clientLevelReadAheadHooks = false;
             _readAheadCine = 0;
             if (_levelLoad is { } load) FinishLevelLoad(load, "session-ended");
         }
-        _clientLevelReadAheadHooks = enabled;
     }
 
     private LevelLoad? HostLevelBeforeGeneration() =>

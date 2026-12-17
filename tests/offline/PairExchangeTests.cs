@@ -13,6 +13,7 @@ public static partial class PairTests
     {
         internal readonly Queue<(bool ToHost,string Line)> Wire = new();
         internal readonly List<string> Trace = new();
+        internal Action<bool,string>? Sending;
         internal readonly PairExchange Host, Client;
         internal PairSession Left = null!, Right = null!;
         internal bool Launched;
@@ -32,7 +33,7 @@ public static partial class PairTests
                     var session = new PairSession(new PairStore(save,p,GamePin,limits ?? PairHistoryLimits.Default) {StoryPreview = story != null},left,story);
                     if (left) Left = session; else Right = session;
                     return session;
-                }, line => { Wire.Enqueue((!left,line)); Trace.Add(line); }, _ => {},
+                }, line => { Sending?.Invoke(left,line); Wire.Enqueue((!left,line)); Trace.Add(line); }, _ => {},
                 (q, reply) => reply(story != null && !q.HasRun ? HeroRecord.Starter(id) with {
                     Profile = new(left ? 71 : 82,0,left ? 17 : 28,null,null,null) } :
                     Hero(id,(byte)(left ? 7 : 8), left ? 27 : 28)), (_,_) => Launched = true);

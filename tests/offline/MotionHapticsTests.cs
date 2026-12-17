@@ -355,17 +355,18 @@ public static class MotionHapticsTests
         foreach (var e in world) mixer.Start(e,100);
         mixer.Fill(pcm,false);reference.Fill(dry,false);
         True(pcm.AsSpan().SequenceEqual(dry),"unmasked four-voice C2 mix");
-        long bytes=0,sum=0;int missed=0;float peak=0;
+        var clock=new BlockClock();
+        long bytes=0,sum=0;float peak=0;
         for (int i=-3000;i<times.Length;i++)
         {
             if (i==0) bytes=GC.GetAllocatedBytesForCurrentThread();
-            long start=Stopwatch.GetTimestamp();
+            clock.Start();
             if ((i & 3)==0) mixer.Start(hit,100);
             foreach(var e in world) mixer.Start(e,100);
             mixer.Fill(pcm,false);
-            long dt=Stopwatch.GetTimestamp()-start;
+            long dt=clock.Stop(Stopwatch.Frequency/100,i>=0);
             if(i<0)continue;
-            times[i]=dt;sum+=dt;if(dt>=Stopwatch.Frequency/100)missed++;
+            times[i]=dt;sum+=dt;
             for(int p=0;p<pcm.Length;p+=4)
             {
                 if(pcm[p]!=0 || pcm[p+1]!=0 || !float.IsFinite(pcm[p+2]) || !float.IsFinite(pcm[p+3]))
@@ -375,8 +376,8 @@ public static class MotionHapticsTests
         }
         bytes=GC.GetAllocatedBytesForCurrentThread()-bytes;
         Array.Sort(times);double ms=1000d/Stopwatch.Frequency,mean=sum*ms/times.Length,p95=times[57000]*ms;
-        Console.WriteLine($"{(lifts ? "C3c lift" : doors ? "C3b doors" : "C3-0")} busy fight simulated_s=600 blocks=60000 actions={times.Length*world.Length} hits=15000 mean_ms={mean:F5} p95_ms={p95:F5} max_ms={times[^1]*ms:F4} deadline_misses={missed} bytes={bytes} peak={peak:F6}");
-        True(mean<.10 && p95<=.20 && missed==0 && bytes==0 && peak<=MotionMixer.Limit,"busy fight PCM budget");
+        Console.WriteLine($"{(lifts ? "C3c lift" : doors ? "C3b doors" : "C3-0")} busy fight simulated_s=600 blocks=60000 actions={times.Length*world.Length} hits=15000 mean_ms={mean:F5} p95_ms={p95:F5} max_ms={times[^1]*ms:F4} deadline_misses={clock.CostMisses} {clock} bytes={bytes} peak={peak:F6}");
+        True(mean<.10 && p95<=.20 && clock.CostMisses==0 && bytes==0 && peak<=MotionMixer.Limit,"busy fight PCM budget");
     }
 
     public static void TestCatalogueMotorClock(TestContext context)
@@ -404,6 +405,280 @@ public static class MotionHapticsTests
         now+=1000; m.Action(CatalogueCue.Roll,0,1);m.Reset();
         True(!m.TakeMotor(out _),"lifecycle cancels a queued roll");m.Close();
     }
+    public static void TestTraversalMaterials(TestContext context)
+    {
+        foreach (var (leaf,kind) in new[]{
+            ("climb_plant1.wav",CatalogueCue.Climb), ("climb_chain4.wav",CatalogueCue.ClimbMetal),
+            ("climb_pipe3.wav",CatalogueCue.ClimbMetal), ("climb_rope_wood4.wav",CatalogueCue.ClimbWood) })
+        {
+            Equal(SoundFamily.Climb,SoundCatalog.MatchAction("sfx","hero",leaf),leaf);
+            Equal(kind,SoundCatalog.ClimbMaterial(leaf),leaf+" carrier");
+        }
+        foreach(var name in new[]{"climb_plant4.wav","climb_pipe4.wav","climb_chain0.wav","climb_wood5.wav"})
+            Equal(SoundFamily.None,SoundCatalog.MatchAction("sfx","hero",name),"unknown ladder");
+        Equal(SoundFamily.Ledge,SoundCatalog.MatchAction("sfx","hero","climb1.wav"),"existing edge");
+        Equal(SoundFamily.None,SoundCatalog.Match("sfx","hero","step_water_splash.wav"),"no second step");
+        var pcm=new float[480*4];
+        foreach(var (leaf,kind) in new[]{("step_water1.wav",CatalogueCue.Water),("step_wet6.wav",CatalogueCue.Wet),
+            ("step_pipe_wet1.wav",CatalogueCue.Wet),("step_wood_wet2.wav",CatalogueCue.Wet),("step_wood3.wav",CatalogueCue.Wood)})
+        {
+            Equal(SoundFamily.Step,SoundCatalog.Match("sfx","hero",leaf),leaf);
+            Equal(kind,SoundCatalog.StepMaterial(leaf),leaf+" carrier");
+            var mixer=new MotionMixer();
+            mixer.Start(new(MotionCue.LeftStep,0,0,0,Pan:-1,Action:kind),100);
+            mixer.Fill(pcm,false);
+            double a=0,b=0;
+            for(int i=0;i<pcm.Length;i+=4){a+=Math.Abs(pcm[i+2]);b+=Math.Abs(pcm[i+3]);}
+            True(a>1 && Math.Abs(b/a-.1)<.00001,"rear stereo "+leaf);
+        }
+        var waves=CatalogueHaptics.MakeWaves();
+        foreach(var (cue,length) in new[]{(CatalogueCue.Flask,150),(CatalogueCue.HealRise,750),
+            (CatalogueCue.DiveStart,40),(CatalogueCue.Dive,145),(CatalogueCue.BreakFloor,150),(CatalogueCue.Vine,235)})
+        {
+            var samples=waves[(int)cue]!.Samples;
+            double sum=0;float peak=0;foreach(float x in samples){sum+=x;peak=Math.Max(peak,Math.Abs(x));}
+            True(samples.Length==length*48 && samples[0]==0 && samples[^1]==0 && peak<=.9 && peak>.05 &&
+                Math.Abs(sum/samples.Length)<1e-6, "wave "+cue);
+        }
+    }
+
+    public static void TestVoiceRelease(TestContext context)
+    {
+        long now=0;
+        var m=new MotionSession(1,100,()=>now);
+        var sink=new PacedMemorySink();
+        m.Open("memory",_=>sink,()=>true,_=>{});
+        void Block(bool sound)
+        {
+            int before=sink.Nonzero;sink.Tick.Set();
+            True(sink.Consumed.WaitOne(3000) && sink.Nonzero==before+(sound?1:0),"voice state at "+now);
+            now+=10;
+        }
+        try
+        {
+            True(SpinWait.SpinUntil(()=>m.Route==MotionRoute.Hd,3000),"memory endpoint");
+            int first=m.BeginVoice(CatalogueCue.HealRise,m.Epoch,110);
+            True(first!=0,"scheduled");m.EndVoice(CatalogueCue.HealRise,first);
+            for(int i=0;i<15;i++)Block(false);
+            int next=m.BeginVoice(CatalogueCue.Fall,m.Epoch);
+            for(int i=0;i<330;i++)Block(true);
+            for(int i=0;i<256;i++)True(m.Action(CatalogueCue.Chest,0,1),"saturate ring");
+            True(!m.Action(CatalogueCue.Chest,0,1),"full ring");
+            m.EndVoice(CatalogueCue.Fall,next);
+            now+=MotionSession.MaxAgeMs+1;
+            Block(true);Block(true);Block(false);
+            int current=m.BeginVoice(CatalogueCue.Fall,m.Epoch);
+            m.EndVoice(CatalogueCue.Fall,next);
+            Block(true);m.EndVoice(CatalogueCue.Fall,current);
+            Block(true);Block(true);Block(false);
+            m.BeginVoice(CatalogueCue.Fall,m.Epoch);m.Reset();Block(false);
+            int heart=m.BeginVoice(CatalogueCue.Curse,m.Epoch);
+            True(heart!=0,"heartbeat scheduled");
+            for(int i=0;i<280;i++)Block(false);
+            for(int i=0;i<6;i++)Block(true);
+            for(int i=6;i<9;i++)Block(false);
+            for(int i=9;i<16;i++)Block(true);
+            for(int i=16;i<280;i++)Block(false);
+            Block(true);
+            m.EndVoice(CatalogueCue.Curse,heart);
+            Block(true);Block(true);
+            for(int i=0;i<280;i++)Block(false);
+            int fire=m.BeginVoice(CatalogueCue.Fire,m.Epoch);
+            for(int i=0;i<101;i++)Block(true);
+            m.EndVoice(CatalogueCue.Fire,fire);
+            Block(true);Block(true);Block(true);Block(false);
+            fire=m.BeginVoice(CatalogueCue.Fire,m.Epoch);
+            for(int i=0;i<49;i++)Block(true);
+            m.EndVoice(CatalogueCue.Fire,fire);
+            Block(true);Block(false);
+            m.BeginVoice(CatalogueCue.Fire,m.Epoch);
+            m.Ice(m.Epoch,true);Block(false);
+            m.Ice(m.Epoch,false);Block(false);
+        }
+        finally { m.Close();sink.Tick.Set(); }
+    }
+
+    public static void TestCellBackpressure(TestContext context)
+    {
+        long now = 0;
+        var m = new MotionSession(1, 100, () => now);
+        var sink = new PacedMemorySink();
+        m.Open("memory", _ => sink, () => true, _ => { });
+        void Block(bool sound)
+        {
+            int before = sink.Nonzero;
+            sink.Tick.Set();
+            True(sink.Consumed.WaitOne(3000) && sink.Nonzero == before + (sound ? 1 : 0) && sink.Bad == 0,
+                "cell after four combat voices at " + now);
+            now += 10;
+        }
+        void Saturate()
+        {
+            // Occupy all four slots for 40 ms with silent test pulses. A cell
+            // preempting a contact or starting twice would also fail this test.
+            for (int i = 0; i < 4; i++) m.Combat(HdCue.Hit, new(0, 0, 40), 0);
+            True(m.Action(CatalogueCue.Cell, 0, 1, credits: 2), "two credits");
+            for (int i = 0; i < 4; i++) Block(false);
+        }
+        try
+        {
+            True(SpinWait.SpinUntil(() => m.Route == MotionRoute.Hd, 3000), "memory endpoint");
+            Saturate();
+            for (int i = 0; i < 60; i++) Block(i < 3 || i is >= 20 and < 23);
+            Saturate();
+            m.Reset();
+            for (int i = 0; i < 45; i++) Block(false);
+        }
+        finally { m.Close(); sink.Tick.Set(); }
+    }
+
+    public static void TestReceiptClock(TestContext context)
+    {
+        long now=0;
+        var m=new MotionSession(1,100,()=>now);
+        m.Open(null,null,()=>true,_=>{ },forcedMotors:true);
+        static MotorPulse Expected(int l,int r,uint ms) =>
+            new((ushort)Math.Round(l*655.35),(ushort)Math.Round(r*655.35),ms);
+        for(int i=0;i<5;i++)
+        {
+            True(m.Action(CatalogueCue.Gold,0,1) && m.TakeMotor(out var e) &&
+                e.Motor(100)==Expected(3,14,17),"coin group");
+            now+=89;True(!m.Action(CatalogueCue.Gold,0,1),"inside 90 ms");now++;
+        }
+        now=999;True(!m.Action(CatalogueCue.Gold,0,1),"five groups per second");
+        now=1000;True(m.Action(CatalogueCue.Gold,0,1) && m.TakeMotor(out _),"first expires");
+        True(m.Action(CatalogueCue.Cell,0,1,credits:5) && m.Action(CatalogueCue.Cell,0,1,credits:2),"two bundles");
+        for(int i=0;i<7;i++)
+        {
+            True(m.TakeMotor(out var e) && e.Credits==1 && e.Stamp==now &&
+                e.Motor(100)==Expected(7,20,26),"one per cell");
+            now+=199;True(!m.TakeMotor(out _),"cell pacing");now++;
+        }
+        True(!m.TakeMotor(out _),"no extra cell");
+        True(m.Action(CatalogueCue.Scroll,0,1) && m.TakeMotor(out var a) && a.Motor(100)==Expected(15,24,32),"first note");
+        now+=44;True(!m.TakeMotor(out _),"not yet");now++;
+        True(m.TakeMotor(out var b) && b.Motor(100)==Expected(10,28,29) && !m.TakeMotor(out _),"one echo");
+        now+=404;True(!m.Action(CatalogueCue.Scroll,0,1),"scroll cooldown");now++;
+        True(m.Action(CatalogueCue.Scroll,0,1) && m.TakeMotor(out _),"next scroll");
+        True(m.Action(CatalogueCue.Cell,0,1,credits:3) && m.TakeMotor(out _),"start train");
+        m.Reset();now+=45;True(!m.TakeMotor(out _),"cancel old echo");
+        now+=155;True(!m.TakeMotor(out _),"cancel remaining cells");
+        foreach(var (cue,l,r,ms,gap) in new[]{
+            (CatalogueCue.Item,14,22,34u,150),(CatalogueCue.Parry,27,50,36u,75),(CatalogueCue.Stomp,64,30,90u,180)})
+        {
+            True(m.Action(cue,0,1) && m.TakeMotor(out var e) && e.Motor(100)==Expected(l,r,ms),cue+" motor");
+            now+=gap-1;True(!m.Action(cue,0,1),cue+" cooldown");now++;
+            True(m.Action(cue,0,1) && m.TakeMotor(out _),cue+" rearm");
+        }
+        m.Close();
+    }
+
+    // Ten minutes of PCM at four simultaneous voices. Status inputs here are
+    // generated envelopes, independent of the later native affect hooks.
+    public static void TestReceiptFight(TestContext context)
+    {
+        static SoundClip Voice(int key,int ms,double from,double to,double peak)
+        {
+            var samples=new float[48*ms];
+            for(int i=0;i<samples.Length;i++)
+            {
+                double x=(double)i/(samples.Length-1);
+                samples[i]=(float)(peak*Math.Sin(Math.PI*x)*Math.Sin(2*Math.PI*i*(from+.5*x*(to-from))/48000));
+            }
+            return new SoundClip(key,SoundFamily.Hit,samples,0);
+        }
+        var mixer=new MotionMixer();
+        var ring=new MotionRing();
+        var pcm=new float[480*4];var times=new long[60000];
+        var hit=new MotionEvent(default,1,0,0,Voice(11,40,115,62,.65),HdCue.Hit,-.5f);
+        var burn=new MotionEvent(default,1,0,0,Voice(12,10,175,215,.12),HdCue.Catalogue);
+        var poison=new MotionEvent(default,1,0,0,Voice(13,85,46,36,.20),HdCue.Catalogue);
+        var loot=new[]{CatalogueCue.Gold,CatalogueCue.Cell,CatalogueCue.Item,CatalogueCue.Scroll};
+        long bytes=0,sum=0;
+        var clock=new BlockClock();
+        int drops=0,admitted=0,expected=0;
+        float peak=0;
+        for(int i=-3000;i<times.Length;i++)
+        {
+            if(i==0){bytes=GC.GetAllocatedBytesForCurrentThread();drops=admitted=expected=0;}
+            clock.Start();
+            if(i%4==0)Put(hit);
+            if(i%10==0)Put(poison);
+            Put(burn);
+            if(i%20==0)Put(new(default,1,0,0,Kind:HdCue.Catalogue,Action:loot[(i/20)&3]));
+            while(ring.Take(out var item))
+                if(mixer.Start(item,100))admitted++;else drops++;
+            mixer.Fill(pcm,false);
+            long dt=clock.Stop(Stopwatch.Frequency/100,i>=0);
+            if(i<0)continue;
+            sum+=times[i]=dt;
+            for(int p=0;p<pcm.Length;p+=4)
+            {
+                if(pcm[p]!=0 || pcm[p+1]!=0 || !float.IsFinite(pcm[p+2]) || !float.IsFinite(pcm[p+3]))
+                    throw new TestFailure("invalid four-channel mix");
+                peak=Math.Max(peak,Math.Max(Math.Abs(pcm[p+2]),Math.Abs(pcm[p+3])));
+            }
+        }
+        void Put(MotionEvent item){expected++;if(!ring.Put(item))drops++;}
+        bytes=GC.GetAllocatedBytesForCurrentThread()-bytes;
+        Array.Sort(times);
+        double ms=1000d/Stopwatch.Frequency,mean=sum*ms/times.Length,p95=times[57000]*ms;
+        Console.WriteLine($"C3d simulated_s=600 blocks=60000 hits=15000 synthetic_status=66000 pickups=3000 admitted={admitted}/{expected} drops={drops} mean_ms={mean:F5} p95_ms={p95:F5} max_ms={times[^1]*ms:F4} deadline_misses={clock.CostMisses} {clock} bytes={bytes} peak={peak:F6}");
+        True(expected==84000 && admitted==expected && drops==0 && mean<.10 && p95<=.20 && clock.CostMisses==0 &&
+            bytes==0 && peak>0 && peak<=MotionMixer.Limit,"receipt fight");
+    }
+
+    public static void TestStatusFight(TestContext context)
+    {
+        var mixer=new MotionMixer();
+        var ring=new MotionRing();
+        var samples=new float[480*4];
+        var ticks=new long[60000];
+        var active=new int[(int)CatalogueCue.Count];
+        active[(int)CatalogueCue.Fire]=1;
+        var fire=new MotionEvent(default,1,0,1,Kind:HdCue.Catalogue,Action:CatalogueCue.Fire,Episode:1);
+        var poison=new MotionEvent(default,1,0,1,Kind:HdCue.Catalogue,Action:CatalogueCue.Poison);
+        var hit=new MotionEvent(default,1,0,1,Kind:HdCue.Hit,Pan:-1,Pulse:MotorPulse.Dealt(HitWeight.Ordinary,false));
+        var loot=new[]{CatalogueCue.Gold,CatalogueCue.Cell,CatalogueCue.Item,CatalogueCue.Scroll};
+        var clock=new BlockClock();
+        int admitted=0,drops=0;
+        double sum=0;
+        long startBytes=0;
+        float peak=0;
+        for(int i=-2000;i<ticks.Length;i++)
+        {
+            if(i==0){startBytes=GC.GetAllocatedBytesForCurrentThread();admitted=drops=0;}
+            clock.Start();
+            if(i is -2000 or 0)
+            {
+                mixer.Generation(i);
+                if(!ring.Put(fire))drops++;
+            }
+            if(i%10==0 && !ring.Put(hit))drops++;
+            if(i%16==0 && !ring.Put(poison))drops++;
+            if(i%20==0 && !ring.Put(new(default,1,0,1,Kind:HdCue.Catalogue,Action:loot[(i/20)&3])))drops++;
+            while(ring.Take(out var item))
+                if(mixer.Start(item,100))admitted++;else drops++;
+            mixer.ReleaseEnded(active);
+            mixer.Fill(samples,false);
+            long d=clock.Stop(Stopwatch.Frequency/100,i>=0);
+            if(i<0)continue;
+            sum+=ticks[i]=d;
+            for(int j=0;j<samples.Length;j+=4)
+            {
+                if(samples[j]!=0 || samples[j+1]!=0 || !float.IsFinite(samples[j+2]) || !float.IsFinite(samples[j+3]))
+                    throw new TestFailure("invalid status mix");
+                peak=Math.Max(peak,Math.Max(Math.Abs(samples[j+2]),Math.Abs(samples[j+3])));
+            }
+        }
+        long bytes=GC.GetAllocatedBytesForCurrentThread()-startBytes;
+        Array.Sort(ticks);
+        double ms=1000d/Stopwatch.Frequency,mean=sum*ms/ticks.Length,p95=ticks[57000]*ms;
+        Console.WriteLine($"C3d simulated_s=600 blocks=60000 hits=6000 fire=continuous poison=3750 pickups=3000 admitted={admitted}/12751 drops={drops} mean_ms={mean:F5} p95_ms={p95:F5} max_ms={ticks[^1]*ms:F4} deadline_misses={clock.CostMisses} {clock} bytes={bytes} peak={peak:F6}");
+        True(admitted==12751 && drops==0 && mean<.10 && p95<=.20 && clock.CostMisses==0 &&
+            bytes==0 && peak>0 && peak<=MotionMixer.Limit,"status fight");
+    }
+
     public static void TestTenMinutesFourSoundVoices(TestContext context) => FourVoices(true);
 
     private static void FourVoices(bool withClips)
@@ -418,18 +693,24 @@ public static class MotionHapticsTests
             step = step with { Clip = new SoundClip(1,SoundFamily.Step,samples,0), Pan = -1 };
             land = land with { Clip = new SoundClip(2,SoundFamily.Land,samples,0) };
         }
-        for (int i = 0; i < 2500; i++) { mixer.Start(step, 100); mixer.Fill(pcm, false); }
-        int overruns = 0; float peak = 0; long sum = 0;
+        var clock = new BlockClock();
+        for (int i = 0; i < 2500; i++)
+        {
+            mixer.Start(step, 100);
+            clock.Start();
+            mixer.Fill(pcm, false);
+            clock.Stop(Stopwatch.Frequency / 100, false);
+        }
+        float peak = 0; long sum = 0;
         long bytes = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < ticks.Length; i++)
         {
             // Restart after four blocks. Even the shortest probe voice lasts five whole blocks.
             if ((i & 3) == 0) { mixer.Generation(i + 1); mixer.Start(step, 100); mixer.Start(land, 100); mixer.Start(step with { Cue = MotionCue.RightStep }, 100); mixer.Start(land, 100); }
-            long start = Stopwatch.GetTimestamp();
+            clock.Start();
             mixer.Fill(pcm, (i & 15) == 1);
-            long dt = Stopwatch.GetTimestamp() - start;
+            long dt = clock.Stop(Stopwatch.Frequency / 100, true);
             ticks[i] = dt; sum += dt;
-            if (dt >= Stopwatch.Frequency / 100) overruns++;
             for (int p = 0; p < pcm.Length; p += 4)
             {
                 if (BitConverter.SingleToInt32Bits(pcm[p]) != 0 || BitConverter.SingleToInt32Bits(pcm[p+1]) != 0) throw new TestFailure("front channel");
@@ -439,20 +720,21 @@ public static class MotionHapticsTests
         bytes = GC.GetAllocatedBytesForCurrentThread() - bytes;
         Array.Sort(ticks); double ms = 1000d / Stopwatch.Frequency;
         double mean = sum * ms / ticks.Length, p95 = ticks[57000] * ms;
-        Console.WriteLine($"{(withClips ? "C2" : "C1")} PCM simulated_s=600 blocks=60000 voices=4 mean_ms={mean:F5} p95_ms={p95:F5} max_ms={ticks[^1]*ms:F4} deadline_misses={overruns} bytes={bytes} peak={peak:F4}");
-        True(mean < .10 && p95 <= .20 && peak < MotionMixer.Limit && bytes == 0 && overruns == 0, "four voices stay below the limit without hard clipping");
+        Console.WriteLine($"{(withClips ? "C2" : "C1")} PCM simulated_s=600 blocks=60000 voices=4 mean_ms={mean:F5} p95_ms={p95:F5} max_ms={ticks[^1]*ms:F4} deadline_misses={clock.CostMisses} {clock} bytes={bytes} peak={peak:F4}");
+        True(mean < .10 && p95 <= .20 && peak < MotionMixer.Limit && bytes == 0 && clock.CostMisses == 0, "four voices stay below the limit without hard clipping");
     }
 
     private sealed class PacedMemorySink : IMotionSink
     {
         internal readonly AutoResetEvent Tick = new(false), Consumed = new(false);
-        internal int Blocks, Bad, Missed, Nonzero;
+        internal int Blocks, Bad, Nonzero;
+        internal BlockClock Clock;
         internal long AudioBytes;
-        private long _start, _base;
+        private long _base;
         public int Available()
         {
             Tick.WaitOne();
-            _start = Stopwatch.GetTimestamp();
+            Clock.Start();
             return 480;
         }
         public void Write(float[] block, int frames, MotionSession owner, int epoch)
@@ -466,12 +748,10 @@ public static class MotionHapticsTests
                 sound |= block[i+2] != 0 || block[i+3] != 0;
             }
             if (sound) Nonzero++;
-            if (++Blocks == 1000) _base = GC.GetAllocatedBytesForCurrentThread();
-            if (Blocks > 1000)
-            {
-                if (Stopwatch.GetTimestamp() - _start >= Stopwatch.Frequency / 100) Missed++;
-                AudioBytes = GC.GetAllocatedBytesForCurrentThread() - _base;
-            }
+            ++Blocks;
+            Clock.Stop(Stopwatch.Frequency / 100, Blocks > 1000);
+            if (Blocks == 1000) _base = GC.GetAllocatedBytesForCurrentThread();
+            if (Blocks > 1000) AudioBytes = GC.GetAllocatedBytesForCurrentThread() - _base;
             Consumed.Set();
         }
         public void Dispose() => Consumed.Set();
@@ -487,8 +767,6 @@ public static class MotionHapticsTests
         long now = 0;
         var m = new MotionSession(1, 100, () => Volatile.Read(ref now));
         var sink = new PacedMemorySink();
-        m.Open("memory", _ => sink, () => true, _ => { });
-        True(SpinWait.SpinUntil(() => m.Route == MotionRoute.Hd, 3000), "fake USB stream ready");
         var sine = new float[12000];
         for (int i = 0; i < sine.Length; i++)
             sine[i] = (float)(.8 * Math.Sin(i * .025) * Math.Sin(Math.PI * i / (sine.Length - 1)));
@@ -497,8 +775,13 @@ public static class MotionHapticsTests
         var hit = new SoundClip(3, SoundFamily.Hit, sine, 10);
         var explosion = new SoundClip(4, SoundFamily.Explosion, sine, 0);
         long bytes = 0;
+        // The worker publishes the route before its startup log. Let it run
+        // while the producer waits. Close it even if setup times out.
+        var opened = new AutoResetEvent(false);
+        m.Open("memory", _ => sink, () => true, _ => opened.Set());
         try
         {
+            True(opened.WaitOne(3000) && m.Route == MotionRoute.Hd, "fake USB stream ready");
             for (int i = 0; i < 61000; i++)
             {
                 if (i == 1000) bytes = GC.GetAllocatedBytesForCurrentThread();
@@ -518,9 +801,19 @@ public static class MotionHapticsTests
                 if (!sink.Consumed.WaitOne(2000)) throw new TestFailure("missing render block");
             }
             bytes = GC.GetAllocatedBytesForCurrentThread() - bytes;
-            Console.WriteLine($"{(withBody ? "C3-0" : withClips ? "C2" : "C1")} SPSC-to-sink simulated_s=600 blocks={sink.Blocks-1000} nonzero_with_warmup={sink.Nonzero} missing={61000-sink.Blocks} deadline_misses={sink.Missed} invalid={sink.Bad} producer_bytes={bytes} audio_bytes={sink.AudioBytes}");
-            True(sink.Blocks == 61000 && sink.Nonzero > 20000 && sink.Bad == 0 && sink.Missed == 0 && bytes == 0 && sink.AudioBytes == 0, "ten minute end-to-end software sink");
+            Console.WriteLine($"{(withBody ? "C3-0" : withClips ? "C2" : "C1")} SPSC-to-sink simulated_s=600 blocks={sink.Blocks-1000} nonzero_with_warmup={sink.Nonzero} missing={61000-sink.Blocks} deadline_misses={sink.Clock.CostMisses} {sink.Clock} invalid={sink.Bad} producer_bytes={bytes} audio_bytes={sink.AudioBytes}");
+            True(sink.Blocks == 61000 && sink.Nonzero > 20000 && sink.Bad == 0 && sink.Clock.CostMisses == 0 && bytes == 0 && sink.AudioBytes == 0, "ten minute end-to-end software sink");
         }
-        finally { m.Close(); sink.Tick.Set(); sink.Consumed.WaitOne(2000); }
+        finally
+        {
+            m.Close();
+            sink.Tick.Set();
+            if (m.Worker!.Join(2000))
+            {
+                opened.Dispose();
+                sink.Tick.Dispose();
+                sink.Consumed.Dispose();
+            }
+        }
     }
 }

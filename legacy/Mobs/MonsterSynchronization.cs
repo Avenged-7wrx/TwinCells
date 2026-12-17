@@ -191,6 +191,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             public double CreatedFrame;
             public double LastSentFrame = -99999.0;
             public int SendsRemaining;
+            public bool RetainUntilTtl;
         }
 
         private static readonly Dictionary<int, HostDeathTombstone> s_hostDeathTombstonesBySyncId = new();

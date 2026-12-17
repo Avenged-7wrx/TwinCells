@@ -139,7 +139,6 @@ public sealed partial class NetNode
                 return false;
 
             NetNodeMobTrafficStats.RecordFastPathLine();
-            NetTrafficDiagnostics.RecordReceived(line.Length);
             NetTrafficDiagnostics.TryFlush(_log, _role.ToString());
             return true;
         }
@@ -152,19 +151,45 @@ public sealed partial class NetNode
         }
     }
 
+    // The prefix owns these values until the synchronous enqueue finishes. No cache keyed by
+    // line, no lookup on a different thread and no reuse during a nested receive.
+    internal sealed class DecodedMobTraffic
+    {
+        internal List<MobStateSnapshot>? States;
+        internal List<MobMoveSnapshot>? Moves;
+        internal List<MobEventUpdate>? Events;
+        internal List<MobDraw>? Draws;
+        internal MobAttack Attack;
+        internal MobHit Hit;
+        internal MobDie Die;
+
+        internal void Clear()
+        {
+            States=null; Moves=null; Events=null; Draws=null;
+            Attack=default; Hit=default; Die=default;
+        }
+    }
+
     /// <summary>
     /// Shared handling for every MOB* protocol line. Pure parse plus a bounded enqueue; safe to run
     /// on either the network thread or the game thread.
     /// </summary>
+    // Keep a patchable call from the fast path and the ordered reader even after tiering.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     internal bool TryHandleMobTrafficLineCore(string line, int? senderId, bool forceSenderId, out string? forwardLine)
+        => ApplyMobTraffic(line, senderId, forceSenderId, out forwardLine, null);
+
+    // Unwrapped calls (epoch patch disabled) still parse here. The epoch prefix passes the
+    // validated records directly and holds _sync until the same bounded queues have copied them.
+    internal bool ApplyMobTraffic(string line, int? senderId, bool forceSenderId, out string? forwardLine,
+        DecodedMobTraffic? decoded)
     {
         forwardLine = null;
 
         if (line.StartsWith("MOBSTATE2|", StringComparison.OrdinalIgnoreCase))
         {
-            var payload = line["MOBSTATE2|".Length..].TrimEnd('\r', '\n');
-            var parsedStates = new List<MobStateSnapshot>();
-            if (MobWireBinary.TryParseMobStatesBase64(payload, parsedStates))
+            var parsedStates = decoded?.States ?? new List<MobStateSnapshot>();
+            if (decoded != null || MobWireBinary.TryParseMobStatesBase64(line["MOBSTATE2|".Length..].TrimEnd('\r', '\n'), parsedStates))
             {
                 MobSyncTrace.RecordWireReceive("state", parsedStates.Count, line.Length);
                 lock (_sync)
@@ -188,8 +213,7 @@ public sealed partial class NetNode
 
         if (line.StartsWith("MOBSTATE|", StringComparison.OrdinalIgnoreCase))
         {
-            var payload = line["MOBSTATE|".Length..];
-            var parsedStates = ParseMobStatesPayload(payload);
+            var parsedStates = decoded?.States ?? ParseMobStatesPayload(line["MOBSTATE|".Length..]);
             if (parsedStates.Count == 0) return true;
             MobSyncTrace.RecordWireReceive("state", parsedStates.Count, line.Length);
             lock (_sync)
@@ -224,8 +248,7 @@ public sealed partial class NetNode
         {
             if (_role != NetRole.Host)
             {
-                var payload = line["MOBMOVE|".Length..];
-                var parsedMoves = ParseMobMovesPayload(payload);
+                var parsedMoves = decoded?.Moves ?? ParseMobMovesPayload(line["MOBMOVE|".Length..]);
                 lock (_sync)
                 {
                     if (parsedMoves.Count > 0)
@@ -244,8 +267,8 @@ public sealed partial class NetNode
             if (_role != NetRole.Host)
                 return true;
 
-            var payload = line["MOBHIT|".Length..];
-            if (TryParseMobHitPayload(payload, senderId, forceSenderId, out var hit))
+            var hit = decoded?.Hit ?? default;
+            if (decoded != null || TryParseMobHitPayload(line["MOBHIT|".Length..], senderId, forceSenderId, out hit))
             {
                 lock (_sync)
                 {
@@ -263,8 +286,8 @@ public sealed partial class NetNode
             if (_role == NetRole.Host)
                 return true;
 
-            var payload = line["MOBDIE|".Length..];
-            if (TryParseMobDiePayload(payload, senderId, forceSenderId, out var die))
+            var die = decoded?.Die ?? default;
+            if (decoded != null || TryParseMobDiePayload(line["MOBDIE|".Length..], senderId, forceSenderId, out die))
             {
                 lock (_sync)
                 {
@@ -281,12 +304,12 @@ public sealed partial class NetNode
             if (_role != NetRole.Host)
                 return true;
 
-            var payload = line["MOBDRAW|".Length..];
-            if (TryParseMobDrawPayload(payload, senderId, forceSenderId, out var draws))
+            var draws = decoded?.Draws ?? default;
+            if (decoded != null || TryParseMobDrawPayload(line["MOBDRAW|".Length..], senderId, forceSenderId, out draws))
             {
                 lock (_sync)
                 {
-                    AppendBoundedLocked(_pendingMobDraws, draws, PendingMobDrawLimit);
+                    AppendBoundedLocked(_pendingMobDraws, draws!, PendingMobDrawLimit);
                     _hasRemote = true;
                 }
             }
@@ -295,8 +318,7 @@ public sealed partial class NetNode
 
         if (line.StartsWith("MOBEVENT|", StringComparison.OrdinalIgnoreCase))
         {
-            var payload = line["MOBEVENT|".Length..];
-            var parsed = ParseMobEventsPayload(payload);
+            var parsed = decoded?.Events ?? ParseMobEventsPayload(line["MOBEVENT|".Length..]);
             var effectiveUserId = forceSenderId && senderId.HasValue ? senderId.Value : (senderId ?? 0);
             var hasDieToForward = false;
             if (parsed.Count > 0)
@@ -345,8 +367,8 @@ public sealed partial class NetNode
             if (_role == NetRole.Host)
                 return true;
 
-            var payload = line["MOBATK|".Length..];
-            if (TryParseMobAttackPayload(payload, out var attack))
+            var attack = decoded?.Attack ?? default;
+            if (decoded != null || TryParseMobAttackPayload(line["MOBATK|".Length..], out attack))
             {
                 lock (_sync)
                 {
@@ -1152,6 +1174,8 @@ public sealed partial class NetNode
                     if (RestartPending || (_handlingPosition is { } framed && ReferenceEquals(framed.Line, line) &&
                         framed.Stamp.Epoch != _downedWorld)) return true;
                     var peer = GetOrCreateRemoteLocked(state.UserId);
+                    peer.DownedX = state.X;
+                    peer.DownedY = state.Y;
                     if (peer.MotionDown != state.IsDowned || (state.IsDowned && state.LevelId != peer.DownedLevelId))
                     {
                         peer.MotionDown = state.IsDowned;
@@ -1159,7 +1183,7 @@ public sealed partial class NetNode
                         peer.DownedSinceTicks = state.ReceivedAtTicks;
                         peer.History.Clear();
                     }
-                    // Resent about 30 times a second while downed, and consumed only outside cinematics.
+                    // Changes and heartbeats can queue while a cinematic parks the consumer.
                     _pendingPlayerDownStates.CoalesceLatest(state,
                         static (old, next) => old.UserId == next.UserId,
                         static (old, next) => old.IsDowned == next.IsDowned);
@@ -1407,7 +1431,7 @@ public sealed partial class NetNode
             ReceiveMotionEdge(line, senderId, out forwardLine);
             return true;
         }
-        if (TryParsePositionLine(line, senderId, out var remoteId, out var cx, out var cy, out var dir, out var hasDir, out var positionLevelId, out var positionSequence, out var segment, out var slotBase, out var generation, out var stamp))
+        if (ReadPositionForApply(line, senderId, out var remoteId, out var cx, out var cy, out var dir, out var hasDir, out var positionLevelId, out var positionSequence, out var segment, out var slotBase, out var generation, out var stamp))
         {
             if (forceSenderId && senderId.HasValue)
                 remoteId = senderId.Value;
@@ -1504,7 +1528,7 @@ public sealed partial class NetNode
                     _primaryRemoteId = remoteId;
                 forwardDir = state.Dir;
             }
-            if (_role == NetRole.Host && senderId.HasValue)
+            if (_role == NetRole.Host && senderId.HasValue && NeedsPositionRelay(line))
                 forwardLine = BuildPosLine(remoteId, cx, cy, forwardDir, positionLevelId, forwardSequence, segment, slotBase, generation, stamp);
         }
 

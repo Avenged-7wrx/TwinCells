@@ -178,10 +178,11 @@ public static class BossStateSync
         return 0;
     }
 
-    public static void ApplyBossStateFromPayload(Mob mob, string? payload)
+    // False means the caller must not deduplicate this payload yet.
+    public static bool ApplyBossStateFromPayload(Mob mob, string? payload)
     {
-        if (mob == null || mob.destroyed || string.IsNullOrWhiteSpace(payload))
-            return;
+        if (mob == null || mob.destroyed) return false;
+        if (string.IsNullOrWhiteSpace(payload)) return true;
 
         int? phaseVal = null;
         int? actionVal = null;
@@ -229,9 +230,9 @@ public static class BossStateSync
         // Identity-only records (bb/bid) bind the recipient but have no native state to
         // change. Only consult the local cinematic when there is a field to apply.
         if (!(phaseVal.HasValue || actionVal.HasValue || emergedVal.HasValue ||
-              vulnerableVal.HasValue || platformsVal.HasValue)) return;
+              vulnerableVal.HasValue || platformsVal.HasValue)) return true;
         // The cinematic owns phases/actions during a native introduction or transition.
-        if (DeadCellsMultiplayerMod.ModEntry.IsLocalBossIntroCineActive()) return;
+        if (DeadCellsMultiplayerMod.ModEntry.IsLocalBossIntroCineActive()) return false;
 
         if (mob is GardenerBoss gardener)
         {
@@ -357,6 +358,7 @@ public static class BossStateSync
         // Boss-owned entities (tentacles, projectiles, arena parts) are intentionally not applied
         // here — see the note on the payload prefixes above: they are synchronized as ordinary
         // authoritative registry mobs, not as fields of the boss payload.
+        return true;
     }
 
     private static int? TryGetBossActionIndex(BossAction? action)

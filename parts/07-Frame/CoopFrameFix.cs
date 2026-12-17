@@ -5,9 +5,10 @@ using ModCore.Mods;
 using Serilog;
 
 // Frame-pacing and traffic fixes for modded co-op play (see CallbackFinalization.cs, PlayerTint.cs, HotPaths.cs,
-// PositionGate.cs). Each part is independent, pinned to the exact files it was verified against, and can be
+// PositionGate.cs, GcRootTail.cs). Each part is independent, pinned to the exact files it was verified against, and can be
 // switched off before the game starts:
 //   COOP_FRAME_CALLBACK_DISABLE=1   keep the framework's original callback finalization
+//   COOP_FRAME_GCROOT_DISABLE=1     keep the framework's GC root table handling (no repair of its last dead slot)
 //   COOP_FRAME_TINT_DISABLE=1       keep the owner's per-sprite colour hook
 //   COOP_FRAME_BOSSPART_DISABLE=1   keep the mod's per-frame boss-part type test
 //   COOP_FRAME_AFFECT_DISABLE=1     keep the mod's dynamic affect payload builder
@@ -26,6 +27,12 @@ public sealed class CoopFrameFix
             Log.Information("[CoopFrameFix] Lazy callback finalization ready; disabled={Disabled}",CallbackFinalization.Disabled);
         }
         catch(Exception error){Log.Error("[CoopFrameFix] Lazy callback finalization failed to start, original behaviour kept: {Error}",error.Message);}
+        try
+        {
+            GcRootTail.Install();
+            Log.Information("[CoopFrameFix] GC root tail repair ready; disabled={Disabled}",GcRootTail.Disabled);
+        }
+        catch(Exception error){Log.Error("[CoopFrameFix] GC root tail repair failed to start, original behaviour kept: {Error}",error.Message);}
         try
         {
             PlayerTint.Install();
@@ -64,6 +71,8 @@ public sealed class CoopFrameFix
                 CallbackFinalization.Faults,CallbackFinalization.Disabled,PlayerTint.Current,
                 Delta(PlayerTint.TintedFrames,ref LastTintFrames),Delta(PlayerTint.TintedSpriteCount,ref LastTintSprites),
                 PlayerTint.Errors,PlayerTint.TwoPlayerProfile);
+            Log.Information("[CoopFrameFix] gcRoot collections={Collections} freed={Freed} leftAlone={LeftAlone} lastLeftAlone={Last} faults={Faults} disabled={Disabled}",
+                GcRootTail.Collections,GcRootTail.Freed,GcRootTail.LeftAlone,GcRootTail.LastLeftAlone,GcRootTail.Faults,GcRootTail.Disabled);
         }
         catch{}
     }

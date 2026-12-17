@@ -96,7 +96,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         /// Re-arms the MOBREG broadcast after a runtime mob registration, without disturbing a
         /// bootstrap burst that is still in flight.
         /// </summary>
-        private static void MarkHostMobRegistryDirtyForRuntimeSpawn()
+        internal static void MarkHostMobRegistryDirtyForRuntimeSpawn()
         {
             if (!IsHostAuthorityForNetIds())
                 return;

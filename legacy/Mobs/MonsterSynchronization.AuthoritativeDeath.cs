@@ -74,14 +74,21 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
                     var expired = t.Generation != identityToken ||
                                   frame - t.CreatedFrame >= HostAuthoritativeDeathTombstoneRetainFrames ||
-                                  t.SendsRemaining <= 0;
+                                  (!t.RetainUntilTtl && t.SendsRemaining <= 0);
                     if (expired)
                     {
                         s_hostDeathTombstoneRemoveScratch.Add(pair.Key);
                         continue;
                     }
 
-                    if (frame - t.LastSentFrame >= HostAuthoritativeDeathTombstoneResendIntervalFrames)
+                    // Preserve the early burst. With retention installed, spend the same 18
+                    // attempts across the TTL (at unit steps: 0..40, 56..104, 164..584).
+                    // Never replay a backlog in one frame or refill the budget on a retry.
+                    var sent = HostAuthoritativeDeathTombstoneResendCount - t.SendsRemaining;
+                    var interval = !t.RetainUntilTtl || sent < 6
+                        ? HostAuthoritativeDeathTombstoneResendIntervalFrames
+                        : sent < 10 ? 16.0 : 60.0;
+                    if (t.SendsRemaining > 0 && frame - t.LastSentFrame >= interval)
                     {
                         t.LastSentFrame = frame;
                         t.SendsRemaining--;
@@ -101,6 +108,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 return;
 
             s_hostDeathTombstoneStateScratch.Clear();
+            var budget = new StateBatchBudget();
             for (int i = 0; i < s_hostDeathTombstoneScratch.Count; i++)
             {
                 var t = s_hostDeathTombstoneScratch[i];
@@ -116,7 +124,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     Log.Warning(ex, "[MobSync] host tombstone MOBDIE resend failed syncId={SyncId}", t.SyncId);
                 }
 
-                s_hostDeathTombstoneStateScratch.Add(new NetNode.MobStateSnapshot(
+                var zero = new NetNode.MobStateSnapshot(
                     t.SyncId,
                     t.X,
                     t.Y,
@@ -129,10 +137,17 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     t.Generation,
                     frame,
                     0.0,
-                    0.0));
+                    0.0);
 
+                if (budget.StartNextBatch(zero))
+                {
+                    TrySendHostStatesBatchAsync(net, s_hostDeathTombstoneStateScratch);
+                    s_hostDeathTombstoneStateScratch.Clear();
+                }
+                s_hostDeathTombstoneStateScratch.Add(zero);
                 if (s_hostDeathTombstoneStateScratch.Count >= 32)
                 {
+                    budget = default;
                     TrySendHostStatesBatchAsync(net, s_hostDeathTombstoneStateScratch);
                     s_hostDeathTombstoneStateScratch.Clear();
                 }

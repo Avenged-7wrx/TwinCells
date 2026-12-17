@@ -1,9 +1,9 @@
 function Test-PartnerSprite {
     $fixture=[IO.File]::ReadAllText("$PSScriptRoot/PartnerSpriteFixture.cs")
     foreach ($pair in @(
-        @('legacy/ModEntry/ModEntry.GhostSync.cs','SpriteFade','PlaceMotionSprite'),
+        @('legacy/ModEntry/ModEntry.GhostSync.cs','SpriteFade','PlaceMotionSprite','DialogDownPose','FinishDialogPoses'),
         @('legacy/Ghost/GhostKing.cs','CollisionReader'),
-        @('legacy/Ghost/Kinghead.cs','ApplyMotionFade')
+        @('legacy/Ghost/Kinghead.cs','ApplyMotionFade','HideDialogHead')
     )) {
         $source=Get-BuiltPoseSource $pair[0]
         $nodes=[Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree]::ParseText($source).GetRoot().DescendantNodes()
@@ -22,10 +22,13 @@ function Test-PartnerSprite {
         $head.Contains('headParticleContainer = new dc.h2d.Object(fromUI)') -and
         $head.Contains('headContainer = new dc.h2d.Object(headSprite)')) 'fixture parent chains match both built Kinghead branches and their caller'
     Add-Type -TypeDefinition $fixture -WarningAction SilentlyContinue -CompilerOptions '/nowarn:0649,8632,0169'
-    foreach($case in 'Collision','Alpha','Replacement','WorldHead'){
+    foreach($case in 'Collision','Alpha','Replacement','WorldHead','DialogPose'){
         try {[PartnerSpriteFixture]::$case(); Check $true "sprite adapter $case"}
         catch {Check $false "sprite adapter $case - $($_.Exception.GetBaseException().Message)"}
     }
+    $null=[PartnerSpriteFixture]::DialogFrames(3000)
+    $steady=[PartnerSpriteFixture]::DialogFrames(120000)
+    Check ($steady -eq 0) "downed dialog pose in 120000 warmed managed frames allocatedBytes=$steady"
     $null=[PartnerSpriteFixture]::Allocations(3000)
     $bytes=[PartnerSpriteFixture]::Allocations(120000)
     Check ($bytes -eq 0) "sprite, world-head and collision adapters in 120000 warmed managed frames allocatedBytes=$bytes"

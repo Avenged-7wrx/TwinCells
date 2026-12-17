@@ -151,6 +151,11 @@ try {
     $null = $gate.GetMethod('EnsureLevel', $static).Invoke($null, @($gateLevel))
     $entered = Step-Level $start
     Write-Level 'HOST_ENTERED' $entered
+    $threshold = [long]$rules.GetField('LeftLevelMs', $static).GetRawConstantValue()
+    $loading = Step-Level ($start + $threshold + 1)
+    Write-Level 'B11 PLAYER P03 LOADING' $loading
+    Require (!$loading.Left -and $loading.Announced -ceq $fromLevel) 'PLAYER P03 loading partner counted as departed'
+    $start += $threshold + 1
     Receive-Line "$peer|539|552|1|$fromLevel|2"
     $null = Step-Level ($start + 500)
     Receive-Line "LEVEL|$peer|$gateLevel"
@@ -158,7 +163,6 @@ try {
     Write-Level 'PEER_ANNOUNCED' $announced
     Require ($announced.Announced -ceq $gateLevel -and !$announced.Left) 'Announcement control failed'
 
-    $threshold = [long]$rules.GetField('LeftLevelMs', $static).GetRawConstantValue()
     $elapsed = Step-Level ($start + $threshold + 500)
     Write-Level 'BEFORE_FRESH_POSE' $elapsed
     Receive-Line "ZROOM|$peer|$gateLevel|0"

@@ -90,7 +90,7 @@ public static class CoopPartyHudPatch
     static long Converted,Reverts;
 
     // ---- stats session (game thread) ----
-    sealed class Peer{public R.Stats Stats;public bool Known;public long SeenMs;public long Lines;public bool Announced;}
+    sealed class Peer{public R.Stats Stats;public int Revision;public bool Known;public long SeenMs;public long Lines;public bool Announced;}
     static NetNode Session;static readonly Dictionary<int,Peer> Peers=new();
     static R.Stats Own,LastSent;static bool HaveOwn,HaveSent;static long SampleMs,SentMs,LinesOut;static int SendFaults;static bool SendOff;
 
@@ -313,7 +313,7 @@ public static class CoopPartyHudPatch
             if(!relayout&&R.MetricsChanged(p.Laid,Metrics(p))){relayout=true;p.MetricRelayouts++;}
         }
         Peer peer=null;
-        bool known=p.RemoteId>0&&Peers.TryGetValue(p.RemoteId,out peer)&&peer.Known;
+        bool known=p.RemoteId>0&&Peers.TryGetValue(p.RemoteId,out peer)&&peer.Known&&Session?.SeatRevision(p.RemoteId)==peer.Revision;
         bool show=R.SlotShowsStats(p.RemoteId,known,known?peer.SeenMs:0,now);
         if(show!=p.StatsShown){p.StatsShown=show;relayout=true;}   // visibility is applied by Layout (StatsVisible)
         if(show)
@@ -482,11 +482,15 @@ public static class CoopPartyHudPatch
             if(net==null||!net.IsAlive){if(Session!=null)EndSession();CoopPartyHudWire.Clear();Gate.Ok();return;}
             if(!ReferenceEquals(net,Session)){EndSession();Session=net;}
             long now=Environment.TickCount64;
-            while(CoopPartyHudWire.Dequeue(out var m))
+            foreach(var kv in Peers)
+                if(kv.Value.Revision!=net.SeatRevision(kv.Key))kv.Value.Known=false;
+            while(CoopPartyHudWire.Dequeue(out var queued))
             {
-                if(m.Sender==net.id)continue;
+                var (m,revision)=queued;
+                if(m.Sender==net.id||revision!=net.SeatRevision(m.Sender))continue;
                 if(!Peers.TryGetValue(m.Sender,out var peer))Peers[m.Sender]=peer=new Peer();
                 bool was=peer.Known&&R.Capable(peer.SeenMs,now);
+                peer.Revision=revision;
                 peer.Stats=m.Stats;peer.Known=true;peer.SeenMs=now==0?1:now;peer.Lines++;
                 if(!was)Info("cap:"+m.Sender,60000,"Partner {Peer} sends its stats (CPHUD1): {Stats}",m.Sender,m.Stats.ToString());
             }

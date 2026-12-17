@@ -23,6 +23,7 @@ using System.Linq;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using HarmonyLib;
 using TwinCells.Build;
@@ -336,6 +337,46 @@ namespace TwinCells.Tests.Parts.G10
         }
 
         // ------------------------------------------------------------ run
+        // ReceiptRig timings depend on which proxy hooks ran earlier in this CLR. Give each
+        // fixture the same fresh process as -Only, once, in list order. Inherit the gate's
+        // DCCM sandbox and process-tree timeout. Keep every line for the single grammar pass.
+        private static Dictionary<string, object> RunReceipt(JsonElement spec, string id, List<(string Scenario, string Line)> allLines)
+        {
+            var input = JsonNode.Parse(spec.GetRawText())!.AsObject();
+            var folder = Path.GetDirectoryName(spec.GetProperty("result").GetString()!)!;
+            var path = Path.Combine(folder, id + ".spec.json");
+            var output = Path.Combine(folder, id + ".result.json");
+            input["only"] = new JsonArray(id);
+            input["result"] = output;
+            input["receipt"] = true;
+            File.WriteAllText(path, input.ToJsonString());
+
+            var start = new ProcessStartInfo(Environment.ProcessPath!)
+            {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+                ArgumentList = { "-NoProfile", "-NonInteractive", "-File", spec.GetProperty("child").GetString()!, "-Spec", path },
+            };
+            using var child = Process.Start(start)!;
+            var stdout = child.StandardOutput.ReadToEndAsync();
+            var stderr = child.StandardError.ReadToEndAsync();
+            child.WaitForExit();
+            Console.Write(stdout.GetAwaiter().GetResult());
+            Console.Error.Write(stderr.GetAwaiter().GetResult());
+            if (child.ExitCode != 0)
+                throw new InvalidOperationException(id + " child exit " + child.ExitCode);
+
+            using var doc = JsonDocument.Parse(File.ReadAllText(output));
+            var root = doc.RootElement;
+            if (root.GetProperty("error").GetString() is string error)
+                throw new InvalidOperationException(id + ": " + error);
+            var result = root.GetProperty("scenarios").EnumerateArray().Single();
+            if (result.GetProperty("id").GetString() != id || result.GetProperty("checks").GetInt32() == 0)
+                throw new InvalidOperationException("missing checks for " + id);
+            foreach (var line in root.GetProperty("grammarLines").EnumerateArray())
+                allLines.Add((id, line.GetString()!));
+            return result.Deserialize<Dictionary<string, object>>()!;
+        }
+
         /// <summary>Runs the scenarios (all, or those named in Only) and writes the result JSON. Returns 0.</summary>
         public static int Run(string specPath)
         {
@@ -344,6 +385,10 @@ namespace TwinCells.Tests.Parts.G10
             string refDir = spec.GetProperty("refDir").GetString()!;
             string grammarPath = spec.GetProperty("grammar").GetString()!;
             var only = new HashSet<string>(spec.GetProperty("only").EnumerateArray().Select(e => e.GetString()!), StringComparer.Ordinal);
+            var receipts = Scenarios.ReceiptCases().Select(x => x.Id).ToHashSet(StringComparer.Ordinal);
+            bool receipt = spec.TryGetProperty("receipt", out var single) && single.GetBoolean();
+            if (receipt && (only.Count != 1 || !receipts.Contains(only.Single())))
+                throw new InvalidOperationException("expected exactly one receipt scenario");
             // M1 B11b (gap G10-B11-2): the build data transpiler-chain-csf reads (build/patch-targets.txt and the build's
             // build.json partsPass.patchTargetsSha256); absent in a spec without them (the scenario then fails)
             PatchTargetsPath = spec.TryGetProperty("patchTargets", out var ptp) ? ptp.GetString() : null;
@@ -367,8 +412,13 @@ namespace TwinCells.Tests.Parts.G10
                     throw new InvalidOperationException("patched before the first scenario: " + string.Join(", ", leftover));
                 foreach (var (id, body) in Scenarios.All())
                 {
-                    if (only.Count > 0 && !only.Contains(id) && id != "log-grammar")
+                    if (only.Count > 0 && !only.Contains(id) && (receipt || id != "log-grammar"))
                         continue;
+                    if (only.Count != 1 && receipts.Contains(id))
+                    {
+                        results.Add(RunReceipt(spec, id, allLines));
+                        continue;
+                    }
                     var sc = new Sc(id);
                     var watch = Stopwatch.StartNew();
                     if (id == "log-grammar")
@@ -422,6 +472,8 @@ namespace TwinCells.Tests.Parts.G10
             }
 
             var doc = new Dictionary<string, object?> { ["error"] = error, ["scenarios"] = results };
+            if (receipt)
+                doc["grammarLines"] = allLines.Select(x => x.Line).ToArray();
             File.WriteAllText(resultPath, JsonSerializer.Serialize(doc, new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
             return 0;
         }

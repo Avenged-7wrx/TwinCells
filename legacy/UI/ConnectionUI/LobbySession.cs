@@ -63,6 +63,7 @@ namespace DeadCellsMultiplayerMod
                 ResetClientLaunchSessionLocked();
             }
 
+            RunMultiplayerSaveStartupRecovery(logger);
             TitleMenuHooks.InitializeMenuUiHooks();
         }
 
@@ -370,6 +371,21 @@ namespace DeadCellsMultiplayerMod
             }
         }
 
+        // The first level must load inline once the native Game exists. After the usual
+        // lobby grace period, spend the generator's network budget here, outside Sync.
+        private static bool InitialLevelPairReady(NetNode net, string target, long sequence, long now)
+        {
+            var wait = net.InitialLevelWait;
+            if (wait == null || wait.Level != target || wait.Sequence != sequence)
+                net.InitialLevelWait = wait = new GameDataSync.LevelPairWait(net, target, now, sequence);
+            var status = wait.Poll(now);
+            if (status == GameDataSync.PairStatus.Waiting) return false;
+            net.InitialLevelWait = null;
+            if (status == GameDataSync.PairStatus.Expired)
+                GameDataSync.AbortMissingLevelPair(net, target);
+            return status == GameDataSync.PairStatus.Ready;
+        }
+
         public static void TickMenu(double dt)
         {
             if (restartPairNode != null) CheckPairRestart();
@@ -384,6 +400,8 @@ namespace DeadCellsMultiplayerMod
                 return;
 
             bool shouldStart = false;
+            string? missingLevel = null;
+            long launchSequence = 0;
 
             lock (Sync)
             {
@@ -394,12 +412,33 @@ namespace DeadCellsMultiplayerMod
                     // Arming is sole-writer via Reevaluate; claim still requires full readiness.
                     ReevaluateClientLaunchArmLocked();
                     if (TryClaimClientAutoStartLocked())
+                    {
                         shouldStart = true;
+                        if (_clientLevelGraphWaitExpired && net != null &&
+                            RunLaunchCoordinator.GetPendingLaunchIntent().Action != PendingLaunchAction.LoadSave &&
+                            RunLaunchCoordinator.GetCurrentRemoteDescriptor() is { } launch &&
+                            !GameDataSync.HasPendingRemoteLevelGraph(_cachedLevelDescSync?.LevelId) &&
+                            !GameDataSync.HasPendingRemoteLevelGraph("PrisonStart"))
+                        {
+                            missingLevel = launch.InitialLevelId;
+                            launchSequence = launch.Sequence;
+                        }
+                    }
                 }
             }
 
             if (!shouldStart)
                 return;
+
+            if (missingLevel != null && !InitialLevelPairReady(net!, missingLevel, launchSequence, Environment.TickCount64))
+            {
+                lock (Sync)
+                    if (ReferenceEquals(net, NetRef) && _remoteSeedSequence == launchSequence &&
+                        _clientLaunchPhase == ClientLaunchPhase.Starting)
+                        ReleaseClientAutoStartClaimLocked();
+                return;
+            }
+            if (net != null) net.InitialLevelWait = null;
 
             // A missing TitleScreen reference must not block the launch. TryAutoStartPendingLaunch
             // falls back to Main.launchGame, which is the same entry point the title screen would
@@ -433,7 +472,13 @@ namespace DeadCellsMultiplayerMod
                     }
 
                     if (!ReferenceEquals(net, NetRef) || IsRestartInFlight(net)) return;
-                    TryAutoStartPendingLaunch(ts);
+                    if (!TryAutoStartPendingLaunch(ts))
+                    {
+                        FailClientAutoStart(net);
+                        return;
+                    }
+                    // A synchronous story refusal has already released this claim.
+                    if (!_autoStartTriggered) return;
                 }
                 finally
                 {
@@ -448,19 +493,12 @@ namespace DeadCellsMultiplayerMod
             catch (IOException ioEx)
             {
                 _log?.Warning("[NetMod][RunLaunch] Auto-start blocked by config lock: {Message}", ioEx.Message);
-                lock (Sync)
-                {
-                    ReleaseClientAutoStartClaimLocked();
-                }
-                _autoStartRetryAt = DateTime.UtcNow.AddSeconds(1.5);
+                FailClientAutoStart(net);
             }
             catch (Exception ex)
             {
                 _log?.Warning("[NetMod][RunLaunch] Failed to auto-start new game: {Message}", ex.Message);
-                lock (Sync)
-                {
-                    ReleaseClientAutoStartClaimLocked();
-                }
+                FailClientAutoStart(net);
             }
         }
 
@@ -851,6 +889,13 @@ namespace DeadCellsMultiplayerMod
                     UiButton(actionLabel, () =>
                     {
                         StartHostServerOnly();
+                        if (NetRef is not { IsHost: true, IsAlive: true })
+                        {
+                            ShowConnectionErrorPopup(screen, PairText("Could not start hosting.", "Не удалось создать лобби."),
+                                PairText("Check the port and try again.", "Проверьте порт и повторите попытку."),
+                                () => ShowConnectionMenu(screen, role));
+                            return;
+                        }
                         ShowHostStatusMenu(screen);
                         screen.ShouldAutoHideConnectionUI(true);
                     }, GetText.Instance.GetString("Start hosting"), textColor: 0x59D5FF);
@@ -859,7 +904,7 @@ namespace DeadCellsMultiplayerMod
                 {
                     UiButton(actionLabel, () =>
                     {
-                        StartNetwork(role, screen);
+                        if (!StartNetwork(role, screen)) return;
                         ShowClientWaitingMenu(screen);
                         screen.ShouldAutoHideConnectionUI(true);
                     }, GetText.Instance.GetString("Connect to host"), textColor: 0x59D5FF);
@@ -1164,7 +1209,7 @@ namespace DeadCellsMultiplayerMod
             ConnectionUI.NotifyConnectionsChanged();
             _log?.Information("[NetMod][Steam] Joined lobby: id={LobbyId} code={LobbyCode} hostSteamId={HostSteamId}", _steamLobbyId, _steamLobbyCode, _steamHostSteamId);
 
-            StartNetwork(NetRole.Client, screen);
+            if (!StartNetwork(NetRole.Client, screen)) return;
             ShowClientWaitingMenu(screen);
             screen.ShouldAutoHideConnectionUI(true);
         }
@@ -1205,17 +1250,15 @@ namespace DeadCellsMultiplayerMod
             }
         }
 
-        internal static void StartNetwork(NetRole role, TitleScreen screen)
+        internal static bool StartNetwork(NetRole role, TitleScreen screen)
         {
             try
             {
                 if (ModEntry.Instance == null)
                 {
                     _log?.Warning("[NetMod] ModEntry instance unavailable for network start");
-                    return;
                 }
-
-                if (role == NetRole.Host)
+                else if (role == NetRole.Host)
                 {
                     TwinCells.Difficulty.CoopDifficultyHooks.EndRun("start-network");
                     PrepareLobbyForNewNetworkSession(clearRemoteCoopState: true);
@@ -1233,6 +1276,7 @@ namespace DeadCellsMultiplayerMod
                     SetAuthoritativePendingNewGameLaunch(custom: false, streamEnabled);
                     RememberPendingLaunch(PendingLaunchAction.NewGame, custom: false, streamEnabled, sendToRemote: true);
                     TryLaunchNewGame(screen, custom: false, streamEnabled);
+                    return NetRef is { IsHost: true, IsAlive: true };
                 }
                 else if (role == NetRole.Client)
                 {
@@ -1248,7 +1292,7 @@ namespace DeadCellsMultiplayerMod
                                 GetText.Instance.GetString("Steam join failed"),
                                 GetText.Instance.GetString("Steam host id is missing. Check console logs."),
                                 () => ShowJoinTransportMenu(screen));
-                            return;
+                            return false;
                         }
                     }
 
@@ -1256,12 +1300,18 @@ namespace DeadCellsMultiplayerMod
                         ModEntry.Instance.StartSteamClientFromMenu(_steamHostSteamId);
                     else
                         ModEntry.Instance.StartClientFromMenu(_mpIp, _mpPort);
+                    // TCP publishes the session before ConnectAsync sets IsAlive.
+                    if (NetRef is { IsHost: false }) return true;
                 }
             }
             catch (Exception ex)
             {
                 _log?.Warning("[NetMod] Failed to start network: {Message}", ex.Message);
             }
+            ShowConnectionErrorPopup(screen, PairText("Connection failed.", "Ошибка подключения."),
+                PairText("Check the connection and try again.", "Проверьте подключение и повторите попытку."),
+                () => ShowJoinTransportMenu(screen));
+            return false;
         }
 
         internal static void StartHostServerOnly(bool bindAnyAddress = false)

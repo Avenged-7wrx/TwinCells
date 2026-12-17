@@ -11,8 +11,16 @@ namespace DeadCellsMultiplayerMod
         public string Payload { get; set; } = string.Empty;
     }
 
+    // Local pipe only. One delta per reporting interval or ordered fence.
+    internal sealed class WorkerTraffic
+    {
+        public long SentLines, SentBytes, ReceivedLines, ReceivedBytes;
+    }
+
     internal sealed class WorkerEvent
     {
+        [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+        public WorkerTraffic? Traffic { get; set; }
         public string Type { get; set; } = string.Empty;
         public bool Success { get; set; }
         public string Error { get; set; } = string.Empty;
@@ -38,6 +46,7 @@ namespace DeadCellsMultiplayerMod
 
     internal static class WorkerEventTypes
     {
+        public const string Traffic = "traffic";
         public const string ReliableWriteFailed = "reliableWriteFailed";
         public const string WritesConfirmed = "writesConfirmed";
         public const string ReplayProgress = "replayProgress";

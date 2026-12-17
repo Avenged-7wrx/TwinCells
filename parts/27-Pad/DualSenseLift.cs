@@ -28,7 +28,7 @@ internal sealed partial class DualSenseFeedback
         internal SoundClip? Start, Chain;
         internal LevelAudio? Audio;
         internal Event? StartEvent, LoopEvent;
-        internal Sound? StartSound, LoopSound;
+        internal Sound? StartSound, LoopSound, Bell;
     }
     private Ride _ride;
     // A nested synchronous activation may replace the whole session. Never reuse
@@ -172,7 +172,7 @@ internal sealed partial class DualSenseFeedback
                 r.Chain = clip; r.AwaitChain = false; return true;
             case CatalogueCue.LiftStop when r.Arrived && r.AwaitStop:
                 if (Same(r.Hero, _hero) && Riding(r.Hero, r.Left, r.Right, Foot(r.Lift)))
-                    r.Owner.Action(sound.Action, r.Pan, 1, clip, sound.Stamp, r.Epoch);
+                    StopWithBell(ref r,clip,sound.Stamp);
                 r = default;
                 return true;
             default: return false;
@@ -233,7 +233,7 @@ internal sealed partial class DualSenseFeedback
             r.Arrived = true;
             if (!r.AwaitStop)
             {
-                owner.Action(CatalogueCue.LiftStop, r.Pan, 1, expectedEpoch: r.Epoch);
+                StopWithBell(ref r);
                 r = default;
             }
             return;
@@ -337,6 +337,7 @@ internal static partial class DualSenseHooks
         try { orig(lift, direction); }
         catch { f!.CancelLift(id); throw; }
         finally { s_liftRequest = outer; }
+        if (id == s_bankRide) return;
         try { f!.LiftTick(id, true); } catch (Exception ex) { f!.CancelLift(id); f.Fault(ex); }
     }
 }

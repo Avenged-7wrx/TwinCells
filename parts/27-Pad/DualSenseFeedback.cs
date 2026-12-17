@@ -143,7 +143,10 @@ internal sealed partial class DualSenseFeedback
         _loadoutDirty |= loadout;
         _readinessDirty = true;
         if (loadout)
+        {
+            StopHeld();
             _weaponFeedback.Clear();
+        }
     }
 
     internal void MarkHudSkill(dc.ui.hud.Skill hud)
@@ -151,8 +154,14 @@ internal sealed partial class DualSenseFeedback
         if (!HasTriggerOutput)
             return;
         var item = hud.getItem();
-        if (Same(_left.Item, item) || Same(_right.Item, item))
+        int side = (Same(_left.Item, item) ? 1 : 0) | (Same(_right.Item, item) ? 2 : 0);
+        if (side != 0)
+        {
+            if (side != 3 && !MobsSynchronization.IsHapticHitReplay && !KingWeaponSupport.IsInKingContext &&
+                !DeadCellsMultiplayerMod.Interaction.InteractionSync.InRemoteHapticAction)
+                _hudReady |= side;
             _readinessDirty = true;
+        }
     }
 
     internal void Frame()
@@ -199,7 +208,7 @@ internal sealed partial class DualSenseFeedback
 
         TriggerChange triggers = default;
         if ((due || _readinessDirty) && HasTriggerOutput)
-            triggers = RefreshTriggers();
+            triggers = output.SceneOnly ? _triggers.Clear() : RefreshTriggers();
         _readinessDirty = false;
 
         if (due)
@@ -244,7 +253,11 @@ internal sealed partial class DualSenseFeedback
             return;
         _hookWork?.GetAwaiter().GetResult();
         _hookWork = null;
-        DualSenseHooks.InstallFeedbackHooks(_hookFeatures, _hookStep);
+        // Keep the switch as the sole eligibility list. Motors alone skip empty cases,
+        // but the first real event add still ends this frame's installation work.
+        while (!DualSenseHooks.InstallFeedbackHooks(_hookFeatures, _hookStep) &&
+            _hookFeatures == PadFeedback.Motors && _hookStep + 1 < DualSenseHooks.NativeFeedbackSteps)
+            _hookStep++;
         // The controller-result observer is already in place, so the first claimed stock call reports its return.
         if (_hookStep == DualSenseHooks.StockHookStep && (_hookFeatures & PadFeedback.Motors) != 0)
         {
@@ -265,6 +278,7 @@ internal sealed partial class DualSenseFeedback
             return;
         if (!_undoing)
         {
+            DualSenseHooks.ClearObservers();
             // Preparation can have failed after installing one of the life hooks.
             _ = _hookWork?.Exception;
             if (!ModuleHost.ReleaseLateHooks(ModuleId.Pad, native: true))
@@ -379,6 +393,12 @@ internal sealed partial class DualSenseFeedback
             SuspendGameplay(id, pointer);
             return;
         }
+        if (_intro != null)
+        {
+            if (inputs is { Game:true, Window:true, Options:false, MapOpen:false, Transition:false, Downed:false } &&
+                SelectIntro(output,game!,id,pointer)) return;
+            EndIntro(_intro);
+        }
         if (map == null)
         {
             SuspendWorld();
@@ -391,6 +411,7 @@ internal sealed partial class DualSenseFeedback
             _hero = hero;
             _heroPointer = hero!.HashlinkPointer;
             _level = level;
+            _pickupGame = game;
         }
         if (inputs.Downed != _downed)
         {
@@ -403,17 +424,21 @@ internal sealed partial class DualSenseFeedback
             _readinessDirty = true;
         }
 
-        if (inputs.State != "local gameplay")
+        bool service = _panel != null && inputs is { Game:true, Loaded:true, Hero:true, Window:true, Alive:true,
+            Transition:false, Options:false, MapOpen:false, Downed:false } && (inputs.Paused || inputs.Exclusive);
+        if (!service && inputs.State != "local gameplay")
         {
             Suspend();
             return;
         }
+        SelectScene(output,service);
         if (_selected != id || pointer != _windowPointer)
         {
             _selected = id;
             _windowPointer = pointer;
             output.Select(id, pointer);
         }
+        if (service) return;
         if (!fromCue) UpdateSoundView();
         if (!fromCue && _drawing is { } bow)
             SampleDraw(bow);
@@ -427,10 +452,24 @@ internal sealed partial class DualSenseFeedback
             Exclusive ? "exclusive-controller" : !Downed && !Alive ? "dead" : !Window ? "no-window" : "local gameplay";
     }
 
+    private void SelectScene(DualSenseOutput output, bool exclusive)
+    {
+        if (output.SceneOnly == exclusive) return;
+        output.SceneOnly = exclusive;
+        if (!exclusive) _loadoutDirty = true;
+        output.ResetMovement();
+        EndSoundBatch();
+        _vibration.Reset();
+        _drawing = null;
+        _drawingSkill = null;
+        _stopMotor = _motorEnabled;
+    }
+
     internal void Suspend() => SuspendGameplay(0, 0);
 
     private void SuspendGameplay(uint previewPad, nint pointer)
     {
+        if (_output != null) _output.SceneOnly = false;
         _output?.Select(previewPad, pointer, preview: previewPad != 0);
         if (previewPad != 0)
             _windowPointer = pointer;
@@ -472,7 +511,28 @@ internal sealed partial class DualSenseFeedback
     internal void SuspendWorld()
     {
         Suspend();
+        ClearWorld();
+    }
+
+    private void ClearWorld()
+    {
         _ride = default;
+        ResetPickups();
+        if (_partnerId != 0) ForgetPartner();
+        ResetFlask();
+        ResetTraversal();
+        ForgetStates();
+        ClearContacts();
+        ResetEncounter();
+        ResetWeather();
+        ResetWarnings();
+        ClosePanel(null);
+        EndIntro(_intro);
+        _vendor = null;
+        ForgetTraps();
+        StopHeld();
+        _nextCharge = 0;
+        _parried = null;
         _portalKey = _chestKey = null;
         _hero = null;
         _heroPointer = 0;
@@ -565,6 +625,7 @@ internal sealed partial class DualSenseFeedback
             return "other-pad-selected";
         bool resuming = _selected == 0;
         PollGame(output, fromCue: true);
+        if (output.SceneOnly) return "exclusive-controller";
         if (allowPreview && output.PreviewSelected(_stockPadId))
         {
             if (!ObserveMotorOption())
@@ -629,6 +690,7 @@ internal sealed partial class DualSenseFeedback
         if (_loadoutDirty || !Same(_manager, manager))
         {
             _manager = manager;
+            ForgetReady();
             _left = _right = default;
             _loadoutDirty = false;
             var slots = manager?.activeSkills;
@@ -644,7 +706,10 @@ internal sealed partial class DualSenseFeedback
                     }
         }
 
-        return _triggers.Update(bindings, Sample(_left), Sample(_right));
+        var left = Sample(_left);
+        var right = Sample(_right);
+        ReadyEdge(bindings, left, right);
+        return _triggers.Update(bindings, left, right);
     }
 
     private bool RefreshBindings()
@@ -697,6 +762,7 @@ internal sealed partial class DualSenseFeedback
 
     internal MotionSession? LocalMovement(Hero hero) => LocalMovementForSound(hero, movement: true);
     internal bool MovementActor(Hero hero) => !InLanding && LocalFeedbackActor(hero);
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     private bool LocalFeedbackActor(Hero hero) =>
         _motorEnabled && !_downed && _hero != null &&
         (ReferenceEquals(_hero, hero) || (_heroPointer != 0 && hero.HashlinkPointer == _heroPointer)) &&
@@ -719,6 +785,7 @@ internal sealed partial class DualSenseFeedback
         var net = ModEntry._net;
         bool alive = net?.IsAlive == true;
         if (ReferenceEquals(net, _movementNet) && alive == _netAlive) return;
+        if (_partnerId != 0) ForgetPartner();
         _movementNet = net;
         _netAlive = alive;
         _output?.ResetMovement();
@@ -727,7 +794,10 @@ internal sealed partial class DualSenseFeedback
     internal void MovementDeath(Hero hero)
     {
         if (ReferenceEquals(hero, _hero) || (_heroPointer != 0 && hero.HashlinkPointer == _heroPointer))
+        {
+            ForgetStates();
             _output?.EnableMovement(false);
+        }
     }
     internal void OtherHeroDamage() => TraceDrop("damage", "other-hero");
     internal void NativeRumbleResult(dc.sdl.GameController device, bool accepted)
@@ -832,16 +902,18 @@ internal sealed partial class DualSenseFeedback
         output.PostStock(id, duration, ticket, strength, mirror, refocus, reason, focusLoss);
     }
 
-    internal void LifeChanged(Hero? hero, bool downed)
+    internal void LifeChanged(Hero? hero, bool downed, NetNode? rescue = null)
     {
         if (!LocalHero(hero) || downed == _downed || ModEntry.IsLocalPlayerDowned() != downed)
             return;
         _downed = downed;
+        ForgetStates();
         _output?.ResetMovement();
         _readinessDirty = true;
         _drawing = null;
         _drawingSkill = null;
         _vibration.EndDraw();
+        if (!downed && rescue != null && Rescued(hero!,rescue)) return;
         if (WantsVibration)
             _vibration.Life(downed ? LifeFeedback.Downed : LifeFeedback.Revived);
     }
@@ -851,6 +923,10 @@ internal sealed partial class DualSenseFeedback
 
     internal void Hurt(int before, int maximum, Hero self, AttackData? attack = null)
     {
+        // The enclosing hook validated the hero before calling the game. A confirmed
+        // status tick uses the same local session as onAffectChange and avoids a
+        // second full game poll or a duplicate stock damage pulse.
+        if (StateDamage(self, attack, before)) return;
         if (!LocalHero(self) || self.destroyed || MobsSynchronization.IsHapticHitReplay || KingWeaponSupport.IsInKingContext ||
             (_output?.OwnsAudio(_selected) == true && (ForeignAttacker(attack?.carrier) || ForeignAttacker(attack?.source))))
             return;
@@ -965,6 +1041,7 @@ internal sealed partial class DualSenseFeedback
 
     internal void SkillInterrupted(OldSkill skill)
     {
+        StopHeld(skill);
         if (_drawing != null && Same(_drawingSkill, skill) && !skill.isCharging())
             EndDraw(_drawing);
     }
@@ -1010,6 +1087,7 @@ internal sealed partial class DualSenseFeedback
         return new WeaponFeedback(weight, bow);
     }
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     internal static bool Same(HaxeObject? a, HaxeObject? b) =>
         a != null && b != null && (ReferenceEquals(a, b) || a.HashlinkPointer != 0 && a.HashlinkPointer == b.HashlinkPointer);
 

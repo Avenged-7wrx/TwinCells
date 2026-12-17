@@ -1,6 +1,7 @@
 // Twin Cells. Copyright (c) 2026 Twin Cells contributors. MIT licence (see LICENSE).
 using System;
 using System.IO;
+using System.Linq;
 using Newtonsoft.Json.Linq;
 using dc;
 using dc.en;
@@ -43,6 +44,8 @@ public static class DifficultyRuntimeTests
         LobbySession.NetRef = net;
         Game.Class.ME = new() { hero = Local, curLevel = Level };
         Level.entities.Clear();
+        Level.savedEntities.Clear();
+        Level.__uid = 25;
         CoopDifficultyHooks.BeginHostRun(net, difficulty, 0, "new");
         return net;
     }
@@ -140,6 +143,235 @@ public static class DifficultyRuntimeTests
         }, mob, 20, new Ref<int>(), new Ref<double>(), new Ref<bool>());
         Hp(mob, 180, 105);
         test.Note("The native run observed 255 maximum");
+    }
+
+    private static void Sync(bool enabled)
+    {
+        MultiplayerSettingsStorage.EnableMobsSync = enabled;
+        CoopDifficultyHooks.HostMobSyncChanged(enabled);
+    }
+
+    public static void TestLoadedMobSwitch(TestContext test)
+    {
+        var host = Host(CoopDifficulty.Hard);
+        var boss = Enemy<GardenerBoss>();
+        var mob = Enemy<Mob>();
+        var retained = new Level { __uid = 26 };
+        Game.Class.ME!.Retained.AddRange([Level, retained]);
+        boss._level = retained;
+        boss._team = retained.teamMob;
+        retained.entities.Add(boss);
+        Level.entities.Add(mob);
+        Spawn(boss, 100);
+        Spawn(mob, 100);
+        mob.life = 120;
+        mob.oldLife = 105;
+        boss.life = 1;
+        boss.oldLife = 210;
+        mob.lifeBar = new();
+        Sync(false);
+        Hp(mob, 100, 80);
+        Equal(70, mob.oldLife, "keep distinct previous HP");
+        Equal(100, mob.lifeBar.Max, "bar disabled");
+        Hp(boss, 100, 1);
+        True(!host.PublishedMobSync, "host disabled");
+        var late = Enemy<Mob>();
+        Spawn(late, 100);
+        Level.entities.Add(late);
+        Sync(true);
+        Sync(true);
+        Hp(mob, 150, 120);
+        Equal(105, mob.oldLife, "old HP enabled");
+        Equal(150, mob.lifeBar.Max, "bar enabled");
+        Hp(late, 150, 150);
+        Hp(boss, 300, 3);
+        Equal(210, boss.oldLife, "retained boss previous");
+        True(host.PublishedMobSync, "host enabled");
+        Game.Class.ME.curLevel = retained;
+        CoopDifficultyHooks.ScaleHealth(boss);
+        Hp(boss, 300, 3);
+        test.Note("P14 Hard host ON/OFF/ON, retained boss, late spawn and repeated registration");
+    }
+
+    private sealed record Image(int Uid, int Max, int Life, int Previous, Dictionary<string,int> Flags);
+
+    private static Image Save(Mob mob, bool fail = false, Mob? extra = null)
+    {
+        var game = Game.Class.ME!;
+        var flags = game.data.gameFlags;
+        flags.set("FlawlessBiome", 1);
+        Level.savedEntities.Clear();
+        Level.savedEntities.Add(mob);
+        if (extra != null) Level.savedEntities.Add(extra);
+        Image? image = null;
+        void Native(Game g, dc.hxbit.Serializer _)
+        {
+            if (fail) throw new IOException("test save failure");
+            image = new(mob.__uid, mob.maxLife, mob.life, mob.oldLife, new(g.data.gameFlags.Entries));
+        }
+        var hook = HookHub.Optional<Hook_Game.hook_serialize>(typeof(Hook_Game), nameof(Hook_Game.serialize));
+        try
+        {
+            if (hook == null) Native(game, new());
+            else hook(Native, game, new());
+        }
+        finally
+        {
+            True(ReferenceEquals(flags, game.data.gameFlags) && flags.Entries.Count == 1, "restore live flags");
+            Equal(1, flags.Entries["FlawlessBiome"], "vanilla flag survives");
+        }
+        return image!;
+    }
+
+    private static T Load<T>(Image image, int levelUid = 25) where T : Mob, new()
+    {
+        var game = Game.Class.ME!;
+        var copy = Enemy<T>();
+        copy.lifeBar = new();
+        copy.Data.Uid = image.Uid;
+        Level.__uid = levelUid;
+        var entity = HookHub.Handler<Hook_Entity.hook_unserialize>(typeof(Hook_Entity), nameof(Hook_Entity.unserialize));
+        void Native(Game g, dc.hxbit.Serializer s)
+        {
+            g.data = new();
+            foreach (var kv in image.Flags) g.data.gameFlags.set(kv.Key, kv.Value);
+            entity((e, _) => (e.maxLife, e.life, e.oldLife) = (image.Max, image.Life, image.Previous), copy, s);
+            Level.savedEntities.Clear();
+            Level.savedEntities.Add(copy);
+        }
+        var hook = HookHub.Optional<Hook_Game.hook_unserialize>(typeof(Hook_Game), nameof(Hook_Game.unserialize));
+        if (hook == null) Native(game, new());
+        else hook(Native, game, new());
+        if (LobbySession.NetRef!.IsHost)
+            True(game.data.gameFlags.Entries.Keys.All(k => !k.StartsWith("TwinCells.hp1/")), "world markers consumed");
+        Init(copy);
+        CoopDifficultyHooks.ScaleHealth(copy);
+        Level.entities.Add(copy);
+        return copy;
+    }
+
+    public static void TestMobSwitchContinue(TestContext test)
+    {
+        int lost = 0;
+        foreach (bool before in new[] { false, true })
+        foreach (bool after in new[] { false, true })
+        foreach (bool boss in new[] { false, true })
+        {
+            Host(CoopDifficulty.Hard);
+            Sync(before);
+            Mob original = boss ? Enemy<GardenerBoss>() : Enemy<Mob>();
+            Spawn(original, 100);
+            original.life = original.maxLife * 8 / 10;
+            original.oldLife = original.maxLife * 7 / 10;
+            var saved = Save(original);
+            Host(CoopDifficulty.Hard);
+            Sync(after);
+            Mob loaded = boss ? Load<GardenerBoss>(saved) : Load<Mob>(saved);
+            Mob fresh = boss ? Enemy<GardenerBoss>() : Enemy<Mob>();
+            Spawn(fresh, 100);
+            int max = after ? (boss ? 300 : 150) : 100;
+            Hp(fresh, max, max);
+            if ((loaded.maxLife, loaded.life, loaded.oldLife) != (max, max * 8 / 10, max * 7 / 10)) lost++;
+            test.Note($"P14 boss={boss} {before}->{after} restored={loaded.maxLife}/{loaded.life}/{loaded.oldLife} fresh={max}");
+            if (loaded.maxLife != saved.Max) Equal(max, loaded.lifeBar!.Max, "loaded bar");
+            if (loaded is GardenerBoss gardener)
+            {
+                var gfx = HookHub.Handler<Hook_GardenerBoss.hook_initGfx>(typeof(Hook_GardenerBoss), nameof(Hook_GardenerBoss.initGfx));
+                var hp = (gardener.maxLife, gardener.life);
+                gfx(self => self.life = self.maxLife = 999, gardener);
+                Hp(gardener, hp.maxLife, hp.life);
+            }
+        }
+        Equal(0, lost, "restored vs fresh mismatches of eight");
+    }
+
+    public static void TestMobSwitchReconnect(TestContext test)
+    {
+        Host(CoopDifficulty.Hard);
+        var mob = Enemy<Mob>();
+        Spawn(mob, 100);
+        mob.life = 120;
+        var saved = Save(mob);
+        try { Save(mob, fail: true); throw new TestFailure("writer exception swallowed"); }
+        catch (IOException) { }
+        CoopDifficultyHooks.EndRun("guest");
+        var client = new NetNode { RemoteDifficultyMobSync = false };
+        LobbySession.NetRef = client;
+        CoopDifficultyHooks.BeginClientRun(client, Descriptor(CoopDifficulty.Hard));
+        var replica = Load<Mob>(saved);
+        Sync(false);
+        Hp(replica, 150, 120);
+        Host(CoopDifficulty.Hard);
+        Sync(false);
+        var first = Load<Mob>(saved);
+        Hp(first, 100, 80);
+        var second = Save(first);
+        Host(CoopDifficulty.Hard);
+        var rejoin = Load<Mob>(second);
+        Hp(rejoin, 150, 120);
+        Sync(false);
+        Hp(rejoin, 100, 80);
+        test.Note("P14 host/guest/host, rollback on writer fault, OFF save -> ON Continue -> live OFF");
+    }
+
+    public static void TestMobSwitchMixed(TestContext test)
+    {
+        Host(CoopDifficulty.Normal);
+        var scaled = Enemy<Mob>();
+        Spawn(scaled, 100);
+        scaled.life = 90;
+        // A retained entity outside the active list and an OFF spawn have
+        // identical stored HP but different bases in the same snapshot.
+        Sync(false);
+        var native = Enemy<Mob>();
+        Spawn(native, 150);
+        native.life = 90;
+        var image = Save(scaled, extra: native);
+        Equal(3, image.Flags.Count, "vanilla plus two independent markers");
+        Host(CoopDifficulty.Normal);
+        Sync(false);
+        Hp(Load<Mob>(image), 100, 60);
+        Host(CoopDifficulty.Normal);
+        var other = Load<Mob>(image with { Uid = native.__uid });
+        Hp(other, 225, 135);
+        Sync(false);
+        Hp(other, 150, 90);
+        InitLife(other, 101);
+        Sync(true);
+        Hp(other, 152, 152);
+        var pet = Enemy<Mob>();
+        pet._team = Level.teamHero;
+        Spawn(pet, 25);
+        Level.entities.Add(pet);
+        other.life = 0;
+        Sync(false);
+        Hp(other, 101, 0);
+        Sync(true);
+        Hp(other, 152, 0);
+        Hp(pet, 25, 25);
+        test.Note("P14 Normal mixed 150=100x1.5 or 150x1, absolute reset, dead and friendly");
+    }
+
+    public static void TestMobSwitchUnknownImage(TestContext test)
+    {
+        Host(CoopDifficulty.Hard);
+        var original = Enemy<Mob>();
+        Spawn(original, 100);
+        var saved = Save(original);
+        foreach (var image in new[] { saved with { Flags = new() }, saved with { Uid = 989 },
+            saved with { Max = 151 }, saved })
+        {
+            Host(CoopDifficulty.Hard);
+            Sync(false);
+            var copy = Load<Mob>(image, image == saved ? 99 : 25);
+            Sync(true);
+            Hp(copy, image.Max, image.Life);
+        }
+        Host(CoopDifficulty.Hard);
+        Sync(false);
+        var other = Load<Behemoth>(saved);
+        Hp(other, 150, 150);
+        test.Note("P14 missing metadata, wrong UID, maximum, level, type preserve effective HP");
     }
 
     public static void TestContinueGardenerSavedHealth(TestContext test)

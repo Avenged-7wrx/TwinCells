@@ -4,8 +4,11 @@ using System.Text.Json;
 
 namespace TwinCells.Pairs;
 
-internal static class PairFiles
+internal static partial class PairFiles
 {
+    // Implemented by the offline crash test only. Calls disappear from the mod.
+    static partial void DiskStep(string operation, string path);
+    static partial void DiskMove(string from, string to);
     private static readonly JsonSerializerOptions Strict = new() { RespectRequiredConstructorParameters = true };
     internal static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
     internal static bool IsHash(string? value) => value?.Length == 64 && value.All(c => char.IsAsciiHexDigitLower(c));
@@ -24,18 +27,49 @@ internal static class PairFiles
         return bytes;
     }
 
-    internal static void WriteNew(string path, byte[] bytes)
+    internal static void WriteNew(string path, byte[] bytes, bool durable = false)
     {
-        using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-        stream.Write(bytes);
-        stream.Flush(flushToDisk: true);
+        // Avoid flushing tiny resident NTFS records. Reserve one block without
+        // padding the image, also for the ticket that becomes HEAD. Durable
+        // writes still use a normal handle and an explicit device flush.
+        const int block = 4096;
+        bool small = bytes.Length <= block && OperatingSystem.IsWindows();
+        bool through = small && !durable;
+        using (var stream = small
+            ? new FileStream(path, new FileStreamOptions {
+                Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None,
+                BufferSize = 1, PreallocationSize = block, Options = through ? FileOptions.WriteThrough : FileOptions.None })
+            : new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            DiskStep("create",path);
+            stream.Write(bytes);
+            if (!through) stream.Flush(flushToDisk: true);
+        }
+        // The offline recorder must be able to reopen this exclusive handle's file.
+        DiskStep(through ? "write-through" : "write",path);
+        if (!through) DiskStep("flush",path);
     }
 
-    internal static void Atomic(string path, byte[] bytes, bool replace = true)
+    internal static void Atomic(string path, byte[] bytes, bool replace = true, bool durable = false)
     {
         string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try { WriteNew(temporary, bytes); Move(temporary, path, replace); }
-        finally { File.Delete(temporary); }
+        try { WriteNew(temporary, bytes, durable); Move(temporary, path, replace); }
+        catch { File.Delete(temporary); throw; }
+    }
+
+    internal static void Barrier(string path)
+    {
+        using (var file = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+            file.Flush(flushToDisk: true);
+        DiskStep("flush",path);
+    }
+
+    internal static bool Torn(Exception ex) => ex is InvalidDataException or JsonException or EndOfStreamException;
+
+    internal static void QuarantineFile(string root, string path, string name, string extension = "")
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(root,"quarantine"));
+        Move(path,Path.Combine(folder.FullName,name+"-"+Guid.NewGuid().ToString("N")+extension));
     }
 
     private const int ReplaceExisting = 1, WriteThrough = 8;
@@ -43,19 +77,23 @@ internal static class PairFiles
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool MoveFileEx(string existing, string replacement, int flags);
 
-    // A file rename on the same volume that returns only after it reached the disk, so a power cut after an ACK cannot
-    // fall back to the previous HEAD pointer, WAITING pointer or durable receipt. Directory renames (staged objects)
-    // keep Directory.Move: Windows refuses write-through for them, and a lost object rename only makes recovery fall
-    // back to the previous ticket. A missing source or path maps to FileNotFound/DirectoryNotFound; any other failure
-    // is an IOException.
+    // Keep write-through for file renames. Publication also flushes the installed
+    // pointer explicitly before acknowledging it, independent of rename semantics.
     internal static void Move(string from, string to, bool replace = false)
     {
         if (!OperatingSystem.IsWindows() || Directory.Exists(from))
         {
             if (Directory.Exists(from)) Directory.Move(from, to); else File.Move(from, to, replace);
+            DiskMove(from,to);
+            DiskStep("rename",to);
             return;
         }
-        if (MoveFileEx(Extended(from), Extended(to), WriteThrough | (replace ? ReplaceExisting : 0))) return;
+        if (MoveFileEx(Extended(from), Extended(to), WriteThrough | (replace ? ReplaceExisting : 0)))
+        {
+            DiskMove(from,to);
+            DiskStep("rename",to);
+            return;
+        }
         int error = Marshal.GetLastPInvokeError();
         throw error switch {
             2 => new FileNotFoundException("Pair move source missing", from),

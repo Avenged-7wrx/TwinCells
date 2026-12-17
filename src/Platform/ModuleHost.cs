@@ -27,8 +27,8 @@
 // Frame(dt) (first statement of ModEntry.OnFrameUpdate, D-M1-02): each Installed frame module whose module gate is not
 // tripped gets OnFrameUpdate, then gate.Ok(); an exception is gate.Fail("frame", e) ("<Part> frame fault: <msg>", "<Part>
 // frame switched off for this session after <n> faults", the FaultGate texts of B2, Standard policy 8/64). TC_QA_FAULT=
-// <Part>@frame makes that module's forwarder throw. No allocation per frame. Every 5 s: the changed counters
-// ("[TwinCells.HookHub] hits <key>=+n ...", PatchCounters.DeltaLines); with COOP_PROBE=1 every 30 s and at process exit:
+// <Part>@frame makes that module's forwarder throw. No allocation per frame. Every 5 s: changed key count and total hits
+// (per-key DeltaLines with COOP_PROBE=1); with COOP_PROBE=1 every 30 s and at process exit:
 // twincells-counters.tsv (PatchCounters.TableLines) and twincells-hookhub-install.tsv (HookHub.InstallLines; rewritten
 // with the table, so the late installs of Opt and the game-init installs are in it). After an all-off Install neither
 // (M1 B3 fixes round 2: Frame and the exit write do nothing, as the pack, PackHost.cs:62).
@@ -568,6 +568,7 @@ namespace TwinCells.Platform
             var run = s_run;
             if (run == null || run.Switches.AllOff)
                 return;
+            PatchCounters.BindFrameWriter();
             var frames = Volatile.Read(ref run.FrameSlots);
             if (run.Switches.Probe && !run.FirstFrameAliasGeneration.HasValue && ReadAliasObserver is { } read)
                 run.FirstFrameAliasGeneration = read().Generation;
@@ -612,8 +613,13 @@ namespace TwinCells.Platform
         {
             try
             {
-                foreach (var line in PatchCounters.DeltaLines(20))
-                    SayHub(run.Log, line);
+                if (run.Switches.Probe)
+                {
+                    foreach (var line in PatchCounters.DeltaLines(20))
+                        SayHub(run.Log, line);
+                }
+                else if (PatchCounters.DeltaSummary() is string summary)
+                    SayHub(run.Log, summary);
                 ReportAliasObserver(run);
             }
             catch

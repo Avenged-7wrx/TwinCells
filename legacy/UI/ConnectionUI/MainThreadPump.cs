@@ -143,7 +143,12 @@ internal static class MainThreadPump
     }
 
     internal static ReceiveDrain.Frame EnterFrame() => NetworkDrain.EnterFrame();
-    internal static int ProcessNetworkFrame() => NetworkDrain.Run(RunOne, RecordOverrun);
+    internal static int ProcessNetworkFrame()
+    {
+        int count = NetworkDrain.Run(RunOne, RecordOverrun);
+        if (count != 0) TwinCells.Modes.SharedLoot.SharedLootRun.FinishReceive();
+        return count;
+    }
 
     private static void RecordOverrun(string line, double elapsed) =>
         ReceiveLog.Overrun(LobbySession.Log, NetNode.ReceiveKind(line), elapsed);

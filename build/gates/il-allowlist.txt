@@ -29,16 +29,16 @@ asmref-changed	ModCore.Common	4E73353EB2E8E9DF
 asmref-changed	Steamworks.NET	D89EEC3BFC7B2647
 # M0a: own identity. Assembly name TwinCells, version 0.3.0.0, company/product/title/file version, informational
 # version (stamp ignored), InternalsVisibleTo renamed to TwinCells.ProtocolReplay.Tests (M0b); module name TwinCells.dll.
-assembly-changed	assembly	197239E4DDA70AE1
+assembly-changed	assembly	985F40C938D2FF53
 module-changed	module	B5EEAF4EF122AA31
 
 # ---------------------------------------------------------------------------------------------------------------------
 # M0b (project plan section 10, M0b). Every entry below was reviewed against the source diff; the receipt migration design lists them.
 
 # M0b new code: src/ (namespace TwinCells.*). Members of these types are folded into the type entries (hash included).
-type-added	TwinCells.Identity.Product	F506AFCDED36AE4D
+type-added	TwinCells.Identity.Product	138A7D629D82410D
 type-added	TwinCells.Compat.LegacyNames	40C0FFE49BB0A8AA
-type-added	TwinCells.Compat.PeerCompat	AD8B9DE7DAE1D361
+type-added	TwinCells.Compat.PeerCompat	35B5A5296FD2B6DD
 type-added	TwinCells.Compat.PeerKind	BA9DC03DC2D8A2A7
 type-added	TwinCells.Compat.LobbyVerdict	D39E0B41E6C26112
 type-added	TwinCells.Settings.LegacySettingsImport	CAC3D364A9756E2A
@@ -54,7 +54,7 @@ type-added	TwinCells.Startup.LegacyGuard/<>O	BFA7CD6A7F389879
 type-added	TwinCells.Startup.LegacyGuard	B3B593F5DC31A3EF
 type-added	TwinCells.Startup.ProxyMemberCheck	59FA8EED9D31BC38
 type-added	TwinCells.Startup.ProxyMemberCheck/Result	36D0038E0D0A2E44
-type-added	TwinCells.Startup.StartupGate	F596B4855193C645
+type-added	TwinCells.Startup.StartupGate	1FF4AE5C4D2694D8
 # StartupGate's delegate cache (NoticeMainMenu hook) and its no-op notice callback lambda.
 type-added	TwinCells.Startup.StartupGate/<>O	149C0F5EBE0F5B57
 type-added	TwinCells.Startup.StartupGate/<>c	870D25FBFF931C84
@@ -62,19 +62,19 @@ type-added	TwinCells.UI.GameLanguage	4A52D25CE8AFB5BD
 # StartupGate hashes hlboot.dat and the DCCM host files (SHA256 in System.Security.Cryptography).
 asmref-added	System.Security.Cryptography	267ED15072837C2D
 # Gate G8: the GameProxy member list embedded for the start-up check.
-resource-added	TwinCells.GameProxyMembers.txt	B658138D176599F3
+resource-added	TwinCells.GameProxyMembers.txt	C749A77F93964712
 
 # Identity: BuildInfo.Version "0.8.91" -> "TwinCells-0.3.0-alpha.0", SourceMarker, NetworkProtocolVersion 19 -> 100
 # (constants, inlined into every user): handshake lines, validator, mismatch log, launch descriptor, start-up log.
-field-changed	DeadCellsMultiplayerMod.BuildInfo::Version:String	A826987222942B64
-field-changed	DeadCellsMultiplayerMod.BuildInfo::SourceMarker:String	8FB1C52852D4B1EA
-field-changed	DeadCellsMultiplayerMod.BuildInfo::NetworkProtocolVersion:Int32	94BE1C6BC972F022
-method-changed	NetNode::BuildHelloLine|String()	8F03ACA9A20B3459
-method-changed	NetNode::BuildWelcomeLine|String()	2BA133C98F965D64
-method-changed	NetNode::TryValidateHandshakeLine|Boolean(String,String,Int32&,String&,String&)	38992D4C9526BD02
-method-changed	NetNode::RejectIncompatiblePeer|Boolean(String,String)	7C5B0C47DD554106
+field-changed	DeadCellsMultiplayerMod.BuildInfo::Version:String	6B33EDF8D199C970
+field-changed	DeadCellsMultiplayerMod.BuildInfo::SourceMarker:String	0BEDC09FEB0E130C
+field-changed	DeadCellsMultiplayerMod.BuildInfo::NetworkProtocolVersion:Int32	24A2B0A094838B31
+method-changed	NetNode::BuildHelloLine|String()	EDA1AFAB68AF2032
+method-changed	NetNode::BuildWelcomeLine|String()	4C2B6D3F3CBA000B
+method-changed	NetNode::TryValidateHandshakeLine|Boolean(String,String,Int32&,String&,String&)	B06C9ECFCED50AD3
+method-changed	NetNode::RejectIncompatiblePeer|Boolean(String,String)	D9BFF94EA8DABE76
 # Identity: BuildInfo.SourceMarker / Version / protocol in the start-up log lines.
-method-changed	DeadCellsMultiplayerMod.ModEntry::DeadCellsMultiplayerMod.Interface.ModuleInitializing.IOnAdvancedModuleInitializing.OnAdvancedModuleInitializing|Void(DeadCellsMultiplayerMod.ModEntry)	6F5B691CCE223E0E
+method-changed	DeadCellsMultiplayerMod.ModEntry::DeadCellsMultiplayerMod.Interface.ModuleInitializing.IOnAdvancedModuleInitializing.OnAdvancedModuleInitializing|Void(DeadCellsMultiplayerMod.ModEntry)	0C6C30624125D090
 
 # Identity: BuildInfo.Version "0.8.91" -> "TwinCells-0.3.0-alpha.0", SourceMarker, NetworkProtocolVersion 19 -> 100
 # (constants, inlined into every user): handshake lines, validator, mismatch log, launch descriptor, start-up log.
@@ -91,7 +91,7 @@ field-added	DeadCellsMultiplayerMod.MultiplayerSettingsStorage::_legacyImportChe
 
 # Identity: auto-start mutex "DeadCellsMultiplayerMod.AutoStart" -> "TwinCells.AutoStart" (constant used in TickMenu).
 field-changed	DeadCellsMultiplayerMod.LobbySession::AutoStartMutexName:String	35D9C87DE4E7F805
-method-changed	DeadCellsMultiplayerMod.LobbySession::TickMenu|Void(Double)	16570A2AD337BDC5
+method-changed	DeadCellsMultiplayerMod.LobbySession::TickMenu|Void(Double)	FE5509CC1EEAB479
 
 # Identity: menu config (game root)/mods/DeadCellsMultiplayerMod/config.json -> mods/TwinCells/config.json, with a
 # read-only fallback to the old file until the new one exists.
@@ -105,7 +105,7 @@ field-changed	DeadCellsMultiplayerMod.SteamConnect::ModMarkerLobbyValue:String	F
 method-changed	DeadCellsMultiplayerMod.SteamConnect::ExecuteHost|DeadCellsMultiplayerMod.SteamConnect/WorkerResponse(DeadCellsMultiplayerMod.SteamConnect/WorkerRequest,String,Boolean&)	D935D80E18D36159
 method-changed	DeadCellsMultiplayerMod.SteamConnect::TryCreateLobbyForP2PHost|Boolean(Int32,String,DeadCellsMultiplayerMod.SteamConnect/SteamLobbyVisibility,DeadCellsMultiplayerMod.SteamConnect/HostLobbyResult&)	3ED24705605FF229
 method-changed	DeadCellsMultiplayerMod.SteamConnect::TryResolveLobbyIdByCode|Boolean(String,UInt64&,String&)	9EF794F91272AE09
-method-changed	DeadCellsMultiplayerMod.SteamConnect::SetCompatibilityLobbyData|Void(Steamworks.CSteamID)	3C63BA254B123938
+method-changed	DeadCellsMultiplayerMod.SteamConnect::SetCompatibilityLobbyData|Void(Steamworks.CSteamID)	858E059B0596668D
 method-changed	DeadCellsMultiplayerMod.SteamConnect::TryValidateLobbyCompatibility|Boolean(Steamworks.CSteamID,Boolean&,String&)	C2BF9D87C7F76B6C
 
 # Refusal text: version-mismatch popup / host notice (HELLO and WELCOME, both roles) and the Steam join popup show the
@@ -122,7 +122,7 @@ field-added	DeadCellsMultiplayerMod.LobbySession/<>c__DisplayClass#_0::body:Stri
 method-changed	DeadCellsMultiplayerMod.ModEntry::Initialize|Void()	4877011DB4326220
 method-changed	DeadCellsMultiplayerMod.ModEntry::OnGameEndInit|Void()	EC80977F0D467A9C
 method-changed	DeadCellsMultiplayerMod.ModEntry::OnHeroInit|Void()	DD2915C8DEF07493
-method-changed	DeadCellsMultiplayerMod.ModEntry::ModCore.Events.Interfaces.Game.Hero.IOnHeroUpdate.OnHeroUpdate|Void(Double)	C4E3D80D98844190
+method-changed	DeadCellsMultiplayerMod.ModEntry::ModCore.Events.Interfaces.Game.Hero.IOnHeroUpdate.OnHeroUpdate|Void(Double)	2F9282E3D5D5A01D
 
 # ---------------------------------------------------------------------------------------------------------------------
 # M0 review fixes (FIXES-PRODUCT.md). Entries above whose hash these fixes changed: TwinCells.Startup.LegacyGuard,
@@ -137,7 +137,7 @@ field-added	NetNode::_firstWelcomeLine:String	283434A3CCADB3A8
 field-added	NetNode::_peerRefusalShown:Int32	F19296910026650D
 method-added	NetNode::NoteIncomingHandshakeLine|Void(String)	9727D1B39A2231C6
 method-added	NetNode::ShowUnhandledWelcomeRefusal|Void()	E6E594B4EB18F686
-method-changed	NetNode/<ReadIncomingLinesLoop>d__#::MoveNext|Void()	260E35EBD6C66061
+method-changed	NetNode/<ReadIncomingLinesLoop>d__#::MoveNext|Void()	051254F04EB03CF6
 method-changed	NetNode/<ProcessIncomingSteamPayloadAsync>d__#::MoveNext|Void()	2C9A8CA4A9F2A57A
 # R2-1, host (TCP): a peer whose HELLO was refused is marked, its further lines are dropped, and its socket closes after
 # 1.5 s (ScheduleRefusedTcpPeerClose) instead of at once, so an Alpha2 / 0.5.1 client handles our WELCOME first.
@@ -155,8 +155,8 @@ field-added	NetNode/<>c__DisplayClass#_0::cancellationToken:System.Threading.Can
 # The normalised key NetNode/<>c__DisplayClass#_0 joins the first closure of every NetNode method: the new closure of
 # ScheduleRefusedTcpPeerClose and the ct now captured by ProcessIncomingLinesLoop's closure change the joined type
 # attributes, constructors and the joined "ct" field list.
-type-changed	NetNode/<>c__DisplayClass#_0	9B947E103A193402
-method-changed	NetNode/<>c__DisplayClass#_0::.ctor|Void()	3D9DBF55E33CB7A3
+type-changed	NetNode/<>c__DisplayClass#_0	4391CD715F49F54A
+method-changed	NetNode/<>c__DisplayClass#_0::.ctor|Void()	3D07FAA5D663D77E
 
 # R2-2: host refusal notice. Outside a run: one info line in the host status menu (stored in _hostRefusalNotice,
 # refreshed through a coalesced ShowHostStatusMenu lambda); inside a run: HUD message at most every 30 s. Cleared in
@@ -167,7 +167,7 @@ method-added	DeadCellsMultiplayerMod.LobbySession::ShowHostRefusalNotice|Void(St
 method-added	DeadCellsMultiplayerMod.LobbySession/<>c::<ShowHostRefusalNotice>b__#_0|Void()	5A5D644C6D451CB6
 # The normalised key <>9__#_0 joins the first static-lambda cache field of every LobbySession method; the new lambda's
 # cache adds one more to that joined list.
-method-changed	DeadCellsMultiplayerMod.LobbySession::ShowHostStatusMenu|Void(dc.pr.TitleScreen)	6EF7F7D81D3FC3E3
+method-changed	DeadCellsMultiplayerMod.LobbySession::ShowHostStatusMenu|Void(dc.pr.TitleScreen)	D6BF2161B9E015E3
 method-changed	DeadCellsMultiplayerMod.LobbySession::NotifyRemoteConnected|Void(NetRole)	1CFA52B8E32B93CC
 method-changed	DeadCellsMultiplayerMod.LobbySession::StopNetworkFromMenu|Void()	1325BBEF05F9F8D8
 method-changed	DeadCellsMultiplayerMod.LobbySession::MarkInRun|Void()	2B9C0FCBF586D6D3
@@ -205,17 +205,17 @@ type-added	TwinCells.Platform.ModuleSwitch	D16D2D4A79186975
 type-added	TwinCells.Platform.PatchCounterKey	2F961ED57BCE0F5B
 type-added	TwinCells.Platform.PatchCounterLayout	1D79DC488FDF646C
 type-added	TwinCells.Platform.PatchCounterLayout/<>c__DisplayClass#_0	32A7682E0B374D1D
-type-added	TwinCells.Platform.PatchCounters	27C807C5597E896D
+type-added	TwinCells.Platform.PatchCounters	55CC2F20B67D5ADD
 type-added	TwinCells.Platform.PatchCounters/<>c__DisplayClass#_0	051BEB6CCCA5BF30
 type-added	TwinCells.Platform.PatchCounters/<>c__DisplayClass#_1	EE9380C7A784BB24
-type-added	TwinCells.Platform.PatchCounters/State	D3AA4795A14CBEAC
+type-added	TwinCells.Platform.PatchCounters/State	E483201243D04395
 type-added	TwinCells.Platform.QaFailAfter	982AAC71071CC207
 type-added	TwinCells.Platform.QaFault	F5DAE34FFE91845D
 type-added	TwinCells.Platform.QaFaultKind	CDAD64B6659B9C99
 type-added	TwinCells.Platform.QaStall	91EFA64B5B7DA305
 type-added	TwinCells.Platform.SwitchRow	94421B4DB6BD955A
 type-added	TwinCells.Platform.SwitchSnapshot	A2209BA2C46E3D53
-type-added	TwinCells.Platform.SwitchTable	C578EA2FC375CB36
+type-added	TwinCells.Platform.SwitchTable	0D12AB822ED6120C
 type-added	TwinCells.Platform.SwitchTable/<>c__DisplayClass#_0	ABFE6365AFC7309B
 type-added	TwinCells.Platform.SwitchTable/<>O	CAA758D1FBD276D4
 type-added	TwinCells.Platform.TranspilerExpect	B82D688E440671EB
@@ -232,7 +232,7 @@ asmref-added	System.Reflection.Metadata	267ED15072837C2D
 # compiler-made types. Nothing calls them in B3a (ModuleHost arrives in a later B3 step); their behaviour is covered by
 # tests/offline/hookhub and tests/offline/platform. PatchCounters and PatchCounterLayout were re-pinned (B3a: Find, SetInstalled,
 # IsInstalled, InstalledKeys). HookHub's HarmonyLib types add the AssemblyRef 0Harmony (the DCCM HarmonyX 2.16.1 compile reference).
-type-added	TwinCells.Platform.HookHub	A16DCA33CFD45DD0
+type-added	TwinCells.Platform.HookHub	94542E0DDCD815EE
 type-added	TwinCells.Platform.HookHub/<>c	37CC1A2D0B3FA00A
 type-added	TwinCells.Platform.HookHub/<>c__DisplayClass#_0	B90891B80C1D9836
 type-added	TwinCells.Platform.HookHub/<>c__DisplayClass#_1	9A1D09191D4D78B8
@@ -266,7 +266,7 @@ type-added	TwinCells.Platform.IModuleLogSink	80191F909CC8F592
 type-added	TwinCells.Platform.IRollbackAware	BC1ED1FEC5038CEE
 type-added	TwinCells.Platform.ListModuleLogSink	39197BEF4948543F
 type-added	TwinCells.Platform.ModuleContext	2E839783AFB91907
-type-added	TwinCells.Platform.ModuleHost	9AA4F1D25B1E3479
+type-added	TwinCells.Platform.ModuleHost	951A1EFF0363612E
 type-added	TwinCells.Platform.ModuleHost/<>c	AA8FA917B662F538
 type-added	TwinCells.Platform.ModuleHost/<>c__DisplayClass#_0	A85C582F2976C9F8
 type-added	TwinCells.Platform.ModuleHost/<>O	E0E929578CCC108C
@@ -294,7 +294,7 @@ type-added	TwinCells.Platform.TestOverrides	F952B90742CF4E74
 # patch-methods rows, LF; a comment line only while no part is built).
 asmref-added	System.Runtime.Loader	267ED15072837C2D
 resource-added	TwinCells.Transpilers.tsv	66398CDAAFB08517
-resource-added	TwinCells.PatchMethods.tsv	5425D165AA45F924
+resource-added	TwinCells.PatchMethods.tsv	AB816B80E7CCB411
 # M1 B3 fixes round 1 (reviewed re-pins, member by member against m1-b03 b9d88a9, b03/r1/repin-review-*.txt): FaultGate
 # 7748F988 -> 2CB62749 (the unattributed-gate QA note: fields s_qaNote, s_qaNoted, s_qaPart; a private constructor with the
 # module row, which the public one and ForModule call; ArmQa resets the note and keeps the part; QaNote; NoteUnattributed),
@@ -386,11 +386,11 @@ type-added	TwinCells.Platform.HookHub/BreadcrumbPatches	A984ED0A1C4B8687
 # (CoopDiagRules.DlcSteamAppIds, five int constants; RVA data only), and the part types of parts/03-Diag and
 # parts/05-DownedAnchor (G-PARITY compares their bodies with Alpha2's).
 method-changed	DeadCellsMultiplayerMod.Ghost.GhostBase.GhostKing::EnsureRuntimeDependencies|Void()	E503E164FC388150
-method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::FlushHostDeathTombstoneResends|Void(NetNode)	5F046771F7C74D7A
-method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::FlushHostDirtyMobQueue|Void(NetNode)	633212A2E9F3CCC5
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::FlushHostDeathTombstoneResends|Void(NetNode)	196C4E6AEC9A6A2F
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::FlushHostDirtyMobQueue|Void(NetNode)	98287FB504792ED0
 method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::FlushHostMobRegistry|Void(NetNode)	B6FA3BDF90DF951A
-method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::FlushHostPriorityResync|Void(NetNode)	E30687D55792E221
-method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::FlushHostPriorityResyncPass|Void(NetNode,Boolean,Boolean,Boolean)	B0D28CC782D9248B
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::FlushHostPriorityResync|Void(NetNode)	5493C7B3E4874847
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::FlushHostPriorityResyncPass|Void(NetNode,Boolean,Boolean,Boolean)	E38C6955DC589B2A
 method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::OnFrameUpdateCore|Void(Double)	A53C6DF6995FF325
 method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::RunHostRemotePlayerActivationPass|Void(NetNode)	7A82734012967491
 method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ScanHostBossPartDespawns|Void(NetNode)	29BD2B707A27C87C
@@ -401,10 +401,10 @@ method-changed	DeadCellsMultiplayerMod.ModEntry::ResolveLocalDownedAnchor|Void(d
 method-changed	NetNode::TryHandleFastPathLine|Boolean(String,System.Nullable`1<Int32>)	A9FF9E0262D0E0D4
 field-added	<PrivateImplementationDetails>::2BF9B6F4E587ED63F701613C589FBC2162CB083B729009619A6BA3B233D3BF47:<PrivateImplementationDetails>/__StaticArrayInitTypeSize=20	61109476D6DDB5D1
 type-added	<PrivateImplementationDetails>/__StaticArrayInitTypeSize=20	C59A133855EAD194
-type-added	CoopDiag	CF8D2CEF387C2A8D
+type-added	CoopDiag	6200B95D6C9FC29A
 type-added	CoopDiagBeat	41453216A57B1F2B
 type-added	CoopDiagFaultGate	8356B11EE07ABA33
-type-added	CoopDiagHooks	898510D82D797772
+type-added	CoopDiagHooks	E00F102F664DF482
 type-added	CoopDiagHooks/<>c	785872554EA42429
 type-added	CoopDiagLimiter	49FE2FACC523BAF4
 type-added	CoopDiagLog	8D543BCCE4BCB312
@@ -442,7 +442,7 @@ type-added	DownedAnchorRules/Support	24C1105B6A456FB1
 # flags only, body hash equal) and the part types of parts/04-DialogPresence, 06-Flint, 08-Inventory and 09-Load (G-PARITY
 # compares their bodies with Alpha2's). TwinCells.GameProxyMembers.txt is unchanged (every GameProxy member the four parts
 # read was listed already).
-method-changed	NetNode::HandleLine|Boolean(String,System.Nullable`1<Int32>,String&)	C1723099B60B176C
+method-changed	NetNode::HandleLine|Boolean(String,System.Nullable`1<Int32>,String&)	CA5DC5015D9ECFA2
 type-added	ChainCache	58E7DBFCD81A2B45
 type-added	ChainCache/<>c	F5C65AD78367913C
 type-added	ChainCache/<>c__DisplayClass#_0	98EF5AF9DD163A5C
@@ -572,7 +572,7 @@ type-added	CoopBranchVisibilityMarker	775038B9C1A10E07
 type-added	CoopBranchVisibilityMarker/Captured	8D88F800FAF7A264
 type-added	CoopBranchVisibilityMarker/Live	DA83DA90995F39E1
 type-added	CoopBranchVisibilityMarker/Visual	160645855B01F07A
-type-added	CoopBranchVisibilityPatch	AE95DE2B66749771
+type-added	CoopBranchVisibilityPatch	B297DB44F4647FF3
 type-added	CoopBranchVisibilityPatch/<>c	8449C969B270BACA
 type-added	CoopBranchVisibilityPatch/<>c__DisplayClass#_0	E10A2326F2EAA93C
 type-added	CoopBranchVisibilityPatch/ClientIndexFn	91723077424776A6
@@ -599,9 +599,9 @@ type-changed	DeadCellsMultiplayerMod.ModEntry/RemoteDownedState	2591E1C6EFFD3B61
 # ModEntry ShowReviveHintFor, TryConsumeOneFlask and ConsumeRemoteDownedStates (part 29); ModuleContext/<>O; and the part types of
 # parts/26-Nameplate, 27-Pad and 29-ReviveCost (G-PARITY compares their bodies with Alpha2's).
 method-changed	DeadCellsMultiplayerMod.GhostHero::GetNicknameScale|Double()	A03AEAC1ADAA5F96
-method-changed	DeadCellsMultiplayerMod.ModEntry::ConsumeRemoteDownedStates|Void(NetNode)	0A8DC750FD4043E9
+method-changed	DeadCellsMultiplayerMod.ModEntry::ConsumeRemoteDownedStates|Void(NetNode)	CEDE278F9C9DEEAA
 method-changed	DeadCellsMultiplayerMod.ModEntry::ShowReviveHintFor|Void(Int32)	39F733A38B9D5309
-method-changed	DeadCellsMultiplayerMod.ModEntry::TryConsumeOneFlask|Boolean(dc.en.Hero)	506B30AD42DF70B4
+method-changed	DeadCellsMultiplayerMod.ModEntry::TryConsumeOneFlask|Boolean(dc.en.Hero)	ED0927E936A087D9
 type-added	CoopNameplateFix	DE0A139AA508D59F
 type-added	CoopPadFix	709EC09BA686A6F2
 type-added	CoopReviveCostCall	DA7CD7CE3FF33E59
@@ -611,29 +611,29 @@ type-added	CoopReviveCostHint	F060164800FBAD2F
 type-added	CoopReviveCostLedger	AF8E052053925BF7
 type-added	CoopReviveCostLedger/Entry	B10634056C94FAE0
 type-added	CoopReviveCostLogGate	B7EC924F622C6A8B
-type-added	CoopReviveCostPatch	211F66C82CBBA550
+type-added	CoopReviveCostPatch	9E9E185BE1C6CE65
 type-added	CoopReviveCostPatch/<>c	52A47C669AEA6364
 type-added	CoopReviveCostPatch/<>c__DisplayClass#_0	D2A0DC8EC129D863
 type-added	CoopReviveCostRules	E011E661364B6504
 type-added	NameplateFaultGate	D4617C55CBB51EE8
 type-added	NameplateLogLimiter	80C6499603988405
-type-added	NameplatePatch	5750C772384560AE
+type-added	NameplatePatch	92AC9A273447A3ED
 type-added	NameplatePatch/<>c	B10712153E7BA491
-type-added	NameplatePatch/Visitor`1	1C972DC634ABD37B
+type-added	NameplatePatch/Visitor`1	A97AEF7B0B67C765
 type-added	NameplateRules	2E41005F13EBB02C
 type-added	NameplateRules/Layout	394B242E03A7E484
 type-added	PadFixGame	760F092325406D29
 type-added	PadFixGate	345290AC7729F435
 type-added	PadFixHooks	ECB89E21CB2ADA62
-type-added	PadFixLoadBoundary	05ECF71086037FD9
+type-added	PadFixLoadBoundary	57F7A9BCC0E08D39
 type-added	PadFixLog	EB6BD7C7D3872AC1
 type-added	PadFixLogBudget	00B4057E4168171B
 type-added	PadFixNameBook	F9014EC38B672147
-type-added	PadFixNameBoundary	A1018AD2ADEB9163
+type-added	PadFixNameBoundary	4F1EE8A8C12B907F
 type-added	PadFixNativeAbi	A9CC5B24B7B17DF0
 type-added	PadFixNativeAbi/Shape	75B5C3F0C8754D7A
 type-added	PadFixOptionsPort	F3A2B8ACA428FADC
-type-added	PadFixPadBoundary	73CA3177648E9492
+type-added	PadFixPadBoundary	DCF86721CA459793
 type-added	PadFixRules	700A44AA507466A8
 type-added	PadFixRules/DpadAction	EE7127F7A9214E33
 type-added	PadFixRules/DpadDecision	473F968CD6D196CF
@@ -660,23 +660,23 @@ field-added	<PrivateImplementationDetails>::9A8DCD3F9FF7AA3114E141F03C12989D363E
 method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::BuildMobAffectPresencePayload|String(dc.en.Mob)	2EA23EDA6B386761
 method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::IsBossOwnedTransientPart|Boolean(dc.en.Mob)	E7C38BFB05D5C2F4
 method-changed	DeadCellsMultiplayerMod.ModEntry::ResetLocalHeroPositionSendCache|Void()	408EC9331C1F86EB
-method-changed	NetNode::CompleteHostHandshake|Void(Int32)	BCB12123B5BE3516
+method-changed	NetNode::CompleteHostHandshake|Void(Int32)	19A04F44349D1F69
 method-changed	NetNode::SendLineToClientSafe|System.Threading.Tasks.Task(NetNode/ClientConnection,String)	0FE841B95D5A160A
 method-changed	NetNode::TryGetOrRegisterSteamClient|Boolean(Steamworks.CSteamID,NetNode/SteamClientConnection&)	4888368BB35C8CAD
 type-added	<PrivateImplementationDetails>/__StaticArrayInitTypeSize=24	A4401AE52E1F32EA
 type-added	CallbackFinalization	0C872FB4847B7667
 type-added	CallbackFinalization/<>c	537FA801E8EB23A9
 type-added	CallbackFinalization/<>c__DisplayClass#_0	CFEE721CA2E87F86
-type-added	CoopFrameFix	B213A06A44F02E6E
+type-added	CoopFrameFix	A83547C7FB48D85B
 type-added	CoopFrameFix/<>c	21F74855D7F56C04
 type-added	CoopLobby	9F579A0C1A0C3697
 type-added	FrameFixRules	81E40D6D92A32E3E
 type-added	FrameFixRules/Position	9CCD18B05F7C4CD6
-type-added	HotPaths	55A11CD72D0086FC
+type-added	HotPaths	39528F9B0431A7DD
 type-added	HotPaths/<>c__DisplayClass#_0	F32ECE26040BD8AD
 type-added	HotPaths/FrameAffectRaw	7D7F6FDE269B1F41
 type-added	HotPaths/FrameAffectRaw/Reader	878E3D7196A0310C
-type-added	HotPaths/Verdict	22D84EDBFEB3FD55
+type-added	HotPaths/Verdict	F20E0A6FA4CD6365
 type-added	LobbyCap	D3E3B86E5B9FCDE9
 type-added	LobbyCap/<>c	A23C2D7C003C783E
 type-added	LobbyCap/<>c__DisplayClass#_0	7256EF863A83CCAC
@@ -736,7 +736,7 @@ type-added	LobbyUiPageView/<>c__DisplayClass#_0	AA1F50AE6FECF5A9
 type-added	LobbyUiPageView/Btn	0DBB8153BA20C565
 type-added	LobbyUiRules	BFDEEFEE81358634
 type-added	LobbyUiRules/<>c__DisplayClass#_0	F636A0CE93065CB4
-type-added	LobbyUiView	ADF9AB79FFF43851
+type-added	LobbyUiView	D5A6AEDD30DA6681
 type-added	LobbyUiView/<>c	CA50E2D027E06990
 type-added	LobbyUiView/<>c__DisplayClass#_0	FDD1DCE864D44DB8
 type-added	LobbyUiView/Btn	8112C6C35BDBE4DD
@@ -773,18 +773,18 @@ type-changed	NetNode/SteamClientConnection	E38699B7949365EC
 # (Private -> Assembly, flags only, G-IL legacy pins them too; part 28's HookHub.Method targets and their parameter type), the part
 # types of parts/28-PartyHud and parts/30-TransitionGate (G-PARITY compares their bodies with Alpha2's) and the compiler's
 # <PrivateImplementationDetails> data of part 28's two {-1,-1,-1} int arrays (one __StaticArrayInitTypeSize=12 field; the type exists).
-method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI::initkingLife|DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI/LifeSlot(dc.ui.HUD,Int32,dc.ui.hud.LifeBar)	F4363F466ACE30DB
-method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI::UpdateLifeBar|Void(DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI/LifeSlot,Int32,Int32,Int32,Int32,Int32)	21CB9F64085676F3
-method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI::UpdateSlotLabel|Void(DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI/LifeSlot,String)	69A23CC98ABF5D35
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI::initkingLife|DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI/LifeSlot(dc.ui.HUD,Int32,dc.ui.hud.LifeBar)	3C8014690020D1F8
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI::UpdateLifeBar|Void(DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI/LifeSlot,Int32,Int32,Int32,Int32,Int32)	B4BC5E8870D88A89
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI::UpdateSlotLabel|Void(DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI/LifeSlot,String)	7F14940433542AE6
 type-changed	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI/LifeSlot	B16F856D1BACAC18
 field-added	<PrivateImplementationDetails>::8688D249E9D047B4FC2FB89CE05AFE9EC89252FFCCDD969DE6EEF260DD7FFB21:<PrivateImplementationDetails>/__StaticArrayInitTypeSize=12	41920D63C609B4E5
 type-added	CoopPartyHud	CCB5C494A5381C2E
-type-added	CoopPartyHudPatch	392EFF4AB652BD77
+type-added	CoopPartyHudPatch	BDC9452209A8E655
 type-added	CoopPartyHudPatch/<>c	AC01EEA7E65854EE
 type-added	CoopPartyHudPatch/<>c__DisplayClass#_0	16658EEDB90D183C
 type-added	CoopPartyHudPatch/ClientIndexFn	289982BF3B463DE8
 type-added	CoopPartyHudPatch/Panel	BE9B8C2B4B8883C6
-type-added	CoopPartyHudPatch/Peer	202336B42A9BB799
+type-added	CoopPartyHudPatch/Peer	4CB3CCD69DBB7452
 type-added	CoopPartyHudPins	FB47DFE4E1ADA92A
 type-added	CoopPartyHudPins/<>c	4159D9212549AB26
 type-added	CoopPartyHudRules	76E9B9A42A3ED438
@@ -792,13 +792,13 @@ type-added	CoopPartyHudRules/Fit	77AE3B29C096A39C
 type-added	CoopPartyHudRules/Gate	A512D5576B731FD2
 type-added	CoopPartyHudRules/Message	50A2C79FAE84DE22
 type-added	CoopPartyHudRules/Stats	12772396EDE9903D
-type-added	CoopPartyHudWire	A97EC00605816D5A
+type-added	CoopPartyHudWire	77D7F670DD312079
 type-added	CoopPartyHudWire/<>c	E3ADD48A8C18E3E5
 type-added	CoopPartyHudWire/<>c__DisplayClass#_0	092F4A7DA7F51B41
 type-added	CoopTransitionGate	6C549FB68F39A2D4
-type-added	CoopTransitionGatePatch	2B5136C367AF5A22
+type-added	CoopTransitionGatePatch	03D761B8A93DC6B8
 type-added	CoopTransitionGatePatch/<>c	42D40FB58568ECD2
-type-added	CoopTransitionGatePatch/<>c__DisplayClass#_0	4913EA7D64DFF4A1
+type-added	CoopTransitionGatePatch/<>c__DisplayClass#_0	C94010D8038D1A63
 type-added	CoopTransitionGatePatch/ClientIndexFn	DE9E041ABB5FA1EC
 type-added	CoopTransitionGatePatch/Entry	B645DB46118FBBF2
 type-added	CoopTransitionGatePins	C553AD92800C0E2D
@@ -811,7 +811,7 @@ type-added	CoopTransitionGateRules/Kind	9E7D7AB0F262853F
 type-added	CoopTransitionGateRules/LeftLevel	AD3C6E068CDBE56D
 type-added	CoopTransitionGateRules/Message	C8F2EEF795A208DA
 type-added	CoopTransitionGateRules/Verdict	7B04FC9A240FF994
-type-added	CoopTransitionGateWire	98DD19380A7E3122
+type-added	CoopTransitionGateWire	0638DBAAE58ED493
 type-added	CoopTransitionGateWire/<>c	EEF1E68461835229
 type-added	CoopTransitionGateWire/<>c__DisplayClass#_0	4732CDA504BB9598
 # M1 B9a (parts 16 ShrineDeath, 17 Shrine; reviewed re-pin, offline verification: the IL and metadata of each re-pinned type
@@ -885,7 +885,7 @@ type-added	DeathSoundRules/Verdict	2B5872E96F846334
 # need (as il-allowlist-legacy.txt), and the compiler's <PrivateImplementationDetails> array-initializer field of part 19 (a static array of
 # 24 bytes; R-opt compiles the same field from SRC).
 field-added	<PrivateImplementationDetails>::D7C6AE122F27445E913F891BA5D3308D723A653F73B586E13BCE66BDF83EF0B7:<PrivateImplementationDetails>/__StaticArrayInitTypeSize=24	14752BB1D81B7A06
-method-changed	DeadCellsMultiplayerMod.GameDataSync::ApplyLevelGraph|Boolean(dc.level.LevelStruct,DeadCellsMultiplayerMod.GameDataSync/LevelGraphSync,dc.level.RoomNode&,String&)	32298A5522512B2F
+method-changed	DeadCellsMultiplayerMod.GameDataSync::ApplyLevelGraph|Boolean(dc.level.LevelStruct,DeadCellsMultiplayerMod.GameDataSync/LevelGraphSync,dc.level.RoomNode&,String&)	520406A778CB311F
 method-changed	DeadCellsMultiplayerMod.GameDataSync::ShouldSuppressClientLevelReload|Boolean()	8281EE9BC167AAB0
 method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::ApplyRemoteDoorEvents|Void(System.Collections.Generic.List`1<DeadCellsMultiplayerMod.Interaction.InterDoorEvent>)	80031996FF29B473
 method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::GetAuthoritativeDoorState|String(dc.en.inter.Door)	F5132A5BF463862F
@@ -893,7 +893,7 @@ method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::TryApplyElev
 method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::TryApplyElevatorRemoteState|Void(dc.en.inter.Elevator,DeadCellsMultiplayerMod.Interaction.InterElevatorStateEvent)	F29650E1349FC117
 method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ApplyIncomingHostMobAttacks|Void(System.Collections.Generic.IReadOnlyList`1<NetNode/MobAttack>)	B8AF5C7B8E56B240
 method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ApplyIncomingHostMobMoves|Void(System.Collections.Generic.IReadOnlyList`1<NetNode/MobMoveSnapshot>)	C3C28D84FAF84034
-method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ApplyIncomingHostMobStates|Void(System.Collections.Generic.IReadOnlyList`1<NetNode/MobStateSnapshot>)	38C155FA485E90EE
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ApplyIncomingHostMobStates|Void(System.Collections.Generic.IReadOnlyList`1<NetNode/MobStateSnapshot>)	87A67680AADFDE89
 method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ApplyIncomingMobDies|Void(System.Collections.Generic.IReadOnlyList`1<NetNode/MobDie>)	1412E78FAA9E3029
 method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::AreLikelySameNativeMobProxy|Boolean(dc.en.Mob,dc.en.Mob)	014DE50DE9F21E71
 method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::AssignHostNetIdsForRebuildLocked|Void(System.Collections.Generic.IReadOnlyList`1<dc.en.Mob>)	FFB078C6C0D6C306
@@ -910,7 +910,7 @@ method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronizat
 method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::RetryPendingClientBossAttacks|Void()	97A3CC1E61863282
 method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::RunClientIncomingFrameConsume|Void(NetNode)	89ADECFF17A4E19D
 method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryBindUnboundMobByTypeAndSpawnLocked|Boolean(Int32,String,Double,Double,System.Collections.Generic.HashSet`1<dc.en.Mob>,dc.en.Mob&,Boolean&)	0AF29706E2148866
-method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryBuildHostMobDeltaSnapshot|Boolean(dc.en.Mob,Int32,Boolean,Boolean&,NetNode/MobStateSnapshot&,NetNode/MobMoveSnapshot&,System.Nullable`1<DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization/HostMobSyncPriority>,String)	B1A6F88F2B1BB3CE
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryBuildHostMobDeltaSnapshot|Boolean(dc.en.Mob,Int32,Boolean,Boolean&,NetNode/MobStateSnapshot&,NetNode/MobMoveSnapshot&,System.Nullable`1<DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization/HostMobSyncPriority>,String)	781C469EB79CA03E
 method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryDeferCulledClientMobDeath|Boolean(dc.en.Mob)	17190512DD1480B5
 method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryGetMobSyncId|Boolean(dc.en.Mob,Int32&)	7064E1842A0DAF3D
 method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryRecoverTombstonedSyncIdLocked|Boolean(Int32,String,Double,Double,dc.en.Mob&)	E002011BAD9B8DA8
@@ -920,7 +920,7 @@ method-changed	DeadCellsMultiplayerMod.ModEntry::ArmJoinSpawnForCurrentLevel|Voi
 method-changed	DeadCellsMultiplayerMod.ModEntry::Hook_AnimManager_play|dc.libs.heaps.slib.AnimManager(dc.libs.heaps.slib.Hook_AnimManager/orig_play,dc.libs.heaps.slib.AnimManager,dc.String,System.Nullable`1<Int32>,System.Nullable`1<Boolean>)	2628BB48DE853225
 method-changed	DeadCellsMultiplayerMod.ModEntry::IsReviverPositionValidForLocalCorpse|Boolean(NetNode,Int32)	72445DF7C93F8D81
 method-changed	DeadCellsMultiplayerMod.ModEntry::ReceiveGhostAttacks|Void()	E747B3E0E3B1D9D4
-method-changed	DeadCellsMultiplayerMod.ModEntry::ReceiveGhostCoords|Void()	8A23E443DD017B14
+method-changed	DeadCellsMultiplayerMod.ModEntry::ReceiveGhostCoords|Void()	581DEE9F26E55996
 method-changed	DeadCellsMultiplayerMod.ModEntry::ReceiveGhostWeapons|Void()	C2976C0FF3B0CDC6
 method-changed	DeadCellsMultiplayerMod.ModEntry::TryApplyRemoteWeaponUpdate|Boolean(Int32,String,Int32,Int32,System.Nullable`1<Int32>)	23A3372886599F19
 method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::ComputeExpectedPlayerCount|Int32(NetNode)	F49FEA17EFE9AF56
@@ -935,12 +935,12 @@ method-changed	NetNode::IsDroppableTcpRealtimeLine|Boolean(String)	EE42234BA1ED5
 method-changed	NetNode::IsRealtimeSteamLine|Boolean(String)	F6A95FC79794AB62
 method-changed	NetNode::ResolveSteamSendType|Steamworks.EP2PSend(String)	0D447846F4E66B08
 method-changed	NetNode::SendLineSafe|System.Threading.Tasks.Task(String)	2A19AEAF5C13CD5F
-method-changed	NetNode::SendLineToSteamClientSafe|System.Threading.Tasks.Task(NetNode/SteamClientConnection,String,System.Nullable`1<Steamworks.EP2PSend>)	8A261BBB6178E612
+method-changed	NetNode::SendLineToSteamClientSafe|System.Threading.Tasks.Task(NetNode/SteamClientConnection,String,System.Nullable`1<Steamworks.EP2PSend>)	16465B5082D80A3B
 method-changed	NetNode::TryHandleMobTrafficFastPath|Boolean(String,System.Nullable`1<Int32>)	950F48CAA1B29EB8
-method-changed	NetNode::TryHandleMobTrafficLineCore|Boolean(String,System.Nullable`1<Int32>,Boolean,String&)	28F38DEBEF9A3B05
-type-added	CoopSyncFixes	80738A7A6BA5D23F
-type-added	CoopSyncFixes/<>c	4CB4EF96D21ADB6F
-type-added	CoopSyncFixes/<>c__DisplayClass#_0	13A4A21354170F7E
+method-changed	NetNode::TryHandleMobTrafficLineCore|Boolean(String,System.Nullable`1<Int32>,Boolean,String&)	E780853F41DDFD24
+type-added	CoopSyncFixes	FB2A68577BBB4E82
+type-added	CoopSyncFixes/<>c	780E32B17EC3B661
+type-added	CoopSyncFixes/<>c__DisplayClass#_0	1C0F62F5E8609AAB
 type-added	CoopSyncFixes/<>c__DisplayClass#_1	1D099C55B6451D5C
 type-added	CoopSyncFixes/<>c__DisplayClass#_2	D9EC58E41303A180
 type-added	CoopSyncFixes/<>O	F5640EBF4BF96320
@@ -985,7 +985,7 @@ type-added	CoopSyncFixes/CsfGate	0FC4BA31D8C28B3D
 type-added	CoopSyncFixes/CsfIntentRun	E2A2AB43AD35DD39
 type-added	CoopSyncFixes/CsfLeaseScratch	97EB06DA85366BF2
 type-added	CoopSyncFixes/CsfMobCalls	D74F9512C2C83767
-type-added	CoopSyncFixes/CsfMobExtras	D44A18CCD4C8661B
+type-added	CoopSyncFixes/CsfMobExtras	7D4596504401B8DE
 type-added	CoopSyncFixes/CsfMobLive	C925A65F720EFB19
 type-added	CoopSyncFixes/CsfMobs	7A21A1C5585417F8
 type-added	CoopSyncFixes/CsfRegistrySpare	AD16BAC8D37089F2
@@ -1027,7 +1027,7 @@ type-added	CoopSyncFixes/IssuedFinish	6B871BFBEA3832DD
 type-added	CoopSyncFixes/JoinContext	AD89895950C31FEC
 type-added	CoopSyncFixes/MapHistory	2D01E1B2A5D6A2AC
 type-added	CoopSyncFixes/MobBirth	5AD2275DE20F5082
-type-added	CoopSyncFixes/MobManifest	1C57B000EC9BD98D
+type-added	CoopSyncFixes/MobManifest	6F09C020D41AC633
 type-added	CoopSyncFixes/NativeBirth	E401F2188E9F0466
 type-added	CoopSyncFixes/NativeGraphArchive	0CD356DBAD77A30C
 type-added	CoopSyncFixes/NativeRouteEdge	C569EB13C31B155F
@@ -1035,7 +1035,7 @@ type-added	CoopSyncFixes/NativeRouteMap	CB816A307E8D9E75
 type-added	CoopSyncFixes/NativeRouteWorld	CB857C9FB570AA32
 type-added	CoopSyncFixes/NativeSecretEdge	DAADF499632829E1
 type-added	CoopSyncFixes/NativeSecretFamily	DDF6BEEC51269FAF
-type-added	CoopSyncFixes/NativeTransitionGate	9ECAEAA3D34AA8D2
+type-added	CoopSyncFixes/NativeTransitionGate	E28B60550AE4C6B2
 type-added	CoopSyncFixes/PortalRouteIntent	B3EE255D5BA8501E
 type-added	CoopSyncFixes/RebuildWireScope	457E80F434A5D9FB
 type-added	CoopSyncFixes/ReceivedLineStamp	5E85E5EA16DBB61A
@@ -1048,7 +1048,7 @@ type-added	CoopSyncFixes/SentSleepState	B201F30712456901
 type-added	CoopSyncFixes/TintState	202472B4EF98ED3D
 type-added	CoopSyncFixes/WireAuthority	8AFB9125C90EA0D7
 type-added	CoopSyncFixes/WirePeer	173050E7C3268DF2
-type-added	CoopSyncFixes/WireReceiveScope	4E468BA04FBEE062
+type-added	CoopSyncFixes/WireReceiveScope	0AA6590D43A28437
 type-added	CoopSyncFixes/WireState	9483EC1CD8B13425
 type-added	CoopSyncFixes/WireTicket	BCB10344E45BBBE5
 type-added	CoopSyncFixes/WorldHeader	137FB03DC85C8FCA
@@ -1218,7 +1218,7 @@ field-added	NetNode/<SteamBridgeLoopCore>d__#::<>u__1:System.Runtime.CompilerSer
 field-added	NetNode/<SteamBridgeLoopCore>d__#::<>u__2:System.Runtime.CompilerServices.ConfiguredTaskAwaitable/ConfiguredTaskAwaiter	58F213C34E6DB2F1
 field-added	NetNode/SteamClientConnection::_retired:Int32	F19296910026650D
 field-changed	DeadCellsMultiplayerMod.LobbySession/<>c__DisplayClass#_0::reason:String	B3953A9301E8109B
-field-changed	NetNode/<>c__DisplayClass#_0::<>4__this:NetNode	95567B15652BAB9C
+field-changed	NetNode/<>c__DisplayClass#_0::<>4__this:NetNode	58F931329EF7BBB6
 field-removed	DeadCellsMultiplayerMod.LobbySession::_pendingClientRestartReason:String	-
 field-removed	DeadCellsMultiplayerMod.LobbySession::_pendingClientRestartSeed:System.Nullable`1<Int32>	-
 field-removed	NetNode/<AcceptLoop>d__#::<cachedBossesHpMult>5__20:System.Nullable`1<Double>	-
@@ -1319,12 +1319,12 @@ method-changed	DeadCellsMultiplayerMod.GameDataSync::SendLevelGraph|Void(String,
 method-changed	DeadCellsMultiplayerMod.GameDataSync::TryApplyRemoteLevelGraph|Boolean(String,dc.level.LevelStruct,dc.libs.Rand,Int32,dc.level.RoomNode&,String&)	3DC5F87A8821DE30
 method-changed	DeadCellsMultiplayerMod.GameDataSync::user_hook_new_game|Void(dc.Hook_User/orig_newGame,dc.User,Int32,Hashlink.Virtuals.virtual_baseLootLevel_biome_bonusTripleScrollAfterBC_cellBonus_dlc_doubleUps_eliteRoomChance_eliteWanderChance_flagsProps_group_icon_id_index_loreDescriptions_mapDepth_minGold_mobDensity_mobs_name_nextLevels_parallax_props_quarterUpsBC3_quarterUpsBC4_specificLoots_specificSubBiome_transitionTo_tripleUps_worldDepth_,Boolean,Boolean,dc.LaunchMode)	F5EABE759129CE72
 method-changed	DeadCellsMultiplayerMod.GameDataSync/<>c__DisplayClass#_0::<ScheduleLevelReload>b__0|Void()	D31BBBFE4089B9B1
-method-changed	DeadCellsMultiplayerMod.LobbySession::.cctor|Void()	16549BBA3DADC10E
+method-changed	DeadCellsMultiplayerMod.LobbySession::.cctor|Void()	D5D3204D17D5F01F
 method-changed	DeadCellsMultiplayerMod.LobbySession::DisconnectFromMenu|Void(dc.pr.TitleScreen,Boolean)	8BE45610234E0A62
 method-changed	DeadCellsMultiplayerMod.LobbySession::HandleWorldExit|Void(Boolean)	27350DAFED7D3882
-method-changed	DeadCellsMultiplayerMod.LobbySession::Initialize|Void(Serilog.ILogger)	5A7EFC37E699AB1B
+method-changed	DeadCellsMultiplayerMod.LobbySession::Initialize|Void(Serilog.ILogger)	C40A54F2B26C679C
 method-changed	DeadCellsMultiplayerMod.LobbySession::NotifyClientConnectFailed|Void()	29A8305CE09C82E6
-method-changed	DeadCellsMultiplayerMod.LobbySession::NotifyRemoteDisconnected|Void(NetRole)	81C6A1AAA52E71C7
+method-changed	DeadCellsMultiplayerMod.LobbySession::NotifyRemoteDisconnected|Void(NetRole)	1D33329800CF1B35
 method-changed	DeadCellsMultiplayerMod.LobbySession::ReevaluateClientLaunchArmLocked|Void()	A408ADFB355F85FB
 method-changed	DeadCellsMultiplayerMod.LobbySession::ResetLobbyLaunchStateLocked|Void()	DC1E1DEBA68C8F09
 method-changed	DeadCellsMultiplayerMod.LobbySession::ScheduleClientRunSeedReconcile|Void(Int32,Int32)	C742B667FFFF516E
@@ -1333,10 +1333,10 @@ method-changed	DeadCellsMultiplayerMod.LobbySession::TryClaimClientAutoStartLock
 method-changed	DeadCellsMultiplayerMod.LobbySession/<>c__DisplayClass#_0::<QueueClientRestartFromHostSeed>b__0|Void()	E4FE656F1DA00A3B
 method-changed	DeadCellsMultiplayerMod.LobbySession/<>c__DisplayClass#_0::<ScheduleClientRunSeedReconcile>b__1|Void()	B4C9F5420B604A40
 method-changed	DeadCellsMultiplayerMod.ModEntry::HandleAllPlayersDowned|Void(NetNode)	1FDE8E40A1F6B881
-method-changed	DeadCellsMultiplayerMod.ModEntry::Hook__LevelStruct_get|dc.level.LevelStruct(dc.level.Hook__LevelStruct/orig_get,dc.User,Hashlink.Virtuals.virtual_baseLootLevel_biome_bonusTripleScrollAfterBC_cellBonus_dlc_doubleUps_eliteRoomChance_eliteWanderChance_flagsProps_group_icon_id_index_loreDescriptions_mapDepth_minGold_mobDensity_mobs_name_nextLevels_parallax_props_quarterUpsBC3_quarterUpsBC4_specificLoots_specificSubBiome_transitionTo_tripleUps_worldDepth_,dc.libs.Rand)	E62F836E0593E9CC
-method-changed	DeadCellsMultiplayerMod.ModEntry::Hook_LevelGen_generateGraph|dc.level.RoomNode(dc.level.Hook_LevelGen/orig_generateGraph,dc.level.LevelGen,dc.User,Hashlink.Virtuals.virtual_baseLootLevel_biome_bonusTripleScrollAfterBC_cellBonus_dlc_doubleUps_eliteRoomChance_eliteWanderChance_flagsProps_group_icon_id_index_loreDescriptions_mapDepth_minGold_mobDensity_mobs_name_nextLevels_parallax_props_quarterUpsBC3_quarterUpsBC4_specificLoots_specificSubBiome_transitionTo_tripleUps_worldDepth_,dc.libs.Rand)	14B6FECA98DEAAEF
-method-changed	NetNode::.ctor|Void(Serilog.ILogger,NetRole,Steamworks.CSteamID,Int32,DeadCellsMultiplayerMod.SteamConnect/SteamLobbyVisibility)	4A0732B615266C6D
-method-changed	NetNode::.ctor|Void(Serilog.ILogger,NetRole,System.Net.IPEndPoint)	9ADFA0DA5EF02EAD
+method-changed	DeadCellsMultiplayerMod.ModEntry::Hook__LevelStruct_get|dc.level.LevelStruct(dc.level.Hook__LevelStruct/orig_get,dc.User,Hashlink.Virtuals.virtual_baseLootLevel_biome_bonusTripleScrollAfterBC_cellBonus_dlc_doubleUps_eliteRoomChance_eliteWanderChance_flagsProps_group_icon_id_index_loreDescriptions_mapDepth_minGold_mobDensity_mobs_name_nextLevels_parallax_props_quarterUpsBC3_quarterUpsBC4_specificLoots_specificSubBiome_transitionTo_tripleUps_worldDepth_,dc.libs.Rand)	9AAD8722B1E20403
+method-changed	DeadCellsMultiplayerMod.ModEntry::Hook_LevelGen_generateGraph|dc.level.RoomNode(dc.level.Hook_LevelGen/orig_generateGraph,dc.level.LevelGen,dc.User,Hashlink.Virtuals.virtual_baseLootLevel_biome_bonusTripleScrollAfterBC_cellBonus_dlc_doubleUps_eliteRoomChance_eliteWanderChance_flagsProps_group_icon_id_index_loreDescriptions_mapDepth_minGold_mobDensity_mobs_name_nextLevels_parallax_props_quarterUpsBC3_quarterUpsBC4_specificLoots_specificSubBiome_transitionTo_tripleUps_worldDepth_,dc.libs.Rand)	AB5EAF1E73B3CDAD
+method-changed	NetNode::.ctor|Void(Serilog.ILogger,NetRole,Steamworks.CSteamID,Int32,DeadCellsMultiplayerMod.SteamConnect/SteamLobbyVisibility)	9B0D71DB9F1DFBFA
+method-changed	NetNode::.ctor|Void(Serilog.ILogger,NetRole,System.Net.IPEndPoint)	03517A27582C5DB8
 method-changed	NetNode::CleanupClient|Void()	7BE26C9B6CFBC5FC
 method-changed	NetNode::Dispose|Void()	AE374E4CEDE4C6F6
 method-changed	NetNode::SendLevelGraph|Void(String,String)	9814E8D04E0E2D52
@@ -1345,7 +1345,7 @@ method-changed	NetNode::SendRunRestart|Void(Int32)	2B3E61064FA6E687
 method-changed	NetNode/<AcceptLoop>d__#::MoveNext|Void()	889469C871C5497F
 method-changed	NetNode/<SendInitialStateToSteamClient>d__#::MoveNext|Void()	793357A791682EC7
 method-changed	NetNode/<SendKnownUsersToSteamClientSafe>d__#::MoveNext|Void()	752B8FB642788E38
-method-changed	NetNode/<SteamBridgeLoopCore>d__#::MoveNext|Void()	AC8A217853FBE149
+method-changed	NetNode/<SteamBridgeLoopCore>d__#::MoveNext|Void()	78CAD9F6C440AD10
 method-removed	DeadCellsMultiplayerMod.GameDataSync::ConsumeRemoteLevelGraph|Void(String)	-
 method-removed	DeadCellsMultiplayerMod.LobbySession::HasPendingClientRestart|Boolean()	-
 method-removed	DeadCellsMultiplayerMod.LobbySession::QueueClientRestartFromHostSeed|Void(Int32,String)	-
@@ -1384,11 +1384,9 @@ field-added	NetNode::_replayingWorld:System.Collections.Generic.Dictionary`2<Obj
 field-added	NetNode::_worldReplayed:System.Collections.Generic.HashSet`1<Object>	6DF382B562B76F78
 method-added	DeadCellsMultiplayerMod.LobbySession::QueueHostRestart|Boolean(NetNode,Int32)	10EB1DF9A13A88E8
 method-added	NetNode::FinishReplay|System.Threading.Tasks.Task(Object)	94FFE0809F890114
-method-changed	DeadCellsMultiplayerMod.LobbySession::TryLaunchContinue|Void(dc.pr.TitleScreen)	CB197EC15DDC2AA2
-method-changed	DeadCellsMultiplayerMod.LobbySession::TryLaunchNewGame|Void(dc.pr.TitleScreen,Boolean,Boolean)	42A7CB4B6AB36C3F
-method-changed	NetNode/<BroadcastLineSafe>d__#::MoveNext|Void()	DB9C024848078F0D
+method-changed	NetNode/<BroadcastLineSafe>d__#::MoveNext|Void()	B84ADE94F3D518E3
 type-added	NetNode/<FinishReplay>d__#	B34B3845DA8E4BBE
-type-added	NetNode/WorldReplay	105EB719B86CF7F8
+type-added	NetNode/WorldReplay	025C913B1565D47E
 field-added	NetNode::LastLiveWorld:dc.pr.Game	414357F07F3AEAF8
 method-added	DeadCellsMultiplayerMod.ModEntry::IsPreviousWorldLive|Boolean(NetNode)	00B0F40733AD46D9
 method-changed	DeadCellsMultiplayerMod.ModEntry::hook_hero_wakeup|Void(dc.en.Hook_Hero/orig_wakeup,dc.en.Hero,dc.pr.Level,Int32,Int32)	30D20EAD06D24F3F
@@ -1435,7 +1433,7 @@ field-removed	NetNode/<AcceptLoop>d__#::<>u__2:System.Runtime.CompilerServices.C
 field-removed	NetNode/<ConnectWithRetrySteamBridgeAsync>d__#::<startedAt>5__5:System.DateTime	-
 field-removed	NetNode/<SendInitialStateToSteamClient>d__#::<>u__1:System.Runtime.CompilerServices.ConfiguredTaskAwaitable/ConfiguredTaskAwaiter	-
 method-added	DeadCellsMultiplayerMod.GameDataSync::ReceiveLevelGraph|Void(NetNode,String)	82D912EB37FB29F9
-method-added	DeadCellsMultiplayerMod.GameDataSync::ReceiveLevelSeed|Void(NetNode,String)	AD99D39257C197F1
+method-added	DeadCellsMultiplayerMod.GameDataSync::ReceiveLevelSeed|Void(NetNode,String)	5668F088B2C5CCB9
 method-added	DeadCellsMultiplayerMod.GameDataSync::ScheduleLevelReload|Void(NetNode,String,DeadCellsMultiplayerMod.GameDataSync/LevelReloadReason,String)	4D8B45B650DADB22
 method-added	DeadCellsMultiplayerMod.GameDataSync::WakeOrdinaryWorldWaits|Void()	C7D2BCB7429766D0
 method-added	DeadCellsMultiplayerMod.LobbySession::BuildGeneratePayloadJson|String(DeadCellsMultiplayerMod.LobbySession/LevelDescSync,String,Boolean)	C87FCC7C61BBEB1D
@@ -1445,7 +1443,7 @@ method-added	DeadCellsMultiplayerMod.ModEntry::MarkReadyHero|Void(dc.pr.Game,dc.
 method-added	NetNode::AwaitBaselineReceipt|System.Threading.Tasks.Task`1<Boolean>(Object,Int64,String,System.Threading.CancellationToken)	7AF594B5693A8DD9
 method-added	NetNode::PublishHostWorldLocked|System.Threading.Tasks.Task(String,Boolean)	BE9B5B18DA036AB0
 method-added	NetNode::PublishRestartJoinIntent|Void()	5257657E43DA245C
-method-added	NetNode::ReceiveJoinReceipt|Boolean(Object,String)	02492155E127A217
+method-added	NetNode::ReceiveJoinReceipt|Boolean(Object,String)	47C627F96FE1B715
 method-added	NetNode::SendJoinWelcome|System.Threading.Tasks.Task`1<Boolean>(Object,System.Threading.CancellationToken)	6D3E61EC0E00B32E
 method-added	NetNode::TryRetireOrdinaryWorld|Boolean(Int64)	5994EB542CE29C75
 method-added	NetNode::WaitControlWrite|Void(System.Threading.Tasks.Task,String,Int32)	975B5B51450D7825
@@ -1455,7 +1453,7 @@ method-changed	DeadCellsMultiplayerMod.GameDataSync::TryScheduleBossRuneReloadFo
 method-changed	DeadCellsMultiplayerMod.GameDataSync::TryWaitApplyRemoteLevelSeed|Boolean(String,dc.libs.Rand,Int32)	1B90699DA577E5DF
 method-changed	DeadCellsMultiplayerMod.GameDataSync::TryWaitGetRemoteLevelGraph|Boolean(String,Int32,DeadCellsMultiplayerMod.GameDataSync/LevelGraphSync&)	CD618B075F374A17
 method-changed	DeadCellsMultiplayerMod.LobbySession::BuildGeneratePayloadJson|String(DeadCellsMultiplayerMod.LobbySession/LevelDescSync)	85DADBC4AF388052
-method-changed	DeadCellsMultiplayerMod.LobbySession::ContinueHostRun|Void(dc.pr.TitleScreen)	44534543A713DF25
+method-changed	DeadCellsMultiplayerMod.LobbySession::ContinueHostRun|Void(dc.pr.TitleScreen)	79598CB90A8A3265
 method-changed	DeadCellsMultiplayerMod.PortableCore.RunLaunchDescriptor::TryValidate|Boolean(String&)	711CB38EBECD9CCA
 method-changed	NetNode::IsSupersededNetworkSession|Boolean()	EDBF5276B4AE3F1B
 method-changed	NetNode::SendBossRune|Void(Int32)	4E2EDED1FBA1145C
@@ -1469,9 +1467,9 @@ method-changed	NetNode::SendRunLaunchCancel|Void(DeadCellsMultiplayerMod.Portabl
 method-changed	NetNode::SendRunLaunchCommit|Void(DeadCellsMultiplayerMod.PortableCore.RunLaunchDescriptor,Boolean)	EE6DA502335F3595
 method-changed	NetNode::SendRunLaunchExecute|Void(DeadCellsMultiplayerMod.PortableCore.RunLaunchExecute,Boolean)	D9D4EB6AB52E78B3
 method-changed	NetNode::SendRunLevelReady|Void(DeadCellsMultiplayerMod.PortableCore.RunLevelReady)	A111A0C0625B80ED
-method-changed	NetNode::SendSeed|Void(Int32,Int32,String)	470F0399587A1928
+method-changed	NetNode::SendSeed|Void(Int32,Int32,String)	B2C23D04BEA13B9E
 method-changed	NetNode::SendSerializerSync|Void(Int32,Int32)	DFFB0E4A19319E22
-method-changed	NetNode::TryHandleClientFastPathLine|Boolean(String)	568D304961B4019A
+method-changed	NetNode::TryHandleClientFastPathLine|Boolean(String)	0A200A712763F92B
 method-changed	NetNode/<ConnectWithRetrySteamBridgeAsync>d__#::MoveNext|Void()	1F09FA38CC76AA37
 method-changed	NetNode/ClientConnection::.ctor|Void(System.Net.Sockets.TcpClient,Int32)	3757D9AC0B1AEBD6
 method-changed	NetNode/SteamClientConnection::.ctor|Void(Steamworks.CSteamID,Int32)	883DB2E5C54990BE
@@ -1514,7 +1512,7 @@ method-added	DeadCellsMultiplayerMod.GameDataSync::TryWaitApplyRemoteLevelPair|B
 method-added	DeadCellsMultiplayerMod.GameDataSync/LevelGraphSync::get_GenerationSeed|DeadCellsMultiplayerMod.GameDataSync/RemoteLevelSeedSync()	4232D3D4A8A25E25
 method-added	DeadCellsMultiplayerMod.GameDataSync/LevelGraphSync::set_GenerationSeed|Void(DeadCellsMultiplayerMod.GameDataSync/RemoteLevelSeedSync)	27C9AC9014DB60B9
 method-added	DeadCellsMultiplayerMod.SteamP2PInProcessBridge::WhenDrained|System.Threading.Tasks.Task()	15D1386DA7528C4D
-method-added	DeadCellsMultiplayerMod.SteamP2PInProcessBridge::WritePacketOrClose|Void(DeadCellsMultiplayerMod.SteamWrite)	451C342C60636665
+method-added	DeadCellsMultiplayerMod.SteamP2PInProcessBridge::WritePacketOrClose|Void(DeadCellsMultiplayerMod.SteamWrite)	72FAD21BDEF88ED8
 method-added	DeadCellsMultiplayerMod.SteamP2PWorkerBridge::get_Outbound|DeadCellsMultiplayerMod.SteamOutboundQueue()	684EA4281966358E
 method-added	DeadCellsMultiplayerMod.SteamP2PWorkerBridge::WriteCommand|Void(DeadCellsMultiplayerMod.SteamWrite)	4A46218B3D10D28A
 method-added	NetNode::CanSendWorldReady|Boolean(NetNode/PendingWorldReady)	72D62CFE3490C50B
@@ -1536,7 +1534,7 @@ method-changed	DeadCellsMultiplayerMod.SteamP2PInProcessBridge::OnSessionFail|Vo
 method-changed	DeadCellsMultiplayerMod.SteamP2PInProcessBridge::OnSessionRequest|Void(Steamworks.P2PSessionRequest_t)	157D778012559EF5
 method-changed	DeadCellsMultiplayerMod.SteamP2PInProcessBridge::TryClearRichPresence|Boolean(String&)	1D57BD8CECBF5FC5
 method-changed	DeadCellsMultiplayerMod.SteamP2PInProcessBridge::TryClosePeer|Boolean(UInt64)	C17314B8B54F8774
-method-changed	DeadCellsMultiplayerMod.SteamP2PInProcessBridge::TryReadPacket|Boolean(DeadCellsMultiplayerMod.SteamP2PWorkerPacket&)	47629551C47BC5C6
+method-changed	DeadCellsMultiplayerMod.SteamP2PInProcessBridge::TryReadPacket|Boolean(DeadCellsMultiplayerMod.SteamP2PWorkerPacket&)	56F2340B9176FEDE
 method-changed	DeadCellsMultiplayerMod.SteamP2PInProcessBridge::TrySend|Boolean(UInt64,Steamworks.EP2PSend,Int32,Byte[],String&)	A448FAD2D78B5E19
 method-changed	DeadCellsMultiplayerMod.SteamP2PInProcessBridge::TrySetRichPresence|Boolean(String,String,String&)	1159C78572E0446E
 method-changed	DeadCellsMultiplayerMod.SteamP2PInProcessBridge/<>c__DisplayClass#_0::.ctor|Void()	81967C82B2002611
@@ -1612,20 +1610,20 @@ method-added	NetNode::FinishSteamClientWrite|System.Threading.Tasks.Task(NetNode
 method-added	NetNode::OnReliableSteamWriteFailed|Void(UInt64)	C603D71A1AD450F4
 method-added	NetNode::RetireFailedSteamWrite|Void(UInt64,NetNode/SteamClientConnection)	C4F0AA244140893B
 method-added	NetNode::RetireTcpWriterLocked|System.Threading.Tasks.Task(NetNode/TcpWriteQueue,NetNode/ClientConnection,System.Net.Sockets.NetworkStream,String)	DEC73FEAEFF978D7
-method-added	NetNode::SendFinalSteamControl|System.Threading.Tasks.Task(DeadCellsMultiplayerMod.ISteamP2PBridge,String)	7F4D07398AD8F93B
+method-added	NetNode::SendFinalSteamControl|System.Threading.Tasks.Task(DeadCellsMultiplayerMod.ISteamP2PBridge,String)	F84A31FAAB99509E
 method-added	NetNode::TryResendCachedHostRunLaunch|Boolean(Int32,Boolean&)	55C495EAC695C1A2
 method-added	NetNode::TrySendSteamPayload|Void(DeadCellsMultiplayerMod.ISteamP2PBridge,UInt64,Steamworks.EP2PSend,Int32,Byte[],NetNode/SteamClientConnection)	6C1DF6FB00ABD9C7
 method-added	NetNode/<>c__DisplayClass#_0::<RetireTcpWriterLocked>b__0|Void()	4999FD133E439900
 method-added	NetNode/SteamClientConnection::RetireAfterWriteFailure|System.Threading.Tasks.Task(NetNode)	F60C3CE1D8D53271
 method-added	NetNode/SteamClientConnection::SendTracked|System.Threading.Tasks.Task`1<Boolean>(DeadCellsMultiplayerMod.ISteamP2PBridge,Steamworks.EP2PSend,Int32,Byte[])	90143CC8C196653F
 method-changed	DeadCellsMultiplayerMod.LobbySession/<RunHostLaunchBeaconAsync>d__#::MoveNext|Void()	E466CAB950B12B4D
-method-changed	DeadCellsMultiplayerMod.SteamP2PWorker::HandleCommand|Boolean(DeadCellsMultiplayerMod.WorkerCommand,System.IO.StreamWriter,String,UInt64,UInt64,Boolean&)	98E8F6BB4E0C971A
-method-changed	DeadCellsMultiplayerMod.SteamP2PWorker::WorkerEntry|Void()	BCF20AB9215F4612
+method-changed	DeadCellsMultiplayerMod.SteamP2PWorker::HandleCommand|Boolean(DeadCellsMultiplayerMod.WorkerCommand,System.IO.StreamWriter,String,UInt64,UInt64,Boolean&)	CC319C0C70ED1892
+method-changed	DeadCellsMultiplayerMod.SteamP2PWorker::WorkerEntry|Void()	3A3B9C69693CA076
 method-changed	DeadCellsMultiplayerMod.SteamP2PWorker::WriteEvent|Void(System.IO.StreamWriter,DeadCellsMultiplayerMod.WorkerEvent)	734AD7833E2E05C1
 method-changed	DeadCellsMultiplayerMod.SteamP2PWorker/<>c__DisplayClass#_1::<WorkerEntry>b__2|Void()	939B0D957C7557CA
 method-changed	DeadCellsMultiplayerMod.SteamP2PWorkerBridge::TryClosePeer|Boolean(UInt64)	568CF6843808DE25
-method-changed	DeadCellsMultiplayerMod.SteamP2PWorkerBridge/<EventReaderLoop>d__#::MoveNext|Void()	04498F02D3F54E6F
-method-changed	NetNode::SendLineToSteamBridgeSafe|System.Threading.Tasks.Task(UInt64,String,Steamworks.EP2PSend,Int32)	19014B90C46AE977
+method-changed	DeadCellsMultiplayerMod.SteamP2PWorkerBridge/<EventReaderLoop>d__#::MoveNext|Void()	C71F64E67AEEA422
+method-changed	NetNode::SendLineToSteamBridgeSafe|System.Threading.Tasks.Task(UInt64,String,Steamworks.EP2PSend,Int32)	A0B3C3433128B662
 method-changed	NetNode::StartSteamClient|Void()	FDC71440F569E469
 method-changed	NetNode::StartSteamHost|Void()	C4000C50408D0DBC
 method-changed	NetNode::TrySendSteamKeepAlive|Void()	38DA9D32E78AC803
@@ -1638,13 +1636,13 @@ method-removed	NetNode::SendLineToStreamSafe|System.Threading.Tasks.Task(System.
 method-removed	NetNode::TryResendCachedHostRunLaunch|Boolean(Int32&)	-
 method-removed	NetNode::WaitForTaskShutdown|Void(System.Threading.Tasks.Task,Int32)	-
 property-added	DeadCellsMultiplayerMod.SteamP2PInProcessBridge::_disposed:Boolean()	9A6DE73DAF7DD3FB
-type-added	DeadCellsMultiplayerMod.GameDataSync/LevelGraphLoad	C6FBB93B08F4CD1E
+type-added	DeadCellsMultiplayerMod.GameDataSync/LevelGraphLoad	C9525A07E35C996B
 type-added	DeadCellsMultiplayerMod.SteamOutboundQueue/Entry	DC5A9D7349DB26CC
 type-added	DeadCellsMultiplayerMod.SteamOutboundQueue/PeerBudget	B7FD223D49426C3D
 type-added	DeadCellsMultiplayerMod.SteamP2PWorkerBridge/<>c__DisplayClass#_0	8022BEEDBDD2C5E6
 type-added	DeadCellsMultiplayerMod.SteamP2PWorkerBridge/<ObserveCloseWrite>d__#	8A1662C10DBF5629
 type-added	NetNode/<FinishSteamClientWrite>d__#	A901A12520916FFE
-type-added	NetNode/<WriteTcpLine>d__#	F001EE04AF0C31A5
+type-added	NetNode/<WriteTcpLine>d__#	34255772035846A1
 type-added	NetNode/SteamClientConnection/<>c__DisplayClass#_0	BA7E32BE179B080B
 type-added	NetNode/TcpWriteQueue	39A9ADF09FC35166
 type-removed	NetNode/<SendLineToStreamSafe>d__#	-
@@ -1662,7 +1660,7 @@ field-added	DeadCellsMultiplayerMod.WorkerCommandTypes::ConfirmWrites:String	BDF
 field-added	DeadCellsMultiplayerMod.WorkerEventTypes::WritesConfirmed:String	45925A97A72A3C72
 field-added	NetNode::_finalControlWrite:System.Threading.Tasks.Task	9A078032D50CDF67
 field-added	NetNode::FinalDrainMs:Int32	F68B413E30DCFC2B
-field-added	NetNode/<>c__DisplayClass#_0::bridge:DeadCellsMultiplayerMod.ISteamP2PBridge	077CEAD70A3FFB43
+field-added	NetNode/<>c__DisplayClass#_0::bridge:DeadCellsMultiplayerMod.ISteamP2PBridge	3BC6543E7079CD5C
 field-added	NetNode/<>c__DisplayClass#_0::final:System.Threading.Tasks.Task	BEFD08D8CDED85EA
 field-added	NetNode/<>c__DisplayClass#_0::leaveLobby:System.Action	88619EA7D8D66EA3
 field-changed	DeadCellsMultiplayerMod.LobbySession/<>c__DisplayClass#_0::<>9__1:System.Action	280A97E4CE9924CE
@@ -1677,7 +1675,7 @@ method-added	DeadCellsMultiplayerMod.SteamP2PInProcessBridge::RememberHostPeer|V
 method-added	DeadCellsMultiplayerMod.SteamP2PInProcessBridge::SealWrites|Void()	49D3C143A371B0B3
 method-added	DeadCellsMultiplayerMod.SteamP2PInProcessBridge/<>c__DisplayClass#_0::<OnSessionRequest>b__0|Void()	F04E4FBDB1D1A05C
 method-added	DeadCellsMultiplayerMod.SteamP2PInProcessBridge/<>c__DisplayClass#_0::<WritePacketOrClose>b__1|Boolean()	21E1362D422B4189
-method-added	DeadCellsMultiplayerMod.SteamP2PWorker::HandleOrderedCommand|Void(DeadCellsMultiplayerMod.WorkerCommand,System.IO.StreamWriter,String,UInt64,UInt64,Boolean&,System.Collections.Generic.HashSet`1<UInt64>)	68883E28BEC870A3
+method-added	DeadCellsMultiplayerMod.SteamP2PWorker::HandleOrderedCommand|Void(DeadCellsMultiplayerMod.WorkerCommand,System.IO.StreamWriter,String,UInt64,UInt64,Boolean&,System.Collections.Generic.HashSet`1<UInt64>)	3777072DAF888816
 method-added	DeadCellsMultiplayerMod.SteamP2PWorkerBridge::SealWrites|Void()	6D91CC122C21B552
 method-added	NetNode::ClearRetiredState|Void()	BBBDBBC1DA5A51B8
 method-added	NetNode::ConfirmFinalWrite|System.Threading.Tasks.Task`1<Boolean>(System.Threading.Tasks.Task`1<Boolean>,System.Threading.Tasks.Task`1<Boolean>)	AFF411963BA82A72
@@ -1725,7 +1723,7 @@ method-added	DeadCellsMultiplayerMod.SteamP2PWorkerBridge::QueueReplayLine|Syste
 method-added	DeadCellsMultiplayerMod.SteamP2PWorkerBridge::set_ReplayProgress|Void(System.Action`2<UInt64,Int64>)	59B2EF08D372BB04
 method-added	DeadCellsMultiplayerMod.WorkerCommand::get_ReplayReceipt|Int64()	D6CF4A93334B2DCA
 method-added	DeadCellsMultiplayerMod.WorkerCommand::set_ReplayReceipt|Void(Int64)	41EC064F23225DB8
-method-added	NetNode::.ctor|Void()	E8DE41D59C5D545D
+method-added	NetNode::.ctor|Void()	3236D3BA0CCA8D6A
 method-added	NetNode::AwaitFinalSteamWrites|System.Threading.Tasks.Task(System.Threading.Tasks.Task`1<Boolean>[],Serilog.ILogger,String)	2508D55B501E8AE8
 method-added	NetNode::AwaitReplayWrite|System.Threading.Tasks.Task(Object,NetNode/WorldReplay,System.Threading.Tasks.Task)	A2B74B6896782EAE
 method-added	NetNode::ConfirmReplayBatch|System.Threading.Tasks.Task`1<Boolean>(NetNode/WorldReplay,NetNode/SteamClientConnection,DeadCellsMultiplayerMod.SteamP2PWorkerBridge)	7EE05C11F101A794
@@ -1766,7 +1764,7 @@ type-added	DeadCellsMultiplayerMod.SteamP2PInProcessBridge/<FinishDisposal>d__#	
 field-added	DeadCellsMultiplayerMod.ModEntry/<>O::<#>__OnMainLaunchGame:dc.Hook_Main/hook_launchGame	F87166C3BAE26079
 field-added	NetNode::ManualRestartDepartingWorld:dc.pr.Game	414357F07F3AEAF8
 method-added	DeadCellsMultiplayerMod.LobbySession::IsConfirmedPauseRestart|Boolean()	3376A6A68F522D7D
-method-added	DeadCellsMultiplayerMod.LobbySession::OnMainLaunchGame|Void(dc.Hook_Main/orig_launchGame,dc.Main,dc.LaunchMode,System.Nullable`1<Boolean>,System.Nullable`1<Double>)	D972756FF673A7D5
+method-added	DeadCellsMultiplayerMod.LobbySession::OnMainLaunchGame|Void(dc.Hook_Main/orig_launchGame,dc.Main,dc.LaunchMode,System.Nullable`1<Boolean>,System.Nullable`1<Double>)	FE9CBB1793B0DA77
 method-changed	DeadCellsMultiplayerMod.LobbySession::PrepareCurrentWorldForRestartTransition|Void(dc.pr.Game)	41B7340746BA1CCD
 method-changed	DeadCellsMultiplayerMod.ModEntry::EnsureCoopRuntimeBootstrap|Void()	4A8B579A8B4A2B9D
 method-changed	DeadCellsMultiplayerMod.ModEntry::get_IsRemoteKingTransitionActive|Boolean()	B026E5137444E317
@@ -1801,8 +1799,6 @@ field-added	NetNode/<>c__DisplayClass#_0::idle:System.Threading.Tasks.Task	BEFD0
 field-added	NetNode/<RecvLoop>d__#::<>7__wrap4:Object	969E896A8ADF54D5
 field-added	NetNode/<RecvLoop>d__#::<>7__wrap5:Int32	F19296910026650D
 field-added	NetNode/<RecvLoop>d__#::<handshake>5__4:System.Threading.Tasks.Task	BA958CEA31D04761
-field-added	NetNode/<SteamBridgeLoopCore>d__#::<hasPacket>5__4:Boolean	B6D40ADA18D6321A
-field-added	NetNode/<SteamBridgeLoopCore>d__#::<packetCount>5__5:Int32	F19296910026650D
 field-added	NetNode/ClientConnection::Receive:TwinCells.Network.ReceiveInbox	89D9429405B35220
 field-added	NetNode/ClientConnection::ReceiveCancellation:System.Threading.CancellationTokenSource	EAFF119EE932A194
 field-added	NetNode/SteamClientConnection::Receive:TwinCells.Network.ReceiveInbox	89D9429405B35220
@@ -1826,7 +1822,7 @@ field-removed	NetNode/<SteamBridgeLoopCore>d__#::<i>5__6:Int32	-
 field-removed	NetNode::PendingNetworkLineLimit:Int32	-
 field-removed	NetNode::_steamMainThreadDispatchBacklog:Int32	-
 method-added	DeadCellsMultiplayerMod.MainThreadPump::EnterFrame|TwinCells.Network.ReceiveDrain/Frame()	E1AD9F0D4282EC61
-method-added	DeadCellsMultiplayerMod.MainThreadPump::ProcessNetworkFrame|Int32()	77FA58974926B68A
+method-added	DeadCellsMultiplayerMod.MainThreadPump::ProcessNetworkFrame|Int32()	C686112EC9F409AF
 method-added	DeadCellsMultiplayerMod.MainThreadPump::RecordOverrun|Void(String,Double)	3468913D325FFD2D
 method-added	DeadCellsMultiplayerMod.MainThreadPump::RunOne|String(Boolean)	C47194FE422C1B55
 method-added	NetNode/<>c__DisplayClass#_0::<CleanupHostClient>b__0|Void(System.Threading.Tasks.Task)	1CE24FC399308714
@@ -1848,7 +1844,7 @@ method-added	NetNode::ReceiveKind|String(String)	3CFC1EDC0752BA87
 method-added	NetNode::ReceiveTcpStreamAsync|System.Threading.Tasks.Task(System.IO.Stream,System.Nullable`1<Int32>,NetNode/ClientConnection,System.Threading.CancellationToken)	4F9DA763869A3D39
 method-added	NetNode::RetireClientReceive|Void()	2E0AA0FE6B0EB536
 method-added	NetNode::RunOneReceive|String(Boolean)	C60B2E1872F03B9F
-method-added	NetNode::TryBufferMobTraffic|Boolean(String,System.Nullable`1<Int32>)	F975817F9602C10E
+method-added	NetNode::TryBufferMobTraffic|Boolean(String,System.Nullable`1<Int32>)	B430B00B6F0FD043
 method-added	NetNode::get_ClientReceive|TwinCells.Network.ReceiveInbox()	7E5876E4E0409E1E
 method-changed	DeadCellsMultiplayerMod.LobbySession::set_NetRef|Void(NetNode)	14A27EA4DDC95F79
 method-changed	DeadCellsMultiplayerMod.MainThreadPump::.cctor|Void()	D16A19BC7B610924
@@ -1896,7 +1892,7 @@ method-added	NetNode::MarkClientRestartPending|Void(String)	968E60101803EC8E
 method-added	NetNode/RemotePlayerState::RetireWorld|Void()	72BACA86FFFB9B49
 method-changed	DeadCellsMultiplayerMod.GameDataSync::TriggerRemoteDeath|Void()	E5E66FDB1DC23A92
 method-changed	DeadCellsMultiplayerMod.ModEntry::PlayGhostAnim|Void(DeadCellsMultiplayerMod.Ghost.GhostBase.GhostKing,String,System.Nullable`1<Int32>,System.Nullable`1<Boolean>)	12C460100F3C495B
-method-changed	NetNode::TryConsumeRemoteSnapshot|Boolean(System.Collections.Generic.List`1<NetNode/RemoteSnapshot>&)	503FE632918626F6
+method-changed	NetNode::TryConsumeRemoteSnapshot|Boolean(System.Collections.Generic.List`1<NetNode/RemoteSnapshot>&)	F63629F8BD8EFBDF
 method-changed	NetNode::TryGetRemoteAnim|Boolean(String&,System.Nullable`1<Int32>&,System.Nullable`1<Boolean>&)	0F0E16C5A26B2FF9
 method-changed	NetNode/RemotePlayerState::.ctor|Void(Int32)	894E98E30868621A
 property-added	NetNode::RestartBarrierPending:Boolean()	3F97097960B20814
@@ -1943,14 +1939,13 @@ method-added	DeadCellsMultiplayerMod.ISteamP2PBridge::TrySendPosition|Boolean(UI
 method-added	DeadCellsMultiplayerMod.ModEntry::DrainNetworkFrame|Void()	A1FCF4B7AA52C08D
 method-added	DeadCellsMultiplayerMod.ModEntry::DrainPresenceInbox|Void()	AF86337DCD92F9C6
 method-added	DeadCellsMultiplayerMod.ModEntry::PlaceRemoteSprite|Void(NetNode,Int32,DeadCellsMultiplayerMod.Ghost.GhostBase.GhostKing,Int64,Double,Double,Double,Boolean)	4172F0F80D9CCB72
-method-added	DeadCellsMultiplayerMod.ModEntry::PresentRemotePresence|Boolean()	D816CE38531DDEC0
+method-added	DeadCellsMultiplayerMod.ModEntry::PresentRemotePresence|Boolean()	4D50396F8DDBFF49
 method-added	DeadCellsMultiplayerMod.ModEntry::PumpTitlePresence|Void()	278251CE88C6B7B3
-method-added	DeadCellsMultiplayerMod.ModEntry::RunFramePresence|Void()	67EBBBFC672E24FA
+method-added	DeadCellsMultiplayerMod.ModEntry::RunFramePresence|Void()	FB05206663617F7B
 method-added	DeadCellsMultiplayerMod.SteamP2PInProcessBridge::TrySendPosition|Boolean(UInt64,Int32,Byte[],System.Threading.Tasks.Task`1<Boolean>&)	B78C1CD7ECC0FA86
 method-added	DeadCellsMultiplayerMod.SteamP2PWorkerBridge::TrySendPosition|Boolean(UInt64,Int32,Byte[],System.Threading.Tasks.Task`1<Boolean>&)	520C305679E8B2A6
-method-added	NetNode::CompleteSteamPosition|System.Threading.Tasks.Task(System.Threading.Tasks.Task`1<Boolean>,Int32,Int64)	94161F75996AA787
 method-added	NetNode::CompleteTcpPosition|System.Threading.Tasks.Task(System.IO.Stream,System.Threading.SemaphoreSlim,Byte[],Int64)	261F859BB7F55D3A
-method-added	NetNode::ForceNextPosition|Void()	A018E128EDBE4296
+method-added	NetNode::ForceNextPosition|Void()	AC8FFD3CE141DBA9
 method-added	NetNode::get_PositionAdmissions|Int64()	59E2606EF5F9F4C4
 method-added	NetNode::get_PositionOffers|Int64()	A8F41F5C97A069B0
 method-added	NetNode::get_PositionSupersessions|Int64()	8B788819CE584824
@@ -1960,14 +1955,14 @@ method-added	NetNode::PositionWriteFailed|Void(Int64)	4B2C8C171B4116F3
 method-added	NetNode::SetPositionLift|Void(Int32,Boolean)	720243B4EA05C3D5
 method-added	NetNode::TryReadPositionHistory|Boolean(Int32,Int64,Double&,Double&)	CA7DFF38623F4066
 method-added	NetNode::TryWritePosition|Boolean(String,Int64)	8D12465B74D6D475
-method-added	NetNode::TryWriteSteamPosition|Boolean(UInt64,Int32,Byte[],Int64)	F027F672B3DD9A7E
+method-added	NetNode::TryWriteSteamPosition|Boolean(UInt64,Int32,Byte[],Int64)	098DAD4323846CE7
 method-added	NetNode::TryWriteTcpPosition|Boolean(System.IO.Stream,System.Threading.SemaphoreSlim,Byte[],Int64)	715107BC0D7F360F
 method-changed	DeadCellsMultiplayerMod.LobbySession::AddMenuHook|Hashlink.Virtuals.virtual_cb_help_inter_isEnable_t_<Boolean>(dc.pr.Hook_TitleScreen/orig_addMenu,dc.pr.TitleScreen,dc.String,HaxeProxy.Runtime.HlAction,dc.String,System.Nullable`1<Boolean>,HaxeProxy.Runtime.Ref`1<Int32>)	A651F475AC48EEB4
 method-changed	DeadCellsMultiplayerMod.ModEntry::.cctor|Void()	68C475D1C7347906
-method-changed	DeadCellsMultiplayerMod.ModEntry::ApplyReceivedBossHeroTeleport|Void()	F76D943396C64E3E
+method-changed	DeadCellsMultiplayerMod.ModEntry::ApplyReceivedBossHeroTeleport|Void()	19B3AD1C74590CFC
 method-changed	DeadCellsMultiplayerMod.ModEntry::CompleteRemoteKingSubLevelTransitionGuard|Void(String)	DCED431791F5B8C5
 method-changed	DeadCellsMultiplayerMod.ModEntry::hook_boot_update|Void(dc.Hook_Boot/orig_update,dc.Boot,Double)	BE6DF2789890C89E
-method-changed	DeadCellsMultiplayerMod.ModEntry::hook_level_changed|Void(dc.en.Hook_Hero/orig_onLevelChanged,dc.en.Hero,dc.pr.Level)	9ABC99B74DA51F7E
+method-changed	DeadCellsMultiplayerMod.ModEntry::hook_level_changed|Void(dc.en.Hook_Hero/orig_onLevelChanged,dc.en.Hero,dc.pr.Level)	DA0513B3BB27DF63
 method-changed	DeadCellsMultiplayerMod.ModEntry::Hook_ZDoor_onActivate|Void(dc.en.inter.Hook_ZDoor/orig_onActivate,dc.en.inter.ZDoor,dc.en.Hero,Boolean)	74B22BF96AEFC42F
 method-changed	DeadCellsMultiplayerMod.ModEntry::RegisterLocalDoorMarker|Void(String,Int32)	368EC6B407417990
 method-changed	DeadCellsMultiplayerMod.ModEntry::SendHeroCoords|Void()	A2F03AF4015178C7
@@ -1978,9 +1973,9 @@ property-added	NetNode::PositionAdmissions:Int64()	A1996908ED0DE253
 property-added	NetNode::PositionOffers:Int64()	25D28A672F3EEDD8
 property-added	NetNode::PositionSupersessions:Int64()	2B2016BC0032E89D
 property-added	NetNode::PositionWrites:Int64()	C11DABEA357C4FC4
-type-added	NetNode/<CompleteSteamPosition>d__#	E496345D54A990BF
-type-added	NetNode/<CompleteTcpPosition>d__#	70B2198DD3856471
-type-added	TwinCells.Presence.PositionHistory	00DEF20A33556FF8
+type-added	NetNode/<CompleteSteamPosition>d__#	7D33E19F11CDD360
+type-added	NetNode/<CompleteTcpPosition>d__#	1F0FA43D296A0B0C
+type-added	TwinCells.Presence.PositionHistory	DC2986C9E1504EFA
 type-added	TwinCells.Presence.PositionPose	9E7EA9E006426D45
 type-added	TwinCells.Presence.PositionProducer	6787EA776B747B6B
 type-added	TwinCells.Presence.PresenceFrame	B4981B939591010C
@@ -2001,7 +1996,7 @@ method-added	DeadCellsMultiplayerMod.Ghost.KingWeaponSupport/KingWeaponRuntimeFr
 method-added	NetNode::CutPositionHistory|Void()	0371662A12CBAF46
 method-added	NetNode::CutPositionWorld|Void(Boolean)	455BC5F4D1CB7153
 method-added	NetNode::MarkPositionTeleport|Void()	CF7198BA32C2525B
-method-added	NetNode/RemotePlayerState::CutDisplayPosition|Void()	69E5C5F85D3F23ED
+method-added	NetNode/RemotePlayerState::CutDisplayPosition|Void()	441DD3F6F71A7B50
 method-changed	DeadCellsMultiplayerMod.Ghost.KingWeapon::WithKingContext|Void(System.Action)	1A8BCB5B9B706164
 method-changed	DeadCellsMultiplayerMod.Ghost.KingWeaponSupport::WithKingContextCore|Void(dc.en.Hero,dc.en.KingSkin,System.Action)	D7D2565A77981023
 method-changed	DeadCellsMultiplayerMod.Ghost.KingWeaponSupport/KingWeaponRuntimeFrame::ApplyKingSkin|Void(dc.en.KingSkin,dc.en.Hero)	5BF143AFAA6DF9BF
@@ -2017,13 +2012,13 @@ method-added	NetNode::get_PairedPositionGeneration|Int64()	44C5B9032C018D04
 property-added	NetNode::PairedPositionGeneration:Int64()	5AA7FC3E5D6717C2
 type-changed	DeadCellsMultiplayerMod.Ghost.KingWeaponSupport/KingWeaponRuntimeFrame	FE6D8D70CC701E20
 field-added	NetNode::_handlingPosition:TwinCells.Network.ReceiveInbox/Item	C66FE83035C8ECFB
-method-added	NetNode::AdmitTransportLine|System.Threading.Tasks.ValueTask(TwinCells.Network.ReceiveInbox,String,Int64,Int64,System.Nullable`1<Int32>,Object)	8C7FCFB12B69F055
+method-added	NetNode::AdmitTransportLine|System.Threading.Tasks.ValueTask(TwinCells.Network.ReceiveInbox,String,Int64,Int64,System.Nullable`1<Int32>,Object)	071BCE2DFDFC618E
 method-added	NetNode::DispatchReceivedLine|System.Threading.Tasks.ValueTask(String,Int64,System.Nullable`1<Int32>,Object)	363302CDA7F711CC
 method-added	NetNode::HandleFramedLine|Boolean(TwinCells.Network.ReceiveInbox/Item,System.Nullable`1<Int32>,Object,String&)	E35B464CCADF136F
 method-added	NetNode::HandleStampedPosition|Boolean(TwinCells.Network.ReceiveInbox/Item,System.Nullable`1<Int32>,String&)	BB898DF821364C2A
 method-added	NetNode::HasPositionPrefix|Boolean(String)	9DAAEDB02C58B652
 type-added	TwinCells.Network.ReceiveInbox/HistorySample	08CECC6228C76B6F
-type-added	TwinCells.Network.ReceiveInbox/PoseStamp	CC4E766FCD7B6716
+type-added	TwinCells.Network.ReceiveInbox/PoseStamp	F8C980977F954A87
 field-added	DeadCellsMultiplayerMod.ModEntry/<>O::<#>__DrainNetworkFrame:System.Action	0D1AFD5006A293F6
 # M2 PAIR part 1: personal records, immutable generations and opt-in save routing.
 field-added	<PrivateImplementationDetails>::A625B4C68E2E8C1F01671FD974294C566E81AA16C25CBC68B7E86E5D5B9D691C:<PrivateImplementationDetails>/__StaticArrayInitTypeSize=18	3D2DD1ED179C1CE8
@@ -2032,10 +2027,10 @@ field-added	NetNode::_observedPairHost:UInt64	99AC3DB3ACA0C21F
 method-added	DeadCellsMultiplayerMod.LobbySession::OpenPairLanIdentity|TwinCells.Pairs.LanIdentity()	06D3909721F57A6B
 method-added	NetNode::get_PairCheckpointReady|Boolean()	3AA415DF18ED486B
 method-added	NetNode::VerifiedSteamPair|TwinCells.Pairs.PairIdentity(UInt64,Int32,UInt64,Boolean)	75C7FFAE9473DD3F
-method-changed	DeadCellsMultiplayerMod.LobbySession::ArmMultiplayerSaveGuard|Void()	9B8FA1EA100ADD61
+method-changed	DeadCellsMultiplayerMod.LobbySession::ArmMultiplayerSaveGuard|Void()	AE826176B468BB31
 method-changed	DeadCellsMultiplayerMod.LobbySession::CanClientAcceptContinueLaunchLocked|Boolean(String&)	875E0E17BCE16FFA
 method-changed	DeadCellsMultiplayerMod.LobbySession::CopyOriginalSaveIntoMultiplayerSlot|Boolean(Int32,Int32)	14144E37D01FF133
-method-changed	DeadCellsMultiplayerMod.LobbySession::DisarmMultiplayerSaveGuard|Void()	20B28C6C014220C1
+method-changed	DeadCellsMultiplayerMod.LobbySession::DisarmMultiplayerSaveGuard|Void()	0D6B9FFABF8B5DB4
 method-changed	DeadCellsMultiplayerMod.LobbySession::EnsureCustomModeScreenUser|Boolean(dc.pr.TitleScreen)	C4AC3435CE35A66B
 method-changed	DeadCellsMultiplayerMod.LobbySession::GetCustomGameDataRelativePath|String(System.Nullable`1<Int32>)	1E9DC900D8F09313
 method-changed	DeadCellsMultiplayerMod.LobbySession::GetMultiplayerSaveRelativeFilePath|String(System.Nullable`1<Int32>)	4C2CD2F22AFC69BC
@@ -2046,7 +2041,7 @@ method-changed	DeadCellsMultiplayerMod.LobbySession::OpenSaveMenu|Void(dc.pr.Tit
 method-changed	DeadCellsMultiplayerMod.LobbySession::ReceiveRemoteCoopState|Void(Int32,String,Boolean)	1E3184DD832E9B8E
 method-changed	DeadCellsMultiplayerMod.LobbySession::ResolveCurrentSaveIsCustom|Boolean(dc.pr.TitleScreen)	67FE7930F5B26B87
 method-changed	DeadCellsMultiplayerMod.LobbySession::ResolveSaveSlotNumber|Int32(System.Nullable`1<Int32>)	0F201B40B64B4D88
-method-changed	DeadCellsMultiplayerMod.LobbySession::RunMultiplayerSaveStartupRecovery|Void(Serilog.ILogger)	08643ECFC2FD72AF
+method-changed	DeadCellsMultiplayerMod.LobbySession::RunMultiplayerSaveStartupRecovery|Void(Serilog.ILogger)	498BE374FC58ABA5
 method-changed	DeadCellsMultiplayerMod.LobbySession::SendCoopStateToRemote|Void()	D0EFF36D5E69BCB5
 method-changed	DeadCellsMultiplayerMod.LobbySession::SetCurrentSaveSlot|Void(Int32)	6A75680F742666CE
 method-changed	DeadCellsMultiplayerMod.LobbySession::TrySaveClientWorldBeforeHostAutoExit|Boolean(String)	60CA03C340508F6C
@@ -2064,14 +2059,14 @@ type-added	<PrivateImplementationDetails>/__StaticArrayInitTypeSize=23	B779F3AEC
 type-added	TwinCells.Pairs.HeroFields	DCF85906B4268333
 type-added	TwinCells.Pairs.HeroRecord	F4212B3E07B6A124
 type-added	TwinCells.Pairs.HeroRecord/<>c	8DB42CBE017AF3E2
-type-added	TwinCells.Pairs.LanIdentity	FAF2A1080F80067A
+type-added	TwinCells.Pairs.LanIdentity	BED1681C60B37358
 type-added	TwinCells.Pairs.LanIdentity/Challenge	E7B136A4C9B43CB0
 type-added	TwinCells.Pairs.LanIdentity/LocalFile	27016EBEE547697C
 type-added	TwinCells.Pairs.NativeHero	E50A3330093A4188
 type-added	TwinCells.Pairs.NativeHero/<>o__#	2991FCDA5A2AD655
 type-added	TwinCells.Pairs.PairChoice	3A5AB8EB11A1ED3C
 type-added	TwinCells.Pairs.PairFile	67AE4C98B2C214B6
-type-added	TwinCells.Pairs.PairFiles	A478DBF9ADBA55A5
+type-added	TwinCells.Pairs.PairFiles	F25FD2A01671E9A4
 type-added	TwinCells.Pairs.PairFiles/<>c	1652AECC49EDE92F
 type-added	TwinCells.Pairs.PairIdentity	D11B190249CC4841
 type-added	TwinCells.Pairs.PairManifest	86ABC9C1C52AF0A1
@@ -2083,7 +2078,7 @@ type-added	TwinCells.Pairs.PairRevision	852240486096F118
 type-added	TwinCells.Pairs.PairSession	9480C7C39C8A0260
 type-added	TwinCells.Pairs.PairSession/<>c	873D842ADEC4BE14
 type-added	TwinCells.Pairs.PairSession/<>c__DisplayClass#_0	82CD0438FEA1AA02
-type-added	TwinCells.Pairs.PairStore	5CD274AD86461D17
+type-added	TwinCells.Pairs.PairStore	B99468BA42C9160A
 type-added	TwinCells.Pairs.PairStore/<>c	355B9FF952DDFC21
 type-added	TwinCells.Pairs.PairStore/<>c__DisplayClass#_0	C11DD87BCF82B683
 type-added	TwinCells.Pairs.PairStore/<>O	9F01A8E3004DB96A
@@ -2214,7 +2209,7 @@ method-added	NetNode/<>c__DisplayClass#_1::<StartPair>b__8|Void(TwinCells.Pairs.
 method-added	NetNode/<>c__DisplayClass#_1::<StartPair>b__9|Void(String,Boolean)	D3A414BC4CFE95B4
 method-changed	DeadCellsMultiplayerMod.AdvancedCoop.CoopAdvancedHardening::GetLocalPermanentProgressIds|System.Collections.Generic.List`1<String>()	0CEB24D8233EB1F4
 method-changed	DeadCellsMultiplayerMod.LobbySession::PrepareCoopIdentityForPendingLaunch|Void(DeadCellsMultiplayerMod.PendingLaunchAction)	56EFF0E3AE92C393
-method-changed	DeadCellsMultiplayerMod.LobbySession::ShowClientWaitingMenu|Void(dc.pr.TitleScreen)	59F45B71B0377C90
+method-changed	DeadCellsMultiplayerMod.LobbySession::ShowClientWaitingMenu|Void(dc.pr.TitleScreen)	F4D5DDB63584996B
 method-changed	DeadCellsMultiplayerMod.LobbySession::TryDisconnectWhenReturningToMainMenu|Void()	563C0438DDB49A4B
 method-changed	DeadCellsMultiplayerMod.LobbySession/<>c__DisplayClass#_1::.ctor|Void()	0FE08232DEF686E0
 method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::ConsumeExitTransitionCommits|Void(NetNode,dc.en.Hero,dc.pr.Level)	0E96E580DDBAB896
@@ -2233,16 +2228,16 @@ type-added	NetNode/<>c__DisplayClass#_3	004B67F7B45E08CD
 type-added	NetNode/<>c__DisplayClass#_4	80CC2BF9CA497703
 type-added	NetNode/<>c__DisplayClass#_5	7D0E0BE7BBFEFC88
 type-added	NetNode/<>O	A00360CD0A204321
-type-added	NetNode/PairLink	541D932D42BB2ED0
+type-added	NetNode/PairLink	51D77E483A5BB661
 type-added	TwinCells.Pairs.PairCopy	D6884ABBFB4FB2B7
-type-added	TwinCells.Pairs.PairExchange	B41846B063ABE443
+type-added	TwinCells.Pairs.PairExchange	5007EC90AB2E3271
 type-added	TwinCells.Pairs.PairExchange/<>c	B9597F23A164416A
 type-added	TwinCells.Pairs.PairExchange/<>c__DisplayClass#_0	62BB4606C8FED2BD
 type-added	TwinCells.Pairs.PairExchange/<>c__DisplayClass#_1	0A9474D2CCB16F62
 type-added	TwinCells.Pairs.PairNativeIO/<>c	E15BE265435CA1D4
-type-added	TwinCells.Pairs.PairPartial	DECBF2A45B2B5432
+type-added	TwinCells.Pairs.PairPartial	A3B73415BD1E439D
 type-added	TwinCells.Pairs.PairPartial/Receipt	FAF350146A95948C
-type-added	TwinCells.Pairs.PairProof	A76D722F510B37F0
+type-added	TwinCells.Pairs.PairProof	E017DFEFA412B6A4
 type-added	TwinCells.Pairs.PairStore/<Parents>d__#	80F350B52BAE1055
 type-added	TwinCells.Pairs.PairView	0975876E1D619E9B
 type-added	TwinCells.Pairs.PairWire	78CE87F8FCFDDBDE
@@ -2270,8 +2265,8 @@ method-added	NetNode::get_PairLinked|Boolean()	0F0FEB1D62405FD1
 method-added	NetNode::PairDeclinedByPeer|Void(Object)	3EA6E1590DF12DAB
 method-added	NetNode::SolePairClient|Boolean(Object)	D22568D68C117189
 method-added	NetNode/<>c__DisplayClass#_0::<PairDeclinedByPeer>b__0|Void()	473AEB6693A18289
-method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::.ctor|Void(DeadCellsMultiplayerMod.ModEntry)	4C96096737CB7C6A
-method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::ModCore.Events.Interfaces.Game.Hero.IOnHeroUpdate.OnHeroUpdate|Void(Double)	ACD4CC59AD7F9CAF
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::.ctor|Void(DeadCellsMultiplayerMod.ModEntry)	EE93E7C89A43B1A6
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::ModCore.Events.Interfaces.Game.Hero.IOnHeroUpdate.OnHeroUpdate|Void(Double)	3CBD4E119FC042DF
 method-changed	NetNode::.cctor|Void()	32A33E9C90041E65
 property-added	NetNode::PairFailed:Boolean()	2F90E74E725D9047
 property-added	NetNode::PairLinked:Boolean()	48E719193F40D9CB
@@ -2296,7 +2291,7 @@ asmref-added	MonoMod.RuntimeDetour	22D2E8E37F94FC70
 method-added	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::FindEnsuredMobIndexLocked|Int32(dc.en.Mob)	3589E238E814A5E3
 method-added	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::RegistryMapStampLocked|System.ValueTuple`4<Int64,Int32,Int32,Int32>()	1782E93546E886CB
 method-added	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryUseCachedMobLocked|Boolean(dc.en.Mob,DeadCellsMultiplayerMod.Mobs.MobsSynchronization.TrackedMobAliasCache/Entry,System.ValueTuple`4<Int64,Int32,Int32,Int32>)	8D73E294116ACD26
-method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::.cctor|Void()	3DA089F37DB5210D
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::.cctor|Void()	2364FB46A499EF60
 type-added	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.TrackedMobAliasCache/MapKeys	14638B75CB4C0723
 type-added	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.TrackedMobAliasCache/PatchGeneration	1B51404A99D077DF
 type-added	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.TrackedMobAliasCache/PatchGeneration/<>O	1020878E1707A62F
@@ -2366,8 +2361,7 @@ method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::IsAnyPlayerN
 method-changed	DeadCellsMultiplayerMod.ModEntry::TryGetGhostLogicalPixelPosition|Boolean(DeadCellsMultiplayerMod.Ghost.GhostBase.GhostKing,Double&,Double&)	6898A8B8820907C7
 # M2 NET-motion smooth 1 fix 1. Owner/view handoff, replacement sprite and world head.
 field-added	DeadCellsMultiplayerMod.Ghost.GhostBase.GhostKing::MotionSprite:IntPtr	6D2EE7F431173EA0
-method-added	DeadCellsMultiplayerMod.ModEntry::PlaceMotionSprite|Void(NetNode,Int32,DeadCellsMultiplayerMod.Ghost.GhostBase.GhostKing,Int64,Double,Double,Double,Boolean,Boolean,Boolean)	8E8DD0EBF4290A64
-method-added	NetNode::PresentPosition|Int64(Int32,Int64,Boolean,Double,Double,Double,System.Func`3<Int32,Int32,Boolean>,Boolean,Boolean,Double&,Double&,Double&,Boolean)	D31AAA871D8DD675
+method-added	DeadCellsMultiplayerMod.ModEntry::PlaceMotionSprite|Void(NetNode,Int32,DeadCellsMultiplayerMod.Ghost.GhostBase.GhostKing,Int64,Double,Double,Double,Boolean,Boolean,Boolean)	79FD99CCC63F7904
 method-changed	DeadCellsMultiplayerMod.KingHead.Kinghead::init|Void(dc.pr.Level,dc.h2d.Object,HaxeProxy.Runtime.Ref`1<Boolean>)	05A39276928B5FAE
 # M2 NET-motion smooth 1 fix 2. Optional horizontal velocity changes for presentation.
 field-added	NetNode::_horizontalEdges:TwinCells.Presence.HorizontalMotionEdges	F197A11C4674FD6C
@@ -2390,7 +2384,7 @@ method-added	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::C
 method-added	NetNode::ApplyPairLine|Void(String,Object)	562F50C8A1EB8C86
 method-added	NetNode::get_PairLock|Object()	4CB4057E55D06274
 method-added	NetNode::IsPairLine|Boolean(String)	31C7CAAD7BB12109
-method-added	NetNode::RetirePair|Void(Object,Boolean)	962B4336122CB464
+method-added	NetNode::RetirePair|Void(Object,Boolean)	136B0178D5E542F9
 method-added	NetNode/<>c__DisplayClass#_0::<ApplyPairLine>b__0|Void(TwinCells.Pairs.PairExchange)	15DFB8E9E379D55F
 method-added	NetNode/<>c__DisplayClass#_1::<ApplyPairLine>b__1|Void()	C03449FB37497C98
 property-added	NetNode::PairLock:Object()	5C6557112CFBBDB2
@@ -2403,7 +2397,7 @@ field-added	NetNode::_pairWelcomeFramed:Boolean	DEEA01D219D59DE0
 method-added	DeadCellsMultiplayerMod.LobbySession/<>c__DisplayClass#_0::<ShowClientWaitingMenu>b__3|Void()	3EF316E4CF1EE63B
 method-added	DeadCellsMultiplayerMod.LobbySession/<>c__DisplayClass#_0::<ShowHostStatusMenu>b__7|Void()	4C414994D6A74ACD
 method-added	DeadCellsMultiplayerMod.LobbySession::DrawPairOfferNotice|Void()	7F453B30AE0D0D9C
-method-added	NetNode/<>c__DisplayClass#_0::<PairAtTitle>b__0|Void(TwinCells.Pairs.PairExchange)	2F35E6B004E0EABC
+method-added	NetNode/<>c__DisplayClass#_0::<PairAtTitle>b__0|Void(TwinCells.Pairs.PairExchange)	F65612473BEBD972
 method-added	NetNode/<>c__DisplayClass#_0::<SetPairBoundary>b__0|Void(TwinCells.Pairs.PairExchange)	D363990790E43365
 method-added	NetNode::AdvancePairAdmission|Void()	8D7A7290C536C1CD
 method-added	NetNode::CapturePairDoorLink|NetNode/PairLink()	7B4B7ADDE2162033
@@ -2432,10 +2426,8 @@ method-added	DeadCellsMultiplayerMod.MultiplayerSettingsData::get_CoopDifficulty
 method-added	DeadCellsMultiplayerMod.MultiplayerSettingsData::set_CoopDifficulty|Void(String)	2749294D18A42ABF
 method-added	DeadCellsMultiplayerMod.MultiplayerSettingsStorage::get_CoopDifficultyPreference|TwinCells.Difficulty.CoopDifficulty()	DECDC6C379F98D30
 method-changed	DeadCellsMultiplayerMod.LobbySession::BuildHostRunLaunchDescriptor|DeadCellsMultiplayerMod.PortableCore.RunLaunchDescriptor(Int32,Int32,String,String)	BB3D2DE5B0A531CE
-method-changed	DeadCellsMultiplayerMod.LobbySession::ReceiveRunLaunchCommitPayload|Void(String)	D28F801745A452CB
+method-changed	DeadCellsMultiplayerMod.LobbySession::ReceiveRunLaunchCommitPayload|Void(String)	85453BF85BBFFCC3
 method-changed	DeadCellsMultiplayerMod.LobbySession::StartHostServerOnly|Void(Boolean)	EBCB5E60566306BC
-method-changed	DeadCellsMultiplayerMod.LobbySession::StartNetwork|Void(NetRole,dc.pr.TitleScreen)	6851C652DC01A907
-method-changed	DeadCellsMultiplayerMod.LobbySession::TryAutoStartPendingLaunch|Void(dc.pr.TitleScreen)	52DDCFE43DF3ACA7
 method-changed	DeadCellsMultiplayerMod.Mobs.Bosses.BossHpScaling::ScaleForMultiplayer|Void(dc.en.Mob)	482CDFA3FD601076
 method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ApplyAuthoritativeLifeState|Void(dc.en.Mob,Int32,Int32)	B2631A4DF20FBA65
 method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ApplyHpMultiplierToTrackedMobs|Void()	00933675B4725907
@@ -2444,10 +2436,10 @@ method-changed	DeadCellsMultiplayerMod.UI.SettingsUI::AddMobsSettingsWidgets|Voi
 property-added	DeadCellsMultiplayerMod.MultiplayerSettingsData::CoopDifficulty:String()	1574152BC7D7A19A
 property-added	DeadCellsMultiplayerMod.MultiplayerSettingsStorage::CoopDifficultyPreference:TwinCells.Difficulty.CoopDifficulty()	11C00D0D15BB5756
 type-added	TwinCells.Difficulty.CoopDifficulty	636A75ADF24FF27A
-type-added	TwinCells.Difficulty.CoopDifficultyHooks	39617F00330CF4E5
+type-added	TwinCells.Difficulty.CoopDifficultyHooks	0BD6273FB8200E9D
 type-added	TwinCells.Difficulty.CoopDifficultyHooks/<>c	50F9513F022A14CC
-type-added	TwinCells.Difficulty.CoopDifficultyHooks/<>c__DisplayClass#_0	C3DB55C867047742
-type-added	TwinCells.Difficulty.CoopDifficultyHooks/<>O	211D913E94D439C5
+type-added	TwinCells.Difficulty.CoopDifficultyHooks/<>c__DisplayClass#_0	141DE80EAC98B264
+type-added	TwinCells.Difficulty.CoopDifficultyHooks/<>O	B0F5590C391FF4AB
 type-added	TwinCells.Difficulty.CoopDifficultyInstall	F8635E4C98CF9517
 type-added	TwinCells.Difficulty.CoopDifficultyRules	F650A828533F7CC9
 type-added	TwinCells.Difficulty.CoopDifficultyRules/LifeScaleState	A8B043673A99CE4E
@@ -2462,7 +2454,7 @@ type-added	TwinCells.Difficulty.CoopDifficultyHooks/DamageCall	69CC7E42DE5D8F97
 type-added	TwinCells.Difficulty.CoopDifficultyHooks/Health	AE5D2264066448B4
 type-added	TwinCells.Difficulty.CoopDifficultyHooks/InitCall	DADC0FDF1CEE4778
 type-added	TwinCells.Difficulty.CoopDifficultyHooks/InitLifeCall	8FC711714D754BFF
-type-added	TwinCells.Difficulty.CoopDifficultyHooks/NativeLifeWriter	C3A6C9B7460CD52D
+type-added	TwinCells.Difficulty.CoopDifficultyHooks/NativeLifeWriter	98CE9E0AA29318AD
 type-added	TwinCells.Difficulty.CoopDifficultyHooks/RelativeLifeCallback	F0FC1692756AE597
 type-added	TwinCells.Difficulty.CoopDifficultyHooks/TrackedLife	A1C3CC495FA1C29F
 
@@ -2513,7 +2505,7 @@ method-added	DeadCellsMultiplayerMod.PortableCore.RunLaunchDescriptor::get_CoopD
 method-added	DeadCellsMultiplayerMod.PortableCore.RunLaunchDescriptor::get_CoopMode|Int32()	BE9B1689D924BE0A
 method-added	DeadCellsMultiplayerMod.PortableCore.RunLaunchDescriptor::set_CoopDifficulty|Void(Int32)	09FE03FA0F09D506
 method-added	DeadCellsMultiplayerMod.PortableCore.RunLaunchDescriptor::set_CoopMode|Void(Int32)	F8F3EE2CAF7FD28F
-method-added	DeadCellsMultiplayerMod.RunLaunchCoordinator::CreateOrReuseHostDescriptor|DeadCellsMultiplayerMod.PortableCore.RunLaunchDescriptor(Int32,Int32,String,String,System.Nullable`1<Double>,Int32,Int32,UInt64,Int32,Int32,Int32,Int32,Int32,Int32,String,String,UInt64,String)	BFB34EF5AA9F282D
+method-added	DeadCellsMultiplayerMod.RunLaunchCoordinator::CreateOrReuseHostDescriptor|DeadCellsMultiplayerMod.PortableCore.RunLaunchDescriptor(Int32,Int32,String,String,System.Nullable`1<Double>,Int32,Int32,UInt64,Int32,Int32,Int32,Int32,Int32,Int32,String,String,UInt64,String)	620D03D64E76062F
 method-added	NetNode::AcknowledgeDifficultyOptions|Boolean(Int32)	722E385BEA5AE542
 method-added	NetNode::get_DifficultyNoticeRevision|Int32()	C659F60CD848F1BF
 method-added	NetNode::get_PairPlayPending|Boolean()	8D758965685F9A06
@@ -2584,11 +2576,11 @@ field-added	DeadCellsMultiplayerMod.PortableCore.RunLaunchDescriptor::NewGameKin
 field-added	NetNode/<>c__DisplayClass#_1::<>9__16:System.Action	88619EA7D8D66EA3
 field-added	NetNode::RunCommitPrefix:String	A6337B5AAD607937
 field-added	NetNode::_framedRunSequence:Int32	F19296910026650D
-method-added	DeadCellsMultiplayerMod.GameDataSync::ClearRemoteRoomAuthorityLocked|Void()	61D6E6E489AC92E9
+method-added	DeadCellsMultiplayerMod.GameDataSync::ClearRemoteRoomAuthorityLocked|Void()	924F911A32ED401C
 method-added	DeadCellsMultiplayerMod.GameDataSync::ClearRemoteRoomAuthority|Void(NetNode)	66633953012B602F
 method-added	NetNode/<>c__DisplayClass#_1::<StartPair>b__16|Void()	15E591F7051E7F5C
 method-added	NetNode::ClearHostRoomAuthorityLocked|Void()	9393522E8FB26EF0
-method-added	NetNode::ObserveRunRoomBoundary|Void(String)	ED461A48792DCC26
+method-added	NetNode::ObserveRunRoomBoundary|Void(String)	82EAB7B4C5D82A6C
 method-added	NetNode::OnPairWorldChanged|Void(NetNode/PairLink)	F903592931421369
 method-removed	NetNode::ClearCachedGeneratedLevelStateForRestart|Void()	-
 
@@ -2598,7 +2590,7 @@ method-added	NetNode::SendQueuedTcpLine|System.Threading.Tasks.Task(NetNode/Clie
 
 # M2 Castle: transactional client graph import and its once-per-payload diagnostic.
 field-added	DeadCellsMultiplayerMod.GameDataSync/LevelGraphSync::DoorDiagnosticLogged:Int32	DE10A9F6D3756776
-type-added	DeadCellsMultiplayerMod.GameDataSync/GraphImport	3D97EC531D66DD02
+type-added	DeadCellsMultiplayerMod.GameDataSync/GraphImport	7630E12565CD7E08
 method-added	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ReportMobShaders|Void()	49DC4900222A8E4D
 type-added	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization/ClientMobDraw/MaterialCache	4414E4ECAC46D814
 type-added	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization/ClientMobDraw/MaterialCache/<>O	B8889F46320AC147
@@ -2632,7 +2624,7 @@ method-added	DeadCellsMultiplayerMod.ModEntry::ObserveLevelGraph|DeadCellsMultip
 method-added	DeadCellsMultiplayerMod.ModEntry::TickLevelLoad|Void(DeadCellsMultiplayerMod.ModEntry/LevelLoad)	CD23ACE4B238A935
 method-added	NetNode/ExitTransitionCommit::get_ReceivedAtTick|Int64()	59040EC90DD2668A
 method-added	NetNode/ExitTransitionCommit::set_ReceivedAtTick|Void(Int64)	15425EFC05B30238
-method-changed	DeadCellsMultiplayerMod.LobbySession::CommitHostRunLaunchFromHook|DeadCellsMultiplayerMod.PortableCore.RunLaunchDescriptor(Int32,Int32,String,String)	35C3BDC9783CDE5D
+method-changed	DeadCellsMultiplayerMod.LobbySession::CommitHostRunLaunchFromHook|DeadCellsMultiplayerMod.PortableCore.RunLaunchDescriptor(Int32,Int32,String,String)	C03EC200ECCCA0BD
 method-changed	DeadCellsMultiplayerMod.ModEntry::Hook_Game_activateSubLevel|Void(dc.pr.Hook_Game/orig_activateSubLevel,dc.pr.Game,dc.level.LevelMap,System.Nullable`1<Int32>,HaxeProxy.Runtime.Ref`1<Boolean>,HaxeProxy.Runtime.Ref`1<Boolean>)	2544757865BACC26
 method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::TriggerExitTransition|Void(dc.Entity,dc.en.Hero,System.Action)	2A9E605D2C6F0E57
 method-changed	NetNode::TryParseExitCommitPayload|Boolean(String,NetNode/ExitTransitionCommit&)	1F25EA13C3EDA581
@@ -2704,7 +2696,7 @@ type-changed	DeadCellsMultiplayerMod.GameDataSync/<>o__#	AAED74ED25A3E1D8
 field-added	DeadCellsMultiplayerMod.ModEntry::_clientLevelReadAheadHooks:Boolean	B6D40ADA18D6321A
 field-added	DeadCellsMultiplayerMod.ModEntry::_readAheadCine:IntPtr	0C0B7709A471DF9F
 method-added	DeadCellsMultiplayerMod.ModEntry::PrepareLevelAssets|TwinCells.Loading.LevelAssetReadAhead/Job(String,dc.level.LevelMap)	A6241C0A7C68A8D7
-method-added	DeadCellsMultiplayerMod.ModEntry::SetClientLevelReadAheadHooks|Void(Boolean)	72316C394CDCB44D
+method-added	DeadCellsMultiplayerMod.ModEntry::SetClientLevelReadAheadHooks|Void(Boolean)	3E825BE6B5D8F055
 method-changed	DeadCellsMultiplayerMod.ModEntry::StartClientCore|Void(System.Action)	B54E9EAE410D00C1
 method-removed	DeadCellsMultiplayerMod.GameDataSync::CaptureExistingRoomNodesByUid|System.Collections.Generic.Dictionary`2<String,dc.level.RoomNode>(dc.level.LevelStruct)	-
 
@@ -2809,7 +2801,7 @@ method-added	DeadCellsMultiplayerMod.ModEntry::ReleaseSessionOwner|Void(Boolean)
 method-added	DeadCellsMultiplayerMod.ModEntry::StartNetworkNode|Void(NetRole,System.Action)	7EE244F1E8AF5491
 method-added	DeadCellsMultiplayerMod.ModEntry/<>c::<ReleaseSessionOwner>b__#_0|Void()	70B40E61F7CF35A1
 method-changed	DeadCellsMultiplayerMod.LobbySession::ResetOriginalMainMenuUiState|Void()	0E23F2A3C1976AFC
-method-changed	DeadCellsMultiplayerMod.LobbySession::ShowConnectionMenu|Void(dc.pr.TitleScreen,NetRole)	AF90B050F0A64791
+method-changed	DeadCellsMultiplayerMod.LobbySession::ShowConnectionMenu|Void(dc.pr.TitleScreen,NetRole)	1FC8B477990E8B79
 method-changed	DeadCellsMultiplayerMod.ModEntry::StopNetworkFromMenu|Void()	1E7DD111F61D69E1
 method-removed	DeadCellsMultiplayerMod.LobbySession/<>c::<SetRole>b__#_0|Void()	-
 type-added	DeadCellsMultiplayerMod.LobbySession/SessionExit	DB3A0B926EA2C9EF
@@ -2845,14 +2837,14 @@ field-removed	NetNode/<ConnectWithRetrySteamBridgeAsync>d__#::<connected>5__4:Bo
 method-added	DeadCellsMultiplayerMod.GameDataSync/<>c__DisplayClass#_0::<TriggerRemoteDeath>b__0|Void()	AE0C3F08A4960C55
 method-added	DeadCellsMultiplayerMod.LobbySession::ApplySteamJoinResult|Void(Int32,dc.pr.TitleScreen,Boolean,DeadCellsMultiplayerMod.SteamConnect/JoinLobbyResult,Boolean)	93BFAAE315923A03
 method-added	DeadCellsMultiplayerMod.LobbySession::ClientLoadingLocked|Boolean()	6E4DBCCE15ADE4F3
-method-added	DeadCellsMultiplayerMod.LobbySession::FinishSteamJoin|Void(dc.pr.TitleScreen,Boolean,DeadCellsMultiplayerMod.SteamConnect/JoinLobbyResult,Boolean)	DCF1E20C4A3EDD10
-method-added	DeadCellsMultiplayerMod.LobbySession::NotifyClientLaunchQueued|Void(Int32,Boolean)	12D96B73D2A9F3FB
+method-added	DeadCellsMultiplayerMod.LobbySession::FinishSteamJoin|Void(dc.pr.TitleScreen,Boolean,DeadCellsMultiplayerMod.SteamConnect/JoinLobbyResult,Boolean)	81072A1B8A01DC54
+method-added	DeadCellsMultiplayerMod.LobbySession::NotifyClientLaunchQueued|Void(Int32,Boolean)	C2FED7CEC63BC199
 method-added	DeadCellsMultiplayerMod.LobbySession::OnClientLaunchTransition|Void(dc.Hook_Main/orig_transition,dc.Main,System.Nullable`1<Int32>,HaxeProxy.Runtime.HlFunc`1<dc.libs.Process>,HaxeProxy.Runtime.Ref`1<Boolean>,System.Nullable`1<Double>,Hashlink.Virtuals.virtual_bossRuneActivated_gameTimeS_level_)	1C4589D2ACAB7E21
 method-added	DeadCellsMultiplayerMod.LobbySession::OnClientTitleClose|Void(dc.pr.Hook_TitleScreen/orig_close,dc.pr.TitleScreen,HaxeProxy.Runtime.HlAction)	E69D002CA47288F5
 method-added	DeadCellsMultiplayerMod.LobbySession/<>c__DisplayClass#_0::<FinishSteamJoin>b__0|Void()	FC77B6BF1C028A46
 method-added	DeadCellsMultiplayerMod.LobbySession/<>c__DisplayClass#_0::<FinishSteamJoin>b__1|Void()	FC77B6BF1C028A46
 method-added	DeadCellsMultiplayerMod.LobbySession/<>c__DisplayClass#_0::<FinishSteamJoin>b__2|Void()	FC77B6BF1C028A46
-method-added	DeadCellsMultiplayerMod.LobbySession/<>c__DisplayClass#_0::<OnClientTitleClose>b__0|Void()	EFEF0EA6B75F39F5
+method-added	DeadCellsMultiplayerMod.LobbySession/<>c__DisplayClass#_0::<OnClientTitleClose>b__0|Void()	111D242BE48378C2
 method-added	DeadCellsMultiplayerMod.MainThreadPump::EnqueueClientApplication|Void(NetNode,String,System.Action)	AF57604F2D554678
 method-added	NetNode::EnforceClientHandshakeTimeout|System.Threading.Tasks.Task(System.Threading.CancellationTokenSource,System.Threading.CancellationToken)	CBCF2A5FF47F494A
 method-added	NetNode::IsLiveClientOwner|Boolean()	21ABE50E4A54870D
@@ -2904,7 +2896,7 @@ method-removed	DeadCellsMultiplayerMod.GameDataSync::RestoreLocalSerializerSyncI
 type-removed	DeadCellsMultiplayerMod.GameDataSync/LocalSerializerSaveScope	-
 field-added	DeadCellsMultiplayerMod.Interaction.InteractionSync::_sequenceConnection:NetNode	930863A3B0989D05
 field-added	NetNode::_interactionSequences:System.ValueTuple`2<NetNode/InteractionSequence,NetNode/InteractionSequence>[]	0DC48626BFF085A2
-method-added	DeadCellsMultiplayerMod.Interaction.InteractionSync::UseSequenceConnection|Void(NetNode)	965D6FCEC4A687E1
+method-added	DeadCellsMultiplayerMod.Interaction.InteractionSync::UseSequenceConnection|Void(NetNode)	908A144A6C425FEA
 method-added	NetNode::ProjectInteractionSequenceLocked|Int64(Int32,Int64,Boolean)	1BAFE5E639603628
 method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::ApplyRemoteElevatorEvents|Void(System.Collections.Generic.List`1<DeadCellsMultiplayerMod.Interaction.InterElevatorEvent>)	7677A02AE9CBE1A2
 method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::ApplyRemotePressurePlateEvents|Void(System.Collections.Generic.List`1<DeadCellsMultiplayerMod.Interaction.InterPressurePlateEvent>)	089D9146CCCE8B20
@@ -2933,8 +2925,8 @@ field-added	NetNode/ClientConnection::BranchSupport:Boolean	CC987956FDDE954A
 field-added	NetNode/SteamClientConnection::BranchSupport:Boolean	CC987956FDDE954A
 field-removed	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c__DisplayClass#_0::levelId:String	-
 method-added	DeadCellsMultiplayerMod.Interaction.InteractionSync::BroadcastLatchedButtons|Void(NetNode,dc.pr.Level,System.Collections.Generic.IReadOnlyList`1<dc.en.inter.button.Button>,DeadCellsMultiplayerMod.Interaction.InteractionRoom)	9BB2559E3DA6A467
-method-added	DeadCellsMultiplayerMod.Interaction.InteractionSync::BroadcastLatchedTeleports|Void(NetNode,dc.pr.Level,DeadCellsMultiplayerMod.Interaction.InteractionRoom)	6751CFD238336D22
-method-added	DeadCellsMultiplayerMod.Interaction.InteractionSync::BroadcastLatchedVineLadders|Void(NetNode,dc.pr.Level,DeadCellsMultiplayerMod.Interaction.InteractionRoom)	C04434EA13EC0607
+method-added	DeadCellsMultiplayerMod.Interaction.InteractionSync::BroadcastLatchedTeleports|Void(NetNode,dc.pr.Level,DeadCellsMultiplayerMod.Interaction.InteractionRoom)	8C8A161AF2ACE445
+method-added	DeadCellsMultiplayerMod.Interaction.InteractionSync::BroadcastLatchedVineLadders|Void(NetNode,dc.pr.Level,DeadCellsMultiplayerMod.Interaction.InteractionRoom)	7A11DE9DA134AE2E
 method-added	DeadCellsMultiplayerMod.Interaction.InteractionSync::IsInteractionEventForCurrentLevel|Boolean(String,System.Nullable`1<Int32>)	0243027F0D1A3354
 method-added	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c__DisplayClass#_0::<TrySendTeleportEvent>b__0|Void(Double,Double)	7C8745B516C06AFE
 method-added	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c__DisplayClass#_0::<TrySendVineLadderEvent>b__0|Void(Double,Double)	FA078F25E19BFABF
@@ -2985,7 +2977,7 @@ method-added	NetNode::SupportsInteractionBranch|Boolean(System.Nullable`1<Int32>
 method-added	NetNode::TryParseInterActivation|Boolean(System.ReadOnlySpan`1<Char>,System.Nullable`1<Int32>,Boolean,System.ValueTuple`6<Int32,Double,Double,Int64,String,System.Nullable`1<Int32>>&)	0F6BE143A509DE82
 method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::ApplyRemoteBossRuneUpdateCells|Void(System.Collections.Generic.List`1<DeadCellsMultiplayerMod.Interaction.InterBossRuneUpdateCellsEvent>)	7800F4ADDB449C46
 method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::ApplyRemoteBreakableGroundEvents|Void(System.Collections.Generic.List`1<DeadCellsMultiplayerMod.Interaction.InterBreakableGroundEvent>)	5842976727EBE923
-method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::ApplyRemoteElevatorStateEvents|Void(System.Collections.Generic.List`1<DeadCellsMultiplayerMod.Interaction.InterElevatorStateEvent>)	3E8BDFBD701E6F55
+method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::ApplyRemoteElevatorStateEvents|Void(System.Collections.Generic.List`1<DeadCellsMultiplayerMod.Interaction.InterElevatorStateEvent>)	E529E04A67F201FD
 method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::ApplyRemotePortalEvents|Void(System.Collections.Generic.List`1<DeadCellsMultiplayerMod.Interaction.InterPortalEvent>)	1023CDBAD7EB0DBA
 method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::ApplyRemoteTeleportEvents|Void(System.Collections.Generic.List`1<DeadCellsMultiplayerMod.Interaction.InterTeleportEvent>)	BD45B73A4392A84E
 method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::ApplyRemoteTreasureChestEvents|Void(System.Collections.Generic.List`1<DeadCellsMultiplayerMod.Interaction.InterTreasureChestEvent>)	9820B1D951CB2171
@@ -3001,7 +2993,6 @@ method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::TrySendPorta
 method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::TrySendTeleportEvent|Void(dc.en.inter.Teleport)	01E68A4B19B8EF62
 method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::TrySendTreasureChestEvent|Void(dc.en.inter.TreasureChest)	AD2D72CF07E20924
 method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::TrySendVineLadderEvent|Void(dc.en.inter.VineLadder)	1F7D42E1B75EC4F9
-method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c__DisplayClass#_0::.ctor|Void()	D59411E9A53254DE
 method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c__DisplayClass#_0::<BroadcastLatchedButtons>b__2|Void(Double,Double)	692AB5BEB27E14CF
 method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c__DisplayClass#_0::<BroadcastLatchedTeleports>b__1|Void(Double,Double)	1624C89498B1ABDF
 method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c__DisplayClass#_0::<BroadcastLatchedVineLadders>b__1|Void(Double,Double)	A6D368AAC6A5AC0B
@@ -3057,7 +3048,6 @@ property-added	DeadCellsMultiplayerMod.Interaction.InterTreasureChestEvent::Bran
 property-added	DeadCellsMultiplayerMod.Interaction.InterVineLadderEvent::Branch:System.Nullable`1<Int32>()	29E1B0A501CEF39E
 property-added	NetNode::HasSentInteractionRoom:Boolean()	BB777E679D272052
 type-added	DeadCellsMultiplayerMod.Interaction.InteractionRoom	14E18EBAE88C2FAD
-type-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c__DisplayClass#_0	29B9F0AD98D40EA8
 field-added	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::_downedExitFollowBranch:System.Nullable`1<Int32>	76082B5FD0A0274A
 field-added	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync/PlayerExitState::Branch:System.Nullable`1<Int32>	A7CCE867289B78CE
 field-added	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync/PlayerExitState::InParentRoom:Boolean	253A09915AC93240
@@ -3075,7 +3065,7 @@ method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync:
 method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::TryDelayedDownedExitFollow|Void(dc.en.Hero,dc.pr.Level,NetNode)	25413C5BF7AEAD98
 method-changed	NetNode::BuildExitCommitLine|String(NetNode/ExitTransitionCommit)	36E4D1D358DD5AEC
 method-changed	NetNode::BuildExitReadyLine|String(NetNode/ExitReadyState)	19A92837FF1DE681
-method-changed	NetNode::SendExitReady|Void(Int32,Int32,Boolean,Boolean,Boolean,Boolean,String)	3437EBB20273DE14
+method-changed	NetNode::SendExitReady|Void(Int32,Int32,Boolean,Boolean,Boolean,Boolean,String)	D99428C83AC745AF
 method-changed	NetNode::SendExitTransitionCommit|Void(Int64,Int32,Int32,String,String)	04A2F9235E87C202
 method-changed	NetNode::TryParseExitReadyPayload|Boolean(String,System.Nullable`1<Int32>,Boolean,NetNode/ExitReadyState&)	9194FEB8048B6D1B
 method-changed	NetNode/ExitReadyState::.ctor|Void(Int32,Int32,Int32,Boolean,Boolean,Boolean,Boolean,String)	64BB5ED7043F1096
@@ -3088,7 +3078,7 @@ field-added	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync/<>c
 field-added	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync/<>c__DisplayClass#_0::pressed:Boolean	DA428C0448589E6A
 field-added	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync/<>c__DisplayClass#_0::self:dc.en.inter.ZDoor	1617E9E591953D8B
 field-added	NetNode::_lastChestLevelId:String	B125964C58CC60CE
-field-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c__DisplayClass#_0::door:dc.en.inter.Door	5FCD7CA59D002734
+field-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c__DisplayClass#_0::door:dc.en.inter.Door	959A3F61EDE5D43C
 field-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync/<>c__DisplayClass#_0::by:dc.en.Hero	3E82D19ABE83FCA2
 field-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync/<>c__DisplayClass#_0::door:dc.en.inter.door.BossRushDoor	2DF6B495A9AB20C8
 field-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync/<>c__DisplayClass#_0::exit:dc.en.inter.Exit	3A93736EFF7F2241
@@ -3110,17 +3100,15 @@ method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::TryReadBoole
 method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::DeadCellsMultiplayerMod.Interface.ModuleInitializing.IOnAdvancedModuleInitializing.OnAdvancedModuleInitializing|Void(DeadCellsMultiplayerMod.ModEntry)	E2202FBC91576846
 method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::IsAvailableExitTarget|Boolean(dc.Entity)	5F6752F3F59932AF
 method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::IsSupportedExitTarget|Boolean(dc.Entity)	822495DEAD61E743
-method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::ResetLevelState|Void(dc.pr.Level)	BE0DBF61E0D39F1C
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::ResetLevelState|Void(dc.pr.Level)	BB756EC0F40F69AD
 method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::ResolveExitDestinationLevelId|String(dc.Entity)	5C51C67D1D3548F0
 method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::TryPrecommitBossRushEntranceSeed|Void(dc.en.inter.door.BossRushDoor,dc.en.Hero)	004B73EC26EECDD9
-method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync/<>c__DisplayClass#_0::.ctor|Void()	0C4A93E0D592FA79
 method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync/<>c__DisplayClass#_0::<ResolveExitDestinationLevelId>b__0|String()	54E2D4AE2A66D2B3
 method-removed	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c__DisplayClass#_0::<GetAuthoritativeDoorState>b__0|Boolean()	-
 method-removed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync/<>c__DisplayClass#_0::<TryPrecommitBossRushEntranceSeed>b__2|String()	-
 method-removed	NetNode::TryParseInterTreasureChestPayload|Boolean(String,DeadCellsMultiplayerMod.Interaction.InterTreasureChestEvent&)	-
 type-added	DeadCellsMultiplayerMod.Interaction.BranchMapIdentity	5AD01008651C0854
 type-added	DeadCellsMultiplayerMod.Interaction.BranchMapIdentity/<>c	DFF5C0038150F52D
-type-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync/<>c__DisplayClass#_0	99CB21BAADB71848
 field-added	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync/<>c__DisplayClass#_0::orig:dc.en.inter.Hook_EntranceTeleporter/orig_onActivate	23602F62870556F9
 field-added	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync/<>c__DisplayClass#_0::self:dc.en.inter.EntranceTeleporter	E4CE965CC29AB3AE
 field-added	NetNode::_fixtureFrames:System.Collections.Generic.Dictionary`2<System.ValueTuple`7<String,Int64,Int64,Int32,String,Boolean,System.Nullable`1<Int32>>,String>	C6A8C64D9400B7C1
@@ -3156,7 +3144,7 @@ method-added	DeadCellsMultiplayerMod.RunLaunchCoordinator::GetDisplacingHostSequ
 method-added	DeadCellsMultiplayerMod.RunLaunchCoordinator::KeepDisplacedRunLocked|Void(DeadCellsMultiplayerMod.RunLaunchCoordinator/DisplacedRun,Int32)	A57AE1E7F8E5BA42
 method-added	DeadCellsMultiplayerMod.RunLaunchCoordinator::ResumeDisplacedRunLocked|DeadCellsMultiplayerMod.RunLaunchCoordinator/DisplacedRun(Int32,String)	BD9417DBA1E44F90
 method-added	NetNode::RestoreDisplacedHostRunLaunch|Void(Int32)	2CE8AD3E3B503BD9
-method-changed	DeadCellsMultiplayerMod.LobbySession::PrecommitHostBossRushRunSeed|Boolean(String,Int32,Int32,Int32&,Int32&)	588FBAB8DEC19CFD
+method-changed	DeadCellsMultiplayerMod.LobbySession::PrecommitHostBossRushRunSeed|Boolean(String,Int32,Int32,Int32&,Int32&)	FE6A9485B5FEA9E7
 method-changed	DeadCellsMultiplayerMod.PortableCore.CoopSessionStateMachine::.cctor|Void()	46218B75367E30F9
 method-changed	DeadCellsMultiplayerMod.RunLaunchCoordinator::CancelHostLaunch|DeadCellsMultiplayerMod.PortableCore.RunLaunchCancel(Int32,String)	12B38F0E2900628C
 method-changed	DeadCellsMultiplayerMod.RunLaunchCoordinator::MarkLocalLoading|Void(Int32,String)	EA6FB9D6627F9B87
@@ -3167,7 +3155,6 @@ type-added	DeadCellsMultiplayerMod.RunLaunchCoordinator/DisplacedRun	8EBADF9AF9C
 # M2 INT8 fix 1. Guest-coordinated restart, transfer retirement, Steam failure UI and chest routing.
 field-added	DeadCellsMultiplayerMod.Interaction.InteractionSync::WatchChestMapWrites:System.Lazy`1<Boolean>	8DC36B72A32C7C49
 field-added	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c::<>9__#_0:dc.pr.Hook_Level/hook_init	CEFED098A765E1B8
-field-added	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c::<>9__#_1:dc.pr.Hook_Level/hook_onDispose	C7CD6CB40C07FE06
 field-added	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c::<>9__#_10:dc.level.gen.mapbuilder.Hook_TumulusMapBuilder/hook_buildMap	304F0B9B49DFDB72
 field-added	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c::<>9__#_2:dc.pr.Hook_Level/hook_unserializeInit	F675AFB55439E968
 field-added	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c::<>9__#_3:dc.pr.Hook_Level/hook_unserialize	D6B046FDB0B40AC7
@@ -3184,10 +3171,9 @@ field-added	NetNode/<>c__DisplayClass#_0::packet:TwinCells.Restart.RestartPacket
 field-removed	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c::<>9__#_0:System.Action`2<Double,Double>	-
 method-added	DeadCellsMultiplayerMod.Interaction.InteractionSync::ChestRoomUnserialize|Void(dc.level.Hook_Room/orig_unserialize,dc.level.Room,dc.hxbit.Serializer)	2309B640317D8F7C
 method-added	DeadCellsMultiplayerMod.Interaction.InteractionSync::get_ChestMapWritesObserved|Boolean()	E0C23A2B295F00E7
-method-added	DeadCellsMultiplayerMod.Interaction.InteractionSync::RegisterChestLayoutHooks|Void()	733A9A4A91475851
+method-added	DeadCellsMultiplayerMod.Interaction.InteractionSync::RegisterChestLayoutHooks|Void()	000390D87F857CBF
 method-added	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c::<.cctor>b__#_0|Boolean()	A8F174AE2E3909C6
 method-added	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c::<RegisterChestLayoutHooks>b__#_0|Void(dc.pr.Hook_Level/orig_init,dc.pr.Level)	1E79DDB5A04D47D6
-method-added	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c::<RegisterChestLayoutHooks>b__#_1|Void(dc.pr.Hook_Level/orig_onDispose,dc.pr.Level)	0155010123328900
 method-added	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c::<RegisterChestLayoutHooks>b__#_10|dc.level.LevelMap(dc.level.gen.mapbuilder.Hook_TumulusMapBuilder/orig_buildMap,dc.level.gen.mapbuilder.TumulusMapBuilder)	62A4AF7FB12B25CB
 method-added	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c::<RegisterChestLayoutHooks>b__#_2|Void(dc.pr.Hook_Level/orig_unserializeInit,dc.pr.Level)	631D5D6851007869
 method-added	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c::<RegisterChestLayoutHooks>b__#_3|Void(dc.pr.Hook_Level/orig_unserialize,dc.pr.Level,dc.hxbit.Serializer)	B79D455FE36FB71F
@@ -3209,9 +3195,9 @@ method-added	NetNode::QueuePauseRestart|Void(Object,TwinCells.Restart.RestartPac
 method-added	NetNode::RequestPauseRestart|Void(Int32)	F91B1C320D02CAD7
 method-added	NetNode/<>c__DisplayClass#_0::<QueuePauseRestart>b__0|Void()	CFA653A174795B34
 method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::.cctor|Void()	B4440C30502F0B0F
-method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::.ctor|Void(DeadCellsMultiplayerMod.ModEntry)	10B216A8331131F3
-method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::DeadCellsMultiplayerMod.Interface.ModuleInitializing.IOnAdvancedModuleInitializing.OnAdvancedModuleInitializing|Void(DeadCellsMultiplayerMod.ModEntry)	27B7C8E10B3BBC84
-method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::EnsureInteractionRuntimeLevel|Void(dc.pr.Level)	3387DB576FAA725B
+method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::.ctor|Void(DeadCellsMultiplayerMod.ModEntry)	6575C48CEAE85F61
+method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::DeadCellsMultiplayerMod.Interface.ModuleInitializing.IOnAdvancedModuleInitializing.OnAdvancedModuleInitializing|Void(DeadCellsMultiplayerMod.ModEntry)	23713BADE911A156
+method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::EnsureInteractionRuntimeLevel|Void(dc.pr.Level)	F9973819D9789891
 method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::GetEntityPixelPos|System.ValueTuple`2<Double,Double>(dc.Entity)	47B6322CD348389A
 method-changed	DeadCellsMultiplayerMod.LobbySession::Localize|String(String)	2E1E69ADD712E3A0
 method-changed	DeadCellsMultiplayerMod.LobbySession::ShowConnectionErrorPopup|Void(dc.pr.TitleScreen,String,String,System.Action)	C0AA27FEE7E41409
@@ -3290,7 +3276,7 @@ type-added	TwinCells.Story.StoryOutcome	F5D4C7988B069621
 type-added	TwinCells.Story.StoryPhase	C4F4061AD91A958C
 type-added	TwinCells.Story.StoryPlayer	2AC6129954FBA997
 type-added	TwinCells.Story.StoryProgress	054648827DBA4472
-type-added	TwinCells.Story.StoryProtocol	842592FE9CE7CC41
+type-added	TwinCells.Story.StoryProtocol	970E3DDE029CAACE
 type-added	TwinCells.Story.StoryReason	7CE66F09FA0F482E
 type-added	TwinCells.Story.StoryReceipt	82D5CD333A89C23B
 type-added	TwinCells.Story.StoryResults	C77FA122C548FFBE
@@ -3395,7 +3381,7 @@ type-added	TwinCells.Pairs.PairStoryLane	B8460B73737B22A8
 type-added	TwinCells.Pairs.PairStoryLane/<>c	708968C1718902C9
 type-added	TwinCells.Pairs.PairStoryLane/<>c__DisplayClass#_0	96A54CE1D99F2F37
 type-added	TwinCells.Pairs.PairStoryPart	397BE3C092FD55AF
-type-added	TwinCells.Pairs.PairStoryStore	26326D433836F313
+type-added	TwinCells.Pairs.PairStoryStore	96DE460DE6EC0922
 type-added	TwinCells.Pairs.PairStoryStore/<>c__DisplayClass#_0	EC0EE9758361A9C8
 type-added	TwinCells.Pairs.PairStoryStore/Journal	478976A83D4FE47F
 type-added	TwinCells.Pairs.PairStoryStore/Projection	6DF2D4FFF758BC08
@@ -3412,8 +3398,8 @@ type-added	TwinCells.Pairs.PairManifest/<>c	430FE5ABE5B6051B
 type-added	TwinCells.Pairs.PairStoryReplay	AD35207B686D9640
 
 # INT8 merge 5. Detached story profile allocator ownership and connection domain.
-# M2 BETA1 B5: the connection domain literal is "TwinCells/pair/109" (PairProof.Identify); the field is named by the SHA-256
-# of its 19 bytes (18 UTF-8 characters and the u8 terminator), so the 108 row 2426D2EE... is renamed, not added.
+# PairProof.Identify uses "TwinCells/pair/111". The compiler names the field by the SHA-256
+# of its 19 bytes including the u8 terminator (17CAFF76... replaces AA9F63D1... for 110).
 field-added	DeadCellsMultiplayerMod.GameDataSync::_installedSerializerOwner:NetNode	167445CEC00B2ABF
 field-added	DeadCellsMultiplayerMod.GameDataSync::_localStorySerializerActive:Boolean	A97A28AAD36D4E18
 field-removed	DeadCellsMultiplayerMod.GameDataSync::_localSerializerCaptured:Boolean	-
@@ -3449,11 +3435,11 @@ method-added	DeadCellsMultiplayerMod.LobbySession::PrepareHostDifficultyLaunch|B
 method-added	DeadCellsMultiplayerMod.LobbySession::SendLaunchModeToRemote|Void(System.Nullable`1<TwinCells.Difficulty.DifficultyOptions>)	D8C27C1A6D30284A
 method-added	NetNode::ReceiveDifficultyReady|Void(Int32,Boolean)	594F0E31FD3BBEC6
 method-added	NetNode::ShowReceivedDifficultyOffer|Void()	73B3AB43A04048CC
-method-changed	DeadCellsMultiplayerMod.LobbySession::Hook_TitleScreen_confirmNewGame|Void(dc.pr.Hook_TitleScreen/orig_confirmNewGame,dc.pr.TitleScreen,Boolean)	729C2DA575F0ACB5
-method-changed	DeadCellsMultiplayerMod.LobbySession::Hook_TitleScreen_startNewGame|Void(dc.pr.Hook_TitleScreen/orig_startNewGame,dc.pr.TitleScreen,Boolean)	AA22EA0E3C4E6195
+method-changed	DeadCellsMultiplayerMod.LobbySession::Hook_TitleScreen_confirmNewGame|Void(dc.pr.Hook_TitleScreen/orig_confirmNewGame,dc.pr.TitleScreen,Boolean)	721529A7FE4E5F2F
+method-changed	DeadCellsMultiplayerMod.LobbySession::Hook_TitleScreen_startNewGame|Void(dc.pr.Hook_TitleScreen/orig_startNewGame,dc.pr.TitleScreen,Boolean)	8F2DF1A0E1B92C3B
 method-changed	DeadCellsMultiplayerMod.LobbySession::OpenHostCustomMode|Void(dc.pr.TitleScreen)	B8F72447E143730E
-method-changed	DeadCellsMultiplayerMod.LobbySession::RememberPendingLaunch|Void(DeadCellsMultiplayerMod.PendingLaunchAction,Boolean,Boolean,Boolean,Boolean)	1249D09604BCA879
-method-changed	DeadCellsMultiplayerMod.LobbySession::StartHostRunNormalMode|Void(dc.pr.TitleScreen)	D864EA87F99298A7
+method-changed	DeadCellsMultiplayerMod.LobbySession::RememberPendingLaunch|Void(DeadCellsMultiplayerMod.PendingLaunchAction,Boolean,Boolean,Boolean,Boolean)	4C1DF998EDE8F3D8
+method-changed	DeadCellsMultiplayerMod.LobbySession::StartHostRunNormalMode|Void(dc.pr.TitleScreen)	2C4A3CC6144F4C60
 method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.Connection.ConnectionUI::AddPendingInfo|Void(String,Int32)	A2B81D7F8DA181AF
 method-removed	DeadCellsMultiplayerMod.LobbySession::GetPendingLaunchSummaryLabel|String(dc.pr.TitleScreen)	-
 method-removed	DeadCellsMultiplayerMod.LobbySession::SendLaunchModeToRemote|Void()	-
@@ -3482,7 +3468,7 @@ type-added	NetNode/RemoteLobbyLaunchMode	439AC32601DF3085
 # M2 SL2. Shared Loot library types with no runtime callers.
 type-added	TwinCells.Modes.SharedLoot.ClaimAction	14DEA055AD34A7C3
 type-added	TwinCells.Modes.SharedLoot.LootKind	D8B5529F57F76089
-type-added	TwinCells.Modes.SharedLoot.LootLedger	1E8C7A12297F1752
+type-added	TwinCells.Modes.SharedLoot.LootLedger	8FA76B4F6368058A
 type-added	TwinCells.Modes.SharedLoot.LootLedger/Checkpoint	F4C091A766FFC048
 type-added	TwinCells.Modes.SharedLoot.LootLedger/CombatBudget	BCCC2046A71C193B
 type-added	TwinCells.Modes.SharedLoot.LootLedger/CombatCheckpoint	8E3ACEF6B3501B1E
@@ -3520,7 +3506,7 @@ method-added	DeadCellsMultiplayerMod.LobbySession/<>c__DisplayClass#_0::<DrawPai
 method-added	DeadCellsMultiplayerMod.LobbySession/<>c__DisplayClass#_1::<DrawPairPanel>b__5|Void()	D1C74047890E9F12
 method-added	DeadCellsMultiplayerMod.LobbySession/<>c::<DrawPairPanel>b__#_6|Void(TwinCells.Pairs.PairExchange)	7A42FDD69DE8A40B
 method-added	DeadCellsMultiplayerMod.LobbySession/<>c::<DrawPairPanel>b__#_7|String(System.ValueTuple`2<String,TwinCells.Pairs.PairManifest>)	A4403808E2B26D12
-method-added	DeadCellsMultiplayerMod.RunLaunchCoordinator::ValidateRemoteDescriptorLocked|String(DeadCellsMultiplayerMod.PortableCore.RunLaunchDescriptor,Boolean,Boolean&)	7E5978CF8E62BBE0
+method-added	DeadCellsMultiplayerMod.RunLaunchCoordinator::ValidateRemoteDescriptorLocked|String(DeadCellsMultiplayerMod.PortableCore.RunLaunchDescriptor,Boolean,Boolean&)	C28FA9B2611AD0D8
 method-added	NetNode::get_CanReplayWithdrawnReady|Boolean()	CD04810C5188F17F
 method-added	NetNode::MatchesPairLaunch|Boolean(DeadCellsMultiplayerMod.PortableCore.RunLaunchDescriptor)	5D3AABEEB9EF668F
 method-added	NetNode::ReplayWithdrawnReady|Void()	323405479E7DACE5
@@ -3536,7 +3522,7 @@ property-added	NetNode::LootLink:NetNode/PairLink()	E4BC9E91435B237C
 property-added	NetNode::LootRestartGeneration:Int64()	A129ED88A68410BB
 type-added	TwinCells.Modes.SharedLoot.CsfLootEpoch	87D10049CD249716
 type-added	TwinCells.Modes.SharedLoot.ILootWorldSource	85CA35DD9BEBC277
-type-added	TwinCells.Modes.SharedLoot.LootChannel	E860D16A8B8C9555
+type-added	TwinCells.Modes.SharedLoot.LootChannel	8AAE86A172C83273
 type-added	TwinCells.Modes.SharedLoot.LootClaimWindow	B0446B426C33DF40
 type-added	TwinCells.Modes.SharedLoot.LootEquipment	571969E6A44C23DA
 type-added	TwinCells.Modes.SharedLoot.LootEquipment/<>c	050B8D69ACC462AD
@@ -3549,7 +3535,7 @@ type-added	TwinCells.Modes.SharedLoot.GateEntry	1EADB29EBAE684EE
 type-added	TwinCells.Modes.SharedLoot.GateReceipt	197DC0DFAD6C59BD
 type-added	TwinCells.Modes.SharedLoot.GateRoute	54E0FDE7447EE337
 type-added	TwinCells.Modes.SharedLoot.GateTicket	883EE6BF7CB26B5C
-type-added	TwinCells.Modes.SharedLoot.LootGateway	DB8B2427097D212D
+type-added	TwinCells.Modes.SharedLoot.LootGateway	FA207DF072D706B1
 type-added	TwinCells.Modes.SharedLoot.RewardWitness	1FFBA388C88EC9C1
 type-added	TwinCells.Modes.SharedLoot.SharedLootRun/GateIntent	579DED846277B792
 type-added	TwinCells.Modes.SharedLoot.WitnessKind	7A2BD2927E1FF77C
@@ -3558,9 +3544,9 @@ type-added	TwinCells.Modes.SharedLoot.LootSpawn	134A726AED4B5F3B
 type-added	TwinCells.Modes.SharedLoot.LootSubscriptions	E27FFEFC85F49A2C
 type-added	TwinCells.Modes.SharedLoot.LootWire	62D2B11733D96B8E
 type-added	TwinCells.Modes.SharedLoot.LootWorld	D0AC17C627F5396E
-type-added	TwinCells.Modes.SharedLoot.NativeLoot	1D0DE3742783DE8D
+type-added	TwinCells.Modes.SharedLoot.NativeLoot	9F38D88C1D898022
 type-added	TwinCells.Modes.SharedLoot.PairLootWorld	AE1A064FD02504CB
-type-added	TwinCells.Modes.SharedLoot.SharedLootRun	9FCB0162A82ABA35
+type-added	TwinCells.Modes.SharedLoot.SharedLootRun	55A48A7BE33EF5B8
 type-added	TwinCells.Modes.SharedLoot.SliceKind	402B3FDCE8782099
 # M2 LOOT SL3 fix 2: retire the PAIR launch and its beacon before the next PLAY.
 field-added	DeadCellsMultiplayerMod.LobbySession/<>c__DisplayClass#_0::token:System.Threading.CancellationToken	9301E5365E5F2AB7
@@ -3594,8 +3580,8 @@ type-added	TwinCells.Modes.SharedLoot.LootMatches/Slot	12C01E9C8109F2FC
 method-added	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::AwaitingLootBoss|Boolean()	E61EDBD12C82BF65
 method-added	NetNode::WaitingForLootBossExit|Boolean()	488C5BFB549FB325
 method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::RetryUnresolvedBossDies|Void(Double,Int32)	2BBF7C4CC0E69C30
-type-added	TwinCells.Modes.SharedLoot.ILootEffects	48D896675E9D5304
-type-added	TwinCells.Modes.SharedLoot.LootChannel/Transactions	3EA93825A389548B
+type-added	TwinCells.Modes.SharedLoot.ILootEffects	F26330F561B0C187
+type-added	TwinCells.Modes.SharedLoot.LootChannel/Transactions	DFB1244F4EC82C98
 type-added	TwinCells.Modes.SharedLoot.LootChannel/Transactions/Decision	2F7301EE75910942
 type-added	TwinCells.Modes.SharedLoot.LootOp	EDAB8EF8CC910BAB
 type-added	TwinCells.Modes.SharedLoot.LootRecord	02E3C008A98D50A6
@@ -3621,7 +3607,7 @@ type-added	TwinCells.Platform.Haptics.VibrationPolicy/Priority	19B6B7A67D230B91
 type-added	TwinCells.Platform.Haptics.VibrationPolicy/PulseLimit	D172042D9E13D98E
 # M2 DualSense part 2: worker, DCCM SDL binding and transport
 asmref-added	System.Collections.NonGeneric	267ED15072837C2D
-type-added	TwinCells.Platform.DualSenseOutput	FC033A425880F41B
+type-added	TwinCells.Platform.DualSenseOutput	EC97777A1829A4C1
 type-added	TwinCells.Platform.DualSenseOutput/<>c__DisplayClass#_0	D5A3A44E619B4D06
 type-added	TwinCells.Platform.DualSenseOutput/<>O	DDDD9A8F27F0C800
 type-added	TwinCells.Platform.DualSensePacket	661FAE7AAADFA7AB
@@ -3646,14 +3632,14 @@ type-added	TwinCells.Platform.SdlPadSession	C7D97364109436A7
 field-added	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::s_hapticBossFinishDepth:Int32	62B4F08B343AE513
 method-added	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::get_IsHapticHitReplay|Boolean()	74EA05A13763D5F4
 property-added	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::IsHapticHitReplay:Boolean()	D4D4C0B99C723F08
-type-added	DualSenseFeedback	166C514EE53FD9D3
+type-added	DualSenseFeedback	7F45213B9A7787C0
 type-added	DualSenseFeedback/GameplayInputs	561DB4FB6E80E206
 type-added	DualSenseFeedback/<>c	F37A7F0AF894A600
 type-added	DualSenseFeedback/ActiveSlot	25274A32CFFF8231
 type-added	DualSenseFeedback/BowKind	294F8DCA6C02F176
 type-added	DualSenseFeedback/WeaponFeedback	0D306F1CC0290865
-type-added	DualSenseHooks	25988F6D7EC14D12
-type-added	DualSenseHooks/<>O	5B3934477FA528E8
+type-added	DualSenseHooks	B6BE291832D8AD5B
+type-added	DualSenseHooks/<>O	B70378B99700A5FD
 # M2 fix round 1: motor deadlines and guarded DCCM/SDL boundaries
 
 # M2 DualSense fix round 2: nonblocking transport and symmetric native route lifetime.
@@ -3721,10 +3707,10 @@ method-added	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronizatio
 method-added	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ShaderSessionChanged|Void()	901A4E891F31C78A
 method-added	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization/<>c__DisplayClass#_0::<PrepareClientTransition>b__0|dc.libs.Process()	11338601CB16524D
 method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::Hook_Level_entitiesPostCreate|Void(dc.pr.Hook_Level/orig_entitiesPostCreate,dc.pr.Level)	DD1FD1CC34B495F3
-method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization/<>c__DisplayClass#_0::.ctor|Void()	71FFBF532FA76C98
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization/<>c__DisplayClass#_0::.ctor|Void()	A2F4820E4768C9B2
 type-added	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization/ClientMobDraw/MaterialCache/<>c__DisplayClass#_0	8D9DCDC539928722
 type-added	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization/ClientMobDraw/MaterialCache/<>c__DisplayClass#_1	4D12E2C9750A15FF
-type-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization/<>c__DisplayClass#_0	2891CD0DB160A70F
+type-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization/<>c__DisplayClass#_0	BBE90D6D111731AE
 method-added	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::BeforeClientShaderLaunch|Void()	C94EF0F274FF016F
 method-changed	DeadCellsMultiplayerMod.LobbySession::RestartCurrentWorldWithLoading|Void(dc.pr.Game,dc.LaunchMode)	9F7B28A05C7C5B26
 # M2 BETA1 B4: Shared Loot offered to players as a beta. The lobby hint names the switch that turned Shared Loot off
@@ -3737,18 +3723,18 @@ property-added	NetNode::RefusedSharedLootOffer:System.Nullable`1<TwinCells.Diffi
 moduleref-added	cfgmgr32.dll	3973E022E93220F9
 moduleref-added	ole32.dll	3973E022E93220F9
 moduleref-added	setupapi.dll	3973E022E93220F9
-type-added	TwinCells.Platform.DualSenseOutput/<>c__DisplayClass#_1	AA82A0C7287015E3
+type-added	TwinCells.Platform.DualSenseOutput/<>c__DisplayClass#_1	93562B942FD75891
 type-added	TwinCells.Platform.Haptics.HapticMode	2CFB23E72443CD0F
 type-added	TwinCells.Platform.Haptics.IMotionSink	34A91B5E09B2D885
 type-added	TwinCells.Platform.Haptics.MotionCue	9FB73FEC9D45052F
-type-added	TwinCells.Platform.Haptics.MotionEvent	6A72BA280FB8ED9D
-type-added	TwinCells.Platform.Haptics.MotionMixer	049975150CE00887
-type-added	TwinCells.Platform.Haptics.MotionMixer/Voice	8E9B4CBB30FC6162
-type-added	TwinCells.Platform.Haptics.MotionRing	E714DCA5F2733A78
+type-added	TwinCells.Platform.Haptics.MotionEvent	429EA215AFD373CE
+type-added	TwinCells.Platform.Haptics.MotionMixer	9B2F402988A998C2
+type-added	TwinCells.Platform.Haptics.MotionMixer/Voice	EEF219464E2E9838
+type-added	TwinCells.Platform.Haptics.MotionRing	429596067B218F8E
 type-added	TwinCells.Platform.Haptics.MotionRoute	B73DD10549128CF2
-type-added	TwinCells.Platform.Haptics.MotionSession	E2DA8EE98069D4E9
+type-added	TwinCells.Platform.Haptics.MotionSession	D57717F2509E5C29
 type-added	TwinCells.Platform.Haptics.MotionSession/<>c__DisplayClass#_0	BC26E09C74D620B7
-type-added	TwinCells.Platform.Haptics.MotionSettings	95897A216268D22C
+type-added	TwinCells.Platform.Haptics.MotionSettings	56E1F62B176D493C
 type-added	TwinCells.Platform.IMotionDeviceNotice	1C82F843A47845BC
 type-added	TwinCells.Platform.IMotionSessionNotice	FA3A11DE37D16AF4
 type-added	TwinCells.Platform.MotionEndpoint	8CDBE95538D7EEC7
@@ -3771,18 +3757,17 @@ type-added	TwinCells.Platform.MotionWasapi/Variant	9E0DF11B33D2D39B
 type-added	TwinCells.Platform.MotionWasapi/Watch	BF215D6474FF62E2
 # M2 DualSense C1: local movement mixer and private USB WASAPI client.
 type-added	TwinCells.Platform.Haptics.MotionMixer/Wave	4F9A4FFA0D791055
-type-added	DualSenseFeedback/PendingSound	01CCA13E0772F15A
-type-added	DualSenseHooks/ContactScope	EFB1F7968DC6AC8C
+type-added	DualSenseFeedback/PendingSound	2D816E7E54B63A9D
+type-added	DualSenseHooks/ContactScope	B421E7ABFB54CE73
 type-added	TwinCells.Platform.Haptics.HdCue	452FD005B295BBD5
-type-added	TwinCells.Platform.Haptics.SoundBank	95B8CBAE1224B3AC
-type-added	TwinCells.Platform.Haptics.SoundCatalog	BBC8EEDED966EAE3
+type-added	TwinCells.Platform.Haptics.SoundBank	42B613EBAFE6056E
+type-added	TwinCells.Platform.Haptics.SoundCatalog	E3DB6251986DDBC0
 type-added	TwinCells.Platform.Haptics.SoundClip	6C13E8AE62DFCFD0
-type-added	TwinCells.Platform.Haptics.SoundDsp	DCC6E34FA2BBC9A6
-type-added	TwinCells.Platform.Haptics.SoundDsp/<>c	C9CA5B3032ADE95A
-type-added	TwinCells.Platform.Haptics.SoundDsp/<>c__DisplayClass#_0	7C20BDD3FE5F5F1B
+type-added	TwinCells.Platform.Haptics.SoundDsp	DE8A9F9D8E9F3408
+type-added	TwinCells.Platform.Haptics.SoundDsp/Workspace	F6AE7B48F86B1C83
 type-added	TwinCells.Platform.Haptics.SoundDsp/Biquad	DCA401CF8E8976D5
 type-added	TwinCells.Platform.Haptics.SoundDsp/Profile	F01D2BFD4097F4F0
-type-added	TwinCells.Platform.Haptics.SoundFamily	BD9DA9D274240376
+type-added	TwinCells.Platform.Haptics.SoundFamily	C54310122284D855
 type-added	TwinCells.Platform.Haptics.SoundSettings	72C6E23E2311ABCA
 type-added	TwinCells.Platform.DualSenseOutput/ClipCoverageLog	E2525DDB0CAF5DF2
 type-added	TwinCells.Platform.DualSenseOutput/ClipCoverageLog/<>c	4E6E69F1B594A445
@@ -3846,16 +3831,14 @@ method-added	DeadCellsMultiplayerMod.ModEntry::ReleaseSteamOverlayCallbacks|Void
 method-added	DeadCellsMultiplayerMod.ModEntry/<>c::<ShutdownMultiplayerForProcessExit>b__#_1|Void(System.Threading.Tasks.Task)	2E97F0626E902ED7
 method-changed	DeadCellsMultiplayerMod.ModEntry::OnSteamProcessExit|Void(Object,System.EventArgs)	B75B097871488519
 method-changed	DeadCellsMultiplayerMod.ModEntry::StartSteamCallbackPumpTimer|Void()	C66788757E23F759
-method-changed	DeadCellsMultiplayerMod.ModEntry::TryDeferredSteamOverlayCallbackRegistration|Void()	5931AA3E99D0A42A
-method-changed	DeadCellsMultiplayerMod.ModEntry::TryRunSteamCallbacksSerialized|Boolean()	448418F9D28AB1DC
+method-changed	DeadCellsMultiplayerMod.ModEntry::TryDeferredSteamOverlayCallbackRegistration|Void()	A8DF40552B142C7F
+method-changed	DeadCellsMultiplayerMod.ModEntry::TryRunSteamCallbacksSerialized|Boolean()	33397F69BAB1EBD8
 # BETA1 B14: exclude destination-less native exits and admit the verified warm replacement registry.
 field-removed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync/<>c__DisplayClass#_0::hero:dc.en.Hero	-
 method-added	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::ActivateExit|Void(dc.en.inter.Hook_Exit/orig_onActivate,dc.en.inter.Exit,dc.en.Hero,Boolean)	158821F8BDD8BABB
 method-added	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::HasExitDestination|Boolean(dc.Entity)	DE33BC7D3C48B6BD
-method-added	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::IsAvailableInteraction|Boolean(dc.Entity)	717ACFCF232FE0D2
+method-added	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::IsAvailableInteraction|Boolean(dc.Entity)	BEF8EB7F12A19DFF
 method-added	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync/<>c__DisplayClass#_0::<ActivateExit>b__0|Void()	A78AE901CD5E9786
-method-added	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync/<>c__DisplayClass#_0::<IsAvailableInteraction>b__0|Boolean()	7A2E9AC18C10A414
-method-added	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync/<>c__DisplayClass#_0::<IsAvailableInteraction>b__1|Boolean()	9A2A318586F52C3C
 method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ShouldAcceptRebuildCandidateLocked|Boolean(dc.pr.Level,Int32,Int32,Int32,String&,Int32&,String&)	1717EF573551159F
 method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::Hook_Exit_onActivate|Void(dc.en.inter.Hook_Exit/orig_onActivate,dc.en.inter.Exit,dc.en.Hero,Boolean)	0C85354619DC90A2
 method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::Hook_Exit_postUpdate|Void(dc.en.inter.Hook_Exit/orig_postUpdate,dc.en.inter.Exit)	96AF67F445DDE218
@@ -4254,7 +4237,6 @@ method-added	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronizatio
 method-added	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization/<>c__DisplayClass#_0::<ApplyBoundMobDeath>b__0|Void()	CF833A67A70615E0
 method-added	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization/<>c__DisplayClass#_0::<ApplyBoundMobDeath>b__1|Void()	F6E9A47CBA72E0C6
 method-changed	DeadCellsMultiplayerMod.Mobs.Bosses.BeholderArenaSync::Hook_Beholder_canBeHitBy|Boolean(dc.en.mob.boss.Hook_Beholder/orig_canBeHitBy,dc.en.mob.boss.Beholder,dc.Entity)	8905DD22A3970521
-method-changed	DeadCellsMultiplayerMod.Mobs.Bosses.BossStateSync::ApplyBossStateFromPayload|Void(dc.en.Mob,String)	B9EB55FBB98B88E7
 method-changed	DeadCellsMultiplayerMod.Mobs.Bosses.BossStateSync::TryGetEntityId|Int32(String)	BB366D655F49AE0A
 method-removed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization/<>c__DisplayClass#_0::<ApplyIncomingMobDies>b__0|Void()	-
 method-removed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization/<>c__DisplayClass#_0::<ApplyIncomingMobDies>b__1|Void()	-
@@ -4324,7 +4306,7 @@ field-added	NetNode/<ReadIncomingLinesLoop>d__#::<scan>5__8:Int32	F1929691002665
 field-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization/UnresolvedBossDie::Type:String	C538A4A11A0D1B63
 field-changed	NetNode::MaxCachedHostLevelPayloads:Int32	1E4A2510C51243FA
 field-removed	NetNode/<ReadIncomingLinesLoop>d__#::<sb>5__3:System.Text.StringBuilder	-
-method-added	DeadCellsMultiplayerMod.GameDataSync::TrimReceivedGraphSequencesLocked|Void(String)	AB4A9DB2FFDCB127
+method-added	DeadCellsMultiplayerMod.GameDataSync::TrimReceivedGraphSequencesLocked|Void(String)	F78616ED9CD7931F
 method-added	DeadCellsMultiplayerMod.Interaction.InteractionSync::ShouldRejectRemoteDoorOpen|Boolean(dc.en.inter.Door,DeadCellsMultiplayerMod.Interaction.InterDoorEvent&)	5C544975E7A93344
 method-added	DeadCellsMultiplayerMod.LobbySession::get_IsMultiplayerSaveMenuOpen|Boolean()	10C84DEDF51BDC7E
 method-added	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ResetClientDeathEvidenceLocked|Void()	E82CA997F026A1FD
@@ -4360,7 +4342,7 @@ method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronizat
 method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryResolveBossDieByUniqueOrProximityLocked|dc.en.Mob(Int32,Double,Double)	3BA1039BD710F7A1
 method-changed	DeadCellsMultiplayerMod.MobWireBinary::TryParseMobStatesBinary|Boolean(System.ReadOnlySpan`1<Byte>,System.Collections.Generic.List`1<NetNode/MobStateSnapshot>)	807B2F1D9CFD3AE7
 method-changed	DeadCellsMultiplayerMod.ModEntry::HasAliveRemoteTeammate|Boolean(NetNode)	6FAF102EEE7CFD6F
-method-changed	DeadCellsMultiplayerMod.SteamP2PWorker::DrainIncomingPackets|Boolean(System.IO.StreamWriter,Byte[]&,Boolean)	56123FA80C4D8DA2
+method-changed	DeadCellsMultiplayerMod.SteamP2PWorker::DrainIncomingPackets|Boolean(System.IO.StreamWriter,Byte[]&,Boolean)	8EB77CCB07C620E7
 method-changed	NetNode::GetOrCreateRemoteLocked|NetNode/RemotePlayerState(Int32)	BA2BD536E5C9DCB7
 method-changed	NetNode::ParseMobEventsPayload|System.Collections.Generic.List`1<NetNode/MobEventUpdate>(String)	21011A00DD274618
 method-changed	NetNode::ParseMobMovesPayload|System.Collections.Generic.List`1<NetNode/MobMoveSnapshot>(String)	1C580E9AEEF3CE92
@@ -4380,7 +4362,7 @@ type-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronizatio
 field-added	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::s_completedStoryBirths:System.Collections.Generic.HashSet`1<System.ValueTuple`4<Int32,Int32,String,NetNode/MobSpawn>>	9A999DC9599C3A23
 method-added	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::RestoreCompletedStoryDeathLocked|Boolean(Int32,Int32,String,NetNode/MobSpawn)	B08C3EAB49449715
 asmref-added	System.IO.Compression.Brotli	E105D508ECFEFB6C
-field-added	<PrivateImplementationDetails>::AA9F63D1F42BEED5C50A9025E61E24B4CEEBBC7359EC933B1864BC105622E73F:<PrivateImplementationDetails>/__StaticArrayInitTypeSize=19	E92B38F418ECC3A3
+field-added	<PrivateImplementationDetails>::17CAFF7628AFDA328E0621CE97897A9C3F7D33383C471BA2DEC3255B87E7773E:<PrivateImplementationDetails>/__StaticArrayInitTypeSize=19	C3E3CD13B79E0A4C
 method-added	DeadCellsMultiplayerMod.LobbySession::AbortPairLaunch|Void()	4626B393825EAB37
 method-added	NetNode::DrainReliableTcp|System.Threading.Tasks.Task(NetNode/TcpWriteQueue)	DB69F20A372B3C2B
 method-added	NetNode::LootInbox|TwinCells.Network.ReceiveInbox(NetNode/PairLink)	77A5FAD6245199F3
@@ -4391,7 +4373,7 @@ method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync:
 type-added	NetNode/<DrainReliableTcp>d__#	9D69443363D9108E
 type-added	NetNode/TcpWrite	F7F8230A5D22E1E4
 type-added	TwinCells.Modes.SharedLoot.LootBank	3B39EA5A0474DD8B
-type-added	TwinCells.Modes.SharedLoot.LootChannel/Economy	426B4C7EBBB91656
+type-added	TwinCells.Modes.SharedLoot.LootChannel/Economy	A4B7AD84CD8B965B
 type-added	TwinCells.Modes.SharedLoot.LootChannel/Economy/Report	38F5923D9E76370B
 type-added	TwinCells.Modes.SharedLoot.LootChannel/Transactions/Child	CAC6E4890DD8DF2A
 type-added	TwinCells.Modes.SharedLoot.LootChannel/Transactions/ExchangeReceipt	CEAF462FBC02FC77
@@ -4410,15 +4392,15 @@ type-added	TwinCells.Modes.SharedLoot.SharedLootRun/Choice	425C30E07267E8A9
 type-added	TwinCells.Pairs.PairLootProof	485033A6458244E5
 field-added	DeadCellsMultiplayerMod.Interaction.InteractionSync::InRemoteHapticAction:Boolean	5877374FDD2C5619
 method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::ApplyAndRelease|Void(System.Collections.Generic.List`1<!!0>,System.Action`1<System.Collections.Generic.List`1<!!0>>)`1	B3719AF6287626C5
-type-added	TwinCells.Platform.Haptics.CatalogueCue	EBA4D8B784151362
-type-added	TwinCells.Platform.Haptics.CatalogueHaptics	BEA8ED4605EBACB8
+type-added	TwinCells.Platform.Haptics.CatalogueCue	635448F4400F63B3
+type-added	TwinCells.Platform.Haptics.CatalogueHaptics	21AC6884ACA47BF2
 type-added	TwinCells.Platform.Haptics.CatalogueHaptics/<>c__DisplayClass#_0	D84643C853B042A5
-type-added	TwinCells.Platform.Haptics.CatalogueHaptics/<>c__DisplayClass#_1	0B0B44268F8F5453
-type-added	TwinCells.Platform.Haptics.CatalogueHaptics/<>c__DisplayClass#_2	A9D17D3A884585DD
+type-added	TwinCells.Platform.Haptics.CatalogueHaptics/<>c__DisplayClass#_1	CA7CDEC72DAD0403
+type-added	TwinCells.Platform.Haptics.CatalogueHaptics/<>c__DisplayClass#_2	95939E8AC8C00181
 type-added	TwinCells.Platform.Haptics.CatalogueHaptics/Note	A276C50D4424BCD2
 type-added	DualSenseHooks/DoorContact	8BC4B4F9A60DB2B9
 field-added	DeadCellsMultiplayerMod.Interaction.InteractionSync::LocalLiftRequested:System.Action`2<dc.en.inter.Elevator,dc.en.Hero>	716582EB8DC95F00
-type-added	DualSenseFeedback/Ride	E290F5FDD25A0636
+type-added	DualSenseFeedback/Ride	D6402A5750C32488
 # M2 BETA1 FIX1. Full manifest binding only. Keep state and registry on exact identity.
 method-added	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::OriginLevelMatches|Boolean(dc.pr.Level)	D8E5564E67521239
 method-added	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::LogJoinOriginsLocked|Void(Int32,Int32)	CF6B6AC88CCF6A66
@@ -4441,3 +4423,365 @@ method-added	DeadCellsMultiplayerMod.GameDataSync::ReturnAfterSkippedNewGame|Voi
 method-added	DeadCellsMultiplayerMod.GameDataSync/<>c::<ReturnAfterSkippedNewGame>b__#_0|Void()	3EF2062DB59CD516
 # The new closure is the only lambda of GameDataSync/<>c again; the release's TriggerRemoteDeath one moved out earlier.
 method-removed	DeadCellsMultiplayerMod.GameDataSync/<>c::<TriggerRemoteDeath>b__#_0|Void()	-
+# M2 Beta 1.1: DS 9d5d9adf (reviewed branch entries).
+type-added	DualSenseFeedback/Grant	19B3F11EAC2B3999
+type-added	DualSenseFeedback/Pickup	3D85DD859B218BDA
+type-added	DualSenseFeedback/StompContact	E024563884DC7994
+type-added	TwinCells.Modes.SharedLoot.ILocalPickupObserver	51B9E647FF6B7F85
+type-added	TwinCells.Platform.Haptics.MotionSession/CellTrain	DFDF1CAB576222C6
+field-added	DeadCellsMultiplayerMod.ModEntry::LocalCorpse:System.Action`3<NetNode,DeadCellsMultiplayerMod.ModEntry/RemoteDownedState,Boolean>	F9A9AF08DC98BF58
+field-added	DeadCellsMultiplayerMod.ModEntry::LocalDownEdge:System.Action`3<NetNode,Int32,DeadCellsMultiplayerMod.ModEntry/RemoteDownedState>	FCB661D768CE5A6C
+field-added	DeadCellsMultiplayerMod.ModEntry::LocalView:System.Action`3<NetNode,Int32,Boolean>	26DD1CAD09C2C700
+method-added	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::get_IsHapticSkillReplay|Boolean()	4DFFE3C08FD4579A
+property-added	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::IsHapticSkillReplay:Boolean()	FFEAF91443AEEF13
+type-added	DualSenseFeedback/Hazard	5B497ED20BBA4287
+type-added	DualSenseFeedback/Terminal	BAE13B56511AF18B
+type-added	DualSenseFeedback/Weather	333DB616CABC95B5
+type-added	DualSenseHooks/Investment	915C09B4BF45C5BE
+type-added	DualSenseHooks/Refinement	A0AF4319B5F0BAB5
+type-added	TwinCells.Platform.Haptics.CatalogueHaptics/<>c__DisplayClass#_3	9379C0A7D30EA0CA
+# M2 Beta 1.1: STALL 6959517b (reviewed branch entries).
+field-added	DeadCellsMultiplayerMod.GameDataSync::OrdinarySeedWaitMs:Int32	B104481CF501518C
+field-added	DeadCellsMultiplayerMod.GameDataSync::PendingChallenge:DeadCellsMultiplayerMod.GameDataSync/LevelPairWait	7B6B488F0107BE10
+field-added	NetNode::InitialLevelWait:DeadCellsMultiplayerMod.GameDataSync/LevelPairWait	C02EF806875C08CE
+method-added	DeadCellsMultiplayerMod.GameDataSync::AbortMissingLevelPair|Void(NetNode,String)	063215F7A54D8DEF
+method-added	DeadCellsMultiplayerMod.GameDataSync::BeginLateChallenge|Boolean(NetNode,String,Double)	98DA1C03148FB025
+method-added	DeadCellsMultiplayerMod.GameDataSync::DeferChallengeProof|Boolean(DeadCellsMultiplayerMod.GameDataSync/LevelPairWait,dc.level.LevelStruct,dc.level.RoomNode,Double)	06FCE3E28172BBC1
+method-added	DeadCellsMultiplayerMod.GameDataSync::TickChallengeProof|Void(DeadCellsMultiplayerMod.GameDataSync/LevelPairWait,NetNode)	95714263BA04AB51
+method-added	DeadCellsMultiplayerMod.LobbySession::InitialLevelPairReady|Boolean(NetNode,String,Int64,Int64)	B1F72AB2B901799F
+method-changed	DeadCellsMultiplayerMod.GameDataSync::BuildRoomNodeArrayByUid|dc.hl.types.ArrayObj(System.Collections.Generic.List`1<String>,System.Collections.Generic.Dictionary`2<String,dc.level.RoomNode>)	3B19782A31633956
+method-changed	DeadCellsMultiplayerMod.GameDataSync::CaptureLevelGraph|DeadCellsMultiplayerMod.GameDataSync/LevelGraphSync(String,dc.level.LevelStruct)	964AF3463BD423F9
+method-changed	DeadCellsMultiplayerMod.GameDataSync::CaptureNpcIds|System.Collections.Generic.List`1<Int32>(dc.hl.types.ArrayObj)	D99B18C86971CEEF
+method-changed	DeadCellsMultiplayerMod.GameDataSync::CaptureRoomNodeUids|System.Collections.Generic.List`1<String>(dc.hl.types.ArrayObj)	408071A0991B56EE
+method-changed	DeadCellsMultiplayerMod.GameDataSync::CaptureZLinks|System.Collections.Generic.List`1<DeadCellsMultiplayerMod.GameDataSync/LevelGraphZLinkSync>(dc.hl.types.ArrayObj)	665500A75CAEA873
+method-changed	DeadCellsMultiplayerMod.LobbySession::IsRemoteRunSyncReadyForLaunchLocked|Boolean()	851E222F2FA63BF0
+type-added	DeadCellsMultiplayerMod.GameDataSync/LevelPairWait	83D1020EC3C013BF
+type-added	DeadCellsMultiplayerMod.GameDataSync/PairStatus	F94B427ED2C36D5F
+# M2 Beta 1.1: LOW 8b080864 (reviewed branch entries).
+field-added	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::s_batchPayloadsScratch:System.Collections.Generic.Dictionary`2<Int32,System.ValueTuple`2<String,String>>	093478A0EDEAE2DB
+field-added	DeadCellsMultiplayerMod.ModEntry::_pendingBossCineApplyByLevel:System.Collections.Generic.Dictionary`2<String,System.ValueTuple`8<Int64,String,String,System.Nullable`1<Double>,System.Nullable`1<Double>,System.Nullable`1<Int32>,System.Nullable`1<Double>,System.ValueTuple`2<System.Nullable`1<Double>,System.Nullable`1<Int32>>>>	E5D9A6471186BEAE
+field-added	DeadCellsMultiplayerMod.MultiplayerModUI.Connection.ConnectionUI::_promptWindow:dc.hxd.Window	CBCCE4A64A077C0C
+field-added	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI::PendingMessageTtlMs:Int32	424FC0A89E021CC1
+field-added	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI/PendingSystemMessage::QueuedAt:Int64	D1DAD08D0E34FF58
+field-added	NetNode::_seatRevisions:Int32[]	740178ED50457CD7
+field-added	NetNode/<>c__DisplayClass#_0::disconnect:System.Action	88619EA7D8D66EA3
+field-changed	DeadCellsMultiplayerMod.ModEntry::s_steamUnavailable:Boolean	A4D4AF682633F902
+field-removed	DeadCellsMultiplayerMod._DeadBase::deadBase:DeadCellsMultiplayerMod.DeadBase	-
+field-removed	DeadCellsMultiplayerMod._DeadBase::k:DeadCellsMultiplayerMod.Ghost.GhostBase.GhostKing	-
+field-removed	DeadCellsMultiplayerMod._DeadBase::owen:dc.en.Hero	-
+field-removed	DeadCellsMultiplayerMod.ModEntry::_pendingBossCineApplyByLevel:System.Collections.Generic.Dictionary`2<String,Int64>	-
+method-added	DeadCellsMultiplayerMod.ModEntry::get_ProcessExitStarted|Boolean()	9BB3486129078647
+method-added	DeadCellsMultiplayerMod.ModEntry::PlayGhostHeadAnim|Boolean(DeadCellsMultiplayerMod.Ghost.GhostBase.GhostKing,String)	A71D2F84404A7DA4
+method-added	DeadCellsMultiplayerMod.ModEntry::PollSteamLaunchData|Void()	18344D4855E6640F
+method-added	DeadCellsMultiplayerMod.MultiplayerModUI.Connection.ConnectionUI::RemovePromptWindowHook|Void()	FF06BB4BA0967D78
+method-added	NetNode::SeatRevision|Int32(Int32)	BCD08E758E60823D
+method-added	NetNode/<>c__DisplayClass#_0::<RetirePair>b__0|Void()	09D8D204A1DAFA67
+method-changed	DeadCellsMultiplayerMod._DeadBase::EnterGhostDead|Void(DeadCellsMultiplayerMod.DeadBase,dc.en.Hero,DeadCellsMultiplayerMod.Ghost.GhostBase.GhostKing)	8EF01EF3967D7957
+method-changed	DeadCellsMultiplayerMod.ModEntry::.ctor|Void(ModCore.Mods.ModInfo)	87ED4A3481CA6371
+method-changed	DeadCellsMultiplayerMod.ModEntry::ApplyReceivedBossCine|Void()	676B6D739127B215
+method-changed	DeadCellsMultiplayerMod.ModEntry::get_IsSteamAvailable|Boolean()	03E43D2AB8AB13CE
+method-changed	DeadCellsMultiplayerMod.ModEntry::MarkSteamUnavailable|Void(String)	D4CE612902413719
+method-changed	DeadCellsMultiplayerMod.ModEntry::TryEnsureSteamApiInitialized|Boolean(String,Boolean)	0CE7D2F77A208508
+method-changed	DeadCellsMultiplayerMod.ModEntry::TryPollSteamOverlayJoinFromLaunchData|Void()	51EBF8A464E3835B
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.Connection.ConnectionUI::clean|Void()	EE06627D9A930356
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.Connection.ConnectionUI::EnsurePromptWindowHook|Void()	BAE60291EB0633DF
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::HandleExitTargetActivate|Void(!!0,dc.en.Hero,System.Action,System.Func`2<!!0,Boolean>)`1	2ECD6C88EAF674BB
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI::PushSystemMessage|Void(String,Double,Double)	8B8F98C86439B1B5
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI::UpdateSystemMessages|Void(Double)	D6EEE6D76E7FEA36
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI/PendingSystemMessage::.ctor|Void()	801266176AE9F89C
+method-changed	NetNode::RemoveRemoteLocked|Void(Int32)	54CFABFC8448306A
+method-removed	DeadCellsMultiplayerMod.ModEntry::PlayGhostHeadAnim|Void(DeadCellsMultiplayerMod.Ghost.GhostBase.GhostKing,String)	-
+property-added	DeadCellsMultiplayerMod.ModEntry::ProcessExitStarted:Boolean()	FC04DFFB4B2668A9
+type-changed	DeadCellsMultiplayerMod._DeadBase	245A7631F793244E
+field-added	DeadCellsMultiplayerMod.Ghost.KingWeaponsManager::MaxQueuedActions:Int32	D3EF76B5685134A2
+field-added	DeadCellsMultiplayerMod.Ghost.KingWeaponsManager::queuedActions:System.Collections.Generic.Queue`1<System.ValueTuple`2<Int32,Boolean>>	59732BEFFBA4A8E6
+method-added	DeadCellsMultiplayerMod.Ghost.KingWeaponsManager::QueueAction|Void(Int32,Boolean)	42FE5D2132F47D42
+method-added	DeadCellsMultiplayerMod.Ghost.KingWeaponsManager::SelectPendingSlot|Void()	5FB2FA435CEA4BD4
+method-changed	DeadCellsMultiplayerMod.Ghost.KingWeaponsManager::.ctor|Void(dc.en.Hero,DeadCellsMultiplayerMod.Ghost.GhostBase.GhostKing)	0FB75E267D7CD00E
+method-changed	DeadCellsMultiplayerMod.Ghost.KingWeaponsManager::DisposeManagedWeapon|Void()	3C1C69CCE09156C8
+method-changed	DeadCellsMultiplayerMod.Ghost.KingWeaponsManager::QuarantineCurrentWeapon|Void(String,System.Exception)	FE2ABAEB7C69F621
+method-changed	DeadCellsMultiplayerMod.Ghost.KingWeaponsManager::queueAttack|Void(Int32)	11691065EBC1CC32
+method-changed	DeadCellsMultiplayerMod.Ghost.KingWeaponsManager::queueInterrupt|Void(Int32)	A3BA9E91F3D2D7A4
+method-changed	DeadCellsMultiplayerMod.Ghost.KingWeaponsManager::UpdateCore|Void()	47872E2261E4C319
+# M2 Beta 1.1: WORLD 0e951c6c (reviewed branch entries).
+field-added	DeadCellsMultiplayerMod.LobbySession::_armedSaveSlot:Int32	EB35E62A79790BAC
+field-added	DeadCellsMultiplayerMod.LobbySession::_clientLaunchFailures:Int32	EB35E62A79790BAC
+field-added	DeadCellsMultiplayerMod.LobbySession::_interruptedSaveSlot:Int32	EB35E62A79790BAC
+field-added	DeadCellsMultiplayerMod.LobbySession::ClientLaunchAttemptLimit:Int32	8E2ED433F77A022C
+field-added	DeadCellsMultiplayerMod.LobbySession/<>c__DisplayClass#_0::<>9__7:System.Action	88619EA7D8D66EA3
+field-added	DeadCellsMultiplayerMod.ModEntry::_watchedBossIntroActiveSeconds:Double	D7114642206C3232
+field-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization/<>c__DisplayClass#_0::mob:dc.en.Mob	D38C9CD9E0E1F020
+field-removed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization/<>c__DisplayClass#_0::safePayload:String	-
+method-added	DeadCellsMultiplayerMod.LobbySession::FailClientAutoStart|Void(NetNode)	30894D09BDF6B141
+method-added	DeadCellsMultiplayerMod.LobbySession::StartNetwork|Boolean(NetRole,dc.pr.TitleScreen)	10812F27D1D351F4
+method-added	DeadCellsMultiplayerMod.LobbySession::TryAutoStartPendingLaunch|Boolean(dc.pr.TitleScreen)	F07CC6D3FD0378E4
+method-added	DeadCellsMultiplayerMod.LobbySession::TryLaunchContinue|Boolean(dc.pr.TitleScreen)	82AF3AEF6E7105F7
+method-added	DeadCellsMultiplayerMod.LobbySession::TryLaunchNewGame|Boolean(dc.pr.TitleScreen,Boolean,Boolean)	E52C9B3D5EEF73C7
+method-added	DeadCellsMultiplayerMod.LobbySession/<>c__DisplayClass#_0::<ShowConnectionMenu>b__8|Void()	65FDF2E7ECFD1BC3
+method-added	DeadCellsMultiplayerMod.LobbySession/<>c__DisplayClass#_0::<StartNetwork>b__1|Void()	FC77B6BF1C028A46
+method-added	DeadCellsMultiplayerMod.Mobs.Bosses.BossStateSync::ApplyBossStateFromPayload|Boolean(dc.en.Mob,String)	3285BABA0139FD3A
+method-added	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryApplyWithSuppressedClientAffectDirty|Boolean(dc.en.Mob,String)	605E0B9B59286922
+method-changed	DeadCellsMultiplayerMod.LobbySession::ClearStructuredLaunchFlagsLocked|Void()	51342D2B6500AB00
+method-changed	DeadCellsMultiplayerMod.LobbySession::Hook_TitleScreen_onLeavingSaveMenu|Void(dc.pr.Hook_TitleScreen/orig_onLeavingSaveMenu,dc.pr.TitleScreen)	152B79B67158EEC8
+method-changed	DeadCellsMultiplayerMod.LobbySession::NotifyRunLaunchPhaseForSaveGuard|Void(String)	6E751A25C99D35CE
+method-changed	DeadCellsMultiplayerMod.LobbySession::ResetClientLaunchSessionLocked|Void()	F55D45CDFF3BDC2D
+method-changed	DeadCellsMultiplayerMod.LobbySession/<>c__DisplayClass#_0::<ShowConnectionMenu>b__6|Void()	3C81552157507C08
+method-changed	DeadCellsMultiplayerMod.LobbySession/<>c__DisplayClass#_0::<ShowConnectionMenu>b__7|Void()	91518DDA4C9ECCD6
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ApplyAuthoritativeAffectState|Void(Int32,dc.en.Mob,String)	7512F50F3CB19D7F
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::FlushClientDirtyMobQueue|Void(NetNode)	70AAD8DAA7E1C14B
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ProcessClientContactAttack|Void(dc.en.Mob,DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization/ClientMobAttackIntent)	F6ADA2D72A6596E8
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ProcessClientOldSkillExecute|Void(dc.en.Mob,String,DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization/ClientMobAttackIntent)	9BC4C7CDF92B9168
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ProcessClientOldSkillPrepare|Void(dc.en.Mob,String,DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization/ClientMobAttackIntent)	808BF78EC1E2F5D5
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ProcessClientOldSkillQueue|Void(dc.en.Mob,DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization/ClientMobAttackIntent)	1EBAF9200EDC47F5
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ResolveClientAttackTargetEntity|dc.Entity(dc.en.Mob,Int32)	F958AD11F2E91007
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryResolveClientExecuteTargetEntity|Boolean(dc.en.Mob,Int32,dc.Entity&)	6B7A0831FAC36F76
+method-changed	DeadCellsMultiplayerMod.ModEntry::EnforceBossIntroCineControlUnlock|Void()	6012045864EA80AC
+method-removed	DeadCellsMultiplayerMod.LobbySession::StartNetwork|Void(NetRole,dc.pr.TitleScreen)	-
+method-removed	DeadCellsMultiplayerMod.LobbySession::TryAutoStartPendingLaunch|Void(dc.pr.TitleScreen)	-
+method-removed	DeadCellsMultiplayerMod.LobbySession::TryLaunchContinue|Void(dc.pr.TitleScreen)	-
+method-removed	DeadCellsMultiplayerMod.LobbySession::TryLaunchNewGame|Void(dc.pr.TitleScreen,Boolean,Boolean)	-
+method-removed	DeadCellsMultiplayerMod.Mobs.Bosses.BossStateSync::ApplyBossStateFromPayload|Void(dc.en.Mob,String)	-
+method-removed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::RunWithSuppressedClientAffectDirty|Void(System.Action)	-
+method-removed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization/<>c__DisplayClass#_0::<ApplyAuthoritativeAffectState>b__0|Void()	-
+
+# M2 B11 LEFT. Per-level mechanism state (P08) and transport payload counters (NET-08).
+field-added	DeadCellsMultiplayerMod.Interaction.InteractionSync::_interactionConnection:NetNode	930863A3B0989D05
+field-added	DeadCellsMultiplayerMod.Interaction.InteractionSync::_latches:System.Collections.Generic.Dictionary`2<dc.pr.Level,DeadCellsMultiplayerMod.Interaction.InteractionSync/LevelLatches>	8FFE9D0F373C9312
+field-added	DeadCellsMultiplayerMod.SteamP2PWorker::_traffic:DeadCellsMultiplayerMod.WorkerTraffic	2ABDB715EECE9121
+field-added	DeadCellsMultiplayerMod.WorkerEvent::<Traffic>k__BackingField:DeadCellsMultiplayerMod.WorkerTraffic	F74C83890A047E77
+field-added	DeadCellsMultiplayerMod.WorkerEventTypes::Traffic:String	92EFD3F1653DE5F3
+field-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::_openedDoors:System.Collections.Generic.HashSet`1<dc.en.inter.Door>	6422567C5FF4D184
+field-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c__DisplayClass#_0::level:dc.pr.Level	9B3B96EA07006044
+field-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c__DisplayClass#_1::CS$<>8__locals1:DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c__DisplayClass#_0	3BF070844DBDB1C8
+field-removed	DeadCellsMultiplayerMod.Interaction.InteractionSync::_doorHadAutoClose:System.Collections.Generic.Dictionary`2<dc.en.inter.Door,Boolean>	-
+field-removed	DeadCellsMultiplayerMod.Interaction.InteractionSync::_doorStableAnchors:System.Collections.Generic.Dictionary`2<dc.en.inter.Door,System.ValueTuple`2<Double,Double>>	-
+field-removed	DeadCellsMultiplayerMod.Interaction.InteractionSync::_hostActivatedVineLadders:System.Collections.Generic.HashSet`1<dc.en.inter.VineLadder>	-
+field-removed	DeadCellsMultiplayerMod.Interaction.InteractionSync::_hostOpenedTeleports:System.Collections.Generic.HashSet`1<dc.en.inter.Teleport>	-
+field-removed	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c__DisplayClass#_1::door:dc.en.inter.Door	-
+method-added	DeadCellsMultiplayerMod.Interaction.InteractionSync::<RegisterChestLayoutHooks>b__#_1|Void(dc.pr.Hook_Level/orig_onDispose,dc.pr.Level)	D0F6B5633F2EDB70
+method-added	DeadCellsMultiplayerMod.Interaction.InteractionSync::ClearInteractionCache|Void()	F341B1AE5D684724
+method-added	DeadCellsMultiplayerMod.Interaction.InteractionSync::DisposeInteractionLevel|Void(dc.pr.Level)	85A9547209DE94B8
+method-added	DeadCellsMultiplayerMod.Interaction.InteractionSync::Latches|DeadCellsMultiplayerMod.Interaction.InteractionSync/LevelLatches(dc.pr.Level,NetNode)	CEC1C0DBC5220CE8
+method-added	DeadCellsMultiplayerMod.Interaction.InteractionSync::UseInteractionConnection|Void(NetNode)	EC4D23C84CB2C390
+method-added	DeadCellsMultiplayerMod.Network.NetTrafficDiagnostics::Lines|Int32(System.ReadOnlySpan`1<Byte>,Boolean)	625BFB807F212E9E
+method-added	DeadCellsMultiplayerMod.Network.NetTrafficDiagnostics::RecordReceived|Void(System.ReadOnlySpan`1<Byte>,Boolean)	BF0FB684A889FA18
+method-added	DeadCellsMultiplayerMod.Network.NetTrafficDiagnostics::RecordSent|Void(System.ReadOnlySpan`1<Byte>)	33D624F5E9FC6499
+method-added	DeadCellsMultiplayerMod.Network.NetTrafficDiagnostics::RecordWorker|Void(DeadCellsMultiplayerMod.WorkerTraffic)	AD1EAF7A716B7C5E
+method-added	DeadCellsMultiplayerMod.SteamP2PWorker::.cctor|Void()	2088D591DD6EB3F7
+method-added	DeadCellsMultiplayerMod.SteamP2PWorker::TakeTraffic|DeadCellsMultiplayerMod.WorkerTraffic()	2DCC0B6AECFE28A1
+method-added	DeadCellsMultiplayerMod.WorkerEvent::get_Traffic|DeadCellsMultiplayerMod.WorkerTraffic()	F455FF0C01F29076
+method-added	DeadCellsMultiplayerMod.WorkerEvent::set_Traffic|Void(DeadCellsMultiplayerMod.WorkerTraffic)	4C74401CCD3BF8FA
+method-added	NetNode::CompleteSteamPosition|System.Threading.Tasks.Task(System.Threading.Tasks.Task`1<Boolean>,Int64)	5DE78436B592ED40
+method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::CheckAndCloseDoorsWhenNoOneNearby|Void()	E52A0FC44BF9EE25
+method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::ClearPersistentInteractionStateForLevel|Void()	64F14634771959D0
+method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::ClearRuntimeStateForLevel|Void()	B1B178657B63FB3F
+method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::GetDoorStableAnchor|System.ValueTuple`2<Double,Double>(dc.en.inter.Door)	BB7B46FDE7D82455
+method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::Hook_Door_close|Void(dc.en.inter.Hook_Door/orig_close,dc.en.inter.Door,HaxeProxy.Runtime.Ref`1<Int32>)	774F8F88173C1D7A
+method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::Hook_Door_init|Void(dc.en.inter.Hook_Door/orig_init,dc.en.inter.Door)	06098188BADAE0EE
+method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::Hook_Door_onDie|Void(dc.en.inter.Hook_Door/orig_onDie,dc.en.inter.Door)	AC8F3EE52E375C9D
+method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::Hook_Door_open|Void(dc.en.inter.Hook_Door/orig_open,dc.en.inter.Door,Int32,System.Nullable`1<Int32>,System.Nullable`1<Double>)	399E7A7F9C9A8432
+method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::ModCore.Events.Interfaces.Game.Hero.IOnHeroUpdate.OnHeroUpdate|Void(Double)	3F5FCAC838EC2061
+method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::RememberHostLatchedTeleport|Void(dc.en.inter.Teleport)	6FC845383637969D
+method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::RememberHostLatchedVineLadder|Void(dc.en.inter.VineLadder)	CA75E001DFE5115E
+method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c__DisplayClass#_1::.ctor|Void()	8E3D7665180098B2
+method-changed	DeadCellsMultiplayerMod.Network.NetTrafficDiagnostics::TryFlush|Void(Serilog.ILogger,String)	27A825FFCFFE88B7
+method-removed	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c__DisplayClass#_1::<EnsureInteractionRuntimeLevel>b__0|Boolean()	-
+method-removed	DeadCellsMultiplayerMod.Network.NetTrafficDiagnostics::RecordReceived|Void(Int32)	-
+method-removed	DeadCellsMultiplayerMod.Network.NetTrafficDiagnostics::RecordSent|Void(Int32)	-
+property-added	DeadCellsMultiplayerMod.WorkerEvent::Traffic:DeadCellsMultiplayerMod.WorkerTraffic()	1E9464A3671DDDDF
+type-added	DeadCellsMultiplayerMod.Interaction.InteractionSync/LevelLatches	ACDB939F56D2C4B8
+type-added	DeadCellsMultiplayerMod.WorkerTraffic	25F67BD704E09506
+type-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c__DisplayClass#_1	B9AA4EEDDAF12D51
+type-removed	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c__DisplayClass#_2	-
+type-removed	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c__DisplayClass#_3	-
+
+# M2 B11 P1314. Dialog-only down pose and host world health hooks.
+field-added	DeadCellsMultiplayerMod.Ghost.GhostBase.GhostKing::DialogDown:DeadCellsMultiplayerMod.DialogDownPose	CDD78FE020AD9F70
+field-added	DeadCellsMultiplayerMod.KingHead.Kinghead::_dialogFade:DeadCellsMultiplayerMod.SpriteFade	2C232BBFBF1A9253
+field-added	DeadCellsMultiplayerMod.ModEntry::s_dialogPoses:Boolean	A97A28AAD36D4E18
+field-added	DeadCellsMultiplayerMod.ModEntry::s_dialogPresence:Boolean	A97A28AAD36D4E18
+field-added	NetNode/RemotePlayerState::DownedX:Double	18AD37DDAAA314BC
+field-added	NetNode/RemotePlayerState::DownedY:Double	18AD37DDAAA314BC
+method-added	DeadCellsMultiplayerMod.KingHead.Kinghead::HideDialogHead|Void(Boolean)	290DB35A3BC909A7
+method-added	DeadCellsMultiplayerMod.ModEntry::FinishDialogPoses|Void()	495E4434C3F80213
+method-added	NetNode::PresentPosition|Int64(Int32,Int64,Boolean,Double,Double,Double,System.Func`3<Int32,Int32,Boolean>,Boolean,Boolean,Double&,Double&,Double&,Boolean,Boolean,Boolean&)	56D488F8652700D7
+type-added	DeadCellsMultiplayerMod.DialogDownPose	C0124A5F219B5DF9
+type-added	TwinCells.Difficulty.CoopDifficultyHooks/HealthPass	E65DE2B23A08ABFF
+
+# M2 OPT NET-A. Steam reader, cancellable worker wake and idle exit state.
+field-added	NetNode::_exitWorld:Int64	9588A217CD0EC53C
+field-added	NetNode::_lastExitReady:NetNode/ExitReadyState	659B5D246D322A58
+field-added	NetNode::_nextIdleExit:Int64	9588A217CD0EC53C
+field-changed	NetNode/<>c__DisplayClass#_0::ct:System.Threading.CancellationToken	16DC8C3656221A82
+field-removed	NetNode/<SteamBridgeLoopCore>d__#::<bridge>5__2:DeadCellsMultiplayerMod.ISteamP2PBridge	-
+field-removed	NetNode/<SteamBridgeLoopCore>d__#::<expectedChannel>5__3:Int32	-
+method-added	DeadCellsMultiplayerMod.SteamP2PWorkerBridge::WaitForPacketAsync|System.Threading.Tasks.Task`1<Boolean>(System.Threading.CancellationToken)	9795C262F4F7977B
+method-added	NetNode::ReadSteamPackets|System.Threading.Tasks.Task(DeadCellsMultiplayerMod.ISteamP2PBridge,System.Threading.CancellationToken)	3B671BB639437F80
+method-added	NetNode/<>c__DisplayClass#_0::<ReadSteamPackets>b__1|Void()	8E63407284620201
+method-added	NetNode/<>c__DisplayClass#_0::<ReadSteamPackets>b__4|Void()	8E63407284620201
+method-added	NetNode/<>c__DisplayClass#_0::<SteamBridgeLoopCore>b__0|System.Threading.Tasks.Task()	08D36727B2BF7B90
+method-added	NetNode/<>c__DisplayClass#_1::<ReadSteamPackets>b__0|System.Threading.Tasks.Task()	F3FB48686B98F18A
+method-added	NetNode/<>c__DisplayClass#_2::<ReadSteamPackets>b__2|System.Threading.Tasks.Task()	02C57413CF7825C6
+method-added	NetNode/<>c__DisplayClass#_2::<ReadSteamPackets>b__3|Void()	EB5BA8B2143BCD42
+method-removed	NetNode/<>c__DisplayClass#_0::<SteamBridgeLoopCore>b__1|Void()	-
+method-removed	NetNode/<>c__DisplayClass#_0::<SteamBridgeLoopCore>b__4|Void()	-
+method-removed	NetNode/<>c__DisplayClass#_1::<SteamBridgeLoopCore>b__0|System.Threading.Tasks.Task()	-
+method-removed	NetNode/<>c__DisplayClass#_2::<SteamBridgeLoopCore>b__2|System.Threading.Tasks.Task()	-
+method-removed	NetNode/<>c__DisplayClass#_2::<SteamBridgeLoopCore>b__3|Void()	-
+type-added	DeadCellsMultiplayerMod.SteamP2PWorkerBridge/<WaitForPacketAsync>d__#	8DADDB2035CCDAEA
+type-added	DeadCellsMultiplayerMod.SteamPollTimer	016D41CA5A99A6C9
+type-added	NetNode/<>c__DisplayClass#_1/<<ReadSteamPackets>b__0>d	3415C246862D1118
+type-added	NetNode/<>c__DisplayClass#_2/<<ReadSteamPackets>b__2>d	299CC913E556C03F
+type-added	NetNode/<ReadSteamPackets>d__#	8094DC7556E4DD09
+type-removed	NetNode/<>c__DisplayClass#_1/<<SteamBridgeLoopCore>b__0>d	-
+type-removed	NetNode/<>c__DisplayClass#_2/<<SteamBridgeLoopCore>b__2>d	-
+method-added	NetNode::SendRunLaunchAck|Void(DeadCellsMultiplayerMod.PortableCore.RunLaunchAck,NetNode/PairLink)	88C070B58C9B1511
+method-removed	NetNode::SendRunLaunchAck|Void(DeadCellsMultiplayerMod.PortableCore.RunLaunchAck,Boolean)	-
+
+# M2 B11 GC. Part 07's GcRootTail frees the last dead slot DCCM's SearchRoots leaves counted and unreported. M2 B11 GC2: it is a
+# DCCM event receiver, not a Harmony prefix, so it has no counter slot any more (build/patch-methods.tsv): the slots of the counted
+# part methods after it move back by one, so their type entries above (and TwinCells.PatchMethods.tsv) carry new hashes.
+type-added	GcRootTail	860F71C81EE65AF5
+type-added	GcRootTail/<>c	1C087360F07F4490
+type-added	GcRootTail/Receiver	A3760035FB54071F
+type-added	GcRootTail/SlotAction`1	EA4F7C16F6460567
+type-added	GcRootTail/SlotRead`1	D4B9D1008F1FA33C
+type-added	GcRootTail/SlotTest`1	ABCC7C229B1069E2
+type-added	GcRootTail/Table	F7C6A41287290E5C
+type-added	GcRootTail/Table`1	225025365F98AD4B
+
+# M2 OPT NET-B. Mob wire, catch-up, death retry schedule and manifest index.
+field-added	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::s_hostFullStateIds:System.Collections.Generic.HashSet`1<Int32>	B6244B14481C1B74
+field-added	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization/HostDeathTombstone::RetainUntilTtl:Boolean	253A09915AC93240
+method-added	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::RetainHostDeathsLocked|Void()	D9F6CC8003665DC4
+method-added	NetNode::ApplyMobTraffic|Boolean(String,System.Nullable`1<Int32>,Boolean,String&,NetNode/DecodedMobTraffic)	170DCA0FA9125D72
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::FlushGhostDespawnEchoes|Void(NetNode,Boolean)	CD8E88553FDED482
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::MarkHostMobRegistryDirtyForRuntimeSpawn|Void()	5DF58E707D988EC3
+method-changed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TrySendHostStatesBatchAsync|Void(NetNode,System.Collections.Generic.List`1<NetNode/MobStateSnapshot>)	C4EAE0466F36F633
+method-removed	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::EstimateMobStateWireBytes|Int32(NetNode/MobStateSnapshot,Int32)	-
+type-added	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization/StateBatchBudget	4B8C278E34305D5F
+type-added	NetNode/DecodedMobTraffic	433FE6F6797537F0
+
+# M2 OPT NET-C. Pose admission and relay, downed reports, gate and HUD polling, idle ghosts and empty batches.
+field-added	DeadCellsMultiplayerMod.Ghost.KingWeaponsManager::_idlePermanentId:Int32	F19296910026650D
+field-added	DeadCellsMultiplayerMod.Ghost.KingWeaponsManager::_idleShieldClean:Boolean	B6D40ADA18D6321A
+field-added	DeadCellsMultiplayerMod.Ghost.KingWeaponsManager::_idleSlot:Int32	F19296910026650D
+field-added	DeadCellsMultiplayerMod.Ghost.KingWeaponsManager::_idleVisualOnly:Boolean	B6D40ADA18D6321A
+field-added	DeadCellsMultiplayerMod.GhostHero/LabelState::_alpha:Double	D7114642206C3232
+field-added	DeadCellsMultiplayerMod.GhostHero/LabelState::_displayMode:Int32	F19296910026650D
+field-added	DeadCellsMultiplayerMod.GhostHero/LabelState::_facingLeft:Boolean	B6D40ADA18D6321A
+field-added	DeadCellsMultiplayerMod.GhostHero/LabelState::_font:IntPtr	0C0B7709A471DF9F
+field-added	DeadCellsMultiplayerMod.GhostHero/LabelState::_fontChoice:IntPtr	0C0B7709A471DF9F
+field-added	DeadCellsMultiplayerMod.GhostHero/LabelState::_fullscreen:Int32	F19296910026650D
+field-added	DeadCellsMultiplayerMod.GhostHero/LabelState::_height:Int32	F19296910026650D
+field-added	DeadCellsMultiplayerMod.GhostHero/LabelState::_highRes:Boolean	B6D40ADA18D6321A
+field-added	DeadCellsMultiplayerMod.GhostHero/LabelState::_left:Int32	F19296910026650D
+field-added	DeadCellsMultiplayerMod.GhostHero/LabelState::_maxWidth:Double	D7114642206C3232
+field-added	DeadCellsMultiplayerMod.GhostHero/LabelState::_parent:IntPtr	0C0B7709A471DF9F
+field-added	DeadCellsMultiplayerMod.GhostHero/LabelState::_pixels:Double	D7114642206C3232
+field-added	DeadCellsMultiplayerMod.GhostHero/LabelState::_scale:Double	D7114642206C3232
+field-added	DeadCellsMultiplayerMod.GhostHero/LabelState::_scaleX:Double	D7114642206C3232
+field-added	DeadCellsMultiplayerMod.GhostHero/LabelState::_scaleY:Double	D7114642206C3232
+field-added	DeadCellsMultiplayerMod.GhostHero/LabelState::_sprite:IntPtr	0C0B7709A471DF9F
+field-added	DeadCellsMultiplayerMod.GhostHero/LabelState::_text:IntPtr	0C0B7709A471DF9F
+field-added	DeadCellsMultiplayerMod.GhostHero/LabelState::_width:Int32	F19296910026650D
+field-added	DeadCellsMultiplayerMod.GhostHero/LabelState::_x:Double	D7114642206C3232
+field-added	DeadCellsMultiplayerMod.GhostHero/LabelState::_y:Double	D7114642206C3232
+field-added	DeadCellsMultiplayerMod.GhostHero/LabelState::LayoutValid:Boolean	338F51397799BD3F
+field-added	DeadCellsMultiplayerMod.GhostHero/LabelState::NeedsPlacement:Boolean	338F51397799BD3F
+field-added	DeadCellsMultiplayerMod.ModEntry::_lastDownedReport:System.ValueTuple`8<Int32,Boolean,Double,Double,String,System.Nullable`1<Double>,System.Nullable`1<Double>,System.ValueTuple`1<String>>	D2FCFE91D04AD455
+field-added	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::_doorVisuals:System.Collections.Generic.Dictionary`2<System.ValueTuple`2<Int32,Int32>,DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync/DoorVisual>	2C3A978FC919307D
+field-added	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::_staleDoorVisualKeys:System.Collections.Generic.List`1<System.ValueTuple`2<Int32,Int32>>	FB69B43997C840D8
+field-added	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI/LifeSlot::LabelTarget:dc.ui.Text	E881FE7441D54D4E
+field-added	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI/LifeSlot::LastPercent:Int32	DE10A9F6D3756776
+field-added	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI/LifeSlot::RawLabel:String	A6241B8306AE00FD
+field-added	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI/LifeSlot::StatusTarget:dc.ui.Text	E881FE7441D54D4E
+field-added	NetNode::_forceDownedReport:Int32	F19296910026650D
+field-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c__DisplayClass#_0::button:dc.en.inter.button.Button	DDFA31FE3304E681
+field-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync/<>c__DisplayClass#_0::bossDoor:dc.en.inter.door.BossRushDoor	E22530CD1BBD69DD
+field-removed	DeadCellsMultiplayerMod.ModEntry::DownedHeadStateResendSeconds:Double	-
+field-removed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::_doorVisuals:System.Collections.Generic.Dictionary`2<String,DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync/DoorVisual>	-
+field-removed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::_staleDoorVisualKeys:System.Collections.Generic.List`1<String>	-
+field-removed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync/<>c__DisplayClass#_0::door:dc.Entity	-
+field-removed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync/<>c__DisplayClass#_0::entity:dc.Entity	-
+field-removed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync/<>c__DisplayClass#_0::nearestTarget:dc.Entity	-
+field-removed	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI/LifeSlot::<LastStatus>k__BackingField:String	-
+method-added	DeadCellsMultiplayerMod.Ghost.KingWeaponsManager::<ShieldBucketsEmpty>g__Empty|#_0|Boolean(Int32,DeadCellsMultiplayerMod.Ghost.KingWeaponsManager/<>c__DisplayClass#_0&)	EA9DED2EB88C1CC5
+method-added	DeadCellsMultiplayerMod.Ghost.KingWeaponsManager::ClearShieldAffects|Boolean()	973AC6978E8DC7F1
+method-added	DeadCellsMultiplayerMod.Ghost.KingWeaponsManager::RememberIdleCleanup|Void(dc.tool.InventItem,Boolean,Boolean)	BF149EC2C47B7C7A
+method-added	DeadCellsMultiplayerMod.Ghost.KingWeaponsManager::ShieldBucketsEmpty|Boolean()	E43C7978C97C8B8B
+method-added	DeadCellsMultiplayerMod.GhostHero/LabelState::LayoutCurrent|Boolean(IntPtr,IntPtr,Boolean,Double,Double,IntPtr)	4098D04023F31C6B
+method-added	DeadCellsMultiplayerMod.GhostHero/LabelState::RememberLayout|Void(IntPtr,IntPtr,Boolean,Double,Double,IntPtr)	1F95984BA81BD9BC
+method-added	DeadCellsMultiplayerMod.GhostHero/LabelState::RememberPlacement|Void()	0B1BDD7F4737A948
+method-added	DeadCellsMultiplayerMod.Interaction.InteractionSync::<CheckAndCloseDoorsWhenNoOneNearby>g__Broken|#_1|Boolean(dc.en.inter.Door)	91DAECB46B0DFD66
+method-added	DeadCellsMultiplayerMod.Interaction.InteractionSync::<CheckAndCloseDoorsWhenNoOneNearby>g__Destroyed|#_0|Boolean(dc.en.inter.Door)	A0504CE797DA8645
+method-added	DeadCellsMultiplayerMod.MultiplayerModUI.Connection.ConnectionUI::UpdateLobbyIdLabel|Void()	4420C6DD11D9061B
+method-added	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::KeyForCell|String(Int32,Int32)	2E0F4C96B2AEDF6D
+method-added	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::RemoveDoorVisual|Void(System.ValueTuple`2<Int32,Int32>)	7D08AB80EA8A8601
+method-added	NetNode::NeedsPositionRelay|Boolean(String)	B524BB3EAAB77B99
+method-added	NetNode::ReadPositionForApply|Boolean(String,System.Nullable`1<Int32>,Int32&,Double&,Double&,Int32&,Boolean&,String&,Int64&,Int64&,Int64&,System.Nullable`1<Int64>&,Int64&)	30214426AB7F1D90
+method-added	NetNode::TakeDownedRefresh|Boolean()	5B1733B2FB4A1DBB
+method-changed	DeadCellsMultiplayerMod.Ghost.KingWeaponsManager::EnterVisualOnlyMode|Void(dc.tool.InventItem,String,String,Boolean)	9BCA4FDE95305ED8
+method-changed	DeadCellsMultiplayerMod.Ghost.KingWeaponsManager::ReleaseShield|Void(Int64)	9623C8FEEF8A1FCC
+method-changed	DeadCellsMultiplayerMod.GhostHero::SetLabel|Void(dc.Entity,String)	C5BB58D6D5B53B92
+method-changed	DeadCellsMultiplayerMod.GhostHero::UpdateLabels|Void()	27C010D39565D017
+method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync::PollLocalButtonCandidates|Void(System.Collections.Generic.IReadOnlyList`1<dc.en.inter.button.Button>)	C41890FC02E7DD97
+method-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c__DisplayClass#_0::.ctor|Void()	D4112491D7C06F58
+method-changed	DeadCellsMultiplayerMod.ModEntry::SendLocalDownedState|Void(NetNode,Boolean,Boolean)	7B496F4B4DB30B1C
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.Connection.ConnectionUI::onResize|Void()	900B339B8CC960C4
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.Connection.ConnectionUI::RebuildMenuScreen|Void()	DADB7343FE61899B
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.Connection.ConnectionUI::ShowLobbyMode|Void()	D6A9CAB945FD5546
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.Connection.ConnectionUI::update|Void()	C060C30734D1B3BD
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::ApplyNearestExitSelection|Boolean(dc.Entity,Boolean)	3FF37F8E31C8400F
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::EnsureDoorVisual|DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync/DoorVisual(dc.Entity)	BB2F82236E7C9790
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::IsTrackedExitTargetCandidate|Boolean(dc.pr.Level,dc.Entity)	A4619644596133F3
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::PruneDoorVisuals|Void(dc.pr.Level)	0293352BD115A3C9
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::RefreshDoorVisuals|Void(NetNode)	256B8994D05C75B4
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::TryGetCachedNearestExitTarget|Boolean(dc.en.Hero,dc.pr.Level,dc.Entity&,Boolean&)	042F14C48D06B9D9
+method-changed	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI/LifeSlot::.ctor|Void(Int32,dc.ui.hud.LifeBar,dc.ui.FlowBox,dc.h2d.Object)	4AA8D585623C659D
+method-changed	NetNode::TryConsumeRemoteWeaponSnapshots|Boolean(System.Collections.Generic.List`1<NetNode/RemoteWeaponSnapshot>&)	3EF4FCE94E675CF6
+method-removed	DeadCellsMultiplayerMod.Ghost.KingWeaponsManager::ClearShieldAffects|Void()	-
+method-removed	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c__DisplayClass#_0::<CheckAndCloseDoorsWhenNoOneNearby>b__0|Boolean()	-
+method-removed	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c__DisplayClass#_0::<CheckAndCloseDoorsWhenNoOneNearby>b__1|Boolean()	-
+method-removed	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c__DisplayClass#_0::<CheckAndCloseDoorsWhenNoOneNearby>b__2|Boolean()	-
+method-removed	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c__DisplayClass#_0::<PollLocalButtonCandidates>b__0|Boolean()	-
+method-removed	DeadCellsMultiplayerMod.MultiplayerModUI.Connection.ConnectionUI::UpdateLobbyIdLabel|Void(Boolean)	-
+method-removed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::RemoveDoorVisual|Void(String)	-
+method-removed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync/<>c__DisplayClass#_0::<ApplyNearestExitSelection>b__0|Boolean()	-
+method-removed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync/<>c__DisplayClass#_0::<ApplyNearestExitSelection>b__1|Boolean()	-
+method-removed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync/<>c__DisplayClass#_0::<IsTrackedExitTargetCandidate>b__0|Boolean()	-
+method-removed	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync/<>c__DisplayClass#_0::<PruneDoorVisuals>b__0|Boolean()	-
+method-removed	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI/LifeSlot::get_LastStatus|String()	-
+method-removed	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI/LifeSlot::set_LastStatus|Void(String)	-
+property-removed	DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI/LifeSlot::LastStatus:String()	-
+type-added	DeadCellsMultiplayerMod.Ghost.KingWeaponsManager/<>c__DisplayClass#_0	C6CB9C1C3261AF59
+type-added	TwinCells.Network.ReceiveInbox/PoseFields	B34BCB73853372F1
+type-changed	DeadCellsMultiplayerMod.GhostHero/LabelState	2591E1C6EFFD3B61
+type-changed	DeadCellsMultiplayerMod.Interaction.InteractionSync/<>c__DisplayClass#_0	F3017CAADBB7532F
+
+# M2 B11 UNPROVEN. Corpse, elevators, cinematics, hook retries and graph reloads.
+field-added	DeadCellsMultiplayerMod.GameDataSync::_lastLevelReloadBossRune:Int32	EB35E62A79790BAC
+field-added	DeadCellsMultiplayerMod.Interaction.InteractionSync::_elevatorLastStateSequence:System.Collections.Generic.Dictionary`2<System.ValueTuple`2<dc.en.inter.Elevator,Int32>,Int64>	964CF10B8153CE5F
+field-added	DeadCellsMultiplayerMod.ModEntry::_clientTransitionHook:Boolean	B6D40ADA18D6321A
+field-added	DeadCellsMultiplayerMod.ModEntry/<>c__DisplayClass#_0::ownerPointer:IntPtr	72C6BACAEEEC6EC8
+field-added	DeadCellsMultiplayerMod.Tools.PlayPopupWindowGuard::_installedHooks:Int32	EB35E62A79790BAC
+field-removed	DeadCellsMultiplayerMod.Tools.PlayPopupWindowGuard::_hooksInstalled:Boolean	-
+method-added	DeadCellsMultiplayerMod.GameDataSync::TryBeginLevelReload|Boolean(String,String,DeadCellsMultiplayerMod.GameDataSync/LevelReloadReason,Int32)	279130CC7A9A60EA
+method-changed	DeadCellsMultiplayerMod.DeadBase::CreateCorpseWithoutDrops|dc.en.HeroDeadCorpse()	4756643F65EE8759
+method-changed	DeadCellsMultiplayerMod.GameDataSync::ResetLevelReloadState|Void()	E14642652813ADD0
+method-changed	DeadCellsMultiplayerMod.GameDataSync::TryTriggerLevelReload|Void(String)	085A13D7F98710AF
+method-changed	DeadCellsMultiplayerMod.ModEntry::DetectAndSendBossCine|Void()	58EB38DB2FEDAB91
+method-changed	DeadCellsMultiplayerMod.ModEntry::Hook_BossRushDoor_initGfx|Void(dc.en.inter.door.Hook_BossRushDoor/orig_initGfx,dc.en.inter.door.BossRushDoor)	8DBBFB211AC4F6DA
+method-changed	DeadCellsMultiplayerMod.ModEntry::TryReplayBossHiddenTrigger|Boolean(dc.en.inter.HiddenTrigger,dc.en.Hero,System.Nullable`1<Double>,System.Nullable`1<Double>,System.Nullable`1<Int32>,System.Nullable`1<Double>,System.Nullable`1<Double>,System.Nullable`1<Int32>)	4227FC702742BAC0
+method-changed	DeadCellsMultiplayerMod.ModEntry::TryTriggerBossCinematic|Boolean(String,String,System.Nullable`1<Double>,System.Nullable`1<Double>,System.Nullable`1<Int32>,System.Nullable`1<Double>,System.Nullable`1<Double>,System.Nullable`1<Int32>)	8C0556B4B1907720
+method-changed	DeadCellsMultiplayerMod.ModEntry/<>c__DisplayClass#_0::<Hook_BossRushDoor_initGfx>b__0|Void()	628982155D6EB2A0
+method-changed	DeadCellsMultiplayerMod.Tools.PlayPopupWindowGuard::EnsureHooks|Void()	EC089B37828AFB0E
+method-removed	DeadCellsMultiplayerMod.GameDataSync::TryBeginLevelReload|Boolean(String,String,DeadCellsMultiplayerMod.GameDataSync/LevelReloadReason)	-
+
+# M2 B11 HOSTILE. HOST-04: TryParseBossCinePayload accepts a present coordinate only as a wire coordinate (local Coord).
+method-added	DeadCellsMultiplayerMod.ModEntry::<TryParseBossCinePayload>g__Coord|#_0|Boolean(System.Nullable`1<Double>)	D6CFCEC2B71D62F6
+method-changed	DeadCellsMultiplayerMod.ModEntry::TryParseBossCinePayload|Boolean(String,String&,String&,System.Nullable`1<Double>&,System.Nullable`1<Double>&,System.Nullable`1<Int32>&,System.Nullable`1<Double>&,System.Nullable`1<Double>&,System.Nullable`1<Int32>&)	0B1EF2E766160EE2
+# HOST-07: CoopSyncFixes.WorldControlGate, the per-connection world control budget checked before CaptureWorld.
+type-added	CoopSyncFixes/WorldControlGate	364568721E586E41
+# B11 INT6. Trimming LSEED alone preserves the graph watermark across PAIR room changes.
+method-added	DeadCellsMultiplayerMod.GameDataSync::TrimReceivedSeedSequencesLocked|Void(String)	E2BC353A4B5BFC8D

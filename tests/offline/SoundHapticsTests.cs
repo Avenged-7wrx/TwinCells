@@ -10,6 +10,33 @@ namespace TwinCells.Tests.Offline;
 
 public static class SoundHapticsTests
 {
+    public static void TestWorkerScratchDoesNotEscape(TestContext context)
+    {
+        var scratch = new SoundDsp.Workspace();
+        float[]? published = null, saved = null;
+        foreach (var (frames, channels, family) in new[] {
+            (8192, 2, SoundFamily.Step), (1600, 1, SoundFamily.Hit),
+            (31200, 1, SoundFamily.Weather), (2400, 2, SoundFamily.Flask), (512, 1, SoundFamily.Step) })
+        {
+            var input = new float[frames * channels];
+            for (int i = 106; i < frames; i++)
+                for (int c = 0; c < channels; c++)
+                    input[i * channels + c] = (float)Math.Sin((i - 106) * (0.017 + c * 0.001));
+            var fresh = SoundDsp.Build(input, channels, family, true, out int expected);
+            var actual = SoundDsp.Build(input, channels, family, true, out int trim, scratch);
+            True(expected == trim && actual.AsSpan().SequenceEqual(fresh), "active range, trim and samples");
+            if (published != null) True(published.AsSpan().SequenceEqual(saved), "previous clip held by mixer");
+            published = actual;
+            saved = (float[])actual.Clone();
+            try
+            {
+                SoundDsp.Build(new float[64], 1, family, true, out _, scratch);
+                True(false, "silent clip reused the previous tail");
+            }
+            catch (System.IO.InvalidDataException) { }
+        }
+    }
+
     public static void TestWhitelistAndSettings(TestContext context)
     {
         foreach (var row in new[] { ("step",6),("step_wet",6),("step_pipe",6),("step_pipe_wet",6),("step_water",2),
@@ -65,18 +92,28 @@ public static class SoundHapticsTests
             True(!bank.Capture(2,SoundFamily.Step,address,size,size,1,channels,rate,Stopwatch.GetTimestamp()-1) &&
                 bank.Available && bank.Find(2)==null,"expired snapshot leaves its slot available without publishing partial data");
             var ticks=new long[256];
+            var clock=new BlockClock();
             int accepted=0;
             long bytes=0;
             for(int i=-20;i<ticks.Length;i++)
             {
-                if(!SpinWait.SpinUntil(()=>bank.Available,2000)) throw new TestFailure("converter did not release its slot");
-                long before=GC.GetAllocatedBytesForCurrentThread(), t=Stopwatch.GetTimestamp();
+                // Hand the CPU to the below-normal converter between uploads.
+                // Keep the 2 s liveness guard outside the callback measurement.
+                long wait=Stopwatch.GetTimestamp();
+                while(!bank.Available)
+                {
+                    if(Stopwatch.GetElapsedTime(wait).TotalSeconds>=2)
+                        throw new TestFailure($"converter did not release its slot at sample {i}");
+                    Thread.Sleep(1);
+                }
+                long before=GC.GetAllocatedBytesForCurrentThread();
+                clock.Start();
                 bool copied=bank.Capture(i+25,SoundFamily.Hit,address,size,size,1,channels,rate);
-                long elapsed=Stopwatch.GetTimestamp()-t;
+                long elapsed=clock.Stop(Stopwatch.Frequency/10000,i>=0);
                 if(i>=0){bytes+=GC.GetAllocatedBytesForCurrentThread()-before;ticks[i]=elapsed;if(copied) accepted++;}
             }
             Array.Sort(ticks); double us=1e6/Stopwatch.Frequency;
-            Console.WriteLine($"C2 upload bytes_per_copy={size} n={ticks.Length} accepted={accepted} skipped={ticks.Length-accepted} p50_us={ticks[128]*us:F3} p95_us={ticks[243]*us:F3} max_us={ticks[^1]*us:F3} allocated={bytes} cap={SoundBank.SnapshotBytes}");
+            Console.WriteLine($"C2 upload bytes_per_copy={size} n={ticks.Length} accepted={accepted} skipped={ticks.Length-accepted} p50_us={ticks[128]*us:F3} p95_us={ticks[243]*us:F3} max_us={ticks[^1]*us:F3} allocated={bytes} cap={SoundBank.SnapshotBytes} {clock}");
             True(accepted>=ticks.Length/2 && bytes==0 && ticks[^1]*us<100,"bounded callback under 0.1 ms including admitted native PCM copies");
         }
         finally {bank.Close();pin.Free();}

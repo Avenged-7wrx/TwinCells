@@ -308,11 +308,21 @@ public static class GuardianChecks
             Call(Sync,"RememberPublishedBirthLocked",old,Publication(id,Token,plan));
             _=old.HashlinkPointer; _=local.HashlinkPointer; _=level.HashlinkPointer;
         }
-        b=GC.GetAllocatedBytesForCurrentThread(); start=Stopwatch.GetTimestamp();
+        // IsBirthCandidate reads the runtime type name. Holding just the string
+        // does not retain the CLR reflection cache across GC. Keep a member of
+        // this fixture's one concrete type alive, without attaching any of the
+        // 256 fresh owners or excluding the first call from the byte count.
+        var type=natives[0].GetType();
+        var metadata=type.GetMethod(nameof(ToString),Type.EmptyTypes)!;
+        if(metadata.ReflectedType!=type || type.Name!=kind)throw new InvalidOperationException("unexpected native type");
+        start=Stopwatch.GetTimestamp(); b=GC.GetAllocatedBytesForCurrentThread();
         for(int i=0;i<births;i++)Attach(level,sources[i],natives[i]);
         a=GC.GetAllocatedBytesForCurrentThread()-b;ns=Stopwatch.GetElapsedTime(start).TotalNanoseconds/births;
-        Console.WriteLine($"COST matched native attach n={births} bytes={a} ns/call={ns:F1}");
-        Check(a==0 && Owns(natives[^1],1000+births-1),"matched attach allocation and ownership");
+        GC.KeepAlive(metadata);
+        int owned=0;
+        for(int i=0;i<births;i++)if(Owns(natives[i],1000+i))owned++;
+        Console.WriteLine($"COST matched native attach n={births} bytes={a} ns/call={ns:F1} owners={owned}");
+        Check(a==0 && owned==births,"matched attach allocation and ownership");
     }
     public static void Run()
     {

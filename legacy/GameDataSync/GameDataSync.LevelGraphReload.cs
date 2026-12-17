@@ -30,6 +30,7 @@ namespace DeadCellsMultiplayerMod
         private static string? _lastLevelReloadLevelId;
         private static string? _lastLevelReloadPayload;
         private static LevelReloadReason _lastLevelReloadReason;
+        private static int _lastLevelReloadBossRune;
         private static long _lastLevelReloadTick;
 
         private static string? _pendingBossRuneReloadLevelId;
@@ -234,7 +235,7 @@ namespace DeadCellsMultiplayerMod
             if (!HasRemoteLevelGraphCached(graphLevelId))
                 return;
 
-            if (!TryBeginLevelReload(graphLevelId, payload, applyBoss ? LevelReloadReason.BossRuneChanged : LevelReloadReason.GraphUpdated))
+            if (!TryBeginLevelReload(graphLevelId, payload, applyBoss ? LevelReloadReason.BossRuneChanged : LevelReloadReason.GraphUpdated, remoteBossRune))
                 return;
 
             var targetLevelId = ResolveReloadTargetLevelId(level, graphLevelId);
@@ -279,7 +280,7 @@ namespace DeadCellsMultiplayerMod
             }
         }
 
-        private static bool TryBeginLevelReload(string levelId, string? payload, LevelReloadReason effectiveReason)
+        private static bool TryBeginLevelReload(string levelId, string? payload, LevelReloadReason effectiveReason, int bossRune)
         {
             var now = Environment.TickCount64;
             lock (_levelReloadLock)
@@ -287,18 +288,17 @@ namespace DeadCellsMultiplayerMod
                 var sameLevel = string.Equals(_lastLevelReloadLevelId, levelId, StringComparison.Ordinal);
                 if (sameLevel && now - _lastLevelReloadTick < LevelReloadThrottleMs)
                 {
-                    // Boss-rune path throttles by level only; pure graph also matches payload.
-                    if ((effectiveReason & LevelReloadReason.BossRuneChanged) != 0)
-                        return false;
-
-                    if (string.Equals(_lastLevelReloadPayload, payload, StringComparison.Ordinal) &&
-                        (_lastLevelReloadReason & LevelReloadReason.GraphUpdated) != 0)
+                    // Coalescing consumed both reasons. Suppress only repeats of the same request.
+                    if (_lastLevelReloadReason == effectiveReason &&
+                        (effectiveReason != LevelReloadReason.BossRuneChanged || _lastLevelReloadBossRune == bossRune) &&
+                        string.Equals(_lastLevelReloadPayload, payload, StringComparison.Ordinal))
                         return false;
                 }
 
                 _lastLevelReloadLevelId = levelId;
                 _lastLevelReloadPayload = payload;
                 _lastLevelReloadReason = effectiveReason;
+                _lastLevelReloadBossRune = bossRune;
                 _lastLevelReloadTick = now;
                 return true;
             }
@@ -452,6 +452,7 @@ namespace DeadCellsMultiplayerMod
                 _lastLevelReloadLevelId = null;
                 _lastLevelReloadPayload = null;
                 _lastLevelReloadReason = LevelReloadReason.None;
+                _lastLevelReloadBossRune = 0;
                 _lastLevelReloadTick = 0;
             }
         }

@@ -63,7 +63,7 @@ namespace DeadCellsMultiplayerMod
         private static Timer? s_steamCallbackPumpTimer;
         private static int s_steamOverlayCallbackRetryCount;
         private static bool s_steamApiReady;
-        private static bool s_steamUnavailable;
+        private static volatile bool s_steamUnavailable;
 
         /// <summary>
         /// False only once we have POSITIVE evidence Steam cannot work here (native load failure,
@@ -186,6 +186,7 @@ namespace DeadCellsMultiplayerMod
         private string _localDownedLevelId = string.Empty;
         private long _nextReviveAttemptTicks;
         private long _nextDownedStateSendTicks;
+        private (int Id, bool Down, double X, double Y, string? Level, double? HeadX, double? HeadY, string? Animation) _lastDownedReport;
         private long _postReviveLockUntilTicks;
         private double _postReviveLockX;
         private double _postReviveLockY;
@@ -198,7 +199,6 @@ namespace DeadCellsMultiplayerMod
         private const double ReviveRemotePositionValidationPx = 96.0;
         private const double RemoteDownedStateStaleSeconds = 6.0;
         private const double DownedStateResendSeconds = 0.4;
-        private const double DownedHeadStateResendSeconds = 1.0 / 30.0;
         private const double DownedGhostBodyYOffsetPx = 40.0;
         private const double LocalReviveBodyYOffsetPx = 0.5;
         private const double PostRevivePositionLockSeconds = 0.0;
@@ -342,7 +342,8 @@ namespace DeadCellsMultiplayerMod
         private string? _lastBossCineSentLevelId;
         private long _lastBossCineSentTick;
         private const double BossCineSendCooldownSeconds = 2.0;
-        private readonly Dictionary<string, long> _pendingBossCineApplyByLevel = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, (long Expiry, string Level, string? Event, double? X, double? Y,
+            int? Dir, double? FinalX, double? FinalY, int? FinalDir)> _pendingBossCineApplyByLevel = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, long> _suppressBossCineEchoByLevel = new(StringComparer.OrdinalIgnoreCase);
         // Legacy boss presentation completion is level-scoped. Boss Rush explicitly clears this
         // marker when a fresh native room trigger starts the next encounter.
@@ -789,6 +790,8 @@ namespace DeadCellsMultiplayerMod
                     return;
                 }
 
+                if (self.destroyed || self._level is not { destroyed: false } owner) return;
+                var ownerPointer = owner.HashlinkPointer;
                 s_bossRushDoorGfxDeferredPending.Add(self, new object());
                 var localOrig = orig;
                 var localSelf = self;
@@ -796,6 +799,9 @@ namespace DeadCellsMultiplayerMod
                 {
                     try
                     {
+                        if (_netRole != NetRole.Client || localSelf.destroyed ||
+                            localSelf._level is not { destroyed: false } level || level.HashlinkPointer != ownerPointer)
+                            return;
                         localOrig(localSelf);
                     }
                     catch (Exception ex2)
@@ -1026,26 +1032,17 @@ namespace DeadCellsMultiplayerMod
             {
                 GameDataSync.TryApplyRemoteSerializerSync();
 
-                // Level RNG is host-authoritative. Applying it "if already cached" was not enough
-                // over real Steam/IP latency: a client could enter the generator a frame before the
-                // seed packet and permanently diverge even though the later run seed matched.
-                const int levelSeedSyncWaitMs = 15000;
+                // The lobby or the transition callback has already waited for the pair.
+                // The route seed prefix also pins an eager child here, inside its own scope.
                 if (!GameDataSync.HandleRestartSeed(net, levelId, rng))
                 {
-                    if (GameDataSync.TryWaitApplyRemoteLevelPair(levelId, rng, levelSeedSyncWaitMs, GameDataSync.OrdinaryGraphWaitMs))
+                    if (GameDataSync.TryWaitApplyRemoteLevelSeed(levelId, rng, 0))
                     {
                         if (transition is { Authority: 0 })
                             transition.Authority = GameDataSync.ClaimedLevelPairReceiptTick(levelId);
                     }
-                    else if (ReferenceEquals(net, LobbySession.NetRef) && net?.RestartPending != true)
-                    {
-                        Logger.Error(
-                            "[NetMod][LevelSync] authoritative seed/graph missing for {LevelId} (seed budget={SeedMs}ms, graph budget={GraphMs}ms)",
-                            levelId,
-                            levelSeedSyncWaitMs,
-                            GameDataSync.OrdinaryGraphWaitMs);
-                        LobbySession.AbortClientWorldSync($"level seed timeout: {levelId}");
-                    }
+                    else if (net != null && !GameDataSync.BeginLateChallenge(net, levelId, rng.seed))
+                        GameDataSync.AbortMissingLevelPair(net, levelId);
                 }
             }
 
@@ -1104,23 +1101,24 @@ namespace DeadCellsMultiplayerMod
             {
                 if (s_traceLevelLoads && graph != null)
                     GameDataSync.TraceClaimedLevelGraph(graphLevelId, graph, root, rng);
-                // The host's graph is the authoritative description of the generated world. This
-                // wait is the ONLY place the client can still receive it before committing to a
-                // layout, so it is sized for real online conditions (host still generating, a
-                // 1MB payload crossing a slow link) rather than for localhost. Waiting here shows
-                // the normal loading screen; failing here silently produces a different map.
-                const int graphSyncWaitMs = GameDataSync.OrdinaryGraphWaitMs;
+                // Import the exact graph claimed by the seed hook. Never start a second
+                // network deadline inside the synchronous native generator.
                 var connection = _net;
                 if (GameDataSync.HandleRestartGraph(connection, graphLevelId, graph, rng, out var restartRoot))
                 {
                     if (restartRoot != null)
                         root = restartRoot;
                 }
-                else if (GameDataSync.TryApplyRemoteLevelGraph(graphLevelId, graph, rng, graphSyncWaitMs, out var remoteRoot, out var reason))
+                else if (GameDataSync.TryApplyRemoteLevelGraph(graphLevelId, graph, rng, 0, out var remoteRoot, out var reason))
                 {
                     Logger.Information("[NetMod][LevelSync] Applied remote level graph+rand for {LevelId}", graphLevelId);
                     if (remoteRoot != null)
                         root = remoteRoot;
+                }
+                else if (load?.Challenge is { } pending && reason == "remote graph not received" &&
+                    GameDataSync.DeferChallengeProof(pending, graph, root, rng.seed))
+                {
+                    Logger.Information("[NetMod][LevelSync] Awaiting confirmation of nested Challenge");
                 }
                 else if (ReferenceEquals(connection, LobbySession.NetRef) && connection?.RestartPending != true)
                 {
@@ -1400,7 +1398,10 @@ namespace DeadCellsMultiplayerMod
             if (!_localFakeDead) SendHeroCoords();
             if (_ghost == null || _ghostOwnerGame?.HashlinkPointer != live.HashlinkPointer ||
                 _ghostOwnerHero?.HashlinkPointer != hero.HashlinkPointer) return;
-            PresentRemotePresence();
+            try { PresentRemotePresence(); }
+            finally { s_dialogPresence = false; }
+            // Both admitted scene presenters can write animations after placing sprites.
+            if (s_dialogPoses) FinishDialogPoses();
             _ghost?.UpdateLabels();
         }
 
@@ -1409,7 +1410,12 @@ namespace DeadCellsMultiplayerMod
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal bool PresentRemotePresence()
         {
-            if (!TryGetReadyLocalHero(out _, out _)) return false;
+            if (!TryGetReadyLocalHero(out _, out _))
+            {
+                // Only a scene adapter that passes its own guards can place a sprite here.
+                s_dialogPresence = true;
+                return false;
+            }
             ReceiveGhostCoords();
             UpdateGhostHeads();
             return true;
@@ -1461,57 +1467,56 @@ namespace DeadCellsMultiplayerMod
             // world. The existing ready-hero probe then makes the first live update definitive.
             if (_net?.AwaitingReadyHero == true)
                 MarkReadyHero(liveGame, localHero);
-            var hitchStart = RuntimeHitchWatch.Start();
-            var stepStart = RuntimeHitchWatch.Start();
+            var perfEnabled = RuntimeHitchWatch.Enabled;
+            var hitchStart = perfEnabled ? RuntimeHitchWatch.Start() : 0L;
+            var stepStart = perfEnabled ? RuntimeHitchWatch.Start() : 0L;
             ApplyDebugHeroRuntimeOptions();
-            LogHeroUpdateStepIfSlow("ModEntry.OnHeroUpdate.ApplyDebugHeroRuntimeOptions", stepStart, null);
+            if (perfEnabled) LogHeroUpdateStepIfSlow("ModEntry.OnHeroUpdate.ApplyDebugHeroRuntimeOptions", stepStart, null);
 
-            stepStart = RuntimeHitchWatch.Start();
+            stepStart = perfEnabled ? RuntimeHitchWatch.Start() : 0L;
             TryRecoverMissedFakeDeathFromLife();
-            LogHeroUpdateStepIfSlow("ModEntry.OnHeroUpdate.TryRecoverMissedFakeDeathFromLife", stepStart, null);
+            if (perfEnabled) LogHeroUpdateStepIfSlow("ModEntry.OnHeroUpdate.TryRecoverMissedFakeDeathFromLife", stepStart, null);
 
             if (_netRole == NetRole.None || _net == null)
                 return;
 
-            stepStart = RuntimeHitchWatch.Start();
+            stepStart = perfEnabled ? RuntimeHitchWatch.Start() : 0L;
             EnsureCoopRuntimeBootstrap();
-            LogHeroUpdateStepIfSlow("ModEntry.OnHeroUpdate.EnsureCoopRuntimeBootstrap", stepStart, null);
+            if (perfEnabled) LogHeroUpdateStepIfSlow("ModEntry.OnHeroUpdate.EnsureCoopRuntimeBootstrap", stepStart, null);
 
-            stepStart = RuntimeHitchWatch.Start();
-            TrySendCurrentDiveSkillInfoSnapshot();
-            LogHeroUpdateStepIfSlow("ModEntry.OnHeroUpdate.TrySendCurrentDiveSkillInfoSnapshot", stepStart, null);
-
-            stepStart = RuntimeHitchWatch.Start();
+            // The partner animates dive start/land directly. No live replay reads a skill snapshot.
+            stepStart = perfEnabled ? RuntimeHitchWatch.Start() : 0L;
             SendCurrentRoomTarget(force: false);
-            LogHeroUpdateStepIfSlow("ModEntry.OnHeroUpdate.SendCurrentRoomTarget", stepStart, null);
+            if (perfEnabled) LogHeroUpdateStepIfSlow("ModEntry.OnHeroUpdate.SendCurrentRoomTarget", stepStart, null);
 
-            stepStart = RuntimeHitchWatch.Start();
+            stepStart = perfEnabled ? RuntimeHitchWatch.Start() : 0L;
             PublishHostSpawnAnchor();
             TryApplyHostApprovedJoinSpawn();
-            LogHeroUpdateStepIfSlow("ModEntry.OnHeroUpdate.JoinSpawn", stepStart, null);
+            if (perfEnabled) LogHeroUpdateStepIfSlow("ModEntry.OnHeroUpdate.JoinSpawn", stepStart, null);
 
-            stepStart = RuntimeHitchWatch.Start();
+            stepStart = perfEnabled ? RuntimeHitchWatch.Start() : 0L;
             UpdateFakeDeathFlow(dt);
-            LogHeroUpdateStepIfSlow("ModEntry.OnHeroUpdate.UpdateFakeDeathFlow", stepStart, null);
+            if (perfEnabled) LogHeroUpdateStepIfSlow("ModEntry.OnHeroUpdate.UpdateFakeDeathFlow", stepStart, null);
 
-            stepStart = RuntimeHitchWatch.Start();
+            stepStart = perfEnabled ? RuntimeHitchWatch.Start() : 0L;
             MaintainPostRevivePositionLock();
-            LogHeroUpdateStepIfSlow("ModEntry.OnHeroUpdate.MaintainPostRevivePositionLock", stepStart, null);
+            if (perfEnabled) LogHeroUpdateStepIfSlow("ModEntry.OnHeroUpdate.MaintainPostRevivePositionLock", stepStart, null);
 
-            stepStart = RuntimeHitchWatch.Start();
+            stepStart = perfEnabled ? RuntimeHitchWatch.Start() : 0L;
             ReceiveGhostWeapons();
-            LogHeroUpdateStepIfSlow("ModEntry.OnHeroUpdate.ReceiveGhostWeapons", stepStart, null);
+            if (perfEnabled) LogHeroUpdateStepIfSlow("ModEntry.OnHeroUpdate.ReceiveGhostWeapons", stepStart, null);
 
-            stepStart = RuntimeHitchWatch.Start();
+            stepStart = perfEnabled ? RuntimeHitchWatch.Start() : 0L;
             ReceiveGhostAttacks();
-            LogHeroUpdateStepIfSlow("ModEntry.OnHeroUpdate.ReceiveGhostAttacks", stepStart, null);
+            if (perfEnabled) LogHeroUpdateStepIfSlow("ModEntry.OnHeroUpdate.ReceiveGhostAttacks", stepStart, null);
 
-            stepStart = RuntimeHitchWatch.Start();
+            stepStart = perfEnabled ? RuntimeHitchWatch.Start() : 0L;
             UpdateGhostWeapons();
-            LogHeroUpdateStepIfSlow("ModEntry.OnHeroUpdate.UpdateGhostWeapons", stepStart, null);
+            if (perfEnabled) LogHeroUpdateStepIfSlow("ModEntry.OnHeroUpdate.UpdateGhostWeapons", stepStart, null);
 
+            if (!perfEnabled) return;
             var hitchMs = RuntimeHitchWatch.GetElapsedMilliseconds(hitchStart);
-            if (RuntimeHitchWatch.Enabled && hitchMs >= RuntimeHitchWatch.ModHeroSlowThresholdMs)
+            if (hitchMs >= RuntimeHitchWatch.ModHeroSlowThresholdMs)
             {
                 RuntimeHitchWatch.LogSlow(
                     Logger,

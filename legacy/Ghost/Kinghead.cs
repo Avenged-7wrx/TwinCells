@@ -21,6 +21,8 @@ namespace DeadCellsMultiplayerMod.KingHead
         private Level? lvl;
         private dc.h2d.Object? headContainer;
         private dc.h2d.Object? headParticleContainer;
+        private SpriteFade _dialogFade;
+        internal void HideDialogHead(bool hide) => _dialogFade.Apply(headParticleContainer, hide ? 0 : 1);
         private dc.h2d.Tile? headMaterial;
         private ArrayBytes_Int? headSkeleton;
         private bool? useLocalSpace;

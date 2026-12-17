@@ -95,11 +95,15 @@ public static class CoopDiagHooks
             }
             catch(Exception error)
             {
-                Published=false;InitializationError=error.Message;CoopDiagTimers.Enabled=false;CoopDiagWatchdog.Stop();
+                Stop();InitializationError=error.Message;
                 if(harmony!=null)try{HookHub.Unpatch(ModuleId.Diag,harmony);}catch(Exception rollback){InitializationError+="; rollback: "+rollback.Message;}
                 throw;
             }
         }
+    }
+    internal static void Stop()
+    {
+        Published=false;CoopDiagTimers.Enabled=false;CoopDiagWatchdog.Stop();
     }
     static void Patch(Harmony harmony,string key,MethodBase original,Type owner=null,string pre=null,string post=null,string fin=null,int prePriority=Priority.Normal,int postPriority=Priority.Normal)
     {

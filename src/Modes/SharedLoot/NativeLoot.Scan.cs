@@ -12,6 +12,9 @@ internal sealed partial class NativeLoot
     private readonly Queue<(IEnumerator<Replica> Replicas,LootMatches Locals, LinkedList<(dc.en.loot.GenericCell Actor,string? Producer)> Cells,
         IEnumerator<(Entity Actor,string? Producer)>? Closed)> disposal = new();
 
+    internal bool AwaitingEquipmentScan(ItemDrop drop) => !host && scanPass != 3 && drop.isNew &&
+        LiveLevel?.HashlinkPointer == drop._level.HashlinkPointer;
+
     internal void StartScan(Level level)
     {
         scanVersion++;

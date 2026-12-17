@@ -193,7 +193,7 @@ public static class CoopBranchVisibilityPatch
     }
     static R.Track TrackOf(int id){if(!Tracks.TryGetValue(id,out var t))Tracks[id]=t=new R.Track();return t;}
     // All presenters advance the same per-peer hysteresis from the current room markers.
-    static bool Decide(ModEntry mod,int remoteId,bool hasRoom,string roomLevel,int? roomToken,string localLevelId)
+    static bool Decide(ModEntry mod,int remoteId,bool hasRoom,string roomLevel,int? roomToken,string localLevelId,out bool same)
     {
         NewSession();
         if(!Rooms.TryGetValue(remoteId,out var seen))Rooms[remoteId]=seen=new RoomSeen();
@@ -206,6 +206,7 @@ public static class CoopBranchVisibilityPatch
         var relation=R.Relate(hasRoom,roomLevel,roomToken,markerLevel,markerToken,localLevelId);
         var track=TrackOf(remoteId);long now=Stopwatch.GetTimestamp();
         bool hidden=R.Step(track,relation,now,R.HoldTicks(Stopwatch.Frequency),out bool changed,out bool started);
+        same=relation==R.Relation.Same;
         if(started)CoopBranchVisibilityMarker.Capture(remoteId);
         if(changed)
         {
@@ -225,7 +226,7 @@ public static class CoopBranchVisibilityPatch
                 NewSession();if(Tracks.TryGetValue(remote.Id,out var t)&&(t.Hidden||t.DifferentSince!=0)){t.Reset();CoopBranchVisibilityMarker.Release(remote.Id,"other level");}
                 VisibilityGate.Ok();return;
             }
-            bool hidden=Decide(__instance,remote.Id,remote.HasRoom,remote.RoomLevelId,remote.RoomId,localLevelId);
+            bool hidden=Decide(__instance,remote.Id,remote.HasRoom,remote.RoomLevelId,remote.RoomId,localLevelId,out _);
             if(hidden){__result=R.KeepVisible(true,true);HiddenFrames++;}
             VisibilityGate.Ok();
         }
@@ -244,7 +245,7 @@ public static class CoopBranchVisibilityPatch
         {
             var mod=ModEntry.Instance;var net=ModEntry._net;var level=Game.Class.ME?.hero?._level;
             if(mod==null||net==null||level?.map==null)return false;
-            bool hidden=Decide(mod,remoteId,hasRoom,roomLevel,roomToken<0?null:roomToken,level.map.id?.ToString());
+            bool hidden=Decide(mod,remoteId,hasRoom,roomLevel,roomToken<0?null:roomToken,level.map.id?.ToString(),out _);
             if(hidden&&ClientIndex(net.id,remoteId,out int slot)&&slot>=0&&slot<ModEntry.clients.Length)
             {
                 QueueDispose(mod,slot);PresentationHides++;
@@ -297,8 +298,9 @@ public static class CoopBranchVisibilityPatch
             int id=downed.UserId;
             // PDOWN supplies the body anchor. ZROOM remains valid after either peer cuts its display pose.
             if(!net.TryGetDownedRoom(id,downed.ReceivedAtTicks,out var roomLevel,out var roomToken))return false;
-            bool hidden=Decide(mod,id,roomToken.HasValue,roomLevel,roomToken,downed.LevelId);
+            bool hidden=Decide(mod,id,roomToken.HasValue,roomLevel,roomToken,downed.LevelId,out bool same);
             bool keep=R.CorpseInScope(levelEquals,hidden);
+            if(!revive)ModEntry.LocalCorpse?.Invoke(net,downed,keep&&same);
             if(!keep)
             {
                 if(revive)ReviveFiltered++;else CorpseFiltered++;

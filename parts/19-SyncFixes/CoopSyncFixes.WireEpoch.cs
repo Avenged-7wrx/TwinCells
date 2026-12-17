@@ -65,7 +65,12 @@ public sealed partial class CoopSyncFixes
     }
     private sealed class RebuildWireScope {public RebuildWireScope Previous;public int Floor;}
     [ThreadStatic] private static RebuildWireScope RebuildWire;
-    private sealed class WireReceiveScope {public object Sync;public WireTicket Ticket;}
+    private sealed class WireReceiveScope
+    {
+        public object Sync;public WireTicket Ticket;
+        internal readonly NetNode.DecodedMobTraffic Payload=new();
+        internal List<NetNode.MobStateSnapshot> Binary;
+    }
     private static long WireAccepted,WireRejected,WireUnstamped,WireSent;
     private static object WireSync(NetNode net)=>CsfWire.Sync(net);
     // Managed snapshot for the story reducer. Never expose a mutable ticket or
@@ -291,7 +296,9 @@ public sealed partial class CoopSyncFixes
     }
     private static bool FanoutWireBroadcast(NetNode __instance,string line,ref Task __result)
     {
-        if(!line.StartsWith(EpochTag,StringComparison.Ordinal))return true;
+        // Steam's normal broadcast sends bytes directly. Route the 1 Hz anchor through
+        // per-connection addressing on both transports, just like the epoch fanout.
+        if(!line.StartsWith(EpochTag,StringComparison.Ordinal) && !line.StartsWith("SPAWNANCHOR|",StringComparison.Ordinal))return true;
         __result=SendWireFanout(__instance,line);return false;
     }
     // Same steps in the same order: transport flag, client snapshot under _clientsLock (table order), the send method,
@@ -325,7 +332,20 @@ public sealed partial class CoopSyncFixes
     }
     private static bool AddressWireToPeer(NetNode __instance,object client,ref string line,ref Task __result)
     {
-        if(!MobLine(line))return true;
+        if(!MobLine(line))
+        {
+            // Only a matching DONE opens the peer. Unknown/replaced connections, a new
+            // level and an unconfirmed late join still receive the legacy fallback.
+            if(line!=null && line.StartsWith("SPAWNANCHOR|",StringComparison.Ordinal) &&
+                HostConnections.TryGetValue(client,out var anchor))
+            {
+                lock(WireSync(__instance))if(WireStates.TryGetValue(__instance,out var current))
+                    foreach(var peer in current.Peers.Values)
+                        if(peer.Open && peer.Ticket.ConnectionNonce==anchor.Nonce && CsfWire.SameHost(current.Host,peer.Ticket))
+                        {__result=Task.CompletedTask;return false;}
+            }
+            return true;
+        }
         // Direct native sends must not acquire a fresh epoch at an async callback.
         if(DecodeWire(line,out var ticket,out var inner) && HostConnections.TryGetValue(client,out var context))
         {
@@ -368,9 +388,12 @@ public sealed partial class CoopSyncFixes
             valid=senderId.HasValue && state.Peers.TryGetValue(senderId.Value,out var peer) && peer.Open &&
                 CsfWire.SameHost(state.Host,ticket) && SameWire(peer.Ticket,ticket) && peer.Ticket.ConnectionNonce==ticket.ConnectionNonce;
         else valid=SameWire(state.ClientTicket,ticket) && state.ClientTicket.ConnectionNonce==ticket.ConnectionNonce;
-        if(!valid || !ValidateWirePayload(inner,ticket,senderId,__instance.IsHost))
+        if(!valid || !ValidateWirePayload(inner,ticket,senderId,__instance.IsHost,scope))
         {Interlocked.Increment(ref WireRejected);return false;}
-        line=inner;Interlocked.Increment(ref WireAccepted);return true;
+        line=inner;Interlocked.Increment(ref WireAccepted);
+        // Same monitor through enqueue and relay. Queue-full exceptions must escape validation.
+        __result=__instance.ApplyMobTraffic(inner,senderId,__instance.IsHost && senderId.HasValue,out forwardLine,scope.Payload);
+        return false;
     }
     private static void PreserveWireRelay(ref string forwardLine,WireReceiveScope __state)
     {if(__state!=null && MobLine(forwardLine))forwardLine=EncodeWire(__state.Ticket,forwardLine);}
@@ -381,7 +404,11 @@ public sealed partial class CoopSyncFixes
         {
             // Leave the monitor that the prefix entered, then hand the emptied scope back to this thread (prefix, original
             // and finalizer run on one thread).
-            __state.Sync=null;__state.Ticket=null;Monitor.Exit(sync);CsfWireLocal.Get().GiveScope(__state);
+            __state.Sync=null;__state.Ticket=null;Monitor.Exit(sync);
+            var local=CsfWireLocal.Get();
+            if(__state.Binary!=null){local.GiveStates(__state.Binary);__state.Binary=null;}
+            __state.Payload.Clear();
+            local.GiveScope(__state);
         }
         return __exception;
     }
