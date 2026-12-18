@@ -128,8 +128,8 @@ $registryCount = 0
 $TransitionalNames = @('TypeIfPresent', 'TypeAnyState')
 # Folders where the transitional helpers may appear before M1 exit: the parts that read CSF, and their definition.
 $TransitionalFolders = @('parts/*', 'src/Platform/*')
-# The 30 part folders (build/lib/PartsPass.cs PartsOrder.Folders) and their Alpha2 part names (parts.json, migration design
-# table 1.2): the contained parts of D-M1-11.
+# The part folders (build/lib/PartsPass.cs PartsOrder.Folders) and their module names. The first 30 follow
+# Alpha2 parts.json (migration design table 1.2).
 $ContainedParts = [ordered]@{
   '01-CorpseRotation' = 'CoopCorpseRotationFix'; '02-DeadCamera' = 'CoopDeadCameraFix'; '03-Diag' = 'CoopDiag'
   '04-DialogPresence' = 'CoopDialogPresenceFix'; '05-DownedAnchor' = 'CoopDownedAnchorFix'; '06-Flint' = 'CoopFlintFix'
@@ -140,6 +140,7 @@ $ContainedParts = [ordered]@{
   '21-BossOutro' = 'CoopBossOutroFix'; '22-BossTarget' = 'CoopBossTargetFix'; '23-BranchVisibility' = 'CoopBranchVisibilityFix'
   '24-Combo' = 'CoopComboFix'; '25-DeathSound' = 'CoopDeathSoundFix'; '26-Nameplate' = 'CoopNameplateFix'; '27-Pad' = 'CoopPadFix'
   '28-PartyHud' = 'CoopPartyHud'; '29-ReviveCost' = 'CoopReviveCostFix'; '30-TransitionGate' = 'CoopTransitionGate'
+  '31-CoopGuide' = 'CoopGuide'
 }
 # The defines and the excluded sources of build/build.ps1, from the one definition both use (build/lib/CompileOptions.ps1,
 # dot-sourced from this script's own repository; M1 B1 review finding: no copy that can drift). The worker compiles

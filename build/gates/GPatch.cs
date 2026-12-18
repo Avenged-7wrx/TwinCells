@@ -10,7 +10,7 @@
 //                    and TwinCells.dll embeds build/transpilers.tsv and the patch-methods rows ModuleHost reads at start-up
 //   row              every row of patch-targets.txt, patch-methods.tsv, transpilers.tsv, subfeatures.tsv,
 //                    not-installed.tsv, legacy-pins.tsv, dccm-targets.txt and manual-targets.tsv has its form; parts are
-//                    the 30 module folders of TwinCells.Platform.ModuleId (read from the DLL)
+//                    the module folders of TwinCells.Platform.ModuleId (read from the DLL)
 //   target           every target resolves to exactly one member with HookHub's rules, any access, declared only: typed
 //                    "T::M(p,..)" by its exact parameter keys, "T::M()" the parameterless overload (gap G-B3-9: HookHub's
 //                    typeof(void)), "T::M(*)" a name-only lookup that must be unique, ".ctor" the instance constructors,
@@ -657,14 +657,16 @@ namespace TwinCells.Gates
         {
             // ---------- modules, origins, built parts
             var folders = ModuleFolders(main);
-            const string difficultyFolder = "31-Difficulty";
+            const string guideFolder = "31-CoopGuide";
+            bool hasGuide = folders.TryGetValue(31, out var guide) && guide == guideFolder;
+            const string difficultyFolder = "33-Difficulty";
             const string difficultyHooks = "TwinCells.Difficulty.CoopDifficultyHooks";
-            bool hasDifficulty = folders.TryGetValue(31, out var coreFolder) && coreFolder == difficultyFolder;
+            bool hasDifficulty = folders.TryGetValue(33, out var coreFolder) && coreFolder == difficultyFolder;
             const string lootFolder = "32-SharedLoot";
             const string lootHooks = "TwinCells.Modes.SharedLoot.NativeLoot";
             const string lootRun = "TwinCells.Modes.SharedLoot.SharedLootRun";
             bool hasLoot = folders.TryGetValue(32, out var modeFolder) && modeFolder == lootFolder;
-            int legacyFolderCount = folders.Count - (hasDifficulty ? 1 : 0) - (hasLoot ? 1 : 0);
+            int legacyFolderCount = folders.Count - (hasGuide ? 1 : 0) - (hasDifficulty ? 1 : 0) - (hasLoot ? 1 : 0);
             if (legacyFolderCount != 30)
                 res.Fail("row", "TwinCells.dll", "TwinCells.Platform.ModuleId has " + legacyFolderCount + " Alpha2 values, not 30");
             var folderSet = new HashSet<string>(folders.Values, StringComparer.Ordinal);
@@ -687,7 +689,9 @@ namespace TwinCells.Gates
             foreach (var b in built)
                 if (!folderSet.Contains(b))
                     res.Fail("row", "type-origin.tsv", "parts/" + b + " is no module folder");
-            res.NotBuilt = folders.Values.Count(f => f != difficultyFolder && f != lootFolder && !built.Contains(f));
+            if (hasGuide && !built.Contains(guideFolder))
+                res.Fail("row", "type-origin.tsv", "CoopGuide owner has no compiled part");
+            res.NotBuilt = folders.Values.Count(f => f != guideFolder && f != difficultyFolder && f != lootFolder && !built.Contains(f));
             res.Info.Add("modules: " + legacyFolderCount + " Alpha2 folders, built " + (legacyFolderCount - res.NotBuilt) +
                 (hasDifficulty ? "; core difficulty=" + (built.Contains(difficultyFolder) ? "built" : "missing") : string.Empty));
             if (input.M1Exit && res.NotBuilt > 0)
@@ -1098,14 +1102,23 @@ namespace TwinCells.Gates
                 if (c[2].StartsWith("profile:", StringComparison.Ordinal) && c[0] != difficultyFolder)
                 { res.Fail("row", where, "profile reasons apply to " + difficultyFolder + " only"); continue; }
                 // M1 B12b (gap G12-B12b-4): an env: reason names a switch of docs/switches.md (pinned to SwitchTable.Describe() by
-                // SwitchesDocTests), so a misspelt VAR cannot excuse an absence
-                if (c[2].StartsWith("env:", StringComparison.Ordinal) && input.SwitchNames != null && !input.SwitchNames.Contains(c[2].Substring(4, c[2].IndexOf('=') - 4)))
-                    res.Fail("not-installed", where, "env reason names " + c[2].Substring(4, c[2].IndexOf('=') - 4) + ", which is no switch name of docs/switches.md");
+                // SwitchesDocTests), so a misspelt VAR cannot excuse an absence.
+                if (c[2].StartsWith("env:", StringComparison.Ordinal))
+                {
+                    int equals = c[2].IndexOf('=');
+                    var name = c[2].Substring(4, equals - 4);
+                    if (input.SwitchNames != null && !input.SwitchNames.Contains(name))
+                        res.Fail("not-installed", where, "env reason names " + name + ", which is no switch name of docs/switches.md");
+                }
                 if (built.Contains(c[0]) && c[2] != "process:worker" && !installs.Any(i => i.Part == c[0] && i.Target == c[1]))
                     res.Fail("not-installed", where, c[1] + " is no install target of built part " + c[0]);
-                if (c[2] == "post-p1" && (c[0] != "27-Pad" ||
-                    (built.Contains(c[0]) && !installs.Any(i => i.Part == c[0] && i.Target == c[1] && i.Method.StartsWith("DualSenseHooks::", StringComparison.Ordinal)))))
-                    res.Fail("not-installed", where, "post-p1 is reserved for the M2 DualSense installs");
+                if (c[2] == "post-p1")
+                {
+                    var prefix = c[0] == "27-Pad" ? "DualSenseHooks::" : c[0] == guideFolder ? "TwinCells.CoopGuide.CoopGuidePart::" : null;
+                    if (prefix == null || (built.Contains(c[0]) && !installs.Any(i =>
+                        i.Part == c[0] && i.Target == c[1] && i.Method.StartsWith(prefix, StringComparison.Ordinal))))
+                        res.Fail("not-installed", where, "post-p1 is reserved for the M2 DualSense and CoopGuide installs");
+                }
                 if (c[2] == "physical-pad" && !RequiredPhysicalPad.Any(r => r.Part == c[0] && r.Target == c[1]))
                     res.Fail("not-installed", where, "physical-pad is the reason of part 27's two pad hooks only (" + string.Join(", ", RequiredPhysicalPad.Select(r => r.Target)) + "), not of " + c[0] + " " + c[1]);
             }

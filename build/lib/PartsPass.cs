@@ -288,14 +288,14 @@ namespace TwinCells.Build
 
     public static class PartsOrder
     {
-        /// <summary>The 30 part folders, parts.json order (migration design table 1.2).</summary>
+        /// <summary>The 30 Alpha2 folders in parts.json order (migration design table 1.2), then Twin Cells parts.</summary>
         public static readonly string[] Folders =
         {
             "01-CorpseRotation", "02-DeadCamera", "03-Diag", "04-DialogPresence", "05-DownedAnchor", "06-Flint", "07-Frame",
             "08-Inventory", "09-Load", "10-Lobby", "11-MobRegistration", "12-Network", "13-Perf", "14-Revive", "15-RuneDrop",
             "16-ShrineDeath", "17-Shrine", "18-SteamInvite", "19-SyncFixes", "20-Opt", "21-BossOutro", "22-BossTarget",
             "23-BranchVisibility", "24-Combo", "25-DeathSound", "26-Nameplate", "27-Pad", "28-PartyHud", "29-ReviveCost",
-            "30-TransitionGate",
+            "30-TransitionGate", "31-CoopGuide",
         };
 
         /// <summary>Folders whose files must be in OrdinalIgnoreCase order: CSF's static initialisers need it (G5 R1); it
@@ -3059,7 +3059,9 @@ namespace TwinCells.Build
                 c.Uses.Clear();
                 c.Uses.Add(("helper", joined));
             }
-            var list = map.Values.OrderBy(c => c.Part.Number).ThenBy(c => c.Key, StringComparer.Ordinal).ToList();
+            // Preserve the published Difficulty counter slots when adding the guide.
+            var list = map.Values.OrderBy(c => c.Part.Folder == "31-CoopGuide" ? int.MaxValue : c.Part.Number)
+                .ThenBy(c => c.Key, StringComparer.Ordinal).ToList();
             var keys = new HashSet<string>(StringComparer.Ordinal);
             int slot = 0;
             foreach (var c in list)

@@ -646,6 +646,7 @@ public sealed partial class CoopSyncFixes
             }
             else
             {
+                peer.RideDrawHeight=default;
                 net.ReleasePositionPin(pair.Key);
                 ElevatorRideHeldFrames++;
             }
@@ -657,6 +658,7 @@ public sealed partial class CoopSyncFixes
         foreach(var e in ElevatorRideCandidates(level,now))if(IsSupportedElevator(e) && ElevatorTrack(e)==peer.RideTrack){lift=e;count++;}
         if(count!=1)return false;
         double liftFoot=(lift.cy+lift.yr)*24;
+        if(!FiniteElevator(liftFoot))return false;
         bool moving=CoopSyncFixesElevatorRide.LiftMoving(liftFoot,lift.ty,lift.dy,lift.bdy);if(moving)peer.RideLastMoving=now;
         // The outer bound first (the longest, unsettled stop hold), before any reflection or lock.
         if(!CoopSyncFixesElevatorRide.PinWindow(moving,now,peer.RideLastMoving,false))return false;
@@ -672,10 +674,12 @@ public sealed partial class CoopSyncFixes
         var slot=(int)args[2];if(slot<0 || slot>=ModEntry.clients.Length)return false;
         var ghost=ModEntry.clients[slot];
         if(ghost==null || ghost.destroyed || ghost.life<=0 || ghost._level?.HashlinkPointer!=level.HashlinkPointer)return false;
-        // X stays the client's POS (the base mod's own value); only the feet move onto the host's platform.
+        // Keep the native body's pin and the raw POS X. Only the drawn Y is blended between local lift steps.
         var target=CoopSyncFixesElevatorRide.PinnedY(liftFoot);var before=(ghost.cy+ghost.yr)*24;
+        var drawTime=net.MotionNow();
+        var drawFoot=peer.RideDrawHeight.Sample(drawTime,ModEntry.BootFrame,lift.HashlinkPointer,ghost.HashlinkPointer,liftFoot);
         ghost.setPosPixel(x,target);
-        ModEntry.PlaceMotionSprite(net,id,ghost,net.MotionNow(),x,target,0,false,true);
+        ModEntry.PlaceMotionSprite(net,id,ghost,drawTime,x,CoopSyncFixesElevatorRide.PinnedY(drawFoot),0,false,true);
         var correction=Math.Abs(target-(y-CoopSyncFixesElevatorRide.PinLiftPx));if(correction>peer.RideMaxCorrection)peer.RideMaxCorrection=correction;
         if(Math.Abs(before-target)>0.01)ElevatorRideHeadDirty.Invoke(null,new object[]{slot,true});
         return true;
@@ -684,6 +688,7 @@ public sealed partial class CoopSyncFixes
     {
         ModEntry._net?.SetPositionLift(id,false);
         peer.RidePresenting=false;
+        peer.RideDrawHeight=default;
         // maxReportAgeMs: the oldest RIDE report a pinned frame relied on (a partner stall shows here before it shows as
         // reason=stale); maxHoldMs: the longest pin after the host lift stopped (the partner's arrival lag).
         LogElevatorRide("[CoopSyncFixes] Elevator ride presentation stop peer={Peer} level={Level} track={Track} reason={Reason} seconds={Seconds} pinnedFrames={Pinned} maxCorrectionPx={Max} maxReportAgeMs={Age} maxHoldMs={Hold}",
@@ -815,6 +820,42 @@ internal static class CoopSyncFixesElevatorRide
     public static bool RemoteOnLift(double x,double y,int liftCx,int liftWidth,int yTop,int yBottom)=>
         Finite(x) && Finite(y) && x>=(liftCx-liftWidth*.5-.35)*24 && x<(liftCx+liftWidth*.5+.35)*24 && y>=(yTop+1.0)*24-48 && y<=(yBottom+1.0)*24+48;
     public static double PinnedY(double liftFoot)=>liftFoot-PinLiftPx;
+
+    // The local lift remains authoritative. Draw each observed step over one physics tick, with no
+    // extrapolation off the platform. Replay, collision and stop-hold all keep using its exact native Y.
+    internal struct DrawHeight
+    {
+        private static readonly double Tick = System.Diagnostics.Stopwatch.Frequency / 30.0;
+        private const double MaxStep = 24, MaxLag = 12;
+        private IntPtr _lift, _rider;
+        private long _frame, _time, _stepAt;
+        private double _from, _foot;
+
+        internal double Sample(long now, long frame, IntPtr lift, IntPtr rider, double foot)
+        {
+            if (lift == IntPtr.Zero || lift != _lift || rider != _rider || frame < _frame || frame - _frame > 1 ||
+                now < _time || now - _time > 3 * Tick || Math.Abs(foot - _foot) > MaxStep)
+            {
+                _lift = lift;
+                _rider = rider;
+                _from = _foot = foot;
+                _stepAt = now;
+            }
+            else if (foot != _foot)
+            {
+                // Begin at the current draw, limiting any residual after a short frame or multi-step update.
+                _from = Math.Clamp(At(now), foot - MaxLag, foot + MaxLag);
+                _foot = foot;
+                _stepAt = now;
+            }
+            _frame = frame;
+            _time = now;
+            return At(now);
+        }
+
+        private readonly double At(long now) => _foot + (_from - _foot) * (1 - Math.Min(1, (now - _stepAt) / Tick));
+    }
+
     // Client: RIDE on every SendIntervalMs while riding (and at once on a new track), one RIDE off when the ride ends.
     public static int SendAction(string track,string lastTrack,long now,long lastSend)
     {

@@ -5,6 +5,7 @@ using Hashlink.Virtuals;
 using HaxeProxy.Runtime;
 using ModCore.Events;
 using ModCore.Utilities;
+using TwinCells.CoopGuide;
 
 namespace DeadCellsMultiplayerMod.UI;
 
@@ -166,6 +167,8 @@ public class SettingsUI :
                 return;
 
             AddMobsSettingsWidgets(self, widgetParent);
+            if (CoopGuidePart.Listed)
+                AddGuideSettingsWidgets(self, widgetParent);
             AddDebugSettingsWidgets(self, widgetParent);
 
             int leftPadding = 5;
@@ -505,5 +508,34 @@ public class SettingsUI :
         return enabled;
     }
 
+    private static void AddGuideSettingsWidgets(Options self, dc.h2d.Flow widgetParent)
+    {
+        bool enabled = MultiplayerSettingsStorage.GuideEnabled;
+        self.addToggleWidget(
+            LobbySession.PairText("Guide in the first room", "Проводник в первой комнате").AsHaxeString(),
+            null,
+            new HlFunc<bool>(ToggleGuideSetting),
+            Ref<bool>.From(ref enabled),
+            widgetParent);
 
+        int leftPadding = 5;
+        self.addSimpleWidget(
+            LobbySession.PairText("Show the guide again", "Показать проводника снова").AsHaxeString(),
+            null,
+            new HlAction(() => CoopGuidePart.ShowAgain(() =>
+            {
+                if (IsMultiplayerSettingsContext(self))
+                    self.title?.set_text(LobbySession.PairText(
+                        "Guide history cleared", "История проводника сброшена").AsHaxeString());
+            })),
+            Ref<int>.From(ref leftPadding),
+            widgetParent);
+    }
+
+    private static bool ToggleGuideSetting()
+    {
+        bool enabled = !MultiplayerSettingsStorage.GuideEnabled;
+        MultiplayerSettingsStorage.GuideEnabled = enabled;
+        return enabled;
+    }
 }

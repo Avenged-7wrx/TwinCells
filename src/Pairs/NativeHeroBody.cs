@@ -267,8 +267,9 @@ internal static class NativeHeroBody
         return null;
     }
 
-    private static HaxeObject? Resolve(Game g, WorldRef link, bool allowMissingDrop = false)
+    private static HaxeObject? Resolve(Game g, WorldRef link, bool allowMissingFocus = false)
     {
+        bool optionalActor = allowMissingFocus && link.Kind == "actor";
         switch (link.Kind)
         {
             case "component":
@@ -296,7 +297,8 @@ internal static class NativeHeroBody
         Consider(g.curLevel);
         for (int i=0; i<(g.subLevels?.length ?? 0); i++) Consider(g.subLevels!.getDyn(i) as Level);
         if (several) level = exact ?? throw new InvalidDataException("Ambiguous pair level");
-        if (level == null) throw new InvalidDataException("Missing hero level " + link.Level);
+        if (level == null)
+            return optionalActor ? null : throw new InvalidDataException("Missing hero level " + link.Level);
         if (link.Kind == "level") return level;
         if (link.Kind == "team")
             return (link.Type switch { "hero" => level.teamHero, "mob" => level.teamMob, "prop" => level.teamProp, _ => null })
@@ -317,11 +319,15 @@ internal static class NativeHeroBody
         Search(level.entities);
         // Save.readSave returns before Level.initReload populates the live entity list.
         Search(level.savedEntities);
-        if (found == null && allowMissingDrop && link.Kind == "actor" &&
-            link.Type == typeof(dc.en.inter.ItemDrop).FullName && !link.CellX.HasValue)
+        if (found == null && optionalActor)
             return null;
         return found ?? throw new InvalidDataException("Missing hero world actor");
     }
+
+    // The native hero recomputes proximity focus. Personal bodies must also work in
+    // the other seat's world, where even saveable actors can have different IDs.
+    internal static dc.Entity? FocusForSave(dc.Entity? focus, bool personalCapture = false) =>
+        !personalCapture && focus != null && focus.shouldSave() ? focus : null;
 
     internal static SavedHeroBody Pack(Game game, HashSet<IntPtr> owned)
     {
@@ -340,9 +346,7 @@ internal static class NativeHeroBody
         {
             hero.sideKicks=WithoutReplicas(followers)!;
             hero.entitiesLinked=WithoutReplicas(linked)!;
-            // Proximity focus is selected again by the native hero. Each seat
-            // constructs its own moving floor pickups, with process-local UIDs.
-            if (focus is dc.en.inter.ItemDrop || Replica(focus) || focus is Hero && !Same(focus,hero)) hero.focused=null!;
+            hero.focused=FocusForSave(focus, personalCapture:true)!;
             if (Replica(parent) || parent is Hero && !Same(parent,hero)) hero.parent=null!;
             if (lastHit != null && !Same(lastHit,hero)) hero.lastHitHero=null!;
             hero.serialize(writer);
@@ -362,18 +366,21 @@ internal static class NativeHeroBody
         try
         {
             var external = new HashSet<int>();
-            dc.en.inter.ItemDrop? missingFocus = null;
+            dc.Entity? missingFocus = null;
             foreach (var link in body.Anchors)
             {
                 if (!external.Add(link.Uid)) throw new InvalidDataException("Duplicate hero world reference");
-                var target = Resolve(game,link,allowMissingDrop:true);
+                var target = Resolve(game,link,allowMissingFocus:true);
                 if (target == null)
                 {
                     // B11 wrote Hero.focused as an ordinary actor anchor. Only a
                     // single reference, decoded into that exact slot, is optional.
                     if (missingFocus != null || !SoleReference(body.Hxbit,link.Uid))
                         throw new InvalidDataException("Missing hero world actor");
-                    target = missingFocus = (dc.en.inter.ItemDrop)dc.Type.Class.createEmptyInstance.Invoke(dc.en.inter.ItemDrop.Class);
+                    // The external UID has no type in the body. Supply an inert Entity
+                    // marker and accept it only if the reader put it in Hero.focused.
+                    var empty = dc.Type.Class.createEmptyInstance.Invoke(dc.en.inter.ItemDrop.Class);
+                    target = missingFocus = empty as dc.en.inter.ItemDrop ?? HaxeProxyUtils.AsHaxe<dc.en.inter.ItemDrop>((HashlinkObj)empty);
                 }
                 reader.refs.set(link.Uid,target.ToVirtual<Serializable>());
             }

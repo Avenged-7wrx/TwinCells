@@ -1,6 +1,6 @@
 // Twin Cells. Copyright (c) 2026 Twin Cells contributors. MIT licence (see LICENSE).
 //
-// ModuleHost (migration design 1.3, D-M1-01, D-M1-02, D-M1-10; infra.md 3.1.2-3.1.5; batch B3b): installs the 30 modules of
+// ModuleHost (migration design 1.3, D-M1-01, D-M1-02, D-M1-10; infra.md 3.1.2-3.1.5; batch B3b): installs the listed modules of
 // ModuleTable in parts.json order, each in one HookHub transaction, forwards the DCCM frame and game-init events to the
 // modules that take them, and logs one terminal line per module. Pure (no game, DCCM or Serilog type); the DCCM side is
 // src/Platform/Dccm/ (Install(ModBase), the Serilog sink, the IOnGameInit receiver).
@@ -178,7 +178,7 @@ namespace TwinCells.Platform
         }
 
         /// <summary>The test seam of migration design 1.3: the same pre-pass, switch reading, HookHub transactions and rollback
-        /// for the listed rows of <paramref name="table"/> (30 rows in order, for example the code table with stub Create
+        /// for the listed rows of <paramref name="table"/> (31 rows in order, for example the code table with stub Create
         /// methods). Clears the state of an earlier run first (HookHub journals, counters, QA arming, LastStep).</summary>
         internal static void InstallForTest(IReadOnlyList<ModuleRow> table, ModuleId[] ids, IModuleLogSink sink, TestOverrides? overrides)
         {
@@ -243,14 +243,15 @@ namespace TwinCells.Platform
             Run? run = null;
             try
             {
+                // Read switches once. Forwarded QA faults still require the corresponding module event (G2-B3-2).
+                var snapshot = SwitchTable.Read(inputs.Environment, (row, kind) => QaFaultFits(table, row, kind),
+                    ids.Contains(ModuleId.CoopGuide));
                 var listed = new bool[ModuleTable.Count];
                 foreach (var id in ids)
                     listed[(int)id - 1] = true;
                 int listedCount = listed.Count(x => x);
                 Say(log, false, "start: modules=" + listedCount.ToString(CultureInfo.InvariantCulture) + " dll=" + inputs.Dll + " build=" + inputs.Build);
 
-                // switches, read once; TC_QA_FAULT @frame / @gameinit only for modules with those events (gap G2-B3-2)
-                var snapshot = SwitchTable.Read(inputs.Environment, (row, kind) => QaFaultFits(table, row, kind));
                 foreach (var note in snapshot.Notes)
                     Say(log, false, note);
                 LastStep.Log = line => Say(log, false, line);

@@ -43,10 +43,59 @@ public static class CoopSyncFixesElevatorRideChecks
     {
         Failed.Clear();Results.Clear();Total=0;var log=new List<string>();
         Rules();
+        DrawHeight();
         // Pins(baseDll,log);   // M1 B10a-cont: the pin section is not run (header)
         try{Csf(log);}catch(Exception e){Check(false,"csf group threw "+e.GetBaseException().GetType().Name+": "+e.GetBaseException().Message);}
         try{HostStateSends();}catch(Exception e){Check(false,"host STATE group threw "+e.GetBaseException().GetType().Name+": "+e.GetBaseException().Message);}
         total=Total;notes=log.ToArray();return Failed.ToArray();
+    }
+
+    static void DrawHeight()
+    {
+        var lift = new IntPtr(1);
+        var rider = new IntPtr(2);
+        long hz = System.Diagnostics.Stopwatch.Frequency;
+        foreach (int fps in new[] { 60, 144, 240 })
+        foreach (int direction in new[] { -1, 1 })
+        {
+            var draw = new CoopSyncFixesElevatorRide.DrawHeight();
+            double previous = 2400;
+            bool bounded = true;
+            int advanced = 0, moving = 0;
+            for (int frame = 0; frame <= 2 * fps; frame++)
+            {
+                double raw = 2400 + direction * 10 * Math.Min(30, 30 * frame / fps);
+                double y = draw.Sample(frame * hz / fps, frame, lift, rider, raw);
+                double lag = (raw - y) * direction;
+                bounded &= lag >= -0.00001 && lag <= 12.00001 && (y - previous) * direction >= -0.00001;
+                if (frame >= fps / 4 && frame <= fps)
+                {
+                    moving++;
+                    if (Math.Abs(y - previous) > 0.00001) advanced++;
+                }
+                if (frame > fps + fps / 30 + 1) bounded &= y == raw;
+                previous = y;
+            }
+            Check(bounded && advanced * 100 >= 95 * moving,
+                $"draw height: each direction blends 30 Hz physics with at least 95% moving frames, 12 px bound and exact stop (dir={direction}, fps={fps})");
+        }
+
+        var reset = new CoopSyncFixesElevatorRide.DrawHeight();
+        Check(reset.Sample(0, 0, lift, rider, 100) == 100 && reset.Sample(hz / 30, 1, lift, rider, 110) == 100,
+            "draw height: a continuous step starts from the previous displayed height");
+        Check(reset.Sample(hz / 25, 2, lift, new IntPtr(3), 114) == 114,
+            "draw height: a replaced ghost starts on the new native foot");
+        Check(reset.Sample(hz / 20, 3, new IntPtr(4), new IntPtr(3), 118) == 118,
+            "draw height: a replaced lift starts on the new native foot");
+        var nextLift = new IntPtr(4);
+        var nextRider = new IntPtr(3);
+        Check(reset.Sample(hz / 15, 5, nextLift, nextRider, 122) == 122,
+            "draw height: a missed draw frame drops the old segment");
+        Check(reset.Sample(hz / 2, 6, nextLift, nextRider, 126) == 126 &&
+            reset.Sample(hz / 3, 7, nextLift, nextRider, 130) == 130,
+            "draw height: a stall or a backward clock drops the old segment");
+        Check(reset.Sample(hz / 3, 8, nextLift, nextRider, 165) == 165,
+            "draw height: travel over one cell cuts to the native position");
     }
 
     // ---------------- rules ----------------
@@ -508,6 +557,12 @@ public static class CoopSyncFixesElevatorRideChecks
         // The settled hold is decided after the POS read: the second PinWindow call follows ReadElevatorRemotePosition.
         {var u=Uses(M("PinElevatorRider"));int read=u.IndexOf("CoopSyncFixes.ReadElevatorRemotePosition"),settle=u.IndexOf("CoopSyncFixesElevatorRide.Settled"),last=u.LastIndexOf("CoopSyncFixesElevatorRide.PinWindow");
             Check(u.Count(x=>x=="CoopSyncFixesElevatorRide.PinWindow")==2 && read>=0 && settle>read && last>settle && u.IndexOf("Entity.setPosPixel")>last,"glue: outer hold bound before the POS read, the settled hold after it, then the pin");}
+        {var u=Uses(M("PinElevatorRider"));int body=u.IndexOf("Entity.setPosPixel"),sprite=u.IndexOf("ModEntry.PlaceMotionSprite");
+            Check(u.IndexOf("CoopSyncFixesElevatorRide.PinnedY")<u.IndexOf("DrawHeight.Sample") && u.IndexOf("DrawHeight.Sample")<body &&
+                body<u.LastIndexOf("CoopSyncFixesElevatorRide.PinnedY") && u.LastIndexOf("CoopSyncFixesElevatorRide.PinnedY")<sprite &&
+                u.Contains("ModEntry.get_BootFrame") && u.Contains("NetNode.MotionNow"),"glue: pinned physical foot and smoothed draw foot use separate inputs");}
+        Check(Has("PresentElevatorRiders","F:ElevatorPeer.RideDrawHeight","NetNode.ReleasePositionPin") &&
+            Has("EndElevatorRidePresentation","F:ElevatorPeer.RideDrawHeight","NetNode.SetPositionLift"),"glue: failed pins and ride teardown clear the draw segment");
         Check(Has("PresentElevatorRiders","F:CoopSyncFixes.ElevatorRideReportAgeMs","F:CoopSyncFixes.ElevatorRideMaxReportAgeMs","F:ElevatorPeer.RideMaxAge"),"glue: host records the RIDE report age per pinned frame");
         Check(Has("EndElevatorRidePresentation","\"[CoopSyncFixes] Elevator ride presentation stop peer={Peer} level={Level} track={Track} reason={Reason} seconds={Seconds} pinnedFrames={Pinned} maxCorrectionPx={Max} maxReportAgeMs={Age} maxHoldMs={Hold}",
             "F:ElevatorPeer.RideMaxAge","F:ElevatorPeer.RideMaxHold"),"glue: the presentation stop line carries the report age and the stop hold (playtest evidence)");

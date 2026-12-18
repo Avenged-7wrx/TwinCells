@@ -35,7 +35,7 @@ param(
 #      at row 'all' or '-', a 'COOP_..._' fragment as an innerPrefix.
 #      Reading contract (B2 implements it; B2 may change both sides together): TwinCells.Platform.SwitchTable has
 #      `public static string[] Describe()`, one line per name: "<kind>\t<row>\t<NAME>", kind one of canonical, alias,
-#      inner, innerPrefix, qa, internal, retired; row 1..30 (parts.json order), 'all' (TC_MODULES_DISABLE and its alias)
+#      inner, innerPrefix, qa, internal, retired; part row 1..31, 'all' (TC_MODULES_DISABLE and its alias)
 #      or '-' (QA, retired, TC_PATCH_COUNTERS_DISABLE). The DLL is loaded into a collectible AssemblyLoadContext from
 #      bytes (no file lock); only Describe() runs.
 #   2. Switch versus launcher (project plan:509; revision 2; item 14). Run-FreshCache.ps1 (-FreshCache, SHA-256 checked first,
@@ -140,7 +140,8 @@ try {
 # ---------- 1. switch table ----------
 $rows = [Collections.Generic.List[object]]::new()
 $tableType = 'TwinCells.Platform.SwitchTable'
-$present = [TwinCells.Gates.G6Meta]::TypeDefNames($Dll, [char]'+') -ccontains $tableType
+$typeNames = [TwinCells.Gates.G6Meta]::TypeDefNames($Dll, [char]'+')
+$present = $typeNames -ccontains $tableType
 if (-not $present) {
   $out.Add("1. switch table: $tableType absent (src/Platform/SwitchTable.cs arrives with B2): empty table")
   if ($M1Exit) { $fail.Add("switch-table`tabsent at M1 exit") }
@@ -157,7 +158,7 @@ if (-not $present) {
   } catch { Write-Host "G11 ERROR: reading the switch table: $($_.Exception.Message)"; exit 2 }
   foreach ($l in @($lines)) {
     $c = "$l".Split("`t")
-    if ($c.Count -ne 3 -or $Kinds -cnotcontains $c[0] -or $c[2] -cnotmatch '^[A-Z][A-Z0-9_]*$' -or $c[1] -notmatch '^([1-9]|[12][0-9]|30|all|-)$') { $fail.Add("switch-table`tmalformed line '$l' (kind<TAB>row<TAB>NAME)"); continue }
+    if ($c.Count -ne 3 -or $Kinds -cnotcontains $c[0] -or $c[2] -cnotmatch '^[A-Z][A-Z0-9_]*$' -or $c[1] -notmatch '^([1-9]|[12][0-9]|3[01]|all|-)$') { $fail.Add("switch-table`tmalformed line '$l' (kind<TAB>row<TAB>NAME)"); continue }
     $rows.Add([pscustomobject]@{ Kind = $c[0]; Row = $c[1]; Name = $c[2] })
   }
   $out.Add("1. switch table: $tableType Describe() lines=$(@($lines).Count)")
@@ -174,6 +175,12 @@ foreach ($r in @($rows | Where-Object { $_.Kind -eq 'canonical' })) {
 foreach ($r in $rows) { foreach ($x in $Reserved) { if ([string]::Equals($r.Name, $x, [StringComparison]::OrdinalIgnoreCase)) { $fail.Add("switch-reserved`t$($r.Kind) $($r.Name) collides with $x (M4)") } } }
 if ($present -and -not @($rows | Where-Object { ($_.Kind -eq 'internal' -or $_.Kind -eq 'inner') -and $_.Name -ceq $RequiredInternal }).Count) {
   $fail.Add("switch-declared`t$RequiredInternal is not declared (internal or inner, row 18)")
+}
+if ($typeNames -ccontains 'TwinCells.CoopGuide.CoopGuidePart') {
+  $guide = @($rows | Where-Object { $_.Row -eq '31' })
+  if ($guide.Count -ne 1 -or $guide[0].Kind -cne 'canonical' -or $guide[0].Name -cne 'TC_GUIDE_DISABLE') {
+    $fail.Add("switch-guide`tCoopGuide must declare the canonical TC_GUIDE_DISABLE kill switch at row 31")
+  }
 }
 $cnt = @{}; foreach ($k in $Kinds) { $cnt[$k] = @($rows | Where-Object { $_.Kind -eq $k }).Count }
 $out.Add("   canonical=$($cnt.canonical) alias=$($cnt.alias) inner=$($cnt.inner) innerPrefix=$($cnt.innerPrefix) qa=$($cnt.qa) internal=$($cnt.internal) retired=$($cnt.retired)")

@@ -50,6 +50,7 @@ namespace TwinCells.Tests.Parts.G10
         [MethodImpl(MethodImplOptions.NoInlining)] public static int T28(int x) => x + 28;
         [MethodImpl(MethodImplOptions.NoInlining)] public static int T29(int x) => x + 29;
         [MethodImpl(MethodImplOptions.NoInlining)] public static int T30(int x) => x + 30;
+        [MethodImpl(MethodImplOptions.NoInlining)] public static int T31(int x) => x + 31;
 
         // the game-init install of the game-init row, and extra targets of single scenarios
         [MethodImpl(MethodImplOptions.NoInlining)] public static int G16(int x) => x - 16;
@@ -111,6 +112,7 @@ namespace TwinCells.Tests.Parts.G10
         public static void P28() { PatchCounters.Hit(28); World.Hit(28); }
         public static void P29() { PatchCounters.Hit(29); World.Hit(29); }
         public static void P30() { PatchCounters.Hit(30); World.Hit(30); }
+        public static void P31() { PatchCounters.Hit(31); World.Hit(31); }
 
         public static void Q16() { World.GameInitHits++; }
 
@@ -125,13 +127,13 @@ namespace TwinCells.Tests.Parts.G10
 
         public static void PB() { World.ExtraHits += 10; }
 
-        // counter transparency (slot 31 / 32 in the transparency layout)
-        public static void CountedPost(ref int __result) { PatchCounters.Hit(31); _ = __result; }
+        // counter transparency (slot 32 / 33 in the transparency layout)
+        public static void CountedPost(ref int __result) { PatchCounters.Hit(32); _ = __result; }
 
-        public static bool CountedSkip(ref int __result) { PatchCounters.Hit(32); __result = -1; return false; }
+        public static bool CountedSkip(ref int __result) { PatchCounters.Hit(33); __result = -1; return false; }
 
         // a multi-target patch method (slot 31 of the per-target layout): Harmony passes __originalMethod
-        public static void Multi(MethodBase __originalMethod = null!) { PatchCounters.Hit(31, __originalMethod); }
+        public static void Multi(MethodBase __originalMethod = null!) { PatchCounters.Hit(32, __originalMethod); }
 
 
 
@@ -256,7 +258,7 @@ namespace TwinCells.Tests.Parts.G10
     /// <summary>The state one scenario sees; reset before every scenario.</summary>
     public static class World
     {
-        public static readonly int[] Hits = new int[31];
+        public static readonly int[] Hits = new int[ModuleTable.Count + 1];
         public static int GameInitHits;
         public static int ExtraHits;
         public static readonly List<int> CreateOrder = new List<int>();
@@ -264,7 +266,7 @@ namespace TwinCells.Tests.Parts.G10
         public static readonly List<int> FrameOrder = new List<int>();
         public static readonly List<int> GameInitOrder = new List<int>();
         public static readonly List<int> AfterRollbackOrder = new List<int>();
-        public static readonly StubEntry?[] Entries = new StubEntry?[31];
+        public static readonly StubEntry?[] Entries = new StubEntry?[ModuleTable.Count + 1];
         public static readonly Dictionary<int, RowPlan> Plans = new Dictionary<int, RowPlan>();
         public static readonly Dictionary<string, object> Bag = new Dictionary<string, object>(StringComparer.Ordinal);
         public static int Frame;
@@ -311,7 +313,7 @@ namespace TwinCells.Tests.Parts.G10
         /// <summary>Every Harmony owner a scenario may use (cleaned up after each scenario).</summary>
         public static IEnumerable<string> AllOwners()
         {
-            for (int r = 1; r <= 30; r++)
+            for (int r = 1; r <= ModuleTable.Count; r++)
                 yield return OwnerOf(r);
             yield return "twincells.g10.direct";
             yield return Scenarios.WorkerParentOwner;

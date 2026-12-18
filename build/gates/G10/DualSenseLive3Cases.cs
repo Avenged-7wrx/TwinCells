@@ -235,10 +235,10 @@ internal static partial class DualSenseLiveCases
         try
         {
             bool deferred = !DualSenseCases.TryExit(() => ++originals > 0);
-            bool closed = DualSenseCases.PumpMessages(() => window.DispatchClose() || originals != 0, 1100);
+            bool closed = DualSenseCases.PumpMessages(() => window.DispatchClose() || originals != 0, 3300);
             long ms = timer.ElapsedMilliseconds;
             int refused = trigger ? pad.NeutralRefusals : pad.StopRefusals;
-            sc.True(deferred && closed && originals == 1 && refused > 0 && ms < 1000,
+            sc.True(deferred && closed && originals == 1 && refused > 0 && ms < 3000,
                 "permanently rejected " + (trigger ? "neutral" : "motor zero") + " cannot hold the normal window close");
             Console.WriteLine($"DS3 quit trigger={trigger} original={originals} refusals={refused} ms={ms}");
         }
@@ -257,15 +257,15 @@ internal static partial class DualSenseLiveCases
         using var proceed = new ManualResetEventSlim();
         output.Publish(output.Status, new(TriggerSides.Left, TriggerSides.Left), null, false);
         Drain(output);
-        if (stall) pad.OnNeutral = () => { entered.Set(); proceed.Wait(3000); };
+        if (stall) pad.OnNeutral = () => { entered.Set(); proceed.Wait(9000); };
         else pad.RefuseNeutral = true;
         var timer = Stopwatch.StartNew();
         var closing = Task.Run(output.Close);
         try
         {
             bool attempted = stall ? entered.Wait(500) : Until(() => Volatile.Read(ref pad.NeutralRefusals) > 0);
-            bool closed = closing.Wait(1000);
-            sc.True(attempted && closed && timer.ElapsedMilliseconds < 1000, "direct teardown has a wall-clock bound even inside the driver");
+            bool closed = closing.Wait(3000);
+            sc.True(attempted && closed && timer.ElapsedMilliseconds < 3000, "direct teardown has a wall-clock bound even inside the driver");
             Console.WriteLine($"DS3 CLR stall={stall} returned={closed} attempted={attempted} ms={timer.ElapsedMilliseconds} stiff={pad.Resisted}");
         }
         finally

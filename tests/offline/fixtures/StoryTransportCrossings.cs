@@ -448,7 +448,7 @@ public static partial class StoryTransportProbe
         // Since the co-op difficulty merge (M2 BETA1 B1) RunLaunchDescriptor.TryValidate requires CoopDifficulty Easy..Hard
         // and a valid CoopMode: Normal (2) and Ordinary (0), as a host's New run sends them.
         var descriptor = Data(mod.GetType("DeadCellsMultiplayerMod.PortableCore.RunLaunchDescriptor",true)!,
-            new { SessionId=Id(3), RunId=10, Sequence=2, ProtocolVersion=111, RunSeed=456, LaunchKind="dc.LaunchMode+NewGame",
+            new { SessionId=Id(3), RunId=10, Sequence=2, ProtocolVersion=112, RunSeed=456, LaunchKind="dc.LaunchMode+NewGame",
                 InitialLevelId="PrisonStart", Route="", BossSequence="", TargetArena="PrisonStart", CoopDifficulty=2, CoopMode=0 });
         var commit = (string)mod.GetType("DeadCellsMultiplayerMod.RunLaunchWireCodec",true)!
             .GetMethod("BuildCommitLine",S)!.Invoke(null,[descriptor])!;

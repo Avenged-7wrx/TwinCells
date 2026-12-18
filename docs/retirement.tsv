@@ -102,11 +102,12 @@
 28-PartyHud	party-hud	absorbed	M5	PLAN 9 row 28	HUD view (layout B); M6: CPHUD1 becomes a capability
 29-ReviveCost	revive-cost	absorbed	M4	PLAN 9 row 29	the revive transaction (one flask, on confirmation)
 30-TransitionGate	transition-gate	absorbed	M4	PLAN 9 row 30	ExitRendezvous with the Q3 rules
-31-Difficulty	preset-hp	kept	R-final	difficulty design 3.2 and 8	core difficulty HP hooks are installed for the host at the start of a scaled run
-31-Difficulty	preset-damage	kept	R-final	difficulty design 3.3 and 8	the local hero damage hook is installed on both PCs for Hard
+33-Difficulty	preset-hp	kept	R-final	difficulty design 3.2 and 8	core difficulty HP hooks are installed for the host at the start of a scaled run
+33-Difficulty	preset-damage	kept	R-final	difficulty design 3.3 and 8	the local hero damage hook is installed on both PCs for Hard
 
 # M2 DualSense
 27-Pad	dualsense-bindings	kept	R-final	M2 DualSense design	local controller feedback remains part of the input module
 27-Pad	dualsense-triggers	kept	R-final	M2 DualSense design	local controller feedback remains part of the input module
 27-Pad	dualsense-lifecycle	kept	R-final	M2 DualSense design	local controller feedback remains part of the input module
 27-Pad	dualsense-vibration	kept	R-final	M2 DualSense design	local controller feedback remains part of the input module
+31-CoopGuide	coop-guide	kept	R-final	SPEC-M1 Spawn, teardown and scans	Guide hooks attach the local actor after the PrisonStart intro

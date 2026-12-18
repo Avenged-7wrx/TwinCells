@@ -66,6 +66,11 @@ internal sealed partial class PairStore : IDisposable
     internal readonly PairIdentity Identity;
     internal bool StoryPreview { get; init; } = TwinCells.Story.StoryProtocol.Enabled;
     internal string Root { get; }
+    // Local guide state. Never part of a generation, HEAD or pair exchange.
+    internal const string GreetingMarkerName = "greeted";
+    internal string GreetingMarkerPath => Path.Combine(Root, GreetingMarkerName);
+    internal static void MarkGreeted(string path) => PairFiles.Atomic(path, new byte[] { 1 });
+
     // Local notice survives a return to title or a cold reopen, including when an
     // older waiting draft is confirmed after the failed attempt. Never part of HEAD.
     private long refusedUtcTicks;
@@ -97,7 +102,7 @@ internal sealed partial class PairStore : IDisposable
         Limits.Validate();
         Identity = identity;
         game = gameCompatibility;
-        Root = Path.Combine(saveRoot, "TwinCells", "Pairs", "v1", identity.Key);
+        Root = Path.Combine(VersionedRoot(saveRoot), identity.Key);
         Directory.CreateDirectory(Root);
         lease = PairFiles.Lock(Path.Combine(Root, "pair.lock"));
         try
@@ -117,6 +122,8 @@ internal sealed partial class PairStore : IDisposable
         }
         catch { lease.Dispose(); throw; }
     }
+
+    internal static string VersionedRoot(string saveRoot) => Path.Combine(saveRoot, "TwinCells", "Pairs", "v1");
 
     private string Folder(string name) => Directory.CreateDirectory(Path.Combine(Root, name)).FullName;
 

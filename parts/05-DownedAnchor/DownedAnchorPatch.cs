@@ -2,39 +2,28 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
-using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using System.Threading;
 using dc.en;
+using dc.en.ltrap;
 using DeadCellsMultiplayerMod;
 using HarmonyLib;
-using HaxeProxy.Runtime;
-using File=System.IO.File;
-using Path=System.IO.Path;
 using TwinCells.Platform;
-// Community mod 0.5.1 ModEntry.ResolveLocalDownedAnchor picks where a downed player's body
-// goes. It takes a position from its own 12-second history and never checks the level, and
-// DeadBase then pins the corpse there (ForceAnchoredGroundedPose after 0.70 s). When the
-// position has no floor any more (lift left, ladder, ledge) the body hangs in the air.
-// This postfix re-checks the chosen point against the current collision grid, once per
-// death, and replaces it only when the grid positively shows nothing under it.
-// Nothing runs per frame. No native function is called: the grid is read from the two
-// arrays the game already keeps (LevelMap.collisions / groundYr).
+// Decide from the lethal feet position before the mod creates its corpse or publishes
+// PDOWN. Read the current LevelMap arrays instead of calling the unsafe native
+// LevelMap.getGroundYr bridge. Only the lift support probe runs at history cadence.
 public static class DownedAnchorPatch
 {
     // M1 PIN (migration design 2.1 row 5): the base-release pin 378BE6B0 is deleted (TwinCells.dll is the base now).
     // M1 PIN: the hlboot pin A37869A3 is deleted (src/Startup/EnvironmentPins.cs checks hlboot once, at start-up).
     public const string Owner="CoopDownedAnchorFix.SupportedAnchor.20261109";
-    const BindingFlags S=BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.Static;
-    const BindingFlags I=BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.Instance;
     static readonly object Gate=new();
-    static FieldInfo History,HistoryCount,HistoryWrite,UsesRecovery,EnvFlag,EnvTicks,SampleX,SampleY,SampleTicks,SampleLevel;
-    static MethodInfo LevelId,Teammate;
     static volatile bool Published;
     static long Calls,Unsupported,Replaced,Unknown,Faults;
+    static int GridUnavailableLogged,NoSafeGroundLogged;
+    static readonly HashSet<Type> LoggedFaultTypes = new();
     static volatile string Last="";
     public static bool Ready=>Published;
     public static bool Disabled{get;private set;}
@@ -48,12 +37,6 @@ public static class DownedAnchorPatch
     public static string LastDecision=>Last;
 
     // M1 PIN: the Hash helper (CoopPackRuntime.PackPins.Sha256) is deleted with the pins it served.
-    static FieldInfo Field(Type type,string name,Type fieldType)
-    {
-        var field=type.GetField(name,I|BindingFlags.DeclaredOnly);
-        if(field==null||(fieldType!=null&&field.FieldType!=fieldType))throw new InvalidOperationException("Pinned field mismatch: "+type.FullName+"."+name);
-        return field;
-    }
     public static void Install()
     {
         lock(Gate)
@@ -68,21 +51,7 @@ public static class DownedAnchorPatch
                 // M1 PIN: the hlboot.dat check (A37869A3) is deleted: src/Startup/EnvironmentPins.cs checks it once.
                 // (the three lines of that check and its throw are replaced by these comment lines, so lines keep SRC numbers)
                 var mod=typeof(ModEntry);
-                History=Field(mod,"_safeReviveAnchors",null);
-                var sample=History.FieldType.GetElementType();
-                if(!History.FieldType.IsArray||sample==null||!sample.IsValueType)throw new InvalidOperationException("Pinned anchor history shape changed");
-                SampleX=Field(sample,"X",typeof(double));SampleY=Field(sample,"Y",typeof(double));
-                SampleTicks=Field(sample,"Ticks",typeof(long));SampleLevel=Field(sample,"LevelId",typeof(string));
-                HistoryCount=Field(mod,"_safeReviveAnchorCount",typeof(int));
-                HistoryWrite=Field(mod,"_safeReviveAnchorWriteIndex",typeof(int));
-                UsesRecovery=Field(mod,"_localDownedUsesRecoveryAnchor",typeof(bool));
-                EnvFlag=Field(mod,"_lastLocalDamageWasEnvironmental",typeof(bool));
-                EnvTicks=Field(mod,"_lastLocalDamageContextTicks",typeof(long));
-                LevelId=mod.GetMethod("GetCurrentLevelId",I|BindingFlags.DeclaredOnly,null,Type.EmptyTypes,null);
-                if(LevelId?.ReturnType!=typeof(string))throw new InvalidOperationException("Pinned level id signature changed");
                 var byRef=typeof(double).MakeByRefType();
-                Teammate=mod.GetMethod("TryGetLivingTeammateSafeAnchor",I|BindingFlags.DeclaredOnly,null,new[]{typeof(Hero),byRef,byRef},null);
-                if(Teammate?.ReturnType!=typeof(bool))throw new InvalidOperationException("Pinned teammate anchor signature changed");
                 target=(MethodInfo)HookHub.Method(mod,nameof(ModEntry.ResolveLocalDownedAnchor),typeof(Hero),typeof(double),typeof(double),byRef,byRef);
                 if(target?.ReturnType!=typeof(void)||target.IsStatic)throw new InvalidOperationException("Pinned anchor resolver signature changed");
                 Disabled=Environment.GetEnvironmentVariable("COOP_DOWNED_ANCHOR_DISABLE")=="1";
@@ -113,110 +82,210 @@ public static class DownedAnchorPatch
         try
         {
             if(!Published||__instance==null)return;
-            bool environmental=(bool)EnvFlag.GetValue(__instance);long ticks=(long)EnvTicks.GetValue(__instance);
-            __state=environmental&&ticks>0&&Stopwatch.GetTimestamp()-ticks<=(long)(Stopwatch.Frequency*2.5);
+            __state = __instance.HasRecentEnvironmentalDownedDamage;
         }
         catch{__state=false;}
     }
 
-    sealed class Grid
+    readonly struct Grid
     {
-        public IntPtr Flags,Ground;public int FlagsLength,GroundLength,Width,Height;
+        public readonly IntPtr Flags, Ground;
+        public readonly int Width, Height;
+
+        public Grid(IntPtr flags, IntPtr ground, int width, int height)
+        {
+            Flags = flags;
+            Ground = ground;
+            Width = width;
+            Height = height;
+        }
+
         public bool Read(int cx,int cy,out int flags,out double groundYr)
         {
             flags=0;groundYr=double.NaN;
             if(cx<0||cy<0||cx>=Width||cy>=Height)return false;
             int index=cx+cy*Width;
-            if(index<0||index>=FlagsLength||index>=GroundLength)return false;
             flags=Marshal.ReadInt32(Flags,index*4);
             groundYr=BitConverter.Int64BitsToDouble(Marshal.ReadInt64(Ground,index*8));
             return true;
         }
     }
-    static Grid Capture(Hero hero)
+    static bool TryCapture(Hero hero, out Grid grid)
     {
-        if(hero==null||hero.HashlinkPointer==IntPtr.Zero||hero.destroyed)return null;
-        var level=hero._level;if(level==null||level.HashlinkPointer==IntPtr.Zero||level.destroyed)return null;
-        var map=level.map;if(map==null||map.HashlinkPointer==IntPtr.Zero)return null;
-        var flags=map.collisions;var ground=map.groundYr;if(flags==null||ground==null)return null;
+        grid = default;
+        if(hero==null||hero.HashlinkPointer==IntPtr.Zero||hero.destroyed)return false;
+        var level=hero._level;if(level==null||level.HashlinkPointer==IntPtr.Zero||level.destroyed)return false;
+        var map=level.map;if(map==null||map.HashlinkPointer==IntPtr.Zero)return false;
+        var flags=map.collisions;var ground=map.groundYr;if(flags==null||ground==null)return false;
         int width=map.wid,height=map.hei;long cells=(long)width*height;
-        if(width<=0||height<=0||cells>int.MaxValue/8||flags.length<cells||ground.length<cells||
-            flags.bytes==IntPtr.Zero||ground.bytes==IntPtr.Zero)return null;
-        return new Grid{Flags=flags.bytes,Ground=ground.bytes,FlagsLength=flags.length,GroundLength=ground.length,Width=width,Height=height};
+        if(width<=0||height<=0||cells>int.MaxValue/8||flags.length<cells||ground.length<cells)return false;
+        var flagBytes = flags.bytes;
+        var groundBytes = ground.bytes;
+        if (flagBytes == IntPtr.Zero || groundBytes == IntPtr.Zero) return false;
+        grid = new Grid(flagBytes, groundBytes, width, height);
+        return true;
     }
-    static List<DownedAnchorRules.Sample> Samples(ModEntry mod,string level,long now)
+
+    internal static bool HasLiftSupport(Hero hero, double x, double y)
     {
-        var result=new List<DownedAnchorRules.Sample>();
-        if(!(History.GetValue(mod) is Array history)||history.Length<=0)return result;
-        int count=(int)HistoryCount.GetValue(mod),write=(int)HistoryWrite.GetValue(mod),size=history.Length;
-        if(count<0||count>size||write<0||write>=size)return result;
-        for(int i=0;i<count;i++)
+        try
         {
-            object row=history.GetValue(((write-1-i)%size+size)%size);
-            long ticks=(long)SampleTicks.GetValue(row);if(ticks<=0)continue;
-            result.Add(new DownedAnchorRules.Sample((double)SampleX.GetValue(row),(double)SampleY.GetValue(row),
-                (now-ticks)/(double)Stopwatch.Frequency,
-                !string.IsNullOrWhiteSpace(level)&&string.Equals(SampleLevel.GetValue(row) as string,level,StringComparison.Ordinal)));
+            return TryCapture(hero, out var grid) &&
+                DownedAnchorRules.TryFeetCell(x, y, out int cx, out int cy, out double yr) &&
+                grid.Read(cx, cy, out _, out double ground) &&
+                grid.Read(cx, cy + 1, out int flags, out _) &&
+                DownedAnchorRules.IsLiftSupport(flags, yr, ground);
         }
-        return result;
+        catch { return false; }
     }
     static string F(double v)=>v.ToString("0.0",CultureInfo.InvariantCulture);
+
+    // Trap geometry is separate from the tile collision grid. Treat an inactive spike
+    // strip as hazardous too, since it can extend again before the player is revived.
+    static List<DownedAnchorRules.TrapArea> CaptureTraps(Hero hero)
+    {
+        var traps = new List<DownedAnchorRules.TrapArea>();
+        var entries = hero._level.entities;
+        if (entries == null) throw new InvalidOperationException("Level trap list unavailable");
+        int count = entries.length;
+        for (int i = 0; i < count; i++)
+        {
+            if (entries.getDyn(i) is not LevelTrap trap || trap.destroyed) continue;
+            double x = (trap.cx + trap.xr) * DownedAnchorRules.CellPx;
+            double y = (trap.cy + trap.yr) * DownedAnchorRules.CellPx;
+            double radius = trap is Spikes ? 0.0 : trap.radius;
+            if (double.IsFinite(x) && double.IsFinite(y))
+                traps.Add(new DownedAnchorRules.TrapArea(x, y, radius > 0.0 ? trap.hei : 0.0, radius));
+        }
+        return traps;
+    }
+
+    private sealed class HazardContext
+    {
+        private readonly ModEntry _mod;
+        private readonly IntPtr _level;
+        private readonly long _now;
+        private readonly List<DownedAnchorRules.TrapArea> _traps;
+
+        public HazardContext(ModEntry mod, Hero hero)
+        {
+            _mod = mod;
+            _level = hero._level.HashlinkPointer;
+            _now = Stopwatch.GetTimestamp();
+            _traps = CaptureTraps(hero);
+        }
+
+        public bool Contains(double x, double y)
+        {
+            if (_mod.IsNearEnvironmentalDownedDamage(_level, _now, x, y)) return true;
+            foreach (var trap in _traps)
+                if (trap.Contains(x, y)) return true;
+            return false;
+        }
+    }
+
+    static string Describe(double legacyX, double legacyY, double deathX, double deathY,
+        bool environmental, int samples, DownedAnchorRules.Decision decision) =>
+        "original=" + F(legacyX) + "," + F(legacyY) + " support=" + decision.Original +
+        " death=" + F(deathX) + "," + F(deathY) + " environmental=" + environmental +
+        " samples=" + samples + " action=" + decision.Action + " final=" + F(decision.X) + "," + F(decision.Y) +
+        " disabled=" + Disabled;
 
     static void AfterResolve(ModEntry __instance,Hero hero,double deathX,double deathY,ref double downedX,ref double downedY,bool __state)
     {
         if(!Published||__instance==null)return;
         Interlocked.Increment(ref Calls);
+        var support = DownedAnchorRules.Support.Unknown;
+        int sampleCount = 0;
         try
         {
             if(!ReferenceEquals(__instance,ModEntry.Instance)||!ReferenceEquals(hero,ModEntry.me))return;
-            if(!double.IsFinite(downedX)||!double.IsFinite(downedY))return;
-            var grid=Capture(hero);
-            if(grid==null)
+            if(!TryCapture(hero, out var grid))
             {
-                Interlocked.Increment(ref Unknown);Last="grid=unavailable action=Keep";
-                try{Serilog.Log.Warning("[CoopDownedAnchorFix] Downed anchor kept: level grid unavailable");}catch{}
+                Interlocked.Increment(ref Unknown);
+                var failure = new DownedAnchorRules.Decision(DownedAnchorRules.Action.NoSafeGround, downedX, downedY, support);
+                string unavailable = Describe(downedX, downedY, deathX, deathY, __state, sampleCount, failure) + " failure=GridUnavailable";
+                Last = unavailable;
+                if (Interlocked.Exchange(ref GridUnavailableLogged, 1) == 0)
+                    try { Serilog.Log.Warning("[CoopDownedAnchorFix] Preserved original anchor; level grid unavailable: {Decision}", unavailable); } catch { }
                 return;
             }
-            long now=Stopwatch.GetTimestamp();
-            string level=LevelId.Invoke(__instance,null) as string;
-            var samples=Samples(__instance,level,now);
-            // Cheap first look: only ask for a teammate when the original point is bad.
-            var first=DownedAnchorRules.Classify(downedX,downedY,grid.Width,grid.Height,grid.Read);
-            bool hasMate=false;double mateX=0,mateY=0;
-            if(first==DownedAnchorRules.Support.Unsupported)
+            DownedAnchorRules.CellReader read = grid.Read;
+            if (Disabled)
             {
-                var args=new object[]{hero,0.0,0.0};
-                try{hasMate=(bool)Teammate.Invoke(__instance,args);mateX=(double)args[1];mateY=(double)args[2];}catch{hasMate=false;}
-                if(!double.IsFinite(mateX)||!double.IsFinite(mateY))hasMate=false;
-            }
-            var decision=DownedAnchorRules.Decide(downedX,downedY,deathX,deathY,__state,samples,hasMate,mateX,mateY,grid.Width,grid.Height,grid.Read);
-            if(decision.Original==DownedAnchorRules.Support.Unknown)Interlocked.Increment(ref Unknown);
-            if(decision.Original==DownedAnchorRules.Support.Unsupported)Interlocked.Increment(ref Unsupported);
-            string line="original="+F(downedX)+","+F(downedY)+" support="+decision.Original+" death="+F(deathX)+","+F(deathY)+
-                " environmental="+__state+" samples="+samples.Count+" action="+decision.Action+" final="+F(decision.X)+","+F(decision.Y)+" disabled="+Disabled;
-            Last=line;
-            if(decision.Original!=DownedAnchorRules.Support.Unsupported)
-            {
-                // One line per death, so a player's log shows what was decided and why.
-                try{Serilog.Log.Information("[CoopDownedAnchorFix] Downed anchor kept: {Decision}",line);}catch{}
+                support = DownedAnchorRules.Classify(downedX, downedY, grid.Width, grid.Height, read);
+                var legacy = new DownedAnchorRules.Decision(DownedAnchorRules.Action.Keep, downedX, downedY, support);
+                string observed = Describe(downedX, downedY, deathX, deathY, __state, sampleCount, legacy);
+                Last = observed;
+                if (support == DownedAnchorRules.Support.Unsupported)
+                {
+                    Interlocked.Increment(ref Unsupported);
+                    try { Serilog.Log.Warning("[CoopDownedAnchorFix] Unsupported downed anchor left unchanged: {Decision}", observed); } catch { }
+                }
+                else
+                {
+                    if (support == DownedAnchorRules.Support.Unknown)
+                        Interlocked.Increment(ref Unknown);
+                    try { Serilog.Log.Information("[CoopDownedAnchorFix] Downed anchor kept: {Decision}", observed); } catch { }
+                }
                 return;
             }
-            if(Disabled||decision.Action==DownedAnchorRules.Action.Keep)
+
+            bool unsafeDeath = hero.isOutOfGame;
+            support = DownedAnchorRules.Classify(deathX, deathY, grid.Width, grid.Height, read);
+            Func<double, double, bool> hazardous = new HazardContext(__instance, hero).Contains;
+            DownedAnchorRules.Decision decision;
+            if (DownedAnchorRules.CanKeep(support, deathX, deathY, unsafeDeath, hazardous))
+                decision = new DownedAnchorRules.Decision(DownedAnchorRules.Action.Keep, deathX, deathY, support);
+            else
             {
-                try{Serilog.Log.Warning("[CoopDownedAnchorFix] Unsupported downed anchor left unchanged: {Decision}",line);}catch{}
+                var samples = __instance.DownedAnchorHistory(hero, deathX, deathY);
+                sampleCount = samples.Count;
+                decision = DownedAnchorRules.Recover(deathX, deathY, unsafeDeath, support, samples,
+                    grid.Width, grid.Height, read, hazardous);
+            }
+            if (support == DownedAnchorRules.Support.Unknown) Interlocked.Increment(ref Unknown);
+            if (support == DownedAnchorRules.Support.Unsupported) Interlocked.Increment(ref Unsupported);
+            if (decision.Action == DownedAnchorRules.Action.NoSafeGround)
+            {
+                var fallback = new DownedAnchorRules.Decision(decision.Action, downedX, downedY, support);
+                string exhausted = Describe(downedX, downedY, deathX, deathY, __state, sampleCount, fallback);
+                Last = exhausted;
+                if (Interlocked.Exchange(ref NoSafeGroundLogged, 1) == 0)
+                    try { Serilog.Log.Warning("[CoopDownedAnchorFix] No safe downed ground found: {Decision}", exhausted); } catch { }
                 return;
             }
-            downedX=decision.X;downedY=decision.Y;
-            // The body is still relocated by the mod (not left at the raw death point) for
-            // every action except DeathPosition.
-            UsesRecovery.SetValue(__instance,decision.Action!=DownedAnchorRules.Action.DeathPosition);
-            Interlocked.Increment(ref Replaced);
-            try{Serilog.Log.Information("[CoopDownedAnchorFix] Replaced unsupported downed anchor: {Decision}",line);}catch{}
+
+            string line = Describe(downedX, downedY, deathX, deathY, __state, sampleCount, decision);
+            bool recovered = decision.Action != DownedAnchorRules.Action.Keep;
+            __instance.SetDownedAnchorRecovery(recovered);
+            downedX = decision.X;
+            downedY = decision.Y;
+            Last = line;
+            if (recovered) Interlocked.Increment(ref Replaced);
+            try
+            {
+                if (!recovered)
+                    Serilog.Log.Information("[CoopDownedAnchorFix] Downed anchor kept: {Decision}", line);
+                else if (support == DownedAnchorRules.Support.Unsupported)
+                    Serilog.Log.Information("[CoopDownedAnchorFix] Replaced unsupported downed anchor: {Decision}", line);
+                else
+                    Serilog.Log.Information("[CoopDownedAnchorFix] Selected safe downed anchor: {Decision}", line);
+            }
+            catch { }
         }
         catch(Exception error)
         {
-            if(Interlocked.Increment(ref Faults)==1)
-                try{Serilog.Log.Warning("[CoopDownedAnchorFix] Preserved original anchor; check failed: {Error}",error.GetBaseException().Message);}catch{}
+            Type kind = error.GetBaseException().GetType();
+            var failure = new DownedAnchorRules.Decision(DownedAnchorRules.Action.NoSafeGround, downedX, downedY, support);
+            string failed = Describe(downedX, downedY, deathX, deathY, __state, sampleCount, failure) + " failure=" + kind.Name;
+            Last = failed;
+            Interlocked.Increment(ref Faults);
+            bool first;
+            lock (Gate) first = LoggedFaultTypes.Add(kind);
+            if (first)
+                try { Serilog.Log.Warning("[CoopDownedAnchorFix] Preserved original anchor; check failed: {Error} {Decision}",
+                    error.GetBaseException().Message, failed); } catch { }
         }
     }
 }

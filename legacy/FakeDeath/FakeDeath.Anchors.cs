@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using dc.en;
 using dc.tool.atk;
@@ -50,12 +51,15 @@ namespace DeadCellsMultiplayerMod
         private int _safeReviveAnchorWriteIndex;
         private long _nextSafeReviveAnchorSampleTicks;
         private string _safeReviveAnchorLevelId = string.Empty;
+        private IntPtr _safeReviveAnchorNativeLevel;
         private bool _hasSafeAnchorMotionProbe;
         private double _lastSafeAnchorMotionProbeY;
+        private double _lastSafeAnchorMotionProbeX;
         private string _safeAnchorMotionProbeLevelId = string.Empty;
         private bool _localDownedUsesRecoveryAnchor;
         private bool _lastLocalDamageWasEnvironmental;
         private long _lastLocalDamageContextTicks;
+        private DownedAnchorRules.ContactBuffer? _downedAnchorContacts;
 
 
         private void RecordLocalDamageContext(AttackData? attack)
@@ -64,8 +68,33 @@ namespace DeadCellsMultiplayerMod
             _lastLocalDamageContextTicks = now;
             _lastLocalDamageWasEnvironmental = IsEnvironmentalDamageSource(attack);
             if (_lastLocalDamageWasEnvironmental)
+            {
+                if (DownedAnchorPatch.Ready && !DownedAnchorPatch.Disabled &&
+                    TryGetHeroLogicalPixelPosition(me, out double x, out double y))
+                {
+                    try
+                    {
+                        var nativeLevel = me?._level?.HashlinkPointer ?? IntPtr.Zero;
+                        if (nativeLevel != IntPtr.Zero)
+                            (_downedAnchorContacts ??= new DownedAnchorRules.ContactBuffer()).Record(nativeLevel, x, y, now);
+                    }
+                    catch { }
+                }
                 InvalidateRecentSafeReviveAnchors(now, SafeAnchorEnvironmentalPurgeSeconds);
+            }
         }
+
+        internal bool IsNearEnvironmentalDownedDamage(IntPtr nativeLevel, long now, double x, double y) =>
+            _downedAnchorContacts?.Contains(nativeLevel, now,
+                (long)(Stopwatch.Frequency * EnvironmentalDamageContextSeconds), x, y) == true;
+
+        internal bool HasRecentEnvironmentalDownedDamage => _lastLocalDamageWasEnvironmental &&
+            _lastLocalDamageContextTicks > 0 &&
+            Stopwatch.GetTimestamp() - _lastLocalDamageContextTicks <=
+            (long)(Stopwatch.Frequency * EnvironmentalDamageContextSeconds);
+
+        internal void SetDownedAnchorRecovery(bool usesRecoveryAnchor) =>
+            _localDownedUsesRecoveryAnchor = usesRecoveryAnchor;
 
         private void InvalidateRecentSafeReviveAnchors(long now, double seconds)
         {
@@ -116,12 +145,16 @@ namespace DeadCellsMultiplayerMod
             if (hero == null || _localFakeDead || _localDeathConversionInProgress)
                 return;
 
+            IntPtr nativeLevel;
+            bool useLocalRule = DownedAnchorPatch.Ready && !DownedAnchorPatch.Disabled;
             try
             {
-                if (hero.destroyed || hero.life <= 0 || hero._level == null || hero.spr == null)
+                var activeLevel = hero._level;
+                if (hero.destroyed || hero.life <= 0 || activeLevel == null || hero.spr == null)
                     return;
                 if (hero.isOutOfGame)
                     return;
+                nativeLevel = useLocalRule ? activeLevel.HashlinkPointer : IntPtr.Zero;
             }
             catch
             {
@@ -131,8 +164,10 @@ namespace DeadCellsMultiplayerMod
             var level = GetCurrentLevelId();
             if (string.IsNullOrWhiteSpace(level))
                 return;
-            if (!string.Equals(_safeReviveAnchorLevelId, level, StringComparison.Ordinal))
+            if (!string.Equals(_safeReviveAnchorLevelId, level, StringComparison.Ordinal) ||
+                _safeReviveAnchorNativeLevel != nativeLevel)
                 ResetSafeReviveAnchorHistory(level);
+            _safeReviveAnchorNativeLevel = nativeLevel;
 
             var now = Stopwatch.GetTimestamp();
             if (_lastLocalDamageWasEnvironmental && _lastLocalDamageContextTicks > 0 &&
@@ -146,16 +181,6 @@ namespace DeadCellsMultiplayerMod
                 return;
             _nextSafeReviveAnchorSampleTicks = now +
                 (long)(Stopwatch.Frequency * SafeReviveAnchorSampleSeconds);
-
-            try
-            {
-                var verticalMotion = Math.Abs(hero.dy) + Math.Abs(hero.bdy);
-                if (!double.IsFinite(verticalMotion) || verticalMotion > 0.45)
-                    return;
-            }
-            catch
-            {
-            }
 
             double x;
             double y;
@@ -180,29 +205,35 @@ namespace DeadCellsMultiplayerMod
                 }
             }
 
-            if (!TryProjectHeroPositionToSafeGround(hero, x, y, out var safeX, out var safeY))
-                return;
-
             // Do not certify positions while a platform/elevator is carrying the hero vertically.
             // Hero.dy can remain near zero on moving platforms, so compare logical floor Y across
             // samples as a second independent stability check. The first stable probe after any
             // vertical movement is only observed; the following stable probe becomes an anchor.
-            if (!_hasSafeAnchorMotionProbe ||
-                !string.Equals(_safeAnchorMotionProbeLevelId, level, StringComparison.Ordinal))
-            {
-                _hasSafeAnchorMotionProbe = true;
-                _lastSafeAnchorMotionProbeY = safeY;
-                _safeAnchorMotionProbeLevelId = level;
+            if (useLocalRule && (!double.IsFinite(x) || !double.IsFinite(y)))
                 return;
+            if (useLocalRule && ((_hasSafeAnchorMotionProbe &&
+                    DownedAnchorRules.BreakHistory(_lastSafeAnchorMotionProbeX, _lastSafeAnchorMotionProbeY, x, y)) ||
+                    DownedAnchorPatch.HasLiftSupport(hero, x, y)))
+            {
+                ResetSafeReviveAnchorHistory(level);
+                _safeReviveAnchorNativeLevel = nativeLevel;
+                _nextSafeReviveAnchorSampleTicks = now + (long)(Stopwatch.Frequency * SafeReviveAnchorSampleSeconds);
             }
 
-            var floorDeltaY = Math.Abs(safeY - _lastSafeAnchorMotionProbeY);
-            _lastSafeAnchorMotionProbeY = safeY;
-            if (!double.IsFinite(floorDeltaY) || floorDeltaY > 2.0)
+            if (!useLocalRule && !TryProjectHeroPositionToSafeGround(hero, x, y, out _, out _))
+                return;
+            var stable = _hasSafeAnchorMotionProbe &&
+                string.Equals(_safeAnchorMotionProbeLevelId, level, StringComparison.Ordinal) &&
+                Math.Abs(y - _lastSafeAnchorMotionProbeY) <= 2.0;
+            _hasSafeAnchorMotionProbe = true;
+            _lastSafeAnchorMotionProbeX = x;
+            _lastSafeAnchorMotionProbeY = y;
+            _safeAnchorMotionProbeLevelId = level;
+            if (!stable || (useLocalRule && !TryProjectHeroPositionToSafeGround(hero, x, y, out _, out _)))
                 return;
 
             _safeReviveAnchors[_safeReviveAnchorWriteIndex] =
-                new SafeReviveAnchorSample(safeX, safeY, now, level);
+                new SafeReviveAnchorSample(x, y, now, level);
             _safeReviveAnchorWriteIndex = (_safeReviveAnchorWriteIndex + 1) % SafeReviveAnchorHistorySize;
             if (_safeReviveAnchorCount < SafeReviveAnchorHistorySize)
                 _safeReviveAnchorCount++;
@@ -210,14 +241,50 @@ namespace DeadCellsMultiplayerMod
 
         private void ResetSafeReviveAnchorHistory(string levelId)
         {
+            // Teleport and session resets pass an empty ID. Local motion and lift
+            // resets only segment history and leave the recent hazard footprint intact.
+            if (string.IsNullOrEmpty(levelId))
+                _downedAnchorContacts?.Clear();
             Array.Clear(_safeReviveAnchors, 0, _safeReviveAnchors.Length);
             _safeReviveAnchorCount = 0;
             _safeReviveAnchorWriteIndex = 0;
             _nextSafeReviveAnchorSampleTicks = 0;
             _safeReviveAnchorLevelId = levelId ?? string.Empty;
+            _safeReviveAnchorNativeLevel = IntPtr.Zero;
             _hasSafeAnchorMotionProbe = false;
+            _lastSafeAnchorMotionProbeX = 0.0;
             _lastSafeAnchorMotionProbeY = 0.0;
             _safeAnchorMotionProbeLevelId = levelId ?? string.Empty;
+        }
+
+        internal IReadOnlyList<DownedAnchorRules.Sample> DownedAnchorHistory(Hero hero, double x, double y)
+        {
+            if (!_hasSafeAnchorMotionProbe || _safeReviveAnchorNativeLevel == IntPtr.Zero ||
+                hero._level?.HashlinkPointer != _safeReviveAnchorNativeLevel ||
+                DownedAnchorRules.BreakHistory(_lastSafeAnchorMotionProbeX, _lastSafeAnchorMotionProbeY, x, y))
+                return Array.Empty<DownedAnchorRules.Sample>();
+
+            var level = GetCurrentLevelId();
+            var now = Stopwatch.GetTimestamp();
+            var samples = new List<DownedAnchorRules.Sample>(_safeReviveAnchorCount);
+            for (int i = 0; i < _safeReviveAnchorCount; i++)
+            {
+                var index = (_safeReviveAnchorWriteIndex - 1 - i + SafeReviveAnchorHistorySize) % SafeReviveAnchorHistorySize;
+                var sample = _safeReviveAnchors[index];
+                if (sample.Ticks <= 0)
+                    continue;
+                samples.Add(new DownedAnchorRules.Sample(sample.X, sample.Y, (now - sample.Ticks) / (double)Stopwatch.Frequency,
+                    string.Equals(sample.LevelId, level, StringComparison.Ordinal)));
+            }
+            return samples;
+        }
+
+        private void Hook_Hero_onTeleportation(Hook_Hero.orig_onTeleportation orig, Hero hero)
+        {
+            if (DownedAnchorPatch.Ready && !DownedAnchorPatch.Disabled &&
+                (ReferenceEquals(hero, me) || (me != null && hero.HashlinkPointer == me.HashlinkPointer)))
+                ResetSafeReviveAnchorHistory(string.Empty);
+            orig(hero);
         }
 
         private bool TryGetSafeReviveAnchor(string levelId, long now, bool preferOlderSample, out double x, out double y)
@@ -421,8 +488,8 @@ namespace DeadCellsMultiplayerMod
         // Do not call LevelMap.getGroundYr from the managed per-frame update path. On the current
         // DCCM/GameProxy combination that native bridge can receive the wrong HashLink receiver and
         // terminate the game with "Can't cast tool.CPoint to level.LevelMap". Safe anchors are
-        // therefore selected only from finite, alive, same-level positions with low vertical motion.
-        // The history itself provides the ground/reachability guarantee without touching LevelMap.
+        // therefore sampled only from finite, alive, same-level positions with low vertical motion.
+        // Part 5 checks current static support and the route before reusing a sample.
         private static bool TryProjectHeroPositionToSafeGround(Hero hero, double x, double y, out double safeX, out double safeY)
         {
             safeX = x;

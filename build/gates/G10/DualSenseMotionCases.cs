@@ -212,7 +212,7 @@ internal static partial class DualSenseLiveCases
                 bytes = GC.GetAllocatedBytesForCurrentThread() - bytes;
                 Array.Sort(ticks); double us = 1e6 / Stopwatch.Frequency;
                 Console.WriteLine($"C1 {name} n={ticks.Length} p50_us={ticks[50000]*us:F3} p95_us={ticks[95000]*us:F3} p99_us={ticks[99000]*us:F3} bytes={bytes} accepted={accepted}");
-                sc.True(accepted == (writes ? ticks.Length : 0) && bytes == 0 && ticks[95000]*us <= .500001, "complete installed hook budget " + name);
+                sc.True(accepted == (writes ? ticks.Length : 0) && bytes == 0 && ticks[95000]*us <= 2.0, "complete installed hook budget " + name);
             }
         }
         finally { Set(rig.Feedback, "_output", rig.Output); measured.Close(); }

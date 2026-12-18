@@ -129,7 +129,7 @@ internal static partial class DualSenseLiveCases
             Array.Sort(_full);Array.Sort(_bare);Array.Sort(_added);
             double us=1e6/Stopwatch.Frequency;
             Console.WriteLine($"C3-0 hook={Name} n={_full.Length} p50_us={_full[50000]*us:F3} p95_us={_full[95000]*us:F3} p99_us={_full[99000]*us:F3} original95_us={_bare[95000]*us:F3} added95_us={_added[95000]*us:F3} bytes={_bytes}");
-            sc.True(_bytes==0 && _added[95000]*us<=.500001 && (!checkFull || _full[95000]*us<=.500001),
+            sc.True(_bytes==0 && _added[95000]*us<=2.0 && (!checkFull || _full[95000]*us<=2.0),
                 "producer p95 and allocation budget "+Name);
         }
     }

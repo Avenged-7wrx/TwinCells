@@ -25,7 +25,7 @@ internal static partial class LobbySession
     // Why this PC cannot start, continue or accept a Shared Loot run (names the kill switch when it is the reason).
     internal static string SharedLootUnavailable(bool russian) =>
         SharedLootLobby.Unavailable(russian, ModuleHost.ActiveSwitches?.SharedLootOffBy);
-    private static string PairText(string en, string ru) => TwinCells.UI.GameLanguage.IsRussian() ? ru : en;
+    internal static string PairText(string en, string ru) => TwinCells.UI.GameLanguage.IsRussian() ? ru : en;
 
     private static void ShowPairOptions(TitleScreen screen)
     {

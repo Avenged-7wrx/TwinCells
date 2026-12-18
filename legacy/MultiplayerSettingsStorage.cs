@@ -32,6 +32,10 @@ public sealed class MultiplayerSettingsData
 
     public bool SyncVerticalPosition { get; set; } = false;
 
+    public bool GuideEnabled { get; set; } = true;
+
+    public bool GuideSeen { get; set; }
+
     public bool ModuleMultiplayerModLangEnabled { get; set; } = true;
 
     public bool ModuleCineHooksEnabled { get; set; } = true;
@@ -77,6 +81,76 @@ public static class MultiplayerSettingsStorage
     private static readonly object SyncRoot = new();
     private static readonly Config<MultiplayerSettingsData> Config = new(ConfigName);
     private static bool? _isDebugSectionEnabledCache;
+    // Zero until first read. The guide can then check the live toggle without the settings lock.
+    private static volatile int _guideEnabledCache;
+
+    internal static bool GuideEnabled
+    {
+        get
+        {
+            int cached = _guideEnabledCache;
+            if (cached != 0)
+                return cached > 0;
+            lock (SyncRoot)
+            {
+                bool enabled = EnsureDataNormalizedUnsafe().GuideEnabled;
+                _guideEnabledCache = enabled ? 1 : -1;
+                return enabled;
+            }
+        }
+        set
+        {
+            lock (SyncRoot)
+            {
+                var data = EnsureDataNormalizedUnsafe();
+                bool previous = data.GuideEnabled;
+                if (previous != value)
+                {
+                    data.GuideEnabled = value;
+                    try
+                    {
+                        SaveUnsafe();
+                    }
+                    catch
+                    {
+                        data.GuideEnabled = previous;
+                        throw;
+                    }
+                }
+                _guideEnabledCache = value ? 1 : -1;
+            }
+        }
+    }
+
+    internal static bool GuideSeen
+    {
+        get
+        {
+            lock (SyncRoot)
+                return EnsureDataNormalizedUnsafe().GuideSeen;
+        }
+    }
+
+    internal static void SetGuideSeen(bool value)
+    {
+        lock (SyncRoot)
+        {
+            var data = EnsureDataNormalizedUnsafe();
+            bool previous = data.GuideSeen;
+            if (previous == value)
+                return;
+            data.GuideSeen = value;
+            try
+            {
+                SaveUnsafe();
+            }
+            catch
+            {
+                data.GuideSeen = previous;
+                throw;
+            }
+        }
+    }
 
     internal static CoopDifficulty CoopDifficultyPreference
     {

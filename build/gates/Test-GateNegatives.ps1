@@ -1,4 +1,4 @@
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'All')]
 param(
   # A built TwinCells.dll that passes G6, G8, G-IL, G-PARITY and G11, in its build output folder
   # (<OutDir>/mod/TwinCells/TwinCells.dll with modinfo.json next to it, <OutDir>/type-origin.tsv and <OutDir>/build.json;
@@ -12,8 +12,8 @@ param(
   # DCCM coremod/core/host folder. -RefDir defaults to build/local.json RefDir, -GameProxy to <RefDir>/GameProxy.dll.
   [string]$GameProxy,
   [string]$RefDir,
-  [Parameter(Mandatory)][string]$HlbootDat,
-  [Parameter(Mandatory)][string]$HostDir,
+  [Parameter(Mandatory, ParameterSetName = 'All')][string]$HlbootDat,
+  [Parameter(Mandatory, ParameterSetName = 'All')][string]$HostDir,
   # Inputs of the seeded source builds (build/build.ps1). Default: build/local.json ResPak / SteamApi64.
   [string]$ResPak,
   [string]$SteamApi64,
@@ -21,10 +21,12 @@ param(
   [string]$ParityCache,
   # M1 B2c (G11 rules 2 and 3): the pinned test-kit launcher Launch-Coop.ps1 (NATIVE core-pins.json kit.launcher) and its
   # Run-FreshCache.ps1 (kit.fresh; default: G11's default next to the launcher). Only read; stand-ins are edited copies.
-  [Parameter(Mandatory)][string]$Launcher,
+  [Parameter(Mandatory, ParameterSetName = 'All')][string]$Launcher,
   [string]$FreshCache,
   # Skip the seeded source builds (about half a minute each); the self-test is then PARTIAL, never PASS.
-  [switch]$NoBuildSeeds
+  [Parameter(ParameterSetName = 'All')][switch]$NoBuildSeeds,
+  # Run only the G10 DualSense producer timing seed against the given build.
+  [Parameter(Mandatory, ParameterSetName = 'DualSenseTiming')][switch]$DualSenseTimingOnly
 )
 # Gate self-test: proves that G6, G8, G-IL (allowlist mode) and G11 can fail. Every case seeds exactly one violation into
 # a temporary copy (sources, DLL bytes, modinfo, member list, GameProxy, hlboot, host folder or allowlist) and expects the
@@ -234,7 +236,7 @@ if (-not $ResPak) { $ResPak = $local['ResPak'] }
 if (-not $SteamApi64) { $SteamApi64 = $local['SteamApi64'] }
 if (-not $RefDir) { Write-Host '-RefDir (or build/local.json RefDir) is required'; exit 2 }
 if (-not $GameProxy) { $GameProxy = Join-Path $RefDir 'GameProxy.dll' }
-if (-not $NoBuildSeeds -and (-not $ResPak -or -not $SteamApi64)) { Write-Host '-ResPak and -SteamApi64 (or build/local.json) are required for the source seeds'; exit 2 }
+if ($PSCmdlet.ParameterSetName -eq 'All' -and -not $NoBuildSeeds -and (-not $ResPak -or -not $SteamApi64)) { Write-Host '-ResPak and -SteamApi64 (or build/local.json) are required for the source seeds'; exit 2 }
 $Dll = [IO.Path]::GetFullPath($Dll)
 $BuildOut = Split-Path (Split-Path (Split-Path $Dll -Parent) -Parent) -Parent
 foreach ($f in 'type-origin.tsv', 'build.json') { if (-not (Test-Path -LiteralPath (Join-Path $BuildOut $f))) { Write-Host "-Dll must lie in a build output folder: $(Join-Path $BuildOut $f) is missing"; exit 2 } }
@@ -255,6 +257,14 @@ function Invoke-Gate([string]$name, [int]$expected, [string]$script, [string[]]$
   $tail = (Get-Content -LiteralPath $log | Where-Object { $_ -match '^G-PATCH \(build\): |^G-PATCH ERROR|^(G1c|G6|G8|G-IL|G11|G-PARITY)[^:]*: |^G9 (rules\.|platform|replay|worker\.|bound\.)[^:]*: FAIL|^G9: |^G9 FAIL |^G(1c|8|9|10|11|-PARITY) ERROR|^G10 [^:]+: FAIL|^G10: |violations \(|^## (differences not|hash mismatches|unused|scope failures)|^DIFF  |^ ?[1-4][ab]?\. .*(FAIL|DIFFERS|MISSING|missing=[1-9])' } | Select-Object -Last 3) -join ' / '
   $script:results.Add(("{0,-34} expected exit {1}, got {2}: {3}   [{4}]" -f $name, $expected, $code, $(if ($ok) { 'OK' } else { 'UNEXPECTED' }), $tail))
   if (-not $ok) { $script:bad++ }
+}
+
+function Complete-Negatives([string]$partialReason) {
+  $verdict = if ($bad -gt 0) { 'GATE NEGATIVES: FAIL' } elseif ($partialReason) { "GATE NEGATIVES: PARTIAL ($partialReason)" } else { 'GATE NEGATIVES: PASS' }
+  $out = @('gate negatives (seeded violations must fail, baselines must pass):') + $results + "cases=$($results.Count) unexpected=$bad" + $verdict
+  [IO.File]::WriteAllLines((Join-Path $WorkDir 'negatives.txt'), [string[]]$out)
+  foreach ($l in $out) { Write-Host $l }
+  if ($bad -eq 0) { exit 0 } else { exit 1 }
 }
 
 # A copy of the compiled source set and the gate inputs (G6 scans <RepoRoot>/legacy, parts, src, build/generated).
@@ -431,6 +441,31 @@ function Set-TextOnce([string]$path, [string]$old, [string]$new) {
   if ($n -ne 1) { throw "'$old' found $n times in $path" }
   [IO.File]::WriteAllText($path, $t.Replace($old, $new), [Text.UTF8Encoding]::new($false))
 }
+
+# Add at least 10 microseconds inside the measured producer call, without allocating or changing its output.
+function Test-DualSenseProducerTiming {
+  $seedHarness = Join-Path $WorkDir 'g10-harness-dualsense-producer-time'
+  New-Item -ItemType Directory -Path $seedHarness | Out-Null
+  Copy-Item -Path (Join-Path $GateDir 'G10\*.cs') -Destination $seedHarness
+  $producer = 'var evicted=new BodyMeasurement("Sound.play.jump-evicted",()=>play(start,js,false,1,group,null!),'
+  $slowProducer = @'
+var evicted=new BodyMeasurement("Sound.play.jump-evicted",()=>{
+                    play(start,js,false,1,group,null!);
+                    long until=Stopwatch.GetTimestamp()+(Stopwatch.Frequency+99999)/100000;
+                    while(Stopwatch.GetTimestamp()<until) System.Threading.Thread.SpinWait(1);
+                },
+'@
+  Set-TextOnce (Join-Path $seedHarness 'DualSenseCatalogueCases.cs') $producer $slowProducer
+  $gateArgs = @('-Build', $BuildOut, '-RefDir', $RefDir, '-ReportDir', (Join-Path $WorkDir 'g10-dualsense-producer-time-report'),
+    '-HarnessDir', $seedHarness, '-Only', 'dualsense-catalogue')
+  Invoke-Gate 'G10-seed-dualsense-producer-time' 1 'G10\Invoke-ModuleHarness.ps1' $gateArgs '^G10 dualsense-catalogue: FAIL .*producer p95 and allocation budget Sound\.play\.jump-evicted'
+}
+
+if ($PSCmdlet.ParameterSetName -eq 'DualSenseTiming') {
+  try { Test-DualSenseProducerTiming } catch { Write-Host "gate negatives ERROR: $($_.Exception.Message)"; exit 2 }
+  Complete-Negatives 'DualSense timing only'
+}
+
 $g8Full = @('-GameProxy', $GameProxy, '-RefDir', $RefDir, '-HlbootDat', $HlbootDat, '-HostDir', $HostDir)
 
 # ---------- M1 helpers (B1c) ----------
@@ -641,7 +676,9 @@ try {
   # M2 CRASH fix 1 Q1 adds part 19's own-folder "[CoopSyncFixes] Aborting incomplete world join" warning (the normal G6 run: guarded=346).
   # M2 crash fix 2 Q2 seed adds part 19's own-folder "[CoopSyncFixes] Pinned eager route seed" and "[CoopSyncFixes] Cannot pin eager
   # route seed" lines (the normal G6 run: guarded=348).
-  Invoke-Gate 'G6-guarded-own-folder' 0 'G6.ps1' @('-Dll', $Dll, '-RepoRoot', $r) '^G6: PASS .* guarded=351$'
+  # B12 adds two part-19 references for the elevator draw height (guarded=350 before this seed).
+  # M2 CoopGuide adds one contained cross-part reference to the part 19 join query.
+  Invoke-Gate 'G6-guarded-own-folder' 0 'G6.ps1' @('-Dll', $Dll, '-RepoRoot', $r) '^G6: PASS .* guarded=354$'
   $r = New-RepoCopy 'repo-guarded-cross'
   New-Item -ItemType Directory -Force -Path (Join-Path $r 'parts\10-Lobby') | Out-Null
   Set-Content -LiteralPath (Join-Path $r 'parts\10-Lobby\Seeded.cs') -Encoding utf8 -Value 'static class LobbyColorSeed { const string Text = "colour choice off: in-run body tint is owned by CoopSyncFixes"; }'
@@ -753,7 +790,7 @@ try {
   # relabelled into the unbuilt part 20 (Opt, B11's; parts=26 from B8b, 28 from B9a, 29 from B9b, 30 from B10a). M1 B11a: part 20
   # is built too (parts=30): the relabelled type is a part-20 type R-opt does not have, so the part fails as unexplained
   Set-TextOnce (Join-Path $gp 'type-origin.tsv') "TwinCells.Startup.LegacyGuard`tsrc" "TwinCells.Startup.LegacyGuard`tparts/20-Opt"
-  Invoke-Gate 'G-PARITY-seed-type-as-part' 1 'G-PARITY.ps1' (GParityArgs $gp 'gparity-type-as-part-report') '^G-PARITY: FAIL parts=30 '
+  Invoke-Gate 'G-PARITY-seed-type-as-part' 1 'G-PARITY.ps1' (GParityArgs $gp 'gparity-type-as-part-report') '^G-PARITY: FAIL parts=31 '
   # M1 B4a (the worker half; B1-B3 had a placeholder FAIL here): a build.json that names a worker whose DLL is missing
   $gp = New-BuildFolderCopy 'gparity-worker'
   Remove-Item -LiteralPath (Join-Path $gp 'mod\TwinCells\TwinCells.SteamWorker.dll')
@@ -786,7 +823,9 @@ try {
   # Beta 1.1 adds 11 STALL and 18 LOW keys. WORLD only changes existing entries.
   # INT5 includes 37 more rows since INT2 (07 +6, 19 +21, 26 +3, 30 +7).
   # INT6 added five entries. GC2's part 07 receiver replaces four rows with nine (1062 + 5).
-  Invoke-Gate 'G-PARITY-seed-worker-anchor' 1 'G-PARITY.ps1' (GParityArgs $gp 'gparity-worker-anchor-report') '^G-PARITY: FAIL parts=30 unexplained=0 allowlist=1067 unused=0 worker=fail$'
+  # M2 CoopGuide adds eight guide types (including compiler helpers) and one part 19 query.
+  # M3A adds the guide scope enum. M3B pins the emitted marker and persistence closure types.
+  Invoke-Gate 'G-PARITY-seed-worker-anchor' 1 'G-PARITY.ps1' (GParityArgs $gp 'gparity-worker-anchor-report') '^G-PARITY: FAIL parts=31 unexplained=0 allowlist=1170 unused=0 worker=fail$'
   # an honest edit of the built worker: one #US character of the simple name ("TwinCells" -> "TwinCellz", pin moved)
   $gp = New-BuildFolderCopy 'gparity-worker-edit'
   $wDll = Join-Path $gp 'mod\TwinCells\TwinCells.SteamWorker.dll'
@@ -824,8 +863,8 @@ try {
   # One invalid rule adds one list error. All reviewed product rows remain accounted for: at M2 BETA1 B0 the 834 INT8/STORY
   # rows + the three Q2 seed rows of crash fix 2 = 837; M2 BETA1 B1 adds the 27 m2-sl5 rows = 864; M2 BETA1 B2 adds the
   # 14 m2-dualsense rows (731 + 14 = 745 on that line) = 878.
-  # The invalid rule adds one error and leaves all 1067 combined entries accounted for.
-  Invoke-Gate 'G-PARITY-seed-errors-count' 1 'G-PARITY.ps1' ((GParityArgs $gp 'gparity-errors-report') + @('-Rules', $rules)) '^G-PARITY: FAIL parts=30 unexplained=0 allowlist=1067 unused=0 errors=1$'
+  # The invalid rule adds one error and leaves all 1170 combined entries accounted for.
+  Invoke-Gate 'G-PARITY-seed-errors-count' 1 'G-PARITY.ps1' ((GParityArgs $gp 'gparity-errors-report') + @('-Rules', $rules)) '^G-PARITY: FAIL parts=31 unexplained=0 allowlist=1170 unused=0 errors=1$'
   # M1 B9b (gap G-B9-1 of offline verification): part 25's ShrineNames reads part 16's receipt list and Receipt.ReplicaPointer typed
   # through the two REFL bindings of parity-sigmap.tsv (cached FieldInfo fields of SRC); without the ShrineReplicaPointer row, or with
   # it naming another member of Receipt, REFL does not explain the read
@@ -977,10 +1016,11 @@ try {
   # M1 B4b: part 18 is built, so its three worker literals are checked (38/38 later=198 before). M1 B5b: parts 3 and 5 add
   # 10 (46/46 later=190 in B5a). M1 B7b: parts 26, 27, 29 add 13 (102/102 later=134 in B7a). M1 B10a: part 19 adds 57 (160/160
   # later=76 at the B9 merge). M1 B11a: part 20 adds 19 (217/217 later=19 at the B10 merge): no row waits for a part.
-  # M2 BETA1 B4: the Shared Loot kill switch TC_SHARED_LOOT_DISABLE is the 34th canonical name (names=33 before; the
-  # retired TC_QA_SHARED_LOOT is no canonical name, and the launcher block clears neither)
+  # M2 BETA1 B4: the Shared Loot kill switch TC_SHARED_LOOT_DISABLE was the 34th canonical name (names=33 before; the
+  # retired TC_QA_SHARED_LOOT is no canonical name, and the launcher block clears neither).
+  # M2 CoopGuide: TC_GUIDE_DISABLE is the 35th canonical name.
   # Beta 1.1 GC adds COOP_FRAME_GCROOT_DISABLE to the inner names of part 07.
-  Invoke-Gate 'G11-baseline' 0 'G11.ps1' (@('-Dll', $Dll) + $g11) '^G11: PASS names=34 aliases=34 inner=110 launcherCleared=58 canonicalCleared=0 literals=235/235 later=0 excluded=5$'
+  Invoke-Gate 'G11-baseline' 0 'G11.ps1' (@('-Dll', $Dll) + $g11) '^G11: PASS names=35 aliases=34 inner=110 launcherCleared=58 canonicalCleared=0 literals=235/235 later=0 excluded=5$'
   Invoke-Gate 'G11-table-valid' 0 'G11.ps1' (@('-Dll', (New-SwitchTableDll 'g11-valid' $SwitchOk)) + $g11Stand) '^G11: PARTIAL names=2 aliases=2 inner=2 launcherCleared=2 canonicalCleared=0 literals=0/0 later=0 excluded=5$'
   Invoke-Gate 'G11-seed-duplicate' 1 'G11.ps1' (@('-Dll', (New-SwitchTableDll 'g11-dup' ($SwitchOk + "alias`t2`tCOOP_LOBBY_DISABLE"))) + $g11Stand) 'switch-unique\s+COOP_LOBBY_DISABLE'
   Invoke-Gate 'G11-seed-inner-prefix' 1 'G11.ps1' (@('-Dll', (New-SwitchTableDll 'g11-prefix' ($SwitchOk + "innerPrefix`t1`tTC_CORPSE_"))) + $g11Stand) 'switch-prefix\s+canonical TC_CORPSE_ROTATION_DISABLE'
@@ -1057,9 +1097,9 @@ Invoke-Gate 'G11-seed-launcher-forced' 1 'G11.ps1' @('-Dll', $Dll, '-Launcher', 
   # (parts 3 and 5). M1 B6a: 55 -> 69 found (parts 4, 6, 8, 9). M1 B6b: 69 -> 82 found (parts 11, 12, 13, 15). M1 B7a: 82 -> 99 found (parts 21, 22, 23, 24). M1 B7b: 99 -> 113 found (parts 26, 27, 29). M1 B8a: 113 -> 140 found (parts 7, 10). M1 B8b: 140 -> 148 found (parts 28, 30)
   # M1 B11a: part 20 is built, so -M1Exit passes on the given build (236 found); the failure needs an unbuilt part: a copy of
   # type-origin.tsv with part 20's types relabelled src makes its 22 rows fail (214/236, as at the B10 merge)
-  Invoke-Gate 'G11-m1exit-literals' 0 'G11.ps1' (@('-Dll', $Dll, '-M1Exit') + $g11) "^G11: PASS names=34 aliases=34 inner=110 launcherCleared=58 canonicalCleared=0 literals=235/235 later=0 excluded=5$"
+  Invoke-Gate 'G11-m1exit-literals' 0 'G11.ps1' (@('-Dll', $Dll, '-M1Exit') + $g11) "^G11: PASS names=35 aliases=34 inner=110 launcherCleared=58 canonicalCleared=0 literals=235/235 later=0 excluded=5$"
   $toNo20 = New-G11File 'g11-type-origin-no-opt.tsv' @([IO.File]::ReadAllLines($typeOriginReal) | ForEach-Object { if ($_.EndsWith("`tparts/20-Opt")) { $_.Substring(0, $_.Length - 'parts/20-Opt'.Length) + 'src' } else { $_ } })
-  Invoke-Gate 'G11-seed-m1exit-unbuilt' 1 'G11.ps1' (@('-Dll', $Dll, '-M1Exit', '-TypeOrigin', $toNo20) + $g11) "^G11: FAIL names=34 aliases=34 inner=110 launcherCleared=58 canonicalCleared=0 literals=213/235 later=0 excluded=5$"
+  Invoke-Gate 'G11-seed-m1exit-unbuilt' 1 'G11.ps1' (@('-Dll', $Dll, '-M1Exit', '-TypeOrigin', $toNo20) + $g11) "^G11: FAIL names=35 aliases=34 inner=110 launcherCleared=58 canonicalCleared=0 literals=213/235 later=0 excluded=5$"
 
   # ---------- G9 (M1 B2b): the part suites, and the sensitivity port of Alpha2's Test-GateSensitivity.ps1 D2-D4 ----------
   # Every case hands G9 a copy of tests/offline/parts (with its own suites.json; the repository folder is only read) and
@@ -1088,8 +1128,8 @@ Invoke-Gate 'G11-seed-launcher-forced' 1 'G11.ps1' @('-Dll', $Dll, '-Launcher', 
   # M1 B4b: the later row SteamInvite.worker moved in as the two worker suites (27 suites, 17 later rows). M1 B6 fixes
   # round 1: + bound.Load (37 suites). M1 B9 fixes round 1: + bound.DeathSound (44 suites). M1 B10a-cont: the later row
   # SyncFixes.suites moved in as bound.SyncFixes (45 suites, 4 later rows). M1 B11a: the later row Diag.optguard moved in as
-  # bound.OptGuard (46 suites, 3 later rows)
-  Invoke-Gate 'G9-baseline-copy' 0 'G9.ps1' (G9Args $c 'g9-base-report' 'rules.Frame,replay') '^G9: PARTIAL suites=46 ran=2 failed=0 deleted=8 later=3 notRun=44 '
+  # bound.OptGuard (46 suites, 3 later rows). The CoopGuide suite brings the count to 47.
+  Invoke-Gate 'G9-baseline-copy' 0 'G9.ps1' (G9Args $c 'g9-base-report' 'rules.Frame,replay') '^G9: PARTIAL suites=47 ran=2 failed=0 deleted=8 later=3 notRun=45 '
   $c = New-G9Copy 'g9-d2'; Remove-Item -LiteralPath (Join-Path $c '10-Lobby\LobbyUiChecks.cs')
   Invoke-Gate 'G9-seed-D2-file-deleted' 1 'G9.ps1' (G9Args $c 'g9-d2-report') '^G9 rules\.LobbyUi: FAIL not run: suite file suite:10-Lobby/LobbyUiChecks\.cs is missing, pinned 2EB9E30D'
   $c = New-G9Copy 'g9-d3'; [IO.File]::WriteAllText((Join-Path $c '20-Opt\Test-Extra.ps1'), "# planted (sensitivity D3): an unlisted suite script`nWrite-Host 'Test-Extra: PASS'`n")
@@ -1326,6 +1366,7 @@ Invoke-Gate 'G11-seed-launcher-forced' 1 'G11.ps1' @('-Dll', $Dll, '-Launcher', 
   # ---------- G10 (M1 B3b): the module harness ----------
   function G10Args([string]$build, [string]$report, [string[]]$extra = @()) { , (@('-Build', $build, '-RefDir', $RefDir, '-ReportDir', (Join-Path $WorkDir $report)) + $extra) }
   Invoke-Gate 'G10-baseline' 0 'G10\Invoke-ModuleHarness.ps1' (G10Args $BuildOut 'g10-baseline-report') '^G10: PASS scenarios=\d+ checks=\d+$'
+  Test-DualSenseProducerTiming
   # a planted defect in a copy of the stub modules: the default stub no longer installs its patch
   $hc = Join-Path $WorkDir 'g10-harness-stub-defect'
   New-Item -ItemType Directory -Path $hc | Out-Null
@@ -1457,7 +1498,7 @@ Invoke-Gate 'G11-seed-launcher-forced' 1 'G11.ps1' @('-Dll', $Dll, '-Launcher', 
   # DS2-C3d adds 101 distinct native targets and slots over Beta 1, including three opt-in warnings.
   # Beta 1.1 P14 adds Game.serialize and Game.unserialize for host world health.
   # GcRootTail.BeforeScan added one DCCM target, patch method and slot; M2 B11 GC2 made it a DCCM event receiver (none of them).
-  Invoke-Gate 'G-PATCH-baseline' 0 'G-PATCH.ps1' (GPatchArgs $BuildOut 'gpatch-baseline' $null) '^G-PATCH \(build\): targets=362 typed=161 dccm=3 worker=17 patchMethods=457 slots=457 subSlots=66 transpilers=22 reported=14 selfAsserted=8 .* legacyPins=81 changed=0 notBuilt=0 nameOnly=66 PASS$'
+  Invoke-Gate 'G-PATCH-baseline' 0 'G-PATCH.ps1' (GPatchArgs $BuildOut 'gpatch-baseline' $null) '^G-PATCH \(build\): targets=362 typed=161 dccm=3 worker=17 patchMethods=460 slots=460 subSlots=66 transpilers=22 reported=14 selfAsserted=8 .* legacyPins=81 changed=0 notBuilt=0 nameOnly=66 PASS$'
   Invoke-Gate 'G-PATCH-copy-baseline' 0 'G-PATCH.ps1' (GPatchArgs $BuildOut 'gpatch-copy-baseline' (New-GPatchData 'gpatch-data-baseline')) ' PASS$'
   # M1 B9b: rows 19 and 20 are the module folders without a compiled part (2; B9a: 3 with row 25). M1 B10a: row 20 alone (1).
   # M1 B11a: every module folder is built, so -M1Exit passes on the given build; the failure needs a part counted as not built: a
@@ -1583,7 +1624,7 @@ Invoke-Gate 'G11-seed-launcher-forced' 1 'G11.ps1' @('-Dll', $Dll, '-Launcher', 
   # M2 DualSense: the archived P1 marker cannot excuse an existing M1 install.
   $priorTarget = ('27-Pad','event:dc.Hook__Options::load','post-p1','seeded: present in M1') -join [char]9
   $gd = New-GPatchData 'gpatch-post-p1-legacy-data' @(@{ file = 'not-installed.tsv'; append = $priorTarget })
-  Invoke-Gate 'G-PATCH-seed-post-p1-legacy' 1 'G-PATCH.ps1' (GPatchArgs $BuildOut 'gpatch-post-p1-legacy-report' $gd) '^not-installed\s+build/not-installed\.tsv row \d+\s+post-p1 is reserved for the M2 DualSense installs'
+  Invoke-Gate 'G-PATCH-seed-post-p1-legacy' 1 'G-PATCH.ps1' (GPatchArgs $BuildOut 'gpatch-post-p1-legacy-report' $gd) '^not-installed\s+build/not-installed\.tsv row \d+\s+post-p1 is reserved for the M2 DualSense and CoopGuide installs'
 
   # M1 B12a (gap G7-B12-2: B7's ni27-row-dropped, ni27-load-hook-excused and ni27-foreign-part passed G-PATCH): physical-pad is the
   # reason of part 27's two pad hooks only, one row each
@@ -1616,6 +1657,9 @@ Invoke-Gate 'G11-seed-launcher-forced' 1 'G11.ps1' @('-Dll', $Dll, '-Launcher', 
   Invoke-Gate 'G-PATCH-seed-m1exit-no-map' 1 'G-PATCH.ps1' (GPatchArgs $BuildOut 'gpatch-m1exit-no-map-report' (New-GPatchData 'gpatch-m1exit-no-map-data') @('-M1Exit')) '^map\s+docs/patch-target-map\.tsv\s+missing \(the M1 exit needs the committed map'
   $gd = New-GPatchData 'gpatch-env-switch-data' @(@{ file = 'not-installed.tsv'; append = "07-Frame`tevent:dc.Hook_Boot::render`tenv:COOP_SYNC_DISABLE_COLOURS=1`tseeded: a misspelt switch" })
   Invoke-Gate 'G-PATCH-seed-env-unknown-switch' 1 'G-PATCH.ps1' (GPatchArgs $BuildOut 'gpatch-env-switch-report' $gd) '^not-installed\s+build/not-installed\.tsv row \d+\s+env reason names COOP_SYNC_DISABLE_COLOURS, which is no switch name of docs/switches\.md$'
+  $negatedEnvironmentReason = "07-Frame`tevent:dc.Hook_Boot::render`tenv:TC_GUIDE_DISABLE!=1`tseeded: negated switch value"
+  $gd = New-GPatchData 'gpatch-env-negated-data' @(@{ file = 'not-installed.tsv'; append = $negatedEnvironmentReason })
+  Invoke-Gate 'G-PATCH-seed-env-negated' 1 'G-PATCH.ps1' (GPatchArgs $BuildOut 'gpatch-env-negated-report' $gd) '^row\s+build/not-installed\.tsv row \d+\s+reason env:TC_GUIDE_DISABLE!=1 is not env:'
   $gd = New-GPatchData 'gpatch-no-switches-data'; Remove-Item -LiteralPath (Join-Path $gd 'docs\switches.md')
   Invoke-Gate 'G-PATCH-seed-m1exit-no-switches' 1 'G-PATCH.ps1' (GPatchArgs $BuildOut 'gpatch-no-switches-report' $gd @('-M1Exit')) '^not-installed\s+docs/switches\.md\s+missing'
   $gd = New-GPatchData 'gpatch-no-nopatch-data' @(@{ file = '..\docs\rewrite-targets.tsv'; pattern = "(?m)^[^\r\n]*\tno patch\t[^\r\n]*\r?\n"; replacement = ''; all = $true })
@@ -1898,12 +1942,13 @@ Invoke-Gate 'G11-seed-launcher-forced' 1 'G11.ps1' @('-Dll', $Dll, '-Launcher', 
   $envOn = Join-Path $WorkDir 'map-env-colors-on.env'; [IO.File]::WriteAllLines($envOn, [string[]]@('COOP_SYNC_DISABLE_COLORS=1', 'COOP_TWO_PLAYER_COLORS=1'))
   $envOff = Join-Path $WorkDir 'map-env-colors-off.env'; [IO.File]::WriteAllLines($envOff, [string[]]@('COOP_TWO_PLAYER_COLORS=1'))
   # M2 BETA1 B2: build/not-installed.tsv holds 165 rows: the merge base's 71, - 1 (part 7's render row, which int8 retired),
-  # + 37 of m2-beta1 B1 (31-Difficulty rows) and + 58 of m2-dualsense c43b659 (part 27's DualSense rows)
+  # + 37 of m2-beta1 B1 (33-Difficulty rows) and + 58 of m2-dualsense c43b659 (part 27's DualSense rows)
   # B6 map generation measured 187 not-installed rows, including 22 more part 27 reasons.
   # The 22 additional DualSense targets each contribute two reasons. Only CSF 20 skips the color hook.
   # Beta 1.1 P14 adds three absence reasons for each of the two world health hooks.
   # GcRootTail added two reasons (post-p1 and COOP_FRAME_GCROOT_DISABLE); M2 B11 GC2 removed them with its prefix.
-  Invoke-MapGen 'map-install-colors-off' 0 $mr @('-InstallList', $il, '-RunEnv', $envOn) @('install-list=PASS \(env: reasons held: 1; role: reasons held: 0\)', 'notInstalled=442 ')
+  # M2 CoopGuide adds two absence reasons for each of its three hooks.
+  Invoke-MapGen 'map-install-colors-off' 0 $mr @('-InstallList', $il, '-RunEnv', $envOn) @('install-list=PASS \(env: reasons held: 1; role: reasons held: 0\)', 'notInstalled=448 ')
   $mc = New-MapData 'map-seed-install-colors-row' @(@{ file = 'build\not-installed.tsv'; pattern = "(?m)^19-SyncFixes\tevent:dc\.libs\.heaps\.slib\.Hook_HSprite::draw\tenv:COOP_SYNC_DISABLE_COLORS=1\t[^\r\n]*\r?\n"; replacement = '' })
   $il = New-InstallList $mc (Join-Path $WorkDir 'map-install-colors-row.tsv') $colorsOff
   Invoke-MapGen 'map-seed-install-colors-row' 1 $mc @('-InstallList', $il, '-RunEnv', $envOn) @('^problem: install-list: not in the install list and no not-installed\.tsv reason that excuses an install: 19-SyncFixes native event:dc\.libs\.heaps\.slib\.Hook_HSprite::draw$', 'install-list=FAIL\(1\)')
@@ -1911,6 +1956,13 @@ Invoke-Gate 'G11-seed-launcher-forced' 1 'G11.ps1' @('-Dll', $Dll, '-Launcher', 
   # that sets it and still installs the target fails as a stale reason; -RunEnv alone is refused; a VAR that is no switch name of
   # docs/switches.md, an unknown reason word and (-M1Exit) a missing docs/switches.md fail; run-keyed manifests check each run alone
   $ilOff = Join-Path $WorkDir 'map-install-colors-off.tsv'; $ilAll = Join-Path $WorkDir 'map-install-complete.tsv'
+  $guideOffEnv = Join-Path $WorkDir 'map-env-guide-off.env'
+  [IO.File]::WriteAllLines($guideOffEnv, [string[]]@('COOP_TWO_PLAYER_COLORS=1', 'TC_GUIDE_DISABLE=1'))
+  $withoutGuide = New-InstallList $mr (Join-Path $WorkDir 'map-install-guide-off.tsv') {
+    param($part, $target) if ($part -ne '31-CoopGuide') { 'installed' }
+  }
+  Invoke-MapGen 'map-install-guide-off' 0 $mr @('-InstallList', $withoutGuide, '-RunEnv', $guideOffEnv) @('install-list=PASS \(env: reasons held: 3; role: reasons held: 0\)')
+  Invoke-MapGen 'map-seed-install-guide-with-kill-switch' 1 $mr @('-InstallList', $ilAll, '-RunEnv', $guideOffEnv) @('installed although its env:TC_GUIDE_DISABLE=1 reason holds', 'install-list=FAIL\(3\)')
   Invoke-MapGen 'map-seed-install-colors-no-env' 1 $mr @('-InstallList', $ilOff) @('^problem: install-list: not in the install list and no not-installed\.tsv reason that excuses an install: 19-SyncFixes native event:dc\.libs\.heaps\.slib\.Hook_HSprite::draw \(env:COOP_SYNC_DISABLE_COLORS=1 does not hold: no -RunEnv for this run\)$', 'install-list=FAIL\(1\)')
   Invoke-MapGen 'map-seed-install-colors-env-unset' 1 $mr @('-InstallList', $ilOff, '-RunEnv', $envOff) @('^problem: install-list: not in the install list .*19-SyncFixes native event:dc\.libs\.heaps\.slib\.Hook_HSprite::draw \(env:COOP_SYNC_DISABLE_COLORS=1 does not hold in this run\)$', 'install-list=FAIL\(1\)')
   Invoke-MapGen 'map-seed-install-env-stale' 1 $mr @('-InstallList', $ilAll, '-RunEnv', $envOn) @('^problem: install-list: installed although its env:COOP_SYNC_DISABLE_COLORS=1 reason holds in this run \(a stale not-installed\.tsv reason\): 19-SyncFixes native event:dc\.libs\.heaps\.slib\.Hook_HSprite::draw$', 'install-list=FAIL\(1\)')
@@ -1922,6 +1974,8 @@ Invoke-Gate 'G11-seed-launcher-forced' 1 'G11.ps1' @('-Dll', $Dll, '-Launcher', 
   Invoke-MapGen 'map-seed-install-runs' 1 $mr @('-InstallList', "@$runs", '-RunEnv', "@$envs2") @('^problem: install-list: R1/client: not in the install list and no not-installed\.tsv reason that excuses an install: 19-SyncFixes native ', 'install-list=FAIL\(1\)')
   $me = New-MapData 'map-seed-env-misspelt' @(@{ file = 'build\not-installed.tsv'; append = "07-Frame`tevent:dc.Hook_Boot::render`tenv:COOP_SYNC_DISABLE_COLOURS=1`tseeded: a misspelt switch" })
   Invoke-MapGen 'map-seed-env-misspelt' 1 $me @() @('^problem: not-installed: 07-Frame event:dc\.Hook_Boot::render: env reason names COOP_SYNC_DISABLE_COLOURS, which is no switch name of docs/switches\.md$')
+  $me = New-MapData 'map-seed-env-negated' @(@{ file = 'build\not-installed.tsv'; append = $negatedEnvironmentReason })
+  Invoke-MapGen 'map-seed-env-negated' 1 $me @() @('^problem: not-installed: 07-Frame event:dc\.Hook_Boot::render: reason ''env:TC_GUIDE_DISABLE!=1'' is not env:')
   $me = New-MapData 'map-seed-reason-word' @(@{ file = 'build\not-installed.tsv'; append = "07-Frame`tevent:dc.Hook_Boot::render`tbecause`tseeded" })
   Invoke-MapGen 'map-seed-reason-word' 1 $me @() @('^problem: not-installed: 07-Frame event:dc\.Hook_Boot::render: reason ''because'' is not env:')
   $me = New-MapData 'map-seed-no-switches'; Remove-Item -LiteralPath (Join-Path $me 'docs\switches.md')
@@ -1980,8 +2034,10 @@ Invoke-Gate 'G11-seed-launcher-forced' 1 'G11.ps1' @('-Dll', $Dll, '-Launcher', 
   foreach ($l in [IO.File]::ReadAllLines((Join-Path $mp 'build\patch-methods.tsv'))) {
     if (!$l -or $l.StartsWith('#')) { continue }
     $slot, $sub, $folder, $kind, $method, $target = $l.Split([char]9)
-    if ($folder -eq '31-Difficulty') {
+    if ($folder -eq '33-Difficulty') {
       $part = 'Difficulty'; $hits = 0
+    } elseif ($folder -eq '31-CoopGuide') {
+      $part = 'CoopGuide'; $hits = 0
     } elseif ($folder -eq '27-Pad' -and $method -clike 'DualSenseHooks::*') {
       $part = 'CoopPadFix'; $hits = [int]($method -ceq 'DualSenseHooks::AfterDowned')
     } else {
@@ -2209,7 +2265,7 @@ Invoke-Gate 'G11-seed-launcher-forced' 1 'G11.ps1' @('-Dll', $Dll, '-Launcher', 
         @('build-bound-syncfixes-cinegate-defect', 'parts\19-SyncFixes\CoopSyncFixes.Manifest.cs', 'if\(levelTransition\)return CineGateHoldTransition;', 'if(levelTransition && identityReady)return CineGateHoldTransition;', 'bound.SyncFixes',
           '^G9 bound\.SyncFixes: FAIL mode cine-gate: total=436 pass=\d+ fail=[1-9]\d* skip=0, pinned total=436 pass=436 fail=0 skip=0; mode cine-gate: FAIL rule cine=True alpha1=False transition=True ready=False '),
         @('build-bound-syncfixes-elevator-defect', 'parts\19-SyncFixes\CoopSyncFixes.Elevators.cs', 'now-receivedAt<=FreshMs;', 'now-receivedAt<FreshMs;', 'bound.SyncFixes',
-          '^G9 bound\.SyncFixes: FAIL mode elevator: total=219 pass=\d+ fail=[1-9]\d* skip=0, pinned total=219 pass=219 fail=0 skip=0; mode elevator: FAIL fresh: 0\.\.1500 ms'),
+          '^G9 bound\.SyncFixes: FAIL mode elevator: total=233 pass=\d+ fail=[1-9]\d* skip=0, pinned total=233 pass=233 fail=0 skip=0; mode elevator: FAIL fresh: 0\.\.1500 ms'),
         # M1 B11b (B11pre-14 / B11a-14: a part-20 defect bound.OptGuard must catch): T1's guard no longer holds CoopSyncFixes' Field helper
         # (SRC OptHostTargets.cs:61 guards the owner's prefix and its Field helper, so a foreign patch on Field switches T1 off)
         @('build-bound-optguard-t1-field', 'parts\20-Opt\OptHostTargets.cs', 'T1Guard=NewGuard\(new MethodBase\[\]\{IdentityMethod,OwnerPrefix,OwnerField\}', 'T1Guard=NewGuard(new MethodBase[]{IdentityMethod,OwnerPrefix}', 'bound.OptGuard',
@@ -2552,9 +2608,4 @@ Invoke-Gate 'G11-seed-launcher-forced' 1 'G11.ps1' @('-Dll', $Dll, '-Launcher', 
   }
 } catch { Write-Host "gate negatives ERROR: $($_.Exception.Message)"; exit 2 }
 
-$partial = [bool]$NoBuildSeeds
-$verdict = if ($bad -gt 0) { 'GATE NEGATIVES: FAIL' } elseif ($partial) { 'GATE NEGATIVES: PARTIAL (no source seeds)' } else { 'GATE NEGATIVES: PASS' }
-$out = @('gate negatives (seeded violations must fail, baselines must pass):') + $results + "cases=$($results.Count) unexpected=$bad" + $verdict
-[IO.File]::WriteAllLines((Join-Path $WorkDir 'negatives.txt'), [string[]]$out)
-foreach ($l in $out) { Write-Host $l }
-if ($bad -eq 0) { exit 0 } else { exit 1 }
+Complete-Negatives $(if ($NoBuildSeeds) { 'no source seeds' })

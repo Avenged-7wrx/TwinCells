@@ -413,7 +413,7 @@ Test-Case 'NET NET-16 current PAIR grammar matches protocol notes' {
     $product=$assembly.GetType('TwinCells.Identity.Product',$true)
     $v=$product.GetField('Version',$static).GetRawConstantValue()
     $protocol=$product.GetField('Protocol',$static).GetRawConstantValue()
-    $notes=Get-Section 'docs/protocol-changelog.md' "## $v (Beta 1.1, protocol $protocol)" '## 0.5.0-beta.1 (Beta 1 with SL5'
+    $notes=Get-Section 'docs/protocol-changelog.md' "## $v (Beta 1.2, protocol $protocol)" '## 0.5.1-beta.1 (Beta 1.1'
     $notes.Contains($grammar) -and $notes.Contains('LOOT_FENCE|scope|') -and $notes.Contains('QUARANTINE')
 }
 if ($failed) { throw "B11 LOW failures=$failed" }

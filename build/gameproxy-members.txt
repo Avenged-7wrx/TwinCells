@@ -158,6 +158,7 @@ M Hashlink.Virtuals.virtual_hasNext_next_::get_next():!0	core
 M Hashlink.Virtuals.virtual_shader_vars_::get_shader():dc.hxsl.Shader	core
 M dc.Achievements::get_Class():dc._Achievements	core
 M dc.Assets::get_Class():dc._Assets	core
+M dc.AssetsLibManager::get(dc.String):dc.libs.heaps.slib.SpriteLib	CoopGuide
 M dc.AssetsLibManager::get_levelCache():dc.haxe.ds.StringMap	core
 M dc.Boot::forceRender():System.Void	core
 M dc.Boot::get_Class():dc._Boot	core
@@ -178,6 +179,7 @@ M dc.Entity::canBeHit():System.Boolean	Opt
 M dc.Entity::canBeHitBy(dc.Entity):System.Boolean	core
 M dc.Entity::canUpdate():System.Boolean	ShrineDeath
 M dc.Entity::cancelVelocities():System.Void	core
+M dc.Entity::closeSay():System.Void	CoopGuide
 M dc.Entity::countAffect(System.Int32):System.Int32	Combo,Pad
 M dc.Entity::createLight(System.Int32,System.Nullable`1<System.Double>,System.Nullable`1<System.Double>,System.Nullable`1<System.Double>):dc.tool.EntityLight	core
 M dc.Entity::createLightTip(dc.Direction):dc.ui.LightTip	core
@@ -217,6 +219,7 @@ M dc.Entity::get_isOutOfGame():System.Boolean	core
 M dc.Entity::get_lastAtkData():dc.tool.atk.AttackData	Pad
 M dc.Entity::get_lastHitHero():dc.en.Hero	core
 M dc.Entity::get_lastOutOfGame():System.Boolean	core
+M dc.Entity::get_lastSay():dc.ui.Saying	CoopGuide
 M dc.Entity::get_lastSprX():System.Double	core
 M dc.Entity::get_lastSprY():System.Double	core
 M dc.Entity::get_lastUniqId():System.Int32	core
@@ -245,6 +248,7 @@ M dc.Entity::heal(System.Int32):System.Void	core
 M dc.Entity::init():System.Void	core
 M dc.Entity::initGfx():System.Void	core
 M dc.Entity::initLife(System.Double,System.Nullable`1<System.Int32>):System.Void	core
+M dc.Entity::initSpeechDeck():System.Void	CoopGuide
 M dc.Entity::initSprite(dc.libs.heaps.slib.SpriteLib,dc.String,System.Nullable`1<System.Double>,System.Nullable`1<System.Double>,System.Nullable`1<System.Int32>,System.Nullable`1<System.Boolean>,System.Nullable`1<System.Double>,dc.h3d.mat.Texture):System.Void	core
 M dc.Entity::isOpponent(dc.Entity):System.Boolean	core
 M dc.Entity::kill():System.Void	core
@@ -256,6 +260,7 @@ M dc.Entity::onStep():System.Void	core
 M dc.Entity::postUpdate():System.Void	core
 M dc.Entity::removeAllAffects(System.Int32):System.Void	core
 M dc.Entity::removeLightTip():System.Void	core
+M dc.Entity::say(dc.String,System.Nullable`1<System.Int32>,System.Nullable`1<System.Int32>,System.Nullable`1<System.Int32>):System.Void	CoopGuide
 M dc.Entity::serialize(dc.hxbit.Serializer):System.Void	core
 M dc.Entity::setAffectS(System.Int32,System.Double,HaxeProxy.Runtime.Ref`1<System.Double>,System.Nullable`1<System.Boolean>):System.Void	core
 M dc.Entity::setPosCase(System.Int32,System.Int32,System.Nullable`1<System.Double>,System.Nullable`1<System.Double>):System.Void	core
@@ -291,6 +296,7 @@ M dc.Entity::set_oldLife(System.Int32):System.Void	core
 M dc.Entity::set_onDieDone(System.Boolean):System.Void	core
 M dc.Entity::set_onScreenRecent(System.Double):System.Void	core
 M dc.Entity::set_parent(dc.Entity):System.Void	core
+M dc.Entity::set_speechSfxDeck(dc.libs.RandDeck):System.Void	CoopGuide
 M dc.Entity::set_spr(dc.libs.heaps.slib.HSprite):System.Void	core
 M dc.Entity::set_survivalTier(System.Int32):System.Void	core
 M dc.Entity::set_tacticTier(System.Int32):System.Void	core
@@ -298,6 +304,7 @@ M dc.Entity::set_team(dc.tool.Team):dc.tool.Team	core
 M dc.Entity::set_visible(System.Boolean):System.Void	core
 M dc.Entity::set_xr(System.Double):System.Void	core
 M dc.Entity::set_yr(System.Double):System.Void	core
+M dc.Entity::shouldSave():System.Boolean	core
 M dc.Entity::unserialize(dc.hxbit.Serializer):System.Void	core
 M dc.Fx::playWeaponAnim(dc.Entity,Hashlink.Virtuals.virtual_animId_animSpd_area_breachBonus_canCrit_charge_coolDown_critMul_dynamicCharge_earlyCombo_fxId_fxProps_glowColor_hitFrame_lockCtrlAfter_onionSkinFrame_onionSkinOffX_power_props_sfxCharge_sfxHit_sfxProps_sfxRelease_,System.Double,dc.String,System.Nullable`1<System.Int32>,System.Nullable`1<System.Int32>):dc.libs.heaps.slib.HSprite	core
 M dc.Fx::playWeaponAnimFromObject(dc.h2d.Object,Hashlink.Virtuals.virtual_animId_animSpd_area_breachBonus_canCrit_charge_coolDown_critMul_dynamicCharge_earlyCombo_fxId_fxProps_glowColor_hitFrame_lockCtrlAfter_onionSkinFrame_onionSkinOffX_power_props_sfxCharge_sfxHit_sfxProps_sfxRelease_,System.Double,System.Nullable`1<System.Double>,System.Nullable`1<System.Double>,dc.String,System.Nullable`1<System.Int32>,System.Nullable`1<System.Int32>):dc.libs.heaps.slib.HSprite	core
@@ -428,6 +435,7 @@ M dc.Main::set_user(dc.User):System.Void	core
 M dc.Main::writeSave():System.Boolean	core
 M dc.Math::get_Class():dc._Math	core
 M dc.NpcId/SewerCreature::.ctor():System.Void	core
+M dc.NpcId/Sign::.ctor():System.Void	CoopGuide
 M dc.NpcId/TickPriest::.ctor():System.Void	core
 M dc.Options::getTierColor(dc.String):System.Int32	PartyHud
 M dc.Options::get_Class():dc._Options	Pad
@@ -535,17 +543,17 @@ M dc.cine.EnterThroneBossRush::.ctor(dc.en.Hero):System.Void	core
 M dc.cine.EnterThroneRoom::.ctor(dc.en.Hero):System.Void	core
 M dc.cine.EnterThroneRoomAsKing::.ctor(dc.en.Hero):System.Void	core
 M dc.cine.GotoClockTower::get_hero():dc.en.Hero	Pad
-M dc.cine.HomunculusAnal::get_hasSpawn():System.Boolean	Pad
-M dc.cine.HomunculusAnal::get_hero():dc.en.Hero	Pad
+M dc.cine.HomunculusAnal::get_hasSpawn():System.Boolean	Pad,CoopGuide
+M dc.cine.HomunculusAnal::get_hero():dc.en.Hero	Pad,CoopGuide
 M dc.cine.Hook_Credits/hook_stop::.ctor(System.Object,System.IntPtr):System.Void	core
 M dc.cine.Hook_Credits/orig_stop::Invoke(dc.cine.Credits):System.Void	core
 M dc.cine.Hook_Credits::add_stop(dc.cine.Hook_Credits/hook_stop):System.Void	core
 M dc.cine.Hook_GotoClockTower/hook_update::.ctor(System.Object,System.IntPtr):System.Void	Pad
 M dc.cine.Hook_GotoClockTower/orig_update::Invoke(dc.cine.GotoClockTower):System.Void	Pad
-M dc.cine.Hook_HomunculusAnal/hook_onDispose::.ctor(System.Object,System.IntPtr):System.Void	Pad
+M dc.cine.Hook_HomunculusAnal/hook_onDispose::.ctor(System.Object,System.IntPtr):System.Void	Pad,CoopGuide
 M dc.cine.Hook_HomunculusAnal/hook_spawnHero::.ctor(System.Object,System.IntPtr):System.Void	Pad
 M dc.cine.Hook_HomunculusAnal/hook_update::.ctor(System.Object,System.IntPtr):System.Void	Pad
-M dc.cine.Hook_HomunculusAnal/orig_onDispose::Invoke(dc.cine.HomunculusAnal):System.Void	Pad
+M dc.cine.Hook_HomunculusAnal/orig_onDispose::Invoke(dc.cine.HomunculusAnal):System.Void	Pad,CoopGuide
 M dc.cine.Hook_HomunculusAnal/orig_spawnHero::Invoke(dc.cine.HomunculusAnal):System.Void	Pad
 M dc.cine.Hook_HomunculusAnal/orig_update::Invoke(dc.cine.HomunculusAnal):System.Void	Pad
 M dc.cine.Hook__BeholderDeath/hook___constructor__::.ctor(System.Object,System.IntPtr):System.Void	core
@@ -575,8 +583,8 @@ M dc.cine.Hook__HeroDeathDLCP::add___constructor__(dc.cine.Hook__HeroDeathDLCP/h
 M dc.cine.Hook__HeroDeathRespawn/hook___constructor__::.ctor(System.Object,System.IntPtr):System.Void	core
 M dc.cine.Hook__HeroDeathRespawn/orig___constructor__::Invoke(dc.cine.HeroDeathRespawn,dc.en.Hero):System.Void	core
 M dc.cine.Hook__HeroDeathRespawn::add___constructor__(dc.cine.Hook__HeroDeathRespawn/hook___constructor__):System.Void	core
-M dc.cine.Hook__HomunculusAnal/hook___constructor__::.ctor(System.Object,System.IntPtr):System.Void	Pad
-M dc.cine.Hook__HomunculusAnal/orig___constructor__::Invoke(dc.cine.HomunculusAnal,dc.en.Homunculus,dc.en.UsableBody,System.Boolean,dc.String):System.Void	Pad
+M dc.cine.Hook__HomunculusAnal/hook___constructor__::.ctor(System.Object,System.IntPtr):System.Void	Pad,CoopGuide
+M dc.cine.Hook__HomunculusAnal/orig___constructor__::Invoke(dc.cine.HomunculusAnal,dc.en.Homunculus,dc.en.UsableBody,System.Boolean,dc.String):System.Void	Pad,CoopGuide
 M dc.cine.Hook__LevelTransition/hook___constructor__::.ctor(System.Object,System.IntPtr):System.Void	core
 M dc.cine.Hook__LevelTransition/orig___constructor__::Invoke(dc.cine.LevelTransition,dc.String,dc.level.LevelMap,System.Nullable`1<System.Int32>,dc.tool.CPoint,HaxeProxy.Runtime.Ref`1<System.Boolean>):System.Void	core
 M dc.cine.Hook__LevelTransition::add___constructor__(dc.cine.Hook__LevelTransition/hook___constructor__):System.Void	core
@@ -655,6 +663,7 @@ M dc.en.Hero::get_mainSkillsManager():dc.tool.hero.HeroMainSkillsManager	core
 M dc.en.Hero::get_sideKicks():dc.hl.types.ArrayObj	core
 M dc.en.Hero::hasSkin(dc.String,dc.String):System.Boolean	core
 M dc.en.Hero::hudSetMoney(System.Int32):System.Void	core
+M dc.en.Hero::inDanger():System.Boolean	CoopGuide
 M dc.en.Hero::isPlayingRunAnim():System.Boolean	Pad
 M dc.en.Hero::lockControlsS(System.Double):System.Void	core
 M dc.en.Hero::set_blueprints(dc.hl.types.ArrayObj):System.Void	core
@@ -724,7 +733,7 @@ M dc.en.Hook_Hero/hook_onLevelChanged::.ctor(System.Object,System.IntPtr):System
 M dc.en.Hook_Hero/hook_onMobDeath::.ctor(System.Object,System.IntPtr):System.Void	core
 M dc.en.Hook_Hero/hook_onOwnAttackDealt::.ctor(System.Object,System.IntPtr):System.Void	core
 M dc.en.Hook_Hero/hook_onPerfectParry::.ctor(System.Object,System.IntPtr):System.Void	Pad
-M dc.en.Hook_Hero/hook_onTeleportation::.ctor(System.Object,System.IntPtr):System.Void	Pad
+M dc.en.Hook_Hero/hook_onTeleportation::.ctor(System.Object,System.IntPtr):System.Void	core
 M dc.en.Hook_Hero/hook_playClimbSfx::.ctor(System.Object,System.IntPtr):System.Void	Pad
 M dc.en.Hook_Hero/hook_playStepSound::.ctor(System.Object,System.IntPtr):System.Void	Pad
 M dc.en.Hook_Hero/hook_postUpdate::.ctor(System.Object,System.IntPtr):System.Void	Pad
@@ -767,7 +776,7 @@ M dc.en.Hook_Hero/orig_onLevelChanged::Invoke(dc.en.Hero,dc.pr.Level):System.Voi
 M dc.en.Hook_Hero/orig_onMobDeath::Invoke(dc.en.Hero,dc.en.Mob):System.Void	core
 M dc.en.Hook_Hero/orig_onOwnAttackDealt::Invoke(dc.en.Hero,dc.tool.atk.AttackData,dc.Entity):System.Void	core
 M dc.en.Hook_Hero/orig_onPerfectParry::Invoke(dc.en.Hero,dc.tool.atk.AttackData):System.Void	Pad
-M dc.en.Hook_Hero/orig_onTeleportation::Invoke(dc.en.Hero):System.Void	Pad
+M dc.en.Hook_Hero/orig_onTeleportation::Invoke(dc.en.Hero):System.Void	core
 M dc.en.Hook_Hero/orig_playClimbSfx::Invoke(dc.en.Hero):System.Void	Pad
 M dc.en.Hook_Hero/orig_playStepSound::Invoke(dc.en.Hero):System.Void	Pad
 M dc.en.Hook_Hero/orig_postUpdate::Invoke(dc.en.Hero):System.Void	Pad
@@ -799,6 +808,7 @@ M dc.en.Hook_Hero::add_onItemRecycling(dc.en.Hook_Hero/hook_onItemRecycling):Sys
 M dc.en.Hook_Hero::add_onLevelChanged(dc.en.Hook_Hero/hook_onLevelChanged):System.Void	core
 M dc.en.Hook_Hero::add_onMobDeath(dc.en.Hook_Hero/hook_onMobDeath):System.Void	core
 M dc.en.Hook_Hero::add_onOwnAttackDealt(dc.en.Hook_Hero/hook_onOwnAttackDealt):System.Void	core
+M dc.en.Hook_Hero::add_onTeleportation(dc.en.Hook_Hero/hook_onTeleportation):System.Void	core
 M dc.en.Hook_Hero::add_serialize(dc.en.Hook_Hero/hook_serialize):System.Void	core
 M dc.en.Hook_Hero::add_setAffectS(dc.en.Hook_Hero/hook_setAffectS):System.Void	core
 M dc.en.Hook_Hero::add_startDeathCine(dc.en.Hook_Hero/hook_startDeathCine):System.Void	core
@@ -1096,6 +1106,13 @@ M dc.en.inter.ItemDrop::get_longPressPickup():System.Boolean	SharedLoot
 M dc.en.inter.ItemDrop::get_pickLocked():System.Boolean	RuneDrop,SharedLoot
 M dc.en.inter.ItemDrop::set_isNew(System.Boolean):System.Void	SharedLoot
 M dc.en.inter.ItemDrop::set_item(dc.tool.InventItem):System.Void	SharedLoot
+M dc.en.inter.Npc::.ctor(dc.pr.Level,dc.NpcId):System.Void	CoopGuide
+M dc.en.inter.Npc::canBeActivated(dc.en.Hero):System.Boolean	CoopGuide
+M dc.en.inter.Npc::dispose():System.Void	CoopGuide
+M dc.en.inter.Npc::get_requireNoMobAround():System.Boolean	CoopGuide
+M dc.en.inter.Npc::onGreet(dc.en.Hero):System.Void	CoopGuide
+M dc.en.inter.Npc::set_greetDistance(System.Int32):System.Void	CoopGuide
+M dc.en.inter.Npc::set_h(dc.en.Hero):System.Void	CoopGuide
 M dc.en.inter.Portal::close():System.Void	core
 M dc.en.inter.Portal::get_destMap():dc.level.LevelMap	core
 M dc.en.inter.Portal::get_isExit():System.Boolean	SyncFixes
@@ -1681,7 +1698,9 @@ M dc.hxd.res.Hook_Loader/orig_loadCache::Invoke(dc.hxd.res.Loader,dc.String,dc.h
 M dc.hxd.res.Hook_Sound/hook_play::.ctor(System.Object,System.IntPtr):System.Void	Pad
 M dc.hxd.res.Hook_Sound/orig_play::Invoke(dc.hxd.res.Sound,System.Nullable`1<System.Boolean>,System.Nullable`1<System.Double>,dc.hxd.snd.ChannelGroup,dc.hxd.snd.SoundGroup):dc.hxd.snd.Channel	Pad
 M dc.hxd.res.Loader::exists(dc.String):System.Boolean	core
+M dc.hxd.res.Loader::loadCache(dc.String,dc.hl.Class):dc.hxd.res.Resource	CoopGuide
 M dc.hxd.res.Resource::get_entry():dc.hxd.fs.FileEntry	Pad
+M dc.hxd.res.Sound::get_Class():dc.hxd.res._Sound	CoopGuide
 M dc.hxd.snd.Buffer::get_sampleRate():System.Int32	Pad
 M dc.hxd.snd.Buffer::get_samples():System.Int32	Pad
 M dc.hxd.snd.Buffer::get_sound():dc.hxd.res.Sound	Pad
@@ -1782,6 +1801,8 @@ M dc.level.Hook__LevelStruct/hook_get::.ctor(System.Object,System.IntPtr):System
 M dc.level.Hook__LevelStruct/orig_get::Invoke(dc.User,Hashlink.Virtuals.virtual_baseLootLevel_biome_bonusTripleScrollAfterBC_cellBonus_dlc_doubleUps_eliteRoomChance_eliteWanderChance_flagsProps_group_icon_id_index_loreDescriptions_mapDepth_minGold_mobDensity_mobs_name_nextLevels_parallax_props_quarterUpsBC3_quarterUpsBC4_specificLoots_specificSubBiome_transitionTo_tripleUps_worldDepth_,dc.libs.Rand):dc.level.LevelStruct	core
 M dc.level.Hook__LevelStruct::add_get(dc.level.Hook__LevelStruct/hook_get):System.Void	core
 M dc.level.LevelDisp::get_level():dc.pr.Level	core
+M dc.level.LevelMap::checkCollRect(System.Int32,System.Int32,System.Int32,System.Int32,System.Boolean):System.Boolean	CoopGuide
+M dc.level.LevelMap::getGroundY(System.Int32,System.Int32):System.Int32	CoopGuide
 M dc.level.LevelMap::getRoomAt(System.Int32,System.Int32):dc.level.Room	core
 M dc.level.LevelMap::get_biome():Hashlink.Virtuals.virtual_ambient_ambientScale_atlasName_camEffects_celShadow_cloud_commonAtlas_floorJunkDensity_floorStamps_fog_fogScale_glowData_id_lavaBg_lavaSurface_layers_lightColors_oneWayOpaque_reverbKind_reverbMix_scatterConf_smoke_smokeShader_uiProps_vegetation_vegetationRandScale_wallJunkDensity_water_waterLight_	core
 M dc.level.LevelMap::get_collisions():dc.hl.types.ArrayBytes_Int	core
@@ -1814,8 +1835,8 @@ M dc.level.LinkConstraint/RightOnly::.ctor():System.Void	core
 M dc.level.LinkConstraint/UpOnly::.ctor():System.Void	core
 M dc.level.LinkConstraint/VerticalOnly::.ctor():System.Void	core
 M dc.level.Marker::get_customId():dc.String	Shrine
-M dc.level.Marker::get_cx():System.Int32	Shrine
-M dc.level.Marker::get_cy():System.Int32	Shrine
+M dc.level.Marker::get_cx():System.Int32	Shrine,CoopGuide
+M dc.level.Marker::get_cy():System.Int32	Shrine,CoopGuide
 M dc.level.Marker::get_height():System.Int32	Shrine
 M dc.level.Marker::get_itemId():dc.String	Shrine
 M dc.level.Marker::get_kind():dc.String	Shrine
@@ -1953,6 +1974,7 @@ M dc.libs.Rand::set_seed(System.Double):System.Void	core
 M dc.libs.RandDeck::.ctor(HaxeProxy.Runtime.HlFunc`2<System.Int32,System.Int32>,HaxeProxy.Runtime.Ref`1<System.Int32>):System.Void	core
 M dc.libs.RandDeck::get_size():System.Int32	core
 M dc.libs.RandDeck::pop():System.Object	core
+M dc.libs.RandDeck::push(System.Object,HaxeProxy.Runtime.Ref`1<System.Int32>):System.Void	CoopGuide
 M dc.libs.RandDeck::shuffle():System.Void	core
 M dc.libs._GitVersion::get_SHORT_HASH():dc.String	Diag
 M dc.libs._Process::get_ROOTS():dc.hl.types.ArrayObj	core
@@ -1975,6 +1997,7 @@ M dc.libs.heaps.slib.AnimManager::get_stateAnims():dc.hl.types.ArrayObj	SyncFixe
 M dc.libs.heaps.slib.AnimManager::get_transitions():dc.hl.types.ArrayObj	SyncFixes
 M dc.libs.heaps.slib.AnimManager::loop(System.Nullable`1<System.Int32>):dc.libs.heaps.slib.AnimManager	core
 M dc.libs.heaps.slib.AnimManager::play(dc.String,System.Nullable`1<System.Int32>,System.Nullable`1<System.Boolean>):dc.libs.heaps.slib.AnimManager	core
+M dc.libs.heaps.slib.AnimManager::registerStateAnim(dc.String,System.Int32,System.Nullable`1<System.Double>,HaxeProxy.Runtime.HlFunc`1<System.Boolean>,HaxeProxy.Runtime.Ref`1<System.Boolean>,HaxeProxy.Runtime.HlAction):System.Void	CoopGuide
 M dc.libs.heaps.slib.AnimManager::reverse():dc.libs.heaps.slib.AnimManager	core
 M dc.libs.heaps.slib.AnimManager::setFrame(System.Int32):dc.libs.heaps.slib.AnimManager	Lobby
 M dc.libs.heaps.slib.AnimManager::set_genSpeed(System.Double):System.Void	core
@@ -2940,6 +2963,8 @@ M dc.ui.SaveChoice::moveSelection():System.Void	core
 M dc.ui.SaveChoice::select(System.Int32,HaxeProxy.Runtime.Ref`1<System.Boolean>):System.Void	core
 M dc.ui.SaveChoice::set_curSaveId(System.Int32):System.Void	core
 M dc.ui.SaveWindow::get_si():Hashlink.Virtuals.virtual_dlcMask_exists_header_index_lastChange_loadError_usable_user_versionNumber_	core
+M dc.ui.Saying::get_charId():System.Double	CoopGuide
+M dc.ui.Saying::get_chars():dc.hl.types.ArrayBytes_Int	CoopGuide
 M dc.ui.Text::autoCharset(dc.String):System.Void	Lobby
 M dc.ui.Text::get_Class():dc.ui._Text	core
 M dc.ui.Text::get_customFont():Hashlink.Virtuals.virtual_chars_font_	core
@@ -3139,6 +3164,7 @@ T dc.Math	core
 T dc.NpcId	core
 T dc.NpcId/Indexes	core
 T dc.NpcId/SewerCreature	core
+T dc.NpcId/Sign	CoopGuide
 T dc.NpcId/TickPriest	core
 T dc.Options	core
 T dc.Power	core
@@ -3189,18 +3215,18 @@ T dc.cine.HeroDeathBase	core
 T dc.cine.HeroDeathContinue	core
 T dc.cine.HeroDeathDLCP	core
 T dc.cine.HeroDeathRespawn	core
-T dc.cine.HomunculusAnal	Pad
+T dc.cine.HomunculusAnal	Pad,CoopGuide
 T dc.cine.Hook_Credits	core
 T dc.cine.Hook_Credits/hook_stop	core
 T dc.cine.Hook_Credits/orig_stop	core
 T dc.cine.Hook_GotoClockTower	Pad
 T dc.cine.Hook_GotoClockTower/hook_update	Pad
 T dc.cine.Hook_GotoClockTower/orig_update	Pad
-T dc.cine.Hook_HomunculusAnal	Pad
-T dc.cine.Hook_HomunculusAnal/hook_onDispose	Pad
+T dc.cine.Hook_HomunculusAnal	Pad,CoopGuide
+T dc.cine.Hook_HomunculusAnal/hook_onDispose	Pad,CoopGuide
 T dc.cine.Hook_HomunculusAnal/hook_spawnHero	Pad
 T dc.cine.Hook_HomunculusAnal/hook_update	Pad
-T dc.cine.Hook_HomunculusAnal/orig_onDispose	Pad
+T dc.cine.Hook_HomunculusAnal/orig_onDispose	Pad,CoopGuide
 T dc.cine.Hook_HomunculusAnal/orig_spawnHero	Pad
 T dc.cine.Hook_HomunculusAnal/orig_update	Pad
 T dc.cine.Hook_LevelTransition	SyncFixes
@@ -3231,9 +3257,9 @@ T dc.cine.Hook__HeroDeathDLCP/orig___constructor__	core
 T dc.cine.Hook__HeroDeathRespawn	core
 T dc.cine.Hook__HeroDeathRespawn/hook___constructor__	core
 T dc.cine.Hook__HeroDeathRespawn/orig___constructor__	core
-T dc.cine.Hook__HomunculusAnal	Pad
-T dc.cine.Hook__HomunculusAnal/hook___constructor__	Pad
-T dc.cine.Hook__HomunculusAnal/orig___constructor__	Pad
+T dc.cine.Hook__HomunculusAnal	Pad,CoopGuide
+T dc.cine.Hook__HomunculusAnal/hook___constructor__	Pad,CoopGuide
+T dc.cine.Hook__HomunculusAnal/orig___constructor__	Pad,CoopGuide
 T dc.cine.Hook__LevelTransition	core
 T dc.cine.Hook__LevelTransition/hook___constructor__	core
 T dc.cine.Hook__LevelTransition/orig___constructor__	core
@@ -3339,7 +3365,7 @@ T dc.en.Hook_Hero/hook_onLevelChanged	core
 T dc.en.Hook_Hero/hook_onMobDeath	core
 T dc.en.Hook_Hero/hook_onOwnAttackDealt	core
 T dc.en.Hook_Hero/hook_onPerfectParry	Pad
-T dc.en.Hook_Hero/hook_onTeleportation	Pad
+T dc.en.Hook_Hero/hook_onTeleportation	core
 T dc.en.Hook_Hero/hook_playClimbSfx	Pad
 T dc.en.Hook_Hero/hook_playStepSound	Pad
 T dc.en.Hook_Hero/hook_postUpdate	Pad
@@ -3382,7 +3408,7 @@ T dc.en.Hook_Hero/orig_onLevelChanged	core
 T dc.en.Hook_Hero/orig_onMobDeath	core
 T dc.en.Hook_Hero/orig_onOwnAttackDealt	core
 T dc.en.Hook_Hero/orig_onPerfectParry	Pad
-T dc.en.Hook_Hero/orig_onTeleportation	Pad
+T dc.en.Hook_Hero/orig_onTeleportation	core
 T dc.en.Hook_Hero/orig_playClimbSfx	Pad
 T dc.en.Hook_Hero/orig_playStepSound	Pad
 T dc.en.Hook_Hero/orig_postUpdate	Pad
@@ -3449,11 +3475,11 @@ T dc.en.Hook__Mob/hook_createSideKick	core
 T dc.en.Hook__Mob/orig_createSideKick	core
 T dc.en.Interactive	core
 T dc.en.KingSkin	core
-T dc.en.LevelTrap	Pad
+T dc.en.LevelTrap	DownedAnchor,Pad,CoopGuide
 T dc.en.Loot	core
 T dc.en.Mob	core
 T dc.en.MobThreat	core
-T dc.en.UsableBody	Pad
+T dc.en.UsableBody	Pad,CoopGuide
 T dc.en.VaniaTorch	SharedLoot
 T dc.en._AmazonManager	core
 T dc.en._DookuManager	core
@@ -3583,7 +3609,7 @@ T dc.en.inter.Hook_ZDoor/hook_onActivate	core
 T dc.en.inter.Hook_ZDoor/orig_onActivate	core
 T dc.en.inter.ItemDrop	core
 T dc.en.inter.Mirror	core
-T dc.en.inter.Npc	Pad,TransitionGate
+T dc.en.inter.Npc	Pad,TransitionGate,CoopGuide
 T dc.en.inter.PiggyBank	SharedLoot
 T dc.en.inter.PileOfGold	SharedLoot
 T dc.en.inter.Portal	core
@@ -3688,7 +3714,7 @@ T dc.en.ltrap.Hook_Spikes/orig_goOut	Pad
 T dc.en.ltrap.RotatingAxes	Pad
 T dc.en.ltrap.RotatingBall	Pad
 T dc.en.ltrap.Shooter	Pad
-T dc.en.ltrap.Spikes	Pad
+T dc.en.ltrap.Spikes	DownedAnchor,Pad
 T dc.en.mob.AmazonBase	core
 T dc.en.mob.AmazonBrutal	core
 T dc.en.mob.AmazonSurvival	core
@@ -3968,6 +3994,7 @@ T dc.hxd.res.Hook_Sound/orig_play	Pad
 T dc.hxd.res.Loader	core
 T dc.hxd.res.Resource	core
 T dc.hxd.res.Sound	core
+T dc.hxd.res._Sound	CoopGuide
 T dc.hxd.snd.Buffer	Pad
 T dc.hxd.snd.Channel	Pad
 T dc.hxd.snd.ChannelBase	Pad
@@ -4656,6 +4683,7 @@ T dc.ui.ReplaceItemWithDual	SharedLoot
 T dc.ui.ReplaceSingleItem	SharedLoot
 T dc.ui.SaveChoice	core
 T dc.ui.SaveWindow	core
+T dc.ui.Saying	CoopGuide
 T dc.ui.Text	core
 T dc.ui.TextInput	core
 T dc.ui.UIBox	core

@@ -333,7 +333,7 @@ foreach ($difficultyHooks in 'src/Difficulty/CoopDifficultyHooks.cs','src/Diffic
   if (!$treeByRel.ContainsKey($difficultyHooks)) { continue }
   $ps = [TwinCells.Build.PartSource]::new()
   $ps.Tree = $treeByRel[$difficultyHooks]; $ps.RelPath = $difficultyHooks
-  $ps.Folder = '31-Difficulty'; $ps.Number = 31; $ps.ModuleId = 'Difficulty'
+  $ps.Folder = '33-Difficulty'; $ps.Number = 33; $ps.ModuleId = 'Difficulty'
   $ppIn.Parts.Add($ps)
 }
 foreach ($l in (Read-LinesIfPresent (Join-Path $BuildDir 'transpilers.tsv'))) { $ppIn.TranspilerLines.Add($l) }

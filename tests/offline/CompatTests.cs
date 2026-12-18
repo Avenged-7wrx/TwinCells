@@ -71,6 +71,7 @@ namespace TwinCells.Tests.Offline
             (100, "TwinCells-0.3.0-alpha.0"), (101, "TwinCells-0.3.0-alpha.1"), (102, "TwinCells-0.3.0-alpha.2"),
             (103, "TwinCells-0.3.0-alpha.3"), (104, "TwinCells-0.3.0-alpha.4"), (105, "TwinCells-0.3.0-alpha.5"),
             (106, "TwinCells-0.3.0-alpha.6"), (107, "TwinCells-0.3.0-alpha.7"), (107, "TwinCells-0.4.0-alpha"),
+            (111, "TwinCells-0.5.1-beta.1"), (111, "TwinCells-0.5.1-beta.1+story1r5"),
             (110, "TwinCells-0.5.0-beta.1"), (110, "TwinCells-0.5.0-beta.1+story1r5"),
             (109, "TwinCells-0.5.0-beta.1"), (109, "TwinCells-0.5.0-beta.1+story1r5"),
             (108, "TwinCells-0.4.0-alpha"), (108, "TwinCells-0.4.0-alpha+story1r5"),
@@ -78,8 +79,8 @@ namespace TwinCells.Tests.Offline
 
         public static void TestOurOwnLines(TestContext ctx)
         {
-            TestContext.Equal("HELLO|111|TwinCells-0.5.1-beta.1", PeerCompat.HelloLine, "first line");
-            TestContext.Equal("WELCOME|111|TwinCells-0.5.1-beta.1", PeerCompat.WelcomeLine, "welcome line");
+            TestContext.Equal("HELLO|112|TwinCells-0.5.2-beta.1", PeerCompat.HelloLine, "first line");
+            TestContext.Equal("WELCOME|112|TwinCells-0.5.2-beta.1", PeerCompat.WelcomeLine, "welcome line");
             TestContext.Equal(PeerKind.Same, OurSide(PeerCompat.HelloLine, "HELLO"), "our HELLO accepted by us");
             TestContext.Equal(PeerKind.Same, OurSide(PeerCompat.WelcomeLine, "WELCOME"), "our WELCOME accepted by us");
             TestContext.Equal(PeerKind.OtherTwinCellsBuild, OurSide("HELLO|100|TwinCells-0.3.0-alpha.0", "HELLO"), "frozen C refused");
@@ -90,9 +91,9 @@ namespace TwinCells.Tests.Offline
 
         public static void TestBeta1RevisionBoundary(TestContext ctx)
         {
-            TestContext.Equal("TwinCells-0.5.1-beta.1-p111", Product.SourceMarker, "release identity");
-            TestContext.Equal(111, Product.Protocol, "Beta 1.1 protocol");
-            // Explicit rows for every earlier revision (100-110, Alpha 4 and INT8 included), both directions, on TCP
+            TestContext.Equal("TwinCells-0.5.2-beta.1-p112", Product.SourceMarker, "release identity");
+            TestContext.Equal(112, Product.Protocol, "Beta 1.2 protocol");
+            // Explicit rows for every earlier revision (100-111, Alpha 4 and INT8 included), both directions, on TCP
             // (HELLO/WELCOME through both validators) and in the Steam lobby (both key sets through both lobby checks).
             string ourProtocol = Product.Protocol.ToString(CultureInfo.InvariantCulture);
             foreach (var (protocol, build) in EarlierBuilds)
@@ -101,43 +102,43 @@ namespace TwinCells.Tests.Offline
                 string row = $"{number} {build}";
                 foreach (string tag in new[] { "HELLO", "WELCOME" })
                 {
-                    // Beta 1.1 refuses their line and shows the other-build text.
+                    // Beta 1.2 refuses their line and shows the other-build text.
                     TestContext.Equal(PeerKind.OtherTwinCellsBuild, OurSide($"{tag}|{number}|{build}", tag), $"beta refuses {row} {tag}");
                     // Their validator refuses our line on the protocol number; their classification (the same Classify
                     // code) sees a Twin Cells build at protocol >= 100, so they show the other-build text too.
                     string ours = tag == "HELLO" ? PeerCompat.HelloLine : PeerCompat.WelcomeLine;
                     TestContext.True(!LegacyValidator(ours, tag, protocol, build, out var seenProtocol, out var seenBuild, out var reason)
-                        && reason == $"protocol 111 is incompatible with {number}"
+                        && reason == $"protocol 112 is incompatible with {number}"
                         && seenProtocol >= 100 && seenProtocol != protocol
                         && seenBuild.StartsWith(Product.Name + "-", StringComparison.OrdinalIgnoreCase), $"{row} refuses our {tag}");
                 }
-                // Steam lobby: Beta 1.1 joining their lobby, and they joining ours.
+                // Steam lobby: Beta 1.2 joining their lobby, and they joining ours.
                 var verdict = PeerCompat.DecideLobby(Product.Name, number, build, number, build, "1", out var error);
                 TestContext.Equal(LobbyVerdict.RefuseOtherBuild, verdict, "beta refuses Steam lobby " + row);
                 TestContext.True(PeerCompat.TryParseLobbyRefusal(error, out var kind) && kind == PeerKind.OtherTwinCellsBuild
                     && PeerCompat.Body(kind, false) == PeerCompat.OtherBuildEn
                     && PeerCompat.Body(kind, true) == PeerCompat.OtherBuildRu, "player explanation " + row);
                 TestContext.True(!LobbyAdmits(protocol, build, ourProtocol, Product.Build, ourProtocol, Product.Build),
-                    $"{row} refuses the Beta 1.1 Steam lobby");
+                    $"{row} refuses the Beta 1.2 Steam lobby");
                 TestContext.True(LobbyAdmits(protocol, build, number, build, number, build), $"{row} admits its own lobby (control)");
             }
             TestContext.True(LobbyAdmits(Product.Protocol, Product.Build, ourProtocol, Product.Build, ourProtocol, Product.Build),
-                "the lobby replay admits Beta 1.1 to Beta 1.1");
+                "the lobby replay admits Beta 1.2 to Beta 1.2");
             TestContext.Equal(LobbyVerdict.Ok, PeerCompat.DecideLobby(Product.Name, ourProtocol, Product.Build, ourProtocol, Product.Build, "1", out _),
-                "Beta 1.1 admits Beta 1.1");
+                "Beta 1.2 admits Beta 1.2");
 
-            // The story preview of Beta 1.1 (TC_STORY_PREVIEW=1) and a plain Beta 1.1 refuse each other: same protocol, other build.
-            const string preview = "TwinCells-0.5.1-beta.1+story1r5";
+            // The story preview of Beta 1.2 (TC_STORY_PREVIEW=1) and a plain Beta 1.2 refuse each other: same protocol, other build.
+            const string preview = "TwinCells-0.5.2-beta.1+story1r5";
             foreach (string tag in new[] { "HELLO", "WELCOME" })
             {
-                TestContext.Equal(PeerKind.OtherTwinCellsBuild, OurSide($"{tag}|111|{preview}", tag), "beta refuses the preview " + tag);
+                TestContext.Equal(PeerKind.OtherTwinCellsBuild, OurSide($"{tag}|112|{preview}", tag), "beta refuses the preview " + tag);
                 string ours = tag == "HELLO" ? PeerCompat.HelloLine : PeerCompat.WelcomeLine;
-                TestContext.True(!LegacyValidator(ours, tag, 111, preview, out _, out _, out var reason)
+                TestContext.True(!LegacyValidator(ours, tag, 112, preview, out _, out _, out var reason)
                     && reason == $"build {Product.Build} does not match {preview}", "the preview refuses our " + tag);
             }
-            TestContext.Equal(LobbyVerdict.RefuseOtherBuild, PeerCompat.DecideLobby(Product.Name, "111", preview, "111", preview, "1", out _),
+            TestContext.Equal(LobbyVerdict.RefuseOtherBuild, PeerCompat.DecideLobby(Product.Name, "112", preview, "112", preview, "1", out _),
                 "beta refuses the preview Steam lobby");
-            TestContext.True(!LobbyAdmits(111, preview, ourProtocol, Product.Build, ourProtocol, Product.Build), "the preview refuses the Beta 1.1 Steam lobby");
+            TestContext.True(!LobbyAdmits(112, preview, ourProtocol, Product.Build, ourProtocol, Product.Build), "the preview refuses the Beta 1.2 Steam lobby");
         }
 
         public static void TestAlpha2AndBaseLinesAreRefusedWithOurText(TestContext ctx)
@@ -154,16 +155,16 @@ namespace TwinCells.Tests.Offline
             TestContext.Equal(PeerKind.OriginalMod, PeerCompat.Classify(19, "0.8.91+TwinCells-Alpha2x"), "longer token is not the Alpha2 token");
             TestContext.Equal(PeerKind.OriginalMod, PeerCompat.Classify(19, "0.8.91+TwinCells-Alpha2+TwinCells-Alpha2"), "repeated token is not the Alpha2 token");
 
-            const string ru = "Партнёр использует Twin Cells Alpha2 или исходный мод. Обоим игрокам нужна Twin Cells 0.5.1-beta.1.";
-            const string en = "The partner has Twin Cells Alpha2 or the original mod. Both players need Twin Cells 0.5.1-beta.1.";
+            const string ru = "Партнёр использует Twin Cells Alpha2 или исходный мод. Обоим игрокам нужна Twin Cells 0.5.2-beta.1.";
+            const string en = "The partner has Twin Cells Alpha2 or the original mod. Both players need Twin Cells 0.5.2-beta.1.";
             foreach (var kind in new[] { PeerKind.Alpha2, PeerKind.OriginalMod, PeerKind.LegacyLobby })
             {
                 TestContext.Equal(ru, PeerCompat.Body(kind, true), "RU refusal text for " + kind);
                 TestContext.Equal(en, PeerCompat.Body(kind, false), "EN refusal text for " + kind);
             }
-            TestContext.Equal("Игра партнёра несовместима. Обоим игрокам нужна Twin Cells 0.5.1-beta.1.",
+            TestContext.Equal("Игра партнёра несовместима. Обоим игрокам нужна Twin Cells 0.5.2-beta.1.",
                 PeerCompat.Body(PeerKind.Unknown, true), "RU unknown-peer text");
-            TestContext.Equal("The partner's game is not compatible. Both players need Twin Cells 0.5.1-beta.1.",
+            TestContext.Equal("The partner's game is not compatible. Both players need Twin Cells 0.5.2-beta.1.",
                 PeerCompat.Body(PeerKind.Unknown, false), "EN unknown-peer text");
             // The release these texts ask for is the product version itself: no earlier release name is left behind.
             foreach (var text in new[] { PeerCompat.LegacyPeerRu, PeerCompat.LegacyPeerEn, PeerCompat.UnknownPeerRu, PeerCompat.UnknownPeerEn })
@@ -179,13 +180,13 @@ namespace TwinCells.Tests.Offline
             foreach (var tag in new[]{"HELLO","WELCOME"})
             {
                 string line = tag == "HELLO" ? PeerCompat.HelloLine : PeerCompat.WelcomeLine;
-                // sl5's loop covered 101-105; Beta 1.1 adds 106 (SL4/SL5), 107 (INT8 fix 2, Alpha 4) and 108 (INT8 merge 5).
+                // This loop replays earlier peers through Beta 1.1.
                 foreach (var (protocol, build) in EarlierBuilds)
                 {
                     if (protocol < 101) continue;
                     TestContext.True(!LegacyValidator(line, tag, protocol, build, out _, out _, out var reason), $"{protocol} {build} refuses {tag}");
-                    TestContext.Equal($"protocol 111 is incompatible with {protocol}", reason, "older peer refusal reason");
-                    TestContext.Equal(PeerKind.OtherTwinCellsBuild, OurSide($"{tag}|{protocol}|{build}", tag), $"111 refuses {protocol} {build} {tag}");
+                    TestContext.Equal($"protocol 112 is incompatible with {protocol}", reason, "older peer refusal reason");
+                    TestContext.Equal(PeerKind.OtherTwinCellsBuild, OurSide($"{tag}|{protocol}|{build}", tag), $"112 refuses {protocol} {build} {tag}");
                 }
             }
             TestContext.Equal("The partner has another Twin Cells build. Both players need the same Twin Cells build.",
@@ -194,7 +195,7 @@ namespace TwinCells.Tests.Offline
                 PeerCompat.Body(PeerKind.OtherTwinCellsBuild, true), "RU for mismatched Twin Cells builds");
             // 0.5.1 validator (19, "0.8.91") against our lines: refused on the protocol number.
             TestContext.True(!LegacyValidator(PeerCompat.HelloLine, "HELLO", 19, "0.8.91", out _, out _, out var f1), "0.5.1 host refuses our HELLO");
-            TestContext.Equal("protocol 111 is incompatible with 19", f1, "0.5.1 failure text");
+            TestContext.Equal("protocol 112 is incompatible with 19", f1, "0.5.1 failure text");
             TestContext.True(!LegacyValidator(PeerCompat.WelcomeLine, "WELCOME", 19, "0.8.91", out _, out _, out _), "0.5.1 client refuses our WELCOME");
             // Alpha2: its first prefix strips the one +TwinCells-Alpha2 token; our line has none, so its last prefix refuses
             // (LobbyVersionRules.Decide(Absent) = Refuse) before the base validator runs; the base validator would refuse too.
@@ -247,12 +248,12 @@ namespace TwinCells.Tests.Offline
             TestContext.True(!IsTransient(e), "legacy refusal is not a transient worker error");
             TestContext.Equal(PeerCompat.LegacyPeerEn, PeerCompat.Body(kind, false), "legacy lobby text");
             // Our own lobby.
-            TestContext.Equal(LobbyVerdict.Ok, PeerCompat.DecideLobby("TwinCells", "111", b, "111", b, "1", out e), "own lobby");
+            TestContext.Equal(LobbyVerdict.Ok, PeerCompat.DecideLobby("TwinCells", "112", b, "112", b, "1", out e), "own lobby");
             TestContext.Equal("", e, "no error for own lobby");
             // Our lobby while tc_* still propagate, and any lobby while the legacy keys propagate.
-            TestContext.Equal(LobbyVerdict.Wait, PeerCompat.DecideLobby("TwinCells", "111", b, "", "", "1", out _), "own lobby, tc_* not yet visible");
-            TestContext.Equal(LobbyVerdict.Wait, PeerCompat.DecideLobby("TwinCells", "111", b, "111", "", "1", out _), "NET-09 tc_build still propagating");
-            TestContext.Equal(LobbyVerdict.RefuseOtherBuild, PeerCompat.DecideLobby("TwinCells", "111", b, "108", "", "1", out _), "NET-09 known wrong protocol");
+            TestContext.Equal(LobbyVerdict.Wait, PeerCompat.DecideLobby("TwinCells", "112", b, "", "", "1", out _), "own lobby, tc_* not yet visible");
+            TestContext.Equal(LobbyVerdict.Wait, PeerCompat.DecideLobby("TwinCells", "112", b, "112", "", "1", out _), "NET-09 tc_build still propagating");
+            TestContext.Equal(LobbyVerdict.RefuseOtherBuild, PeerCompat.DecideLobby("TwinCells", "112", b, "108", "", "1", out _), "NET-09 known wrong protocol");
             TestContext.Equal(LobbyVerdict.Wait, PeerCompat.DecideLobby("", "", "", "", "", "", out _), "nothing visible yet");
             TestContext.Equal(LobbyVerdict.Wait, PeerCompat.DecideLobby("SomethingElse", "19", "", null, null, null, out _), "legacy keys incomplete (unknown marker)");
             // Review R2-4: the base mod's marker without tc_proto is refused at once, also for a pre-v0.4.3 lobby that has
@@ -265,19 +266,19 @@ namespace TwinCells.Tests.Offline
             TestContext.True(PeerCompat.TryParseLobbyRefusal(codeRefusal, out kind) && kind == PeerKind.LegacyLobby && !IsTransient(codeRefusal), "lobby-code refusal recognised: " + codeRefusal);
             // Another Twin Cells protocol or build.
             TestContext.Equal(LobbyVerdict.RefuseOtherBuild, PeerCompat.DecideLobby("TwinCells", "100", "TwinCells-0.3.0-alpha.0", "100", "TwinCells-0.3.0-alpha.0", "1", out _), "frozen C lobby refused");
-            TestContext.Equal(LobbyVerdict.RefuseOtherBuild, PeerCompat.DecideLobby("TwinCells", "111", "TwinCells-0.4.0", "111", "TwinCells-0.4.0", "1", out e), "other build");
+            TestContext.Equal(LobbyVerdict.RefuseOtherBuild, PeerCompat.DecideLobby("TwinCells", "112", "TwinCells-0.4.0", "112", "TwinCells-0.4.0", "1", out e), "other build");
             TestContext.True(PeerCompat.TryParseLobbyRefusal(e, out kind) && kind == PeerKind.OtherTwinCellsBuild, "other-build refusal recognised");
             TestContext.Equal(LobbyVerdict.RefuseOtherBuild, PeerCompat.DecideLobby("TwinCells", "103", "TwinCells-0.4.0", "103", "TwinCells-0.4.0", "1", out e), "other tc_proto");
             TestContext.True(PeerCompat.TryParseLobbyRefusal(e, out kind) && kind == PeerKind.OtherTwinCellsBuild, "other-proto refusal recognised");
-            TestContext.Equal(LobbyVerdict.RefuseOtherBuild, PeerCompat.DecideLobby("TwinCells", "111", "TwinCells-0.3.0-alpha.1", "111", "TwinCells-0.3.0-alpha.1", "1", out _), "other build, same proto");
-            TestContext.Equal(LobbyVerdict.RefuseOtherBuild, PeerCompat.DecideLobby("TwinCells", "111", "TwinCells-0.4.0-alpha", "111", "TwinCells-0.4.0-alpha", "1", out _), "Alpha 4 build, Beta 1.1 proto");
-            TestContext.Equal(LobbyVerdict.RefuseOtherBuild, PeerCompat.DecideLobby("TwinCells", "108", b, "108", b, "1", out _), "Beta 1.1 build, INT8 proto");
-            TestContext.Equal(LobbyVerdict.RefuseOtherBuild, PeerCompat.DecideLobby("TwinCells", "111", b, "108", b, "1", out _), "tc_proto differs");
-            TestContext.Equal(LobbyVerdict.RefuseOtherBuild, PeerCompat.DecideLobby("TwinCells", "108", b, "111", b, "1", out _), "dccm_protocol differs");
-            TestContext.Equal(LobbyVerdict.RefuseOtherBuild, PeerCompat.DecideLobby("TwinCells", "111", b, "111", "x", "1", out _), "tc_build differs");
+            TestContext.Equal(LobbyVerdict.RefuseOtherBuild, PeerCompat.DecideLobby("TwinCells", "112", "TwinCells-0.3.0-alpha.1", "112", "TwinCells-0.3.0-alpha.1", "1", out _), "other build, same proto");
+            TestContext.Equal(LobbyVerdict.RefuseOtherBuild, PeerCompat.DecideLobby("TwinCells", "112", "TwinCells-0.4.0-alpha", "112", "TwinCells-0.4.0-alpha", "1", out _), "Alpha 4 build, Beta 1.2 proto");
+            TestContext.Equal(LobbyVerdict.RefuseOtherBuild, PeerCompat.DecideLobby("TwinCells", "108", b, "108", b, "1", out _), "Beta 1.2 build, INT8 proto");
+            TestContext.Equal(LobbyVerdict.RefuseOtherBuild, PeerCompat.DecideLobby("TwinCells", "112", b, "108", b, "1", out _), "tc_proto differs");
+            TestContext.Equal(LobbyVerdict.RefuseOtherBuild, PeerCompat.DecideLobby("TwinCells", "108", b, "112", b, "1", out _), "dccm_protocol differs");
+            TestContext.Equal(LobbyVerdict.RefuseOtherBuild, PeerCompat.DecideLobby("TwinCells", "112", b, "112", "x", "1", out _), "tc_build differs");
             // Foreign marker with a tc_proto, and a full lobby.
-            TestContext.Equal(LobbyVerdict.RefuseForeign, PeerCompat.DecideLobby("SomethingElse", "111", b, "111", b, "1", out _), "foreign marker");
-            TestContext.Equal(LobbyVerdict.RefuseNotJoinable, PeerCompat.DecideLobby("TwinCells", "111", b, "111", b, "0", out e), "not joinable");
+            TestContext.Equal(LobbyVerdict.RefuseForeign, PeerCompat.DecideLobby("SomethingElse", "112", b, "112", b, "1", out _), "foreign marker");
+            TestContext.Equal(LobbyVerdict.RefuseNotJoinable, PeerCompat.DecideLobby("TwinCells", "112", b, "112", b, "0", out e), "not joinable");
             TestContext.True(!PeerCompat.TryParseLobbyRefusal(e, out _), "not-joinable error keeps the legacy text");
             TestContext.True(!PeerCompat.TryParseLobbyRefusal("Steam lobby data request failed", out _), "ordinary errors are not refusals");
         }
@@ -288,7 +289,7 @@ namespace TwinCells.Tests.Offline
             TestContext.Equal("dccm_build", PeerCompat.LobbyBuildKey, "legacy build key");
             TestContext.Equal("tc_proto", PeerCompat.LobbyTcProtoKey, "tc_proto key");
             TestContext.Equal("tc_build", PeerCompat.LobbyTcBuildKey, "tc_build key");
-            TestContext.Equal("111", PeerCompat.ProtocolText, "protocol text");
+            TestContext.Equal("112", PeerCompat.ProtocolText, "protocol text");
             TestContext.Equal("TwinCells", PeerCompat.LobbyMarkerValue, "dccm_mod value");
         }
     }

@@ -49,8 +49,9 @@ namespace TwinCells.Platform
         PartyHud = 28,
         ReviveCost = 29,
         TransitionGate = 30,
+        CoopGuide = 31,
         SharedLoot = 32, // Shared Loot run owner (player beta since M2 BETA1 B4), outside the Alpha2 startup table.
-        Difficulty = 31, // Core feature with run-time installation, outside the Alpha2 startup table.
+        Difficulty = 33, // Core feature with run-time installation, outside the part startup table.
     }
 
     /// <summary>The DCCM events the pack forwarded to a part (PartTable.g.cs PartEvents).</summary>
@@ -77,7 +78,7 @@ namespace TwinCells.Platform
 
         public ModuleId Id { get; }
 
-        /// <summary>1..30 (the folder number).</summary>
+        /// <summary>The part folder number.</summary>
         public int Number { get; }
 
         /// <summary>The switch table row of this module (canonical switch and aliases, migration design 1.6).</summary>
@@ -109,14 +110,14 @@ namespace TwinCells.Platform
 
     public static partial class ModuleTable
     {
-        public const int Count = 30;
+        public const int Count = 31;
 
         private static readonly ModuleRow[] RowArray = BuildRows();
 
-        /// <summary>The 30 rows in parts.json order (Rows[n - 1].Number == n).</summary>
+        /// <summary>The part rows in folder order (Rows[n - 1].Number == n).</summary>
         public static IReadOnlyList<ModuleRow> Rows { get; } = Array.AsReadOnly(RowArray);
 
-        /// <summary>True for the 30 module values (not 0 or another number cast to ModuleId).</summary>
+        /// <summary>True for the part module values.</summary>
         public static bool IsDefined(ModuleId id) => (int)id >= 1 && (int)id <= Count;
 
         /// <summary>The row of a module; throws for a value that is no module.</summary>
@@ -196,6 +197,7 @@ namespace TwinCells.Platform
             new ModuleRow(ModuleId.PartyHud, "0.2.0-alpha", ModuleEvents.None, false, null),
             new ModuleRow(ModuleId.ReviveCost, "0.2.0-alpha", ModuleEvents.None, false, null),
             new ModuleRow(ModuleId.TransitionGate, "0.2.0-alpha", ModuleEvents.None, false, null),
+            new ModuleRow(ModuleId.CoopGuide, "1.0.0", ModuleEvents.Frame, false, null),
         };
     }
 }

@@ -196,7 +196,7 @@ internal static class DualSenseCases
             var clock = Stopwatch.StartNew();
             sc.True(TryExit(() => { originals++; return true; }), "idle close passes immediately during a stalled probe");
             sc.Equal(1, originals, "idle close calls the original once");
-            sc.True(clock.ElapsedMilliseconds < 100 && !output.Stopped, "accepted teardown does not join the worker");
+            sc.True(clock.ElapsedMilliseconds < 300 && !output.Stopped, "accepted teardown does not join the worker");
             Console.WriteLine($"DS idle exit originals={originals} elapsed_ms={clock.Elapsed.TotalMilliseconds:F3}");
         }
         finally

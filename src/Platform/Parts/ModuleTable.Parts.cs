@@ -145,6 +145,7 @@ namespace TwinCells.Platform
             Set(rows, ModuleId.ReviveCost, CreateRow29);
             Set(rows, ModuleId.PartyHud, CreateRow28);
             Set(rows, ModuleId.TransitionGate, CreateRow30);
+            Set(rows, ModuleId.CoopGuide, CreateRow31);
         }
 
         private static void Set(ModuleRow[] rows, ModuleId id, Func<ModuleContext, ModuleInstance> create)
@@ -340,6 +341,12 @@ namespace TwinCells.Platform
         {
             var m = new global::CoopTransitionGate();
             return new ModuleInstance(m, m.Initialize);
+        }
+
+        private static ModuleInstance CreateRow31(ModuleContext ctx)
+        {
+            var m = new global::TwinCells.CoopGuide.CoopGuidePart(ctx);
+            return new ModuleInstance(m, m.Initialize, frame: m.OnFrameUpdate);
         }
     }
 }

@@ -138,7 +138,8 @@ $out.Add("R-opt:  $($ref.sha256) cache=$($ref.cache) $rDll")
 $out.Add("engine: ILParity.cs $engineSha; allowlist $Allowlist; sigmap $SigMap$(if ($M1Exit) { '; -M1Exit' })")
 $out.Add("rules: $Rules $((Get-FileHash -LiteralPath $Rules -Algorithm SHA256).Hash.Substring(0, 16)); hookhub-api $HookHubApi $((Get-FileHash -LiteralPath $HookHubApi -Algorithm SHA256).Hash.Substring(0, 16))")
 $partFolders = @([IO.File]::ReadAllLines($typeOrigin) | Where-Object { $_ -notmatch '^#' -and $_ -match "`tparts/" } | ForEach-Object { $_.Split("`t")[1] } | Sort-Object -Unique)
-$out.Add("parts in the build: $($partFolders.Count) ($(($partFolders | ForEach-Object { $_.Substring(6) }) -join ', ')); not built: $(30 - $partFolders.Count)")
+$alpha2PartFolders = @($partFolders | Where-Object { [int]$_.Substring(6, 2) -le 30 })
+$out.Add("parts in the build: $($partFolders.Count) ($(($partFolders | ForEach-Object { $_.Substring(6) }) -join ', ')); Alpha2 parts not built: $(30 - $alpha2PartFolders.Count)")
 foreach ($e in $res.Errors) { $out.Add("ERROR $e") }
 foreach ($l in $res.Summary) { $out.Add($l) }
 

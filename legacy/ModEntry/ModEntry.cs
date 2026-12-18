@@ -580,6 +580,7 @@ namespace DeadCellsMultiplayerMod
             Hook_Boot.update += hook_boot_update;
             Hook_Game.pause += Hook_Game_pause;
             Hook_Hero.kill += Hook_Hero_kill;
+            Hook_Hero.onTeleportation += Hook_Hero_onTeleportation;
             Hook_Hero.onDie += Hook_Hero_onDie;
             Hook_Hero.onDamage += Hook_Hero_onDamage;
             Hook_Hero.checkCursedWeaponHit += Hook_Hero_checkCursedWeaponHit;
@@ -937,6 +938,10 @@ namespace DeadCellsMultiplayerMod
 
         private void SaveWorld(Hook__Save.orig_save orig, User u, bool onlyGameData)
         {
+            if ((u.mainGame?.hero ?? dc.pr.Game.Class.ME?.hero) is { } saveHero && saveHero.focused is { } focus &&
+                TwinCells.Pairs.NativeHeroBody.FocusForSave(focus) == null)
+                saveHero.focused = null!;
+
             // A connected client is rendering a host-authored world assembled from remote graph,
             // entity and serializer state. Persisting that reconstruction locally is unsafe: the
             // client does not own the authoritative run and transient remote identities can be

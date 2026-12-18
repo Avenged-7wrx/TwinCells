@@ -1,124 +1,212 @@
 using System;
 using System.Collections.Generic;
-using R=DownedAnchorRules;
+using R = DownedAnchorRules;
 
-// Managed checks of the pure rules on synthetic grids. No game needed.
-// Each check has a name; Run returns the list of failed names (empty = all passed).
 public static class DownedAnchorChecks
 {
-    sealed class Map
+    private sealed class Map
     {
-        public readonly int W,H;readonly int[] flags;readonly double[] ground;public bool Unreadable;
-        public Map(int w,int h){W=w;H=h;flags=new int[w*h];ground=new double[w*h];}
-        public void Floor(int x0,int x1,int row,int value=3){for(int x=x0;x<=x1;x++){flags[x+row*W]=value;if(row>0)ground[x+(row-1)*W]=1.0;}}
-        public void Clear(int x0,int x1,int row){for(int x=x0;x<=x1;x++){flags[x+row*W]=0;if(row>0)ground[x+(row-1)*W]=0.0;}}
-        public void Lift(int x0,int x1,int standRow,double yr){for(int x=x0;x<=x1;x++){flags[x+(standRow+1)*W]=291;ground[x+standRow*W]=yr;}}
-        public bool Read(int cx,int cy,out int f,out double g)
+        public readonly int Width, Height;
+        private readonly int[] flags;
+        private readonly double[] tops;
+        public bool Unreadable;
+
+        public Map(int width = 64, int height = 50)
         {
-            f=0;g=double.NaN;if(Unreadable||cx<0||cy<0||cx>=W||cy>=H)return false;
-            f=flags[cx+cy*W];g=ground[cx+cy*W];return true;
+            Width = width;
+            Height = height;
+            flags = new int[width * height];
+            tops = new double[width * height];
         }
+
+        public void Floor(int first, int last, int floorRow, int mask = 3, double top = 1.0)
+        {
+            for (int x = first; x <= last; x++)
+            {
+                flags[x + floorRow * Width] = mask;
+                if (floorRow > 0) tops[x + (floorRow - 1) * Width] = top;
+            }
+        }
+
+        public void Wall(int column, int firstRow, int lastRow)
+        {
+            for (int row = firstRow; row <= lastRow; row++)
+                flags[column + row * Width] = 3;
+        }
+
+        public bool Read(int x, int y, out int mask, out double top)
+        {
+            mask = 0;
+            top = double.NaN;
+            if (Unreadable || (uint)x >= (uint)Width || (uint)y >= (uint)Height) return false;
+            mask = flags[x + y * Width];
+            top = tops[x + y * Width];
+            return true;
+        }
+
+        public R.Support Support(double x, double y) => R.Classify(Px(x), Px(y), Width, Height, Read);
+
+        public R.Decision Decide(double x, double y, R.Sample[] history = null,
+            Func<double, double, bool> hazardous = null, bool unsafeDeath = false) =>
+            R.Decide(Px(x), Px(y), unsafeDeath, history ?? Array.Empty<R.Sample>(), Width, Height, Read, hazardous ?? Clear);
     }
-    static double Px(double cell)=>cell*24.0;
+
+    private static double Px(double cells) => cells * R.CellPx;
+    private static bool Clear(double x, double y) => false;
+    private static bool At(double actual, double cells) => Math.Abs(actual - Px(cells)) <= 1e-6;
+    private static R.Sample Sample(double x, double y, double age = 1, bool sameLevel = true) =>
+        new R.Sample(Px(x), Px(y), age, sameLevel);
 
     public static List<string> Run(out int total)
     {
-        var failed=new List<string>();int count=0;
-        void Check(string name,bool ok){count++;if(!ok)failed.Add(name);}
+        var failed = new List<string>();
+        int count = 0;
+        void Check(string name, bool pass) { count++; if (!pass) failed.Add(name); }
 
-        // --- feet cell ---
-        Check("feet-standing-boundary",R.TryFeetCell(Px(10.5),Px(20),out int cx,out int cy,out double yr)&&cx==10&&cy==19&&Math.Abs(yr-1)<1e-9);
-        Check("feet-mid-cell",R.TryFeetCell(Px(10.5),Px(19.4),out cx,out cy,out yr)&&cx==10&&cy==19&&Math.Abs(yr-0.4)<1e-9);
-        Check("feet-nan",!R.TryFeetCell(double.NaN,0,out _,out _,out _));
-        Check("feet-huge",!R.TryFeetCell(1e12,0,out _,out _,out _));
+        Check("feet-cell-boundary", R.TryFeetCell(Px(10.5), Px(20), out int cx, out int cy, out double yr) &&
+            cx == 10 && cy == 19 && yr == 1.0);
+        Check("feet-cell-mid-tile", R.TryFeetCell(Px(10.5), Px(19.4), out cx, out cy, out yr) &&
+            cx == 10 && cy == 19 && Math.Abs(yr - 0.4) < 1e-6);
+        Check("feet-cell-nan-rejected", !R.TryFeetCell(double.NaN, 0, out _, out _, out _));
+        Check("feet-cell-absurd-coordinate-rejected", !R.TryFeetCell(1e12, 0, out _, out _, out _));
 
-        // --- classify on a static floor at row 20 (stand in row 19) ---
-        var m=new Map(60,40);m.Floor(0,59,20);
-        Check("static-floor-supported",R.Classify(Px(10.5),Px(20),m.W,m.H,m.Read)==R.Support.Supported);
-        Check("recode-yr0-supported",R.Classify(Px(10.5),Px(20)+1e-9,m.W,m.H,m.Read)==R.Support.Supported);
-        Check("one-cell-above-unsupported",R.Classify(Px(10.5),Px(19),m.W,m.H,m.Read)==R.Support.Unsupported);
-        Check("slightly-above-supported",R.Classify(Px(10.5),Px(19.8),m.W,m.H,m.Read)==R.Support.Supported);
-        Check("half-cell-above-unsupported",R.Classify(Px(10.5),Px(19.5),m.W,m.H,m.Read)==R.Support.Unsupported);
-        Check("high-in-air-unsupported",R.Classify(Px(10.5),Px(8),m.W,m.H,m.Read)==R.Support.Unsupported);
-        Check("inside-solid-supported",R.Classify(Px(10.5),Px(20.5),m.W,m.H,m.Read)==R.Support.Supported);
-        Check("outside-left-unknown",R.Classify(Px(-2),Px(20),m.W,m.H,m.Read)==R.Support.Unknown);
-        Check("outside-right-unknown",R.Classify(Px(70),Px(20),m.W,m.H,m.Read)==R.Support.Unknown);
-        Check("above-map-unknown",R.Classify(Px(10.5),Px(-3),m.W,m.H,m.Read)==R.Support.Unknown);
-        Check("below-last-row-unsupported",R.Classify(Px(10.5),Px(40),m.W,m.H,m.Read)==R.Support.Unsupported);
-        Check("no-reader-unknown",R.Classify(Px(10.5),Px(20),m.W,m.H,null)==R.Support.Unknown);
-        var broken=new Map(60,40){Unreadable=true};
-        Check("unreadable-unknown",R.Classify(Px(10.5),Px(20),broken.W,broken.H,broken.Read)==R.Support.Unknown);
+        var flat = new Map(400, 40);
+        flat.Floor(0, 399, 20);
+        Check("standing-supported", flat.Support(10.5, 20) == R.Support.Supported);
+        Check("slightly-above-supported", flat.Support(10.5, 19.8) == R.Support.Supported);
+        Check("air-unsupported", flat.Support(10.5, 19.5) == R.Support.Unsupported);
+        Check("wall-unsupported", flat.Support(10.5, 20.5) == R.Support.Unsupported);
+        Check("outside-grid-unknown", flat.Support(10.5, 40) == R.Support.Unknown);
 
-        // --- lift: stationary at stop A (stand row 10, yr 1), then gone ---
-        var lift=new Map(60,60);lift.Floor(0,19,31);lift.Floor(30,59,31);   // static floors left and right at the lower level
-        lift.Lift(20,29,10,1.0);                                           // lift platform up at stop A
-        double ax=Px(24.5),ay=Px(11);                                      // feet on the lift at A
-        Check("lift-present-supported",R.Classify(ax,ay,lift.W,lift.H,lift.Read)==R.Support.Supported);
-        lift.Clear(20,29,11);                                              // lift left: 291 -> 0
-        Check("lift-gone-unsupported",R.Classify(ax,ay,lift.W,lift.H,lift.Read)==R.Support.Unsupported);
-        // lift mid-cell support (yr 0.4)
-        var mid=new Map(60,60);mid.Lift(20,29,15,0.4);
-        Check("lift-midcell-supported",R.Classify(Px(24.5),Px(15.4),mid.W,mid.H,mid.Read)==R.Support.Supported);
-        Check("lift-midcell-too-high",R.Classify(Px(24.5),Px(15.02),mid.W,mid.H,mid.Read)==R.Support.Unsupported);
+        var d = flat.Decide(340.5, 20, new[] { Sample(11.5, 20, 1.27), Sample(10.5, 20, 11) });
+        Check("long-move-ordinary-death-stays", d.Action == R.Action.Keep && At(d.X, 340.5) && At(d.Y, 20));
+        d = flat.Decide(10.5, 20, new[] { Sample(340.5, 20, 9.5) });
+        Check("second-stationary-death-stays", d.Action == R.Action.Keep && At(d.X, 10.5) && At(d.Y, 20));
+        d = flat.Decide(10.5, 19.8);
+        Check("death-near-floor-is-preserved", d.Action == R.Action.Keep && At(d.Y, 19.8));
+        d = flat.Decide(10.5, 20, unsafeDeath: true);
+        Check("unsafe-supported-death-leaves-contact-footprint", d.Original == R.Support.Supported &&
+            d.Action == R.Action.NearestGround && d.X == 212 && d.Y == 480);
+        d = flat.Decide(10.5, 18);
+        Check("midair-drops-straight-down", d.Action == R.Action.StraightDown && At(d.X, 10.5) && At(d.Y, 20));
 
-        // --- drop ---
-        Check("drop-finds-floor",R.TryDrop(Px(10.5),Px(8),m.W,m.H,m.Read,out double dx,out double dy)&&Math.Abs(dx-Px(10.5))<1e-9&&Math.Abs(dy-Px(20))<1e-9);
-        var pit=new Map(60,40);
-        Check("drop-pit-none",!R.TryDrop(Px(10.5),Px(8),pit.W,pit.H,pit.Read,out _,out _));
-        var deep=new Map(10,200);deep.Floor(0,9,150);
-        Check("drop-too-deep-none",!R.TryDrop(Px(5.5),Px(10),deep.W,deep.H,deep.Read,out _,out _));
-        Check("drop-from-wall-none",!R.TryDrop(Px(10.5),Px(20.5),m.W,m.H,m.Read,out _,out _));
+        bool SpikeStrip(double x, double y) => x >= Px(7) && x < Px(13) && y == Px(20);
+        d = flat.Decide(10.5, 20, new[] { Sample(10.1, 20), Sample(13.5, 20, 2), Sample(17, 20, 3) }, SpikeStrip);
+        Check("supported-spike-bed-skips-hazardous-history", d.Action == R.Action.History && At(d.X, 13.5));
+        d = flat.Decide(10.5, 20, new[] { Sample(4.49, 20) }, SpikeStrip);
+        Check("history-outside-144px-rejected", d.Action == R.Action.NearestGround && At(d.X, 13 + 1.0 / 6));
+        d = flat.Decide(10.5, 20, new[] { Sample(16.5, 20) }, SpikeStrip);
+        Check("history-at-144px-allowed", d.Action == R.Action.History && At(d.X, 16.5));
+        d = flat.Decide(10.5, 20, new[] { Sample(14.5, 20, 12.01), Sample(13.5, 20, -1), Sample(7.5, 20, 1, false) }, SpikeStrip);
+        Check("history-other-level-negative-and-stale-rejected", d.Action == R.Action.NearestGround);
+        d = flat.Decide(10.5, 20, new[] { Sample(16.5, 20, 0.1), Sample(14.5, 20, 1.5) }, SpikeStrip);
+        Check("history-prefers-newest-valid", d.Action == R.Action.History && At(d.X, 16.5));
 
-        // --- choose ---
-        Func<double,double,R.Support> onLift=(x,y)=>R.Classify(x,y,lift.W,lift.H,lift.Read);
-        double bx=Px(40.5),by=Px(31);                                      // static floor at B (right side, lower level)
-        // newest first: B samples (recent), then stale A samples (on the lift that left)
-        var history=new List<R.Sample>{new R.Sample(bx,by,0.3,true),new R.Sample(bx,by,1.5,true),new R.Sample(bx-24,by,3.0,true),
-            new R.Sample(ax,ay,8.0,true),new R.Sample(ax,ay,10.0,true)};
-        int pick=R.Choose(history,bx,by,onLift);
-        Check("choose-skips-stale-lift",pick==2);                         // oldest supported, never the A samples
-        Check("choose-prefers-far-supported",R.Choose(new List<R.Sample>{new R.Sample(bx,by,0.3,true),new R.Sample(Px(5.5),Px(31),4.0,true),new R.Sample(ax,ay,9.0,true)},bx,by,onLift)==1);
-        Check("choose-ignores-other-level",R.Choose(new List<R.Sample>{new R.Sample(bx,by,2.0,false)},bx,by,onLift)==-1);
-        Check("choose-ignores-too-old",R.Choose(new List<R.Sample>{new R.Sample(bx,by,12.5,true)},bx,by,onLift)==-1);
-        Check("choose-ignores-negative-age",R.Choose(new List<R.Sample>{new R.Sample(bx,by,-1,true)},bx,by,onLift)==-1);
-        Check("choose-empty",R.Choose(new List<R.Sample>(),bx,by,onLift)==-1);
+        var split = new Map();
+        split.Floor(0, 9, 20, 1);
+        split.Floor(13, 63, 21);
+        d = split.Decide(13.5, 21, new[] { Sample(9.5, 20) }, (x, y) => x < Px(14) && y == Px(21));
+        Check("one-way-drop-rejects-upper-row-history", d.Action == R.Action.NearestGround);
+        var wall = new Map();
+        wall.Floor(0, 63, 20);
+        wall.Floor(11, 11, 19);
+        d = wall.Decide(10.5, 20, new[] { Sample(12.5, 20) }, (x, y) => x < Px(11) && y == Px(20));
+        Check("history-rejects-solid-barrier", wall.Support(12.5, 20) == R.Support.Supported &&
+            d.Action == R.Action.NearestGround && d.X == 268 && d.Y == 456);
+        Check("history-segments-teleport-size-horizontal-jump", R.BreakHistory(0, 0, 97, 0));
+        Check("history-segments-fast-downward-step", R.BreakHistory(0, 0, 0, 25));
+        Check("history-survives-small-grounded-step", !R.BreakHistory(0, 0, 16, 0));
 
-        // --- decide ---
-        // 1. The native-11 case: original picked stale A; body must end on a supported point.
-        var d=R.Decide(ax,ay,bx,by,false,history,false,0,0,lift.W,lift.H,lift.Read);
-        Check("decide-stale-lift-history",d.Action==R.Action.History&&d.Original==R.Support.Unsupported&&onLift(d.X,d.Y)==R.Support.Supported&&Math.Abs(d.Y-by)<1e-9);
-        // 2. A good original anchor is never touched.
-        d=R.Decide(bx,by,bx+200,by,false,history,true,ax,ay,lift.W,lift.H,lift.Read);
-        Check("decide-supported-kept",d.Action==R.Action.Keep&&d.X==bx&&d.Y==by&&d.Original==R.Support.Supported);
-        // 3. Unknown grid keeps the original.
-        d=R.Decide(ax,ay,bx,by,false,history,false,0,0,broken.W,broken.H,broken.Read);
-        Check("decide-unknown-kept",d.Action==R.Action.Keep&&d.Original==R.Support.Unknown);
-        // 3b. Original point outside the grid (Unknown) is kept even when good history exists.
-        d=R.Decide(Px(-3),by,bx,by,false,history,true,bx,by,lift.W,lift.H,lift.Read);
-        Check("decide-unknown-outside-kept",d.Action==R.Action.Keep&&d.Original==R.Support.Unknown&&d.X==Px(-3));
-        // 4. No usable history: stay where the player stood (ordinary death).
-        var stale=new List<R.Sample>{new R.Sample(ax,ay,8.0,true)};
-        d=R.Decide(ax,ay,bx,by,false,stale,false,0,0,lift.W,lift.H,lift.Read);
-        Check("decide-death-position",d.Action==R.Action.DeathPosition&&d.X==bx&&d.Y==by);
-        // 5. Hazard death with no usable history: not the death point; standing teammate.
-        d=R.Decide(ax,ay,bx,by,true,stale,true,Px(45.5),Px(31),lift.W,lift.H,lift.Read);
-        Check("decide-hazard-teammate",d.Action==R.Action.Teammate&&Math.Abs(d.X-Px(45.5))<1e-9);
-        // 6. Teammate in the air: the floor under the teammate.
-        d=R.Decide(ax,ay,bx,by,true,stale,true,Px(45.5),Px(25),lift.W,lift.H,lift.Read);
-        Check("decide-hazard-teammate-drop",d.Action==R.Action.TeammateDrop&&Math.Abs(d.Y-Px(31))<1e-9);
-        // 7. Ordinary death in the air, no history, no teammate: the floor straight below.
-        d=R.Decide(ax,ay,Px(40.5),Px(22),false,stale,false,0,0,lift.W,lift.H,lift.Read);
-        Check("decide-death-drop",d.Action==R.Action.DeathDrop&&Math.Abs(d.Y-Px(31))<1e-9);
-        // 8. Hazard death, nothing usable at all: original kept (no invented point).
-        d=R.Decide(ax,ay,bx,by,true,stale,false,0,0,lift.W,lift.H,lift.Read);
-        Check("decide-hazard-nothing-kept",d.Action==R.Action.Keep&&d.X==ax&&d.Y==ay&&d.Original==R.Support.Unsupported);
-        // 9. Death over a pit, no history, no teammate: original kept.
-        d=R.Decide(Px(10.5),Px(8),Px(10.5),Px(8),false,new List<R.Sample>(),false,0,0,pit.W,pit.H,pit.Read);
-        Check("decide-pit-kept",d.Action==R.Action.Keep);
-        // 10. Ladder sample (mid-air, nothing below) is rejected like a stale lift.
-        d=R.Decide(Px(10.5),Px(8),Px(30.5),Px(20),false,new List<R.Sample>{new R.Sample(Px(30.5),Px(20),0.5,true),new R.Sample(Px(10.5),Px(8),5.0,true)},false,0,0,m.W,m.H,m.Read);
-        Check("decide-ladder-sample-replaced",d.Action==R.Action.History&&Math.Abs(d.Y-Px(20))<1e-9);
+        var lift = new Map();
+        lift.Floor(10, 12, 20, 291, 0.4);
+        lift.Floor(10, 15, 30);
+        Check("lift-support-probe-dynamic", R.HasLiftSupport(Px(10.5), Px(19.4), lift.Read));
+        Check("away-from-lift-no-support-probe", !R.HasLiftSupport(Px(10.5), Px(18.0), lift.Read));
+        Check("dynamic-floor-cannot-anchor", lift.Support(10.5, 19.4) == R.Support.Unsupported);
+        d = lift.Decide(10.5, 19.4, new[] { Sample(11.5, 19.4) });
+        Check("lift-death-uses-static-ground", d.Action == R.Action.NearestGround && d.X == 252 && d.Y == 720);
+        lift.Floor(10, 12, 20, 0);
+        d = lift.Decide(10.5, 19.4, new[] { Sample(11.5, 19.4) });
+        Check("departed-lift-rejects-stale-deck-height", d.Action == R.Action.StraightDown && d.X == 252 && d.Y == 720);
 
-        total=count;return failed;
+        var liftRoute = new Map();
+        liftRoute.Floor(0, 63, 20);
+        liftRoute.Floor(11, 11, 20, 291);
+        bool DeathColumn(double x, double y) => x >= Px(10) && x < Px(11);
+        d = liftRoute.Decide(10.5, 20, new[] { Sample(12.5, 20) }, DeathColumn);
+        Check("history-route-rejects-intervening-lift-deck", liftRoute.Support(12.5, 20) == R.Support.Supported &&
+            d.Action == R.Action.NearestGround && d.X == 236 && d.Y == 480);
+
+        var slab = new Map();
+        slab.Floor(0, 63, 30);
+        slab.Floor(0, 63, 24);
+        d = slab.Decide(10.5, 26.5, new[] { Sample(10.5, 30) });
+        Check("slab-connected-history-stays-under-ceiling", d.Action == R.Action.History && d.X == 252 && d.Y == 720);
+        d = slab.Decide(10.5, 26.5);
+        Check("slab-straight-drop-stays-under-ceiling", d.Action == R.Action.StraightDown && d.X == 252 && d.Y == 720);
+        d = slab.Decide(10.5, 26.5, hazardous: (x, y) => y == 720);
+        Check("slab-flood-cannot-reach-the-roof", d.Action == R.Action.NoSafeGround && d.X == 252 && d.Y == 636);
+
+        var dividedRoom = new Map();
+        dividedRoom.Floor(0, 9, 30);
+        dividedRoom.Wall(10, 0, 49);
+        dividedRoom.Floor(11, 63, 28);
+        d = dividedRoom.Decide(9.5, 27.5);
+        Check("wall-straight-drop-stays-in-death-room", d.Action == R.Action.StraightDown && d.X == 228 && d.Y == 720);
+        d = dividedRoom.Decide(9.5, 27.5, new[] { Sample(11.5, 28) }, (x, y) => x == 228 && y == 720);
+        Check("wall-flood-stays-in-death-room", d.Action == R.Action.NearestGround && d.X == 212 && d.Y == 720);
+
+        var lowCeiling = new Map();
+        lowCeiling.Floor(0, 63, 20);
+        lowCeiling.Floor(10, 10, 18);
+        d = lowCeiling.Decide(10.5, 19.4, new[] { Sample(10.5, 20) });
+        Check("recovery-requires-headroom", d.Action == R.Action.NearestGround && d.X == 236 && d.Y == 480);
+
+        var ledge = new Map();
+        ledge.Floor(0, 9, 20);
+        d = ledge.Decide(10.5, 20, new[] { Sample(9.5, 20, 0.2) });
+        Check("ledge-recovers-to-recent-safe-neighbor", d.Action == R.Action.History && At(d.X, 9.5));
+        d = ledge.Decide(10.5, 20);
+        Check("pit-uses-closest-side-ledge", d.Action == R.Action.NearestGround && At(d.X, 10 - 1.0 / 6) && At(d.Y, 20));
+        d = ledge.Decide(10.5, 85, new[] { Sample(9.5, 20) });
+        Check("off-map-void-projects-to-in-level-ground", d.Action == R.Action.NearestGround && At(d.Y, 20));
+        d = ledge.Decide(10.5, 20, null, (x, y) => x >= Px(9));
+        Check("nearest-ledge-skips-hazardous-edge", d.Action == R.Action.NearestGround && At(d.X, 9 - 1.0 / 6));
+        d = new Map().Decide(10.5, 20);
+        Check("empty-grid-no-invented-anchor", d.Action == R.Action.NoSafeGround && At(d.X, 10.5) && At(d.Y, 20));
+        d = new Map { Unreadable = true }.Decide(10.5, 20, new[] { Sample(8.5, 20) });
+        Check("unreadable-grid-no-history-fallback", d.Action == R.Action.NoSafeGround && d.Original == R.Support.Unknown);
+        d = flat.Decide(double.NaN, 20, new[] { Sample(8.5, 20) });
+        Check("bad-death-coordinate-no-history-fallback", d.Action == R.Action.NoSafeGround && double.IsNaN(d.X));
+
+        var orbit = new R.TrapArea(252, 408, 48, 96);
+        d = flat.Decide(10.5, 20, new[] { Sample(16.5, 20) }, orbit.Contains);
+        Check("rotating-trap-covers-floor-and-side-swing", orbit.Contains(328, 480) && orbit.Contains(252, 264) &&
+            !orbit.Contains(252, 505) && d.Action == R.Action.History && d.X == 396 && d.Y == 480);
+        var spike = new R.TrapArea(252, 480, 48, 0);
+        Check("static-trap-keeps-base-footprint", spike.Contains(276, 504) && !spike.Contains(252, 432));
+
+        var contacts = new R.ContactBuffer();
+        var level = new IntPtr(1);
+        var otherLevel = new IntPtr(2);
+        contacts.Record(level, 100, 480, 1000);
+        contacts.Record(level, 250, 480, 2000);
+        Check("contact-union-covers-earlier-and-latest-hit", contacts.Contains(level, 2500, 2500, 40, 480) &&
+            contacts.Contains(level, 2500, 2500, 300, 480) && !contacts.Contains(level, 2500, 2500, 175, 480));
+        Check("contact-age-expires-independently", !contacts.Contains(level, 3600, 2500, 100, 480) &&
+            contacts.Contains(level, 3600, 2500, 250, 480));
+        Check("contact-union-level-scoped", !contacts.Contains(otherLevel, 2500, 2500, 250, 480));
+        contacts.Record(otherLevel, 400, 480, 2600);
+        Check("contact-level-change-retires-previous-points", !contacts.Contains(level, 2600, 2500, 250, 480) &&
+            contacts.Contains(otherLevel, 2600, 2500, 400, 480));
+        for (int i = 1; i <= 64; i++)
+            contacts.Record(otherLevel, 400 + i * 200, 480, 2600);
+        Check("contact-union-is-bounded", !contacts.Contains(otherLevel, 2600, 2500, 400, 480) &&
+            contacts.Contains(otherLevel, 2600, 2500, 600, 480));
+        contacts.Clear();
+        Check("contact-reset-retires-all-points", !contacts.Contains(otherLevel, 2600, 2500, 600, 480));
+
+        total = count;
+        return failed;
     }
 }

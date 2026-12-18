@@ -859,10 +859,10 @@ method-removed	PositionGate::get_Skipped|Int64()	-	853146F95A5FF365	MANUAL	07	Ti
 method-removed	PositionGate::set_InitializationError|Void(String)	-	8FE329CA85F23C2F	MANUAL	07	TickSend owns admission before formatting. The module enables the per-node producer; the former Harmony prefix, reset postfix and their per-node cache are retired.
 method-added	PositionGate::set_Ready|Void(Boolean)	9C41764CD9CBC73A	-	MANUAL	07	TickSend owns admission before formatting. The module enables the per-node producer; the former Harmony prefix, reset postfix and their per-node cache are retired.
 method-changed	CoopSyncFixes::ElevatorRideFault|Void(System.Exception)	CDEABE435CC60DDC	9FB0D41CA7714420	MANUAL	19	Lift ownership switches clear presentation history, including detach, session replacement and fault cleanup. Rider coordinates remain authoritative.
-method-changed	CoopSyncFixes::EndElevatorRidePresentation|Void(Int32,CoopSyncFixes/ElevatorPeer,dc.pr.Level,String)	AB411A431BF1E503	A0D3A05709FF8B23	MANUAL	19	Lift ownership switches clear presentation history, including detach, session replacement and fault cleanup. Rider coordinates remain authoritative.
+method-changed	CoopSyncFixes::EndElevatorRidePresentation|Void(Int32,CoopSyncFixes/ElevatorPeer,dc.pr.Level,String)	ECC0E0F889A76491	A0D3A05709FF8B23	MANUAL	19	Lift ownership switches clear presentation history, including detach, session replacement and fault cleanup. Rider coordinates remain authoritative. Reset the draw blend when presentation ends.
 method-changed	CoopSyncFixes::InitializeCinematicPresentation|Void(HarmonyLib.Harmony)	89D69F0DE03C13CE	8FF8A11416FCFF9E	MANUAL	19	Cinematic presentation claims the shared phase result at normal priority. Part 04 can present only when this handler did not claim it.
-method-changed	CoopSyncFixes::PinElevatorRider|Boolean(NetNode,dc.pr.Level,Int32,CoopSyncFixes/ElevatorPeer,Int64)	56C711D9A63057FD	800707903E9D4B30	MANUAL	19	Pin the raw rider feet to the host platform and pass the pinned pivot to PlaceMotionSprite for the final draw.
-method-changed	CoopSyncFixes::PresentElevatorRiders|Void()	4B65873CC55C8A5F	54475712A5372F22	MANUAL	19	Register RIDE ownership and release the display pin on held frames so accepted POS can present between pins.
+method-changed	CoopSyncFixes::PinElevatorRider|Boolean(NetNode,dc.pr.Level,Int32,CoopSyncFixes/ElevatorPeer,Int64)	45183905435B5DA2	800707903E9D4B30	MANUAL	19	Pin the native body to the raw lift feet and blend the final sprite Y at the raw POS X.
+method-changed	CoopSyncFixes::PresentElevatorRiders|Void()	5BF29AE83BB6324E	54475712A5372F22	MANUAL	19	Register RIDE ownership and release the display pin on held frames so accepted POS can present between pins. Reset the draw blend on a held frame.
 method-changed	CoopSyncFixes::PumpElevators|Void()	D6AF9121C005A316	DD0E9BD6AAFC9390	MANUAL	19	NET2 keeps the 100 ms tick and per-subscription change or keepalive sends. NET-motion releases lift ownership at a new subscription before reading the baseline position; authoritative rider coordinates and fault/detach cleanup are preserved. Remote ACT borrows the host hero inside a nested haptic suppression scope restored in finally.
 method-changed	CoopSyncFixes::RefreshElevatorSession|CoopSyncFixes/ElevatorSession(NetNode,dc.pr.Level)	21E935D60FFC2401	E8B158F9E23C13B7	MANUAL	19	Lift ownership switches clear presentation history, including detach, session replacement and fault cleanup. Rider coordinates remain authoritative.
 method-removed	CoopSyncFixes::TickCinematicPresentation|Void()	-	C46104DD2CFFAE89	MANUAL	19	Cinematic presentation claims the shared phase result at normal priority. Part 04 can present only when this handler did not claim it.
@@ -1184,3 +1184,114 @@ field-added	CoopSyncFixes::WorldControlGates:System.Runtime.CompilerServices.Con
 field-added	CoopSyncFixes/<>c::<>9__#_0:System.Runtime.CompilerServices.ConditionalWeakTable`2/CreateValueCallback<Object,CoopSyncFixes/WorldControlGate>	7E65BBD2471D7FE7	-	MANUAL	19	M2 B11 HOSTILE HOST-07. The compiler's cached delegate that creates a bucket on first use.
 method-added	CoopSyncFixes/<>c::<ThrottleWorldControl>b__#_0|CoopSyncFixes/WorldControlGate(Object)	6F375907566C668B	-	MANUAL	19	M2 B11 HOSTILE HOST-07. The compiler's lambda that creates a bucket on first use.
 method-added	CoopSyncFixes::ThrottleWorldControl|Boolean(Object)	129E51D89C74DAED	-	MANUAL	19	M2 B11 HOSTILE HOST-07. Refill one token per 500 ms up to 10 and report a control over the budget, so ReadWorldLine skips CaptureWorld and the frozen resend.
+
+# B12-KNOWN lift presentation.
+field-added	CoopSyncFixes/ElevatorPeer::RideDrawHeight:CoopSyncFixesElevatorRide/DrawHeight	B5AA52EA90A10503	-	MANUAL	19	Track the host's draw height between native lift steps for this rider.
+
+# B12-KNOWN anchor selection.
+field-removed	DownedAnchorRules::PreferredAgeSeconds:Double	-	FF50A69A35723B1F	MANUAL	05	A safe lethal position has priority over history of any age.
+field-removed	DownedAnchorRules::MaxAgeSeconds:Double	-	69E7674009FCBBCF	MANUAL	05	The maximum sample age has a private name scoped to history admission.
+field-removed	DownedAnchorRules::MinDistancePx:Double	-	D30746E099D75A28	MANUAL	05	The separation threshold is replaced by a maximum distance.
+field-meta	DownedAnchorRules::MaxDropCells:Int32	DF6A1DE4F4F26042	6B32D378DDC9ACB7	MANUAL	05	The direct descent keeps its 40-cell limit as a private rule.
+field-added	DownedAnchorRules::MaxFloodCells:Int32	9620DA321EECC37B	-	MANUAL	05	Limit visited cells during connected recovery.
+field-added	DownedAnchorRules::GroundInsetPx:Double	2E2848CC09915582	-	MANUAL	05	Keep the flood candidate at least four pixels from the cell edge.
+field-added	DownedAnchorRules::MaxHistoryDistancePx:Double	D30746E099D75A28	-	MANUAL	05	Reject samples farther than 144 px from the lethal feet position.
+field-added	DownedAnchorRules::MaxHistoryAgeSeconds:Double	620D752835A61497	-	MANUAL	05	Admit recent history within the existing 12 second lifetime.
+field-added	DownedAnchorRules::MaxProbeStepPx:Double	899FFB4E4BC939AE	-	MANUAL	05	Retire sampled history at a horizontal discontinuity.
+field-added	DownedAnchorRules::LiftMask:Int32	1F7FAC21A528C705	-	MANUAL	05	Exclude moving-platform support from permanent anchor candidates.
+field-meta	DownedAnchorRules::SolidMask:Int32	8E2ED433F77A022C	75878B1F17292C2A	MANUAL	05	The collision mask is private to the grid rules.
+field-meta	DownedAnchorRules::FeetAboveGroundTolerance:Double	5545CF8DECAEF965	7627309116CA1620	MANUAL	05	The standing tolerance is private to the grid rules.
+field-removed	DownedAnchorRules/Action::DeathPosition:DownedAnchorRules/Action	-	038559E0C9C830D3	MANUAL	05	A safe lethal position is the primary Keep case.
+field-removed	DownedAnchorRules/Action::Teammate:DownedAnchorRules/Action	-	03316A1C473A4AB0	MANUAL	05	Ground recovery searches near the death cell.
+field-removed	DownedAnchorRules/Action::TeammateDrop:DownedAnchorRules/Action	-	B8E1366290A326AF	MANUAL	05	Ground recovery searches near the death cell.
+field-removed	DownedAnchorRules/Action::DeathDrop:DownedAnchorRules/Action	-	C49477838EC6482E	MANUAL	05	Report same-column recovery as StraightDown before searching connected cells.
+field-added	DownedAnchorRules/Action::NearestGround:DownedAnchorRules/Action	038559E0C9C830D3	-	MANUAL	05	Report the nearest supported ground recovery.
+field-added	DownedAnchorRules/Action::NoSafeGround:DownedAnchorRules/Action	03316A1C473A4AB0	-	MANUAL	05	Report an exhausted or unreadable support search.
+field-added	DownedAnchorRules/Action::StraightDown:DownedAnchorRules/Action	B8E1366290A326AF	-	MANUAL	05	Report the direct descent to supported ground before the wider search.
+field-added	DownedAnchorPatch::GridUnavailableLogged:Int32	EB35E62A79790BAC	-	MANUAL	05	Emit the first unavailable-grid warning per process.
+field-added	DownedAnchorPatch::NoSafeGroundLogged:Int32	EB35E62A79790BAC	-	MANUAL	05	Emit the first exhausted-search warning per process.
+field-added	DownedAnchorPatch::LoggedFaultTypes:System.Collections.Generic.HashSet`1<System.Type>	66F79D1A9F532D36	-	MANUAL	05	Emit one resolver-fault warning for each exception type.
+field-removed	DownedAnchorPatch::S:System.Reflection.BindingFlags	-	66E67BDEAC0FD872	MANUAL	05	Remove the unused reflection binding flags.
+field-removed	DownedAnchorPatch::I:System.Reflection.BindingFlags	-	2C1303CF97A0F463	MANUAL	05	Replace the reflected anchor access with typed calls.
+field-removed	DownedAnchorPatch::History:System.Reflection.FieldInfo	-	5A5C5F87B065DF18	MANUAL	05	Read the history through ModEntry.
+field-removed	DownedAnchorPatch::HistoryCount:System.Reflection.FieldInfo	-	5A5C5F87B065DF18	MANUAL	05	Read the history through ModEntry.
+field-removed	DownedAnchorPatch::HistoryWrite:System.Reflection.FieldInfo	-	5A5C5F87B065DF18	MANUAL	05	Read the history through ModEntry.
+field-removed	DownedAnchorPatch::UsesRecovery:System.Reflection.FieldInfo	-	5A5C5F87B065DF18	MANUAL	05	Mark recovery through ModEntry.
+field-removed	DownedAnchorPatch::EnvFlag:System.Reflection.FieldInfo	-	5A5C5F87B065DF18	MANUAL	05	Read environmental damage through ModEntry.
+field-removed	DownedAnchorPatch::EnvTicks:System.Reflection.FieldInfo	-	5A5C5F87B065DF18	MANUAL	05	Read environmental damage through ModEntry.
+field-removed	DownedAnchorPatch::SampleX:System.Reflection.FieldInfo	-	5A5C5F87B065DF18	MANUAL	05	Read history samples through ModEntry.
+field-removed	DownedAnchorPatch::SampleY:System.Reflection.FieldInfo	-	5A5C5F87B065DF18	MANUAL	05	Read history samples through ModEntry.
+field-removed	DownedAnchorPatch::SampleTicks:System.Reflection.FieldInfo	-	5A5C5F87B065DF18	MANUAL	05	Read history samples through ModEntry.
+field-removed	DownedAnchorPatch::SampleLevel:System.Reflection.FieldInfo	-	5A5C5F87B065DF18	MANUAL	05	Read history samples through ModEntry.
+field-removed	DownedAnchorPatch::LevelId:System.Reflection.MethodInfo	-	23CB285501D636ED	MANUAL	05	Use the typed history lookup and its level guard.
+field-removed	DownedAnchorPatch::Teammate:System.Reflection.MethodInfo	-	23CB285501D636ED	MANUAL	05	Use the collision grid for safe ground near the death.
+field-removed	DownedAnchorPatch/Grid::FlagsLength:Int32	-	8370608939782963	MANUAL	05	Validate both array lengths before constructing the grid snapshot.
+field-removed	DownedAnchorPatch/Grid::GroundLength:Int32	-	8370608939782963	MANUAL	05	Validate both array lengths before constructing the grid snapshot.
+field-meta	DownedAnchorPatch/Grid::Flags:IntPtr	B0E1C9186A0C8740	72C6BACAEEEC6EC8	MANUAL	05	Keep the captured grid data immutable.
+field-meta	DownedAnchorPatch/Grid::Ground:IntPtr	B0E1C9186A0C8740	72C6BACAEEEC6EC8	MANUAL	05	Keep the captured grid data immutable.
+field-meta	DownedAnchorPatch/Grid::Width:Int32	F44CBD50C56C1A57	8370608939782963	MANUAL	05	Keep the captured grid dimensions immutable.
+field-meta	DownedAnchorPatch/Grid::Height:Int32	F44CBD50C56C1A57	8370608939782963	MANUAL	05	Keep the captured grid dimensions immutable.
+
+# B12-KNOWN compiled anchor and lift differences.
+type-removed	DownedAnchorRules/<>c__DisplayClass#_0	-	8B8C10D9C895063A	MANUAL	05	Remove the compiler closure used by the former decision rule.
+type-added	DownedAnchorPatch/HazardContext	6A2419D572C54419	-	MANUAL	05	Use one per-death context to check recent environmental contacts and native traps.
+type-added	DownedAnchorRules/CandidateHazards	F897E94BEA9D28A6	-	MANUAL	05	Reject the lethal footprint on unsafe deaths and merge it with the supplied hazard check.
+type-added	DownedAnchorRules/ContactBuffer	F66C8236D26466A3	-	MANUAL	05	Track bounded same-level environmental contact history with per-point expiry.
+type-added	DownedAnchorRules/TrapArea	63F3279E4B6F37DD	-	MANUAL	05	Cover spike bases and the full centered swing envelope of rotating traps.
+type-meta	DownedAnchorPatch/Grid	15960431A81C068B	E84983EE40867169	MANUAL	05	Store the validated collision grid as a readonly value snapshot.
+type-meta	DownedAnchorRules	F8791E66EF864433	245A7631F793244E	MANUAL	05	Pin the compiler nullable context metadata from the updated rule signatures.
+type-meta	DownedAnchorRules/Action	47AF97BE4460A409	13D969D999C16770	MANUAL	05	Pin the compiler nullable context metadata from the updated rule signatures.
+type-meta	DownedAnchorRules/CellReader	6895C556DA279E52	1207B23EC6DD98E0	MANUAL	05	Pin the compiler nullable context metadata from the updated rule signatures.
+type-meta	DownedAnchorRules/Decision	7EA11C99EEC027EB	CA802799F441F793	MANUAL	05	Pin the compiler nullable context metadata from the updated rule signatures.
+type-meta	DownedAnchorRules/Sample	7EA11C99EEC027EB	CA802799F441F793	MANUAL	05	Pin the compiler nullable context metadata from the updated rule signatures.
+type-meta	DownedAnchorRules/Support	47AF97BE4460A409	13D969D999C16770	MANUAL	05	Pin the compiler nullable context metadata from the updated rule signatures.
+method-removed	DownedAnchorPatch/Grid::.ctor|Void()	-	E87D73C36A3D8C8B	MANUAL	05	Replace the default reference-type constructor with the validated grid snapshot constructor.
+method-changed	DownedAnchorPatch/Grid::Read|Boolean(Int32,Int32,Int32&,Double&)	FA0F83D5B5305F92	ADB28F1BF353F117	MANUAL	05	Read finite ground height using the grid snapshot whose array lengths were validated at capture.
+method-changed	DownedAnchorPatch::.cctor|Void()	D8F2914F6776A201	4227603F1C7B5D95	MANUAL	05	Initialize one-shot diagnostic fault tracking after removing the reflected anchor bindings.
+method-changed	DownedAnchorPatch::AfterResolve|Void(DeadCellsMultiplayerMod.ModEntry,dc.en.Hero,Double,Double,Double&,Double&,Boolean)	A9470691A02E62AC	2FDF752EF89B3411	MANUAL	05	Check the lethal feet first, then recover in route and grid order, keeping the legacy result on failure.
+method-changed	DownedAnchorPatch::BeforeResolve|Void(DeadCellsMultiplayerMod.ModEntry,Boolean&)	88B78E818F535073	C0F4B29558C3F241	MANUAL	05	Carry the environmental state into the postfix while the legacy resolver runs.
+method-removed	DownedAnchorPatch::Capture|DownedAnchorPatch/Grid(dc.en.Hero)	-	898D36D7A5662AB7	MANUAL	05	Replace reference-type grid capture with TryCapture and validated readonly grid storage.
+method-removed	DownedAnchorPatch::Field|System.Reflection.FieldInfo(System.Type,String,System.Type)	-	12558233F7F264C2	MANUAL	05	Replace reflected legacy anchor access with typed calls.
+method-changed	DownedAnchorPatch::Install|Void()	5C5BA0A4BD435278	54048277E50B7BCD	MANUAL	05	Install the typed resolver hooks and retain the disable and rollback checks.
+method-removed	DownedAnchorPatch::Samples|System.Collections.Generic.List`1<DownedAnchorRules/Sample>(DeadCellsMultiplayerMod.ModEntry,String,Int64)	-	59639F1B0CA8D6B6	MANUAL	05	Read bounded same-level history through the typed ModEntry API.
+method-removed	DownedAnchorRules::Choose|Int32(System.Collections.Generic.IReadOnlyList`1<DownedAnchorRules/Sample>,Double,Double,System.Func`3<Double,Double,DownedAnchorRules/Support>)	-	5C52A099A55F6298	MANUAL	05	Replace permissive history scoring with age, distance, route and support checks.
+method-changed	DownedAnchorRules::Classify|DownedAnchorRules/Support(Double,Double,Int32,Int32,DownedAnchorRules/CellReader)	FF7AA19035E45575	656602373418F044	MANUAL	05	Classify static support and exclude the observed moving-lift flag combination.
+method-removed	DownedAnchorRules::Decide|DownedAnchorRules/Decision(Double,Double,Double,Double,Boolean,System.Collections.Generic.IReadOnlyList`1<DownedAnchorRules/Sample>,Boolean,Double,Double,Int32,Int32,DownedAnchorRules/CellReader)	-	C3F752B6C84699A7	MANUAL	05	Retire the provisional-anchor-first rule and its teammate arguments.
+method-removed	DownedAnchorRules::TryDrop|Boolean(Double,Double,Int32,Int32,DownedAnchorRules/CellReader,Double&,Double&)	-	BCF57D7C973F2A0D	MANUAL	05	Replace the older standability scan with constrained same-column descent.
+method-changed	DownedAnchorRules::TryFeetCell|Boolean(Double,Double,Int32&,Int32&,Double&)	D8429C451A17AA37	439A1A2213ED8D2F	MANUAL	05	Map finite feet coordinates into the collision grid with the standing row tolerance.
+method-added	DownedAnchorPatch/Grid::.ctor|Void(IntPtr,IntPtr,Int32,Int32)	EAC9EF632C14AC59	-	MANUAL	05	Initialize readonly grid pointers and dimensions after validating both array lengths.
+method-added	DownedAnchorPatch::CaptureTraps|System.Collections.Generic.List`1<DownedAnchorRules/TrapArea>(dc.en.Hero)	D577DC7518A79FD6	-	MANUAL	05	Read level traps once per death and retain conservative candidate exclusion areas.
+method-added	DownedAnchorPatch::Describe|String(Double,Double,Double,Double,Boolean,Int32,DownedAnchorRules/Decision)	7904F4B651B9FB03	-	MANUAL	05	Describe the provisional anchor, lethal feet, hazard state and checked decision in the diagnostic.
+method-added	DownedAnchorPatch::HasLiftSupport|Boolean(dc.en.Hero,Double,Double)	C792995C0F44C2D6	-	MANUAL	05	Retire history at observed lift support using the same validated collision grid.
+method-added	DownedAnchorPatch::TryCapture|Boolean(dc.en.Hero,DownedAnchorPatch/Grid&)	F580DD452F486FB2	-	MANUAL	05	Validate grid pointers, dimensions and array lengths before constructing the readonly snapshot.
+method-added	DownedAnchorRules::BreakHistory|Boolean(Double,Double,Double,Double)	A2CEE721DBA0FF80	-	MANUAL	05	Discontinue history on a large horizontal step or a fast descent.
+method-added	DownedAnchorRules::CanKeep|Boolean(DownedAnchorRules/Support,Double,Double,Boolean,System.Func`3<Double,Double,Boolean>)	DE5F598786E77CB8	-	MANUAL	05	Accept supported in-game lethal feet outside the hazard footprint.
+method-added	DownedAnchorRules::Choose|Int32(System.Collections.Generic.IReadOnlyList`1<DownedAnchorRules/Sample>,Double,Double,Int32,Int32,DownedAnchorRules/CellReader,DownedAnchorRules/CandidateHazards)	6C6D4F9FE90CC3F4	-	MANUAL	05	Prefer the newest eligible history on an open route to supported, safe ground.
+method-added	DownedAnchorRules::ClearRoute|Boolean(Double,Double,Double,Double,DownedAnchorRules/CellReader)	638BECE0613D9674	-	MANUAL	05	Trace the history route through open cells, check diagonal corners and reject lift decks.
+method-added	DownedAnchorRules::Decide|DownedAnchorRules/Decision(Double,Double,Boolean,System.Collections.Generic.IReadOnlyList`1<DownedAnchorRules/Sample>,Int32,Int32,DownedAnchorRules/CellReader,System.Func`3<Double,Double,Boolean>)	7087D3E064B985CF	-	MANUAL	05	Keep supported lethal feet and then try checked recovery with supplied hazards.
+method-added	DownedAnchorRules::DistanceSq|Double(Double,Double,Double,Double)	0135BDD1CE430BA9	-	MANUAL	05	Use squared pixel distance to bound history eligibility.
+method-added	DownedAnchorRules::Enqueue|Void(Int32,Int32,Int32,Int32,System.Collections.Generic.HashSet`1<Int32>,System.Collections.Generic.Queue`1<Int32>)	7FA337AAFA2D4565	-	MANUAL	05	Queue each in-bounds four-neighbor cell once up to the flood discovery limit.
+method-added	DownedAnchorRules::FloorTop|Double(Double)	AD37D1604BC8B008	-	MANUAL	05	Normalize the ground surface height read from the level grid.
+method-added	DownedAnchorRules::HasLiftSupport|Boolean(Double,Double,DownedAnchorRules/CellReader)	214239725F0A9ADC	-	MANUAL	05	Check the cell below the feet for moving-lift support.
+method-added	DownedAnchorRules::IsLiftSupport|Boolean(Int32,Double,Double)	9EE77E9C70D9C8EB	-	MANUAL	05	Identify feet standing on the known SimpleElevator support flags.
+method-added	DownedAnchorRules::IsLift|Boolean(Int32)	6D4582693EADFB91	-	MANUAL	05	Match the specific dynamic lift flag combination.
+method-added	DownedAnchorRules::OpenRouteCell|Boolean(Int32,Int32,DownedAnchorRules/CellReader)	6B12CD56DCCDCDAD	-	MANUAL	05	Require readable open space with no lift support below it.
+method-added	DownedAnchorRules::Open|Boolean(Int32,Int32,DownedAnchorRules/CellReader)	DCF5DA6F504E1F35	-	MANUAL	05	Treat unreadable and solid grid cells as closed.
+method-added	DownedAnchorRules::Recover|DownedAnchorRules/Decision(Double,Double,Boolean,DownedAnchorRules/Support,System.Collections.Generic.IReadOnlyList`1<DownedAnchorRules/Sample>,Int32,Int32,DownedAnchorRules/CellReader,System.Func`3<Double,Double,Boolean>)	6E3CE68C399DD5BD	-	MANUAL	05	Check history, same-column static descent and connected ground in order.
+method-added	DownedAnchorRules::TryDrop|Boolean(Double,Double,Int32,Int32,Int32,Int32,DownedAnchorRules/CellReader,DownedAnchorRules/CandidateHazards,Double&)	1197DF90235AE968	-	MANUAL	05	Recover in the same column at the first floor when it is safe, static and has headroom.
+method-added	DownedAnchorRules::TryNearestGround|Boolean(Double,Int32,Int32,Int32,Int32,DownedAnchorRules/CellReader,DownedAnchorRules/CandidateHazards,Double&,Double&)	5EB104BCE0445368	-	MANUAL	05	Search at most 4096 discovered cells for connected static ground with headroom.
+type-added	CoopSyncFixesElevatorRide/DrawHeight	8F2D533A0B098751	-	MANUAL	19	Blend only the host-view rider sprite between native lift positions and snap on discontinuities.
+
+# M2 CoopGuide, added Twin Cells part and its part 19 join readiness query.
+method-added	CoopSyncFixes::BlocksPrisonStartGuide|Boolean(NetNode,DeadCellsMultiplayerMod.PortableCore.RunLaunchDescriptor)	CD0B357B76BC4152	-	MANUAL	19	M2 CoopGuide. Read-only part 19 query for late and routed join context, with no pending-state creation.
+type-added	TwinCells.CoopGuide.CoopGuide	66FFE87CF07E9E21	-	MANUAL	31	M2 CoopGuide. Local runtime-only Npc, Architect visuals and audio, native bubbles and interaction.
+type-added	TwinCells.CoopGuide.CoopGuideCancelReason	604C71116CED57B0	-	MANUAL	31	M2 CoopGuide. Managed cancellation reasons for the local queue.
+type-added	TwinCells.CoopGuide.CoopGuidePart	246D320B3171019B	-	MANUAL	31	M2 CoopGuide. PrisonStart intro scope, spawn, guide lifetime and fault containment.
+type-added	TwinCells.CoopGuide.CoopGuidePart/<>O	2CEFDC25D523449C	-	MANUAL	31	M2 CoopGuide. Compiler delegate cache for the three typed intro hook adapters.
+type-added	TwinCells.CoopGuide.CoopGuidePlacement	774CC3C8E976F66C	-	MANUAL	31	M2 CoopGuide. Bounded native cell checks and constructor-time save-membership check.
+type-added	TwinCells.CoopGuide.CoopGuidePlacement/<>c__DisplayClass#_0	7BAC3D7BE84BDABC	-	MANUAL	31	M2 CoopGuide. Compiler closure for the placement search around a fixed room anchor.
+type-added	TwinCells.CoopGuide.CoopGuideQueue	C7C1801A2271664E	-	MANUAL	31	M2 CoopGuide. Managed queue transitions driven by native speech completion.
+type-added	TwinCells.CoopGuide.CoopGuideRules	010791408D02D733	-	MANUAL	31	M2 CoopGuide. Approved dialogue payload, mode and language choice, eligibility and placement order.
+type-added	TwinCells.CoopGuide.CoopGuideScope	50964E061CDCDAC4	-	MANUAL	31	M3A CoopGuide. Chooses the local pair marker or the manual-slot setting.
+type-added	TwinCells.CoopGuide.CoopGuidePart/<>c__DisplayClass#_0	A5FD55A266F3EA43	-	MANUAL	31	M3B CoopGuide. Compiler closures for marker reads, claims, resets, and their continuations.
+type-added	TwinCells.CoopGuide.CoopGuidePart/Marker	0B15D727DEE9C948	-	MANUAL	31	M3B CoopGuide. Captured local persistence scope and marker path.

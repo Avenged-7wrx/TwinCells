@@ -3,6 +3,11 @@
 Every change to a line format or Steam lobby key against DeadCellsMultiplayerMod 0.5.1 (commit 57af5cf, protocol 19)
 is recorded here (project plan section 5.6). The handshake selects the compatible protocol revision.
 
+## 0.5.2-beta.1 (Beta 1.2, protocol 112)
+
+- **VERIFIED.** HELLO, WELCOME and both Steam lobby key pairs use protocol 112 and `TwinCells-0.5.2-beta.1`. The story preview adds `+story1r5`. Launch descriptors are checked against 112. Both peer roles require compatible builds and report a version mismatch to Beta 1.1 peers. [Product](../src/Identity/Product.cs#L14) · [Handshake](../legacy/server/server.NetNode.Handshake.cs#L47) · [Lobby](../src/Compat/PeerCompat.cs#L208) · [Refusal coverage](../tests/offline/Test-PatchedJoin.ps1#L233) · [Launch validation](../legacy/LaunchSync/RunLaunchCoordinator.cs#L921)
+- **VERIFIED.** The live PAIR proof uses `TwinCells/pair/112`. PAIR checkpoints keep the v1 pair key and the `.loot6` Shared Loot format. The `LOOT_FENCE|scope|` and `QUARANTINE` records still apply. [Live proof](../src/Pairs/PairWire.cs#L85) · [Checkpoint format](../src/Pairs/PairStore.cs#L92) · [PAIR exchange](../src/Pairs/PairExchange.cs#L374)
+
 ## 0.5.1-beta.1 (Beta 1.1, protocol 111)
 
 - **VERIFIED** — Both [handshake lines](../legacy/server/server.NetNode.Handshake.cs#L47) and [Steam advertisements](../legacy/SteamP2P/SteamConnect.cs#L1118) select 111 and `TwinCells-0.5.1-beta.1`. [Story preview](../src/Story/StoryContract.cs#L12) still adds `+story1r5`. The handshake does not compare the DLL digest. On the patched wire, [join](../parts/19-SyncFixes/CoopSyncFixes.Join.cs#L54), [cinematic](../parts/19-SyncFixes/CoopSyncFixes.CinematicPresentation.cs#L68) and [elevator](../parts/19-SyncFixes/CoopSyncFixes.ElevatorProtocol.cs#L194) hooks check and strip `+csf1.3a`, `+csfcine1` and `+csfelev1` before base validation. Ride support `+csfelev2` is optional. Both [lobby key pairs](../src/Compat/PeerCompat.cs#L208) must agree. Beta 1 (110) fails [in either role](../tests/offline/Test-PatchedJoin.ps1#L233), including the preview. [Launch descriptors](../legacy/LaunchSync/RunLaunchCoordinator.cs#L921) must also carry 111.

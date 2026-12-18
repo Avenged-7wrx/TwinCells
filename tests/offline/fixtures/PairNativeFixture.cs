@@ -9,7 +9,10 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using HarmonyLib;
+using Hashlink.Proxy;
+using Hashlink.Proxy.Objects;
 using HaxeProxy.Runtime;
 using dc.en;
 using dc.hl.types;
@@ -38,6 +41,7 @@ public static partial class PairNativeFixture
     static int next, checks;
     static string root;
     static Game nativeGame;
+    static dc.Entity legacyFocus;
     static T Blank<T>() where T:class => (T)RuntimeHelpers.GetUninitializedObject(typeof(T));
     public static T Get<T>(object target,string key) => Memory.GetOrCreateValue(target).TryGetValue(key,out var v) && v!=null?(T)v:default;
     public static void Set<T>(object target,T value,string key) => Memory.GetOrCreateValue(target)[key]=value;
@@ -105,9 +109,21 @@ public static partial class PairNativeFixture
     public static bool ItemClass(ref dc.tool._InventItem __result){__result=Blank<dc.tool._InventItem>();return false;}
     public static bool GameClass(ref dc.pr._Game __result){__result=Blank<dc.pr._Game>();return false;}
     public static bool CurrentGame(ref Game __result){__result=nativeGame;return false;}
+    public static bool SaveableFocus(dc.Entity __instance,ref bool __result)
+    {__result=!Get<bool>(__instance,"runtime-only");return false;}
     public static bool FixtureType(ref dc._Type __result){__result=Blank<dc._Type>();return false;}
     public static bool DropClass(ref dc.en.inter._ItemDrop __result){__result=Blank<dc.en.inter._ItemDrop>();return false;}
-    static readonly HlFunc<object,dc.hl.Class> EmptyDrop=_=>Blank<dc.en.inter.ItemDrop>();
+    static readonly HlFunc<object,dc.hl.Class> EmptyDrop=_=>
+    {
+        // The VM returns an untyped object. Register its proxy so AsHaxe can use the real lookup.
+        var raw=Blank<HashlinkObject>();
+        typeof(HashlinkObj).GetField("dataLock",All).SetValue(raw,new ReaderWriterLockSlim());
+        var drop=Blank<dc.en.inter.ItemDrop>();
+        typeof(HashlinkObj).GetField("<HashlinkPointer>k__BackingField",All).SetValue(raw,drop.HashlinkPointer);
+        typeof(HaxeProxyBase).GetField("<HashlinkObj>k__BackingField",All).SetValue(drop,raw);
+        typeof(HashlinkObj).GetField("extraData",All).SetValue(raw,drop);
+        return raw;
+    };
     public static bool EmptyInstance(ref HlFunc<object,dc.hl.Class> __result){__result=EmptyDrop;return false;}
     public static bool Wrap(HaxeProxyBase __instance,ref Serializable __result)
     {__result=Blank<Serializable>();Set(__result,(HaxeObject)__instance,"object");Set(__result,__instance.HashlinkPointer.ToInt32(),"__uid");return false;}
@@ -141,7 +157,18 @@ public static partial class PairNativeFixture
         Serializable v=null;Wrap(obj,ref v);Table(s.refs)[-v.__uid]=v;
     }
     public static bool SaveBody(Hero __instance,Serializer __0)
-    {__0.refs=Blank<dc.haxe.ds.IntMap>();Set(__0,PairPinnedGraph.Encode(new object[]{__instance},__0,true),"body");return false;}
+    {
+        var focus=__instance.focused;
+        try
+        {
+            // Reproduce the legacy writer's focus edge through the same fixture codec.
+            if (legacyFocus!=null) __instance.focused=legacyFocus;
+            __0.refs=Blank<dc.haxe.ds.IntMap>();
+            Set(__0,PairPinnedGraph.Encode(new object[]{__instance},__0,true),"body");
+            return false;
+        }
+        finally { __instance.focused=focus; }
+    }
     public static bool LoadBody(Hero __instance,Serializer __0)
     {var bytes=Get<byte[]>(__0,"body");PairPinnedGraph.Decode(bytes,1,__0,__instance);__0.inPos=bytes.Length;return false;}
     public static bool AddRoot(Serializer __instance,Serializable __0)
@@ -446,7 +473,7 @@ public static partial class PairNativeFixture
         var level=game.curLevel=Blank<Level>();level.map=Blank<dc.level.LevelMap>();level.map.id=Text("PrisonCourtyard");
         level.game=game;level.entities=new ArrayObj();game.hero._level=level;level.entities.push(game.hero);
         var actor=Blank<dc.Entity>();actor._level=level;actor.lastUniqId=175;actor.__uid=456;level.entities.push(actor);
-        game.hero.focused=actor;game.hero.lastHitHero=game.hero;
+        game.hero.lastHitHero=game.hero;
         return actor;
     }
 
@@ -473,6 +500,7 @@ public static partial class PairNativeFixture
         PairMode.Request();var s=PairMode.Bind(root+"-backup",new(a,b),true);
         var world=Guid.NewGuid().ToString("N");s.SetWorld(world);
         var host=Player(2);var guest=Player(5);LinkWorld(host);LinkWorld(guest);nativeGame=host;
+        guest.hero.parent=guest.curLevel.entities.getDyn(1) as dc.Entity;
         var peer=NativeHero.Capture(b,guest);
         Check(peer.Fields.Body.Anchors.Select(x=>x.Kind).OrderBy(x=>x).SequenceEqual(new[]{"actor","level","self"}),
             "native Hero edges to world, target and self captured as references");
@@ -489,7 +517,7 @@ public static partial class PairNativeFixture
         var wrong=Player(2);
         try {PairNativeIO.RestoreReady(wrong,wrong.hero);throw new Exception("wrong ready hero accepted");}catch(InvalidDataException){}
         PairNativeIO.InitHero(h=>Check(h.goldCombo==85 && ReferenceEquals(h._level,loaded.curLevel) &&
-            ReferenceEquals(h.focused,target) && ReferenceEquals(h.lastHitHero,h),"B's full body and shared references rebound before native init"),loaded.hero);
+            ReferenceEquals(h.parent,target) && ReferenceEquals(h.lastHitHero,h),"B's full body and shared references rebound before native init"),loaded.hero);
         PairNativeIO.RestoreReady(loaded,loaded.hero);
         Check(!s.NeedsRestore && loaded.data.debt==155 && loaded.hero.cells==55,"data-only generation restored and disarmed");
         PairMode.Leave();
@@ -654,10 +682,37 @@ public static partial class PairNativeFixture
             Stub(l,"DrawHostDifficulty",nameof(Skip));
             Stub(l,"AllPlayersReady",nameof(Skip));
             var entry=Blank<ModEntry>();
+            typeof(ModCore.Module).GetField("<Logger>k__BackingField",All).SetValue(entry,logger);
             smokeSave=typeof(ModEntry).GetMethod("Hook__Save_save",All).CreateDelegate<Hook__Save.hook_save>(entry);
             var pairType=typeof(PairNativeIO);
             var open=(pairType.GetMethod("GameHook",All)??pairType.GetMethod("GetGame",All)).CreateDelegate<dc.Hook_Main.hook_getGame>();
             var put=(pairType.GetMethod("PutHook",All)??pairType.GetMethod("Put",All)).CreateDelegate<Hook__File.hook_saveBytes>();
+            Row("B12-guide-unsaved-focus",()=>{
+                PairMode.Request();PairMode.Bind(root,new(PlayerId.Lan(Guid.NewGuid()),PlayerId.Lan(Guid.NewGuid())),false);
+                Stub(typeof(dc.Entity),"shouldSave",nameof(SaveableFocus));
+                try
+                {
+                    var game=nativeGame=Player(2);var saved=LinkWorld(game);var runtime=Blank<dc.Entity>();
+                    Set(runtime,true,"runtime-only");
+                    var save=typeof(ModEntry).GetMethod("SaveWorld",All).CreateDelegate<Hook__Save.hook_save>(entry);
+                    void GuestSave() => save((_,__)=>throw new Exception("guest wrote the host world"),game.user,true);
+                    game.hero.focused=runtime;GuestSave();
+                    Must(game.hero.focused==null,"runtime-only focus survived the native save boundary");
+                    game.hero.focused=saved;GuestSave();
+                    Must(game.hero.focused==saved,"native save cleared a saveable focus");
+                    var focusRule=typeof(NativeHeroBody).GetMethod("FocusForSave",All).CreateDelegate<Func<dc.Entity,bool,dc.Entity>>();
+                    Must(focusRule(runtime,false)==null && focusRule(saved,false)==saved && focusRule(null,false)==null,
+                        "world-save focus policy should keep only saveable focus");
+                    var captured=NativeHero.Capture(PlayerId.Lan(Guid.NewGuid()),game);
+                    Must(game.hero.focused==saved && captured.Fields.Body.Anchors.All(a=>a.Kind!="actor"),
+                        "personal capture anchored saveable focus or changed live focus");
+                    game.hero.focused=runtime;
+                    captured=NativeHero.Capture(PlayerId.Lan(Guid.NewGuid()),game);
+                    Must(game.hero.focused==runtime && captured.Fields.Body.Anchors.All(a=>a.Kind!="actor"),
+                        "personal capture stored runtime-only focus or changed live focus");
+                }
+                finally { Hooks.Unpatch(typeof(dc.Entity).GetMethod("shouldSave",All),HarmonyPatchType.Prefix,Hooks.Id); }
+            });
             Row("B11-native-world-edges",()=>{
                 var local=PlayerId.Lan(Guid.NewGuid());var peer=PlayerId.Lan(Guid.NewGuid());
                 PairMode.Request();var pair=PairMode.Bind(root,new(local,peer),true);
@@ -1009,6 +1064,7 @@ public static partial class PairNativeFixture
             });
             foreach(bool duplicateLevel in new[]{false,true})Row(duplicateLevel?"B9-ossuary-retained-level":"B9-prison-duplicate-actor",()=>{
                 var game=Player(2);var target=LinkWorld(game);var level=game.curLevel;
+                game.hero.parent=target;
                 level.map.id=Text(duplicateLevel?"Ossuary":"PrisonStart");level.map.seed=7;level.__uid=101;
                 var decoy=Blank<dc.Entity>();decoy._level=level;decoy.__uid=457;decoy.lastUniqId=175;
                 level.entities.push(Blank<DeadCellsMultiplayerMod.Ghost.GhostBase.GhostKing>());
@@ -1017,8 +1073,8 @@ public static partial class PairNativeFixture
                 retained.map.id=Text("Ossuary");retained.map.seed=41;retained.__uid=202;retained.entities=new ArrayObj();
                 game.subLevels=new ArrayObj();game.subLevels.push(retained);game.subLevels.push(level);
                 var record=NativeHero.Capture(PlayerId.Lan(Guid.NewGuid()),game);
-                game.hero.focused=null;NativeHero.Hydrate(record,game);
-                Must(game.hero._level==level && game.hero.focused==target,"wrong same-name room or same-type actor restored");
+                game.hero.parent=null;NativeHero.Hydrate(record,game);
+                Must(game.hero._level==level && game.hero.parent==target,"wrong same-name room or same-type actor restored");
                 level.entities.remove(target);level.entities.push(decoy);
                 try {NativeHero.Hydrate(record,game);throw new Exception("impostor accepted");}
                 catch(InvalidDataException){}
@@ -1026,7 +1082,7 @@ public static partial class PairNativeFixture
             Row("B9-fixed-room-anchor-cold-guest",()=>{
                 var game=Player(2);LinkWorld(game);var level=game.curLevel;
                 var old=Blank<dc.en.inter.TreasureChest>();old._level=level;old.__uid=19;old.lastUniqId=11;
-                Set(old,8,"cx");Set(old,5,"cy");level.entities.push(old);game.hero.focused=old;
+                Set(old,8,"cx");Set(old,5,"cy");level.entities.push(old);game.hero.parent=old;
                 var record=NativeHero.Capture(PlayerId.Lan(Guid.NewGuid()),game);
                 var cold=Player(3);LinkWorld(cold);var other=cold.curLevel;
                 var decoy=Blank<dc.en.inter.TreasureChest>();decoy._level=other;decoy.__uid=19;decoy.lastUniqId=11;
@@ -1034,7 +1090,7 @@ public static partial class PairNativeFixture
                 var chest=Blank<dc.en.inter.TreasureChest>();chest._level=other;chest.__uid=777;chest.lastUniqId=18;
                 Set(chest,8,"cx");Set(chest,5,"cy");other.entities.push(chest);
                 NativeHero.Hydrate(record,cold);
-                Must(cold.hero.focused==chest,"cold fixed actor rebound to the wrong tile");
+                Must(cold.hero.parent==chest,"cold fixed actor rebound to the wrong tile");
                 var ghost=Blank<DeadCellsMultiplayerMod.Ghost.GhostBase.GhostKing>();game.hero.focused=ghost;game.hero.parent=ghost;
                 var noGhost=NativeHero.Capture(PlayerId.Lan(Guid.NewGuid()),game);
                 Must(game.hero.focused==ghost && game.hero.parent==ghost,"capture mutated the playing hero");
@@ -1056,25 +1112,44 @@ public static partial class PairNativeFixture
                 Must(host.hero.focused==null && host.curLevel.entities.getDyn(2)==hostDrop &&
                     host.hero.cells==guest.hero.cells,"client did not restore its personal state in the host world");
             });
-            Row("B12-B11-legacy-focus-and-required-drop-anchor",()=>{
-                var guest=Player(5);var cold=Player(2);var edge=LinkWorld(guest);LinkWorld(cold);
+            Row("B12-examinable-focus-is-transient",()=>{
+                var guest=Player(5);var cold=Player(2);LinkWorld(guest);LinkWorld(cold);
                 foreach(var g in new[]{guest,cold}){g.curLevel.map.id=Text("Ossuary");g.curLevel.map.seed=13;}
-                Set(edge,1225304,"pointer");edge.__uid=1225304;edge.lastUniqId=3;
-                // B11 emitted an external reference word in focused; its type is
-                // in the anchor table, not in the hero payload.
-                HeroRecord OldRecord()
+                var edge=Blank<dc.en.inter.Examinable>();edge._level=guest.curLevel;
+                Set(edge,1225304,"pointer");edge.__uid=1225304;edge.lastUniqId=3;guest.curLevel.entities.push(edge);
+                var id=PlayerId.Lan(Guid.NewGuid());guest.hero.focused=edge;
+                var record=NativeHero.Capture(id,guest);
+                Must(guest.hero.focused==edge && record.Fields.Body.Anchors.All(a=>a.Kind!="actor"),
+                    "personal capture anchored the Examinable or changed live focus");
+                NativeHero.Hydrate(record,cold);
+                Must(cold.hero.focused==null && cold.hero.cells==guest.hero.cells,"new capture cannot resume without its focus");
+            });
+            Row("B12-legacy-focus-and-required-actors",()=>{
+                var guest=Player(5);var cold=Player(2);LinkWorld(guest);LinkWorld(cold);
+                foreach(var g in new[]{guest,cold}){g.curLevel.map.id=Text("Ossuary");g.curLevel.map.seed=13;}
+                var edge=Blank<dc.en.inter.Examinable>();edge._level=guest.curLevel;
+                Set(edge,1225304,"pointer");edge.__uid=1225304;edge.lastUniqId=3;guest.curLevel.entities.push(edge);
+                HeroRecord OldRecord(bool hadFocus)
                 {
-                    var record=NativeHero.Capture(PlayerId.Lan(Guid.NewGuid()),guest);
-                    var body=record.Fields.Body;
-                    var links=body.Anchors.Select(a=>a.Uid==1225304?a with {Type=typeof(dc.en.inter.ItemDrop).FullName}:a).ToArray();
-                    return record with {Fields=record.Fields with {Body=body with {Anchors=links}}};
+                    legacyFocus=hadFocus?edge:null;
+                    try { return NativeHero.Capture(PlayerId.Lan(Guid.NewGuid()),guest); }
+                    finally { legacyFocus=null; }
                 }
-                NativeHero.Hydrate(OldRecord(),cold);
+                var legacy=OldRecord(true);var body=legacy.Fields.Body;
+                var actor=body.Anchors.Single(a=>a.Uid==edge.__uid);
+                Must(actor.Type==typeof(dc.en.inter.Examinable).FullName,"legacy fixture omitted the Examinable anchor");
+                NativeHero.Hydrate(legacy,cold);
                 Must(cold.hero.focused==null && cold.hero.cells==guest.hero.cells,"legacy focus not retired");
-                foreach(bool same in new[]{false,true})
+                var absentLevel=body.Anchors.Select(a=>a==actor?a with {Level="MissingFloor"}:a).ToArray();
+                NativeHero.Hydrate(legacy with {Fields=legacy.Fields with {Body=body with {Anchors=absentLevel}}},cold);
+                Must(cold.hero.focused==null,"legacy focus from an unloaded floor not retired");
+                var dropLinks=body.Anchors.Select(a=>a==actor?a with {Type=typeof(dc.en.inter.ItemDrop).FullName}:a).ToArray();
+                NativeHero.Hydrate(legacy with {Fields=legacy.Fields with {Body=body with {Anchors=dropLinks}}},cold);
+                Must(cold.hero.focused==null,"legacy floor pickup focus not retired");
+                guest.hero.parent=edge;
+                foreach(bool hadFocus in new[]{false,true})
                 {
-                    guest.hero.focused=same?edge:null;guest.hero.parent=edge;
-                    try{NativeHero.Hydrate(OldRecord(),cold);throw new Exception("missing required actor was accepted");}
+                    try{NativeHero.Hydrate(OldRecord(hadFocus),cold);throw new Exception("missing required actor was accepted");}
                     catch(InvalidDataException ex) when(ex.Message=="Missing hero world actor"){}
                 }
             });
@@ -1192,12 +1267,12 @@ public static partial class PairNativeFixture
             });
             foreach(bool ru in new[]{true,false})Row("5-version-dialog-"+(ru?"ru":"en"),()=>{
                 smokeRussian=ru;panel.Clear();buttons.Clear();
-                LobbySession.NotifyProtocolMismatch("TwinCells-0.5.0-beta.1",110,"TwinCells-0.5.1-beta.1",111,NetRole.Client);
+                LobbySession.NotifyProtocolMismatch("TwinCells-0.5.1-beta.1",111,"TwinCells-0.5.2-beta.1",112,NetRole.Client);
                 var q=(Dictionary<string,Action>)typeof(MainThreadPump).GetField("_coalescedMainThreadActions",All).GetValue(null);
                 q["ui:protocol-mismatch"]();
                 var text=panel.Cast<object>().Select(i=>(string)i.GetType().GetField("Text",All).GetValue(i));
-                Must(text.Contains(ru?"Другой игрок: TwinCells-0.5.0-beta.1 (протокол 110). Вы: TwinCells-0.5.1-beta.1 (протокол 111).":
-                    "Other player: TwinCells-0.5.0-beta.1 (protocol 110). You: TwinCells-0.5.1-beta.1 (protocol 111)."),"dialog detail wrong language or identity");
+                Must(text.Contains(ru?"Другой игрок: TwinCells-0.5.1-beta.1 (протокол 111). Вы: TwinCells-0.5.2-beta.1 (протокол 112).":
+                    "Other player: TwinCells-0.5.1-beta.1 (protocol 111). You: TwinCells-0.5.2-beta.1 (protocol 112)."),"dialog detail wrong language or identity");
             });
         }
         finally {PairMode.Leave();foreach(var p in Buffers)Marshal.FreeHGlobal(p);}

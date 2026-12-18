@@ -103,49 +103,49 @@
 19-SyncFixes	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::RunAuthoritativeClientDeathNow(dc.en.Mob)	no-row-yet	M3 (M3-apply-host-death): as part 16's row above (CSF 25 EliteBeforeNativeDeath, EliteAfterNativeDeath)
 19-SyncFixes	DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync::TryBeginCoordinatedTransition(NetNode,dc.Entity,dc.en.Hero)	no-row-yet	M4 (M4-exit-rendezvous): no P1 row starts a coordinated level-exit transition (legacy UI/LevelExitSync.cs:342, :414, :727: every player ready at the exit door; the rows change level through the probes); the other LevelExitSync patches of CSF advanced (EnsureReadyStateCache, RefreshActivePlayers, IsPlayerDownedForExit); R: not observable
 19-SyncFixes	NetNode::SendLineToSteamClientSafe(NetNode/SteamClientConnection,System.String,System.Nullable`1<Steamworks.EP2PSend>)	no-row-yet	M6 (M6-handshake-admission) on two PCs (M7): the audit pair runs on TCP, whose twin NetNode::SendLineToClientSafe (sub 1 of the same two CSF methods) advanced in every P1 row; the Steam P2P send needs a Steam session between two PCs (D-M1-24's two-PC rows)
-31-Difficulty	event:dc.en.Hook_Mob::initLife	env:TC_DIFFICULTY_DISABLE=1	legacy health control
-31-Difficulty	event:dc.en.Hook_Mob::initLife	role:host	authoritative HP only
-31-Difficulty	event:dc.en.Hook_Mob::initLife	profile:hp=1	neutral HP run
-31-Difficulty	event:dc.en.mob.boss.Hook_GardenerBoss::initGfx	env:TC_DIFFICULTY_DISABLE=1	legacy health control
-31-Difficulty	event:dc.en.mob.boss.Hook_GardenerBoss::initGfx	role:host	authoritative HP only
-31-Difficulty	event:dc.en.mob.boss.Hook_GardenerBoss::initGfx	profile:hp=1	neutral HP run
-31-Difficulty	event:dc.en.mob.boss.gardener.Hook_Mushroom::init	env:TC_DIFFICULTY_DISABLE=1	legacy health control
-31-Difficulty	event:dc.en.mob.boss.gardener.Hook_Mushroom::init	profile:hp=1	neutral HP run
-31-Difficulty	event:dc.tool.atk.atkSources.Hook_MobAttackSource::computeReduceMul	env:TC_DIFFICULTY_DISABLE=1	legacy health control
-31-Difficulty	event:dc.tool.atk.atkSources.Hook_MobAttackSource::computeReduceMul	profile:dmg=1	neutral damage run
-31-Difficulty	event:dc.en.Hook_Mob::init	env:TC_DIFFICULTY_DISABLE=1	legacy health control
-31-Difficulty	event:dc.en.Hook_Mob::init	role:host	authoritative HP only
-31-Difficulty	event:dc.en.Hook_Mob::init	profile:hp=1	neutral HP run
-31-Difficulty	event:dc.en.Hook_Mob::initSkills	env:TC_DIFFICULTY_DISABLE=1	legacy health control
-31-Difficulty	event:dc.en.Hook_Mob::initSkills	role:host	authoritative HP only
-31-Difficulty	event:dc.en.Hook_Mob::initSkills	profile:hp=1	neutral HP run
-31-Difficulty	event:dc.Hook_Entity::unserialize	env:TC_DIFFICULTY_DISABLE=1	legacy health control
-31-Difficulty	event:dc.Hook_Entity::unserialize	role:host	authoritative HP only
-31-Difficulty	event:dc.Hook_Entity::unserialize	profile:hp=1	neutral HP run
-31-Difficulty	event:dc.pr.Hook_Game::serialize	env:TC_DIFFICULTY_DISABLE=1	legacy health control
-31-Difficulty	event:dc.pr.Hook_Game::serialize	role:host	authoritative HP only
-31-Difficulty	event:dc.pr.Hook_Game::serialize	profile:hp=1	neutral HP run
-31-Difficulty	event:dc.pr.Hook_Game::unserialize	env:TC_DIFFICULTY_DISABLE=1	legacy health control
-31-Difficulty	event:dc.pr.Hook_Game::unserialize	role:host	authoritative HP only
-31-Difficulty	event:dc.pr.Hook_Game::unserialize	profile:hp=1	neutral HP run
-31-Difficulty	event:dc.tool.bossRush.Hook_BossRushMode::registerBoss	env:TC_DIFFICULTY_DISABLE=1	legacy health control
-31-Difficulty	event:dc.tool.bossRush.Hook_BossRushMode::registerBoss	role:host	authoritative HP only
-31-Difficulty	event:dc.tool.bossRush.Hook_BossRushMode::registerBoss	profile:hp=1	neutral HP run
-31-Difficulty	event:dc.en.mob.Hook_U28_VacuumCleaner::upgrade	env:TC_DIFFICULTY_DISABLE=1	legacy health control
-31-Difficulty	event:dc.en.mob.Hook_U28_VacuumCleaner::upgrade	role:host	authoritative HP only
-31-Difficulty	event:dc.en.mob.Hook_U28_VacuumCleaner::upgrade	profile:hp=1	neutral HP run
-31-Difficulty	event:dc.en.mob.Hook_Screamer::initSkills	env:TC_DIFFICULTY_DISABLE=1	legacy health control
-31-Difficulty	event:dc.en.mob.Hook_Screamer::initSkills	role:host	authoritative HP only
-31-Difficulty	event:dc.en.mob.Hook_Screamer::initSkills	profile:hp=1	neutral HP run
-31-Difficulty	event:dc.en.Hook_Mob::onTemporaryDeathRevive	env:TC_DIFFICULTY_DISABLE=1	legacy health control
-31-Difficulty	event:dc.en.Hook_Mob::onTemporaryDeathRevive	role:host	authoritative HP only
-31-Difficulty	event:dc.en.Hook_Mob::onTemporaryDeathRevive	profile:hp=1	neutral HP run
-31-Difficulty	event:dc.pr.infection.Hook_MobBecomesElite::onCompleteSpawnElite	env:TC_DIFFICULTY_DISABLE=1	legacy health control
-31-Difficulty	event:dc.pr.infection.Hook_MobBecomesElite::onCompleteSpawnElite	role:host	authoritative HP only
-31-Difficulty	event:dc.pr.infection.Hook_MobBecomesElite::onCompleteSpawnElite	profile:hp=1	neutral HP run
-31-Difficulty	event:dc.en.Hook__Mob::createSideKick	env:TC_DIFFICULTY_DISABLE=1	legacy health control
-31-Difficulty	event:dc.en.Hook__Mob::createSideKick	role:host	authoritative HP only
-31-Difficulty	event:dc.en.Hook__Mob::createSideKick	profile:hp=1	neutral HP run
+33-Difficulty	event:dc.en.Hook_Mob::initLife	env:TC_DIFFICULTY_DISABLE=1	legacy health control
+33-Difficulty	event:dc.en.Hook_Mob::initLife	role:host	authoritative HP only
+33-Difficulty	event:dc.en.Hook_Mob::initLife	profile:hp=1	neutral HP run
+33-Difficulty	event:dc.en.mob.boss.Hook_GardenerBoss::initGfx	env:TC_DIFFICULTY_DISABLE=1	legacy health control
+33-Difficulty	event:dc.en.mob.boss.Hook_GardenerBoss::initGfx	role:host	authoritative HP only
+33-Difficulty	event:dc.en.mob.boss.Hook_GardenerBoss::initGfx	profile:hp=1	neutral HP run
+33-Difficulty	event:dc.en.mob.boss.gardener.Hook_Mushroom::init	env:TC_DIFFICULTY_DISABLE=1	legacy health control
+33-Difficulty	event:dc.en.mob.boss.gardener.Hook_Mushroom::init	profile:hp=1	neutral HP run
+33-Difficulty	event:dc.tool.atk.atkSources.Hook_MobAttackSource::computeReduceMul	env:TC_DIFFICULTY_DISABLE=1	legacy health control
+33-Difficulty	event:dc.tool.atk.atkSources.Hook_MobAttackSource::computeReduceMul	profile:dmg=1	neutral damage run
+33-Difficulty	event:dc.en.Hook_Mob::init	env:TC_DIFFICULTY_DISABLE=1	legacy health control
+33-Difficulty	event:dc.en.Hook_Mob::init	role:host	authoritative HP only
+33-Difficulty	event:dc.en.Hook_Mob::init	profile:hp=1	neutral HP run
+33-Difficulty	event:dc.en.Hook_Mob::initSkills	env:TC_DIFFICULTY_DISABLE=1	legacy health control
+33-Difficulty	event:dc.en.Hook_Mob::initSkills	role:host	authoritative HP only
+33-Difficulty	event:dc.en.Hook_Mob::initSkills	profile:hp=1	neutral HP run
+33-Difficulty	event:dc.Hook_Entity::unserialize	env:TC_DIFFICULTY_DISABLE=1	legacy health control
+33-Difficulty	event:dc.Hook_Entity::unserialize	role:host	authoritative HP only
+33-Difficulty	event:dc.Hook_Entity::unserialize	profile:hp=1	neutral HP run
+33-Difficulty	event:dc.pr.Hook_Game::serialize	env:TC_DIFFICULTY_DISABLE=1	legacy health control
+33-Difficulty	event:dc.pr.Hook_Game::serialize	role:host	authoritative HP only
+33-Difficulty	event:dc.pr.Hook_Game::serialize	profile:hp=1	neutral HP run
+33-Difficulty	event:dc.pr.Hook_Game::unserialize	env:TC_DIFFICULTY_DISABLE=1	legacy health control
+33-Difficulty	event:dc.pr.Hook_Game::unserialize	role:host	authoritative HP only
+33-Difficulty	event:dc.pr.Hook_Game::unserialize	profile:hp=1	neutral HP run
+33-Difficulty	event:dc.tool.bossRush.Hook_BossRushMode::registerBoss	env:TC_DIFFICULTY_DISABLE=1	legacy health control
+33-Difficulty	event:dc.tool.bossRush.Hook_BossRushMode::registerBoss	role:host	authoritative HP only
+33-Difficulty	event:dc.tool.bossRush.Hook_BossRushMode::registerBoss	profile:hp=1	neutral HP run
+33-Difficulty	event:dc.en.mob.Hook_U28_VacuumCleaner::upgrade	env:TC_DIFFICULTY_DISABLE=1	legacy health control
+33-Difficulty	event:dc.en.mob.Hook_U28_VacuumCleaner::upgrade	role:host	authoritative HP only
+33-Difficulty	event:dc.en.mob.Hook_U28_VacuumCleaner::upgrade	profile:hp=1	neutral HP run
+33-Difficulty	event:dc.en.mob.Hook_Screamer::initSkills	env:TC_DIFFICULTY_DISABLE=1	legacy health control
+33-Difficulty	event:dc.en.mob.Hook_Screamer::initSkills	role:host	authoritative HP only
+33-Difficulty	event:dc.en.mob.Hook_Screamer::initSkills	profile:hp=1	neutral HP run
+33-Difficulty	event:dc.en.Hook_Mob::onTemporaryDeathRevive	env:TC_DIFFICULTY_DISABLE=1	legacy health control
+33-Difficulty	event:dc.en.Hook_Mob::onTemporaryDeathRevive	role:host	authoritative HP only
+33-Difficulty	event:dc.en.Hook_Mob::onTemporaryDeathRevive	profile:hp=1	neutral HP run
+33-Difficulty	event:dc.pr.infection.Hook_MobBecomesElite::onCompleteSpawnElite	env:TC_DIFFICULTY_DISABLE=1	legacy health control
+33-Difficulty	event:dc.pr.infection.Hook_MobBecomesElite::onCompleteSpawnElite	role:host	authoritative HP only
+33-Difficulty	event:dc.pr.infection.Hook_MobBecomesElite::onCompleteSpawnElite	profile:hp=1	neutral HP run
+33-Difficulty	event:dc.en.Hook__Mob::createSideKick	env:TC_DIFFICULTY_DISABLE=1	legacy health control
+33-Difficulty	event:dc.en.Hook__Mob::createSideKick	role:host	authoritative HP only
+33-Difficulty	event:dc.en.Hook__Mob::createSideKick	profile:hp=1	neutral HP run
 
 # M2 DualSense hooks postdate the archived M1 P1 counters. The master switch skips their installation.
 27-Pad	DeadCellsMultiplayerMod.ModEntry::EnterLocalFakeDeath(dc.en.Hero,NetNode)	post-p1	M2 DualSense target outside the archived M1 P1 schema
@@ -475,5 +475,13 @@
 27-Pad	event:dc.tool.skill.Hook_OldMobSkill::prepare	post-p1	M2 DualSense target outside the archived M1 P1 schema
 27-Pad	event:dc.tool.skill.Hook_OldMobSkill::prepare	env:TC_DUALSENSE_DISABLE=1	master feedback switch before subscription
 27-Pad	event:dc.en.Hook_Mob::queueAttack	env:TC_DUALSENSE_WARNINGS=0	wind-up warning subscription disabled by default
+
+# M2 PrisonStart guide
+31-CoopGuide	event:dc.pr.Hook_Level::attachSpecialEquipments	post-p1	guide hook outside the archived M1 P1 schema
+31-CoopGuide	event:dc.pr.Hook_Level::attachSpecialEquipments	env:TC_GUIDE_DISABLE=1	explicit guide switch-off
+31-CoopGuide	event:dc.cine.Hook__HomunculusAnal::__constructor__	post-p1	guide hook outside the archived M1 P1 schema
+31-CoopGuide	event:dc.cine.Hook__HomunculusAnal::__constructor__	env:TC_GUIDE_DISABLE=1	explicit guide switch-off
+31-CoopGuide	event:dc.cine.Hook_HomunculusAnal::onDispose	post-p1	guide hook outside the archived M1 P1 schema
+31-CoopGuide	event:dc.cine.Hook_HomunculusAnal::onDispose	env:TC_GUIDE_DISABLE=1	explicit guide switch-off
 27-Pad	event:dc.tool.skill.Hook_OldMobSkill::prepareOnOwnerTarget	env:TC_DUALSENSE_WARNINGS=0	wind-up warning subscription disabled by default
 27-Pad	event:dc.tool.skill.Hook_OldMobSkill::prepare	env:TC_DUALSENSE_WARNINGS=0	wind-up warning subscription disabled by default

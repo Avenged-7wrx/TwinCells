@@ -325,7 +325,8 @@ namespace TwinCells.Tests.Offline
                 TestContext.True(!FaultGate.ArmQa(null), "ArmQa(null) disarms");
                 a.Ok();
                 // defence in depth: ArmQa itself requires the probe flag, even for a snapshot that carries a gate fault
-                var modules = Enumerable.Range(1, 30).Select(r => SwitchTable.Read(n => null).Module(r)).ToArray();
+                var switches = SwitchTable.Read(n => null);
+                var modules = Enumerable.Range(1, ModuleTable.Count).Select(switches.Module).ToArray();
                 var noProbe = new SwitchSnapshot(modules, null, false, false, null, new QaFault("CoopPartyHud", 28, QaFaultKind.Gate, "CoopPartyHudRules.Gate"), null, new List<string>());
                 TestContext.True(!FaultGate.ArmQa(noProbe), "a gate fault without the probe flag is not armed");
                 a.Ok();

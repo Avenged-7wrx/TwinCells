@@ -188,7 +188,7 @@ namespace ModCore.Modules
 
 namespace TwinCells.Platform
 {
-    internal enum ModuleId { Difficulty = 31 }
+    internal enum ModuleId { Difficulty = 33 }
     internal sealed class SwitchSnapshot { public bool DifficultyOff, Probe; }
     internal static class ModuleHost { public static SwitchSnapshot? ActiveSwitches = new(); }
     internal sealed record FaultPolicy(string Name, int Threshold, int Consecutive);

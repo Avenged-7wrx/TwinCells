@@ -76,6 +76,19 @@ public sealed partial class CoopSyncFixes : IOnFrameUpdate
         state=WorldJoins.GetValue(net,_=>new WorldJoin {Started=Environment.TickCount64});
         return !state.Complete;
     }
+
+    // The local guide must still recognize a late join after its one-use lobby
+    // spawn flag has been consumed. An ordinary branch activation is not a join.
+    internal static bool BlocksPrisonStartGuide(NetNode net, DeadCellsMultiplayerMod.PortableCore.RunLaunchDescriptor? launch)
+    {
+        if (net.IsHost || !ClientConnections.TryGetValue(net, out var context))
+            return false;
+        if (context.LateJoin && (launch == null || context.Matches(launch)))
+            return true;
+        return WorldJoins.TryGetValue(net, out var world) && TwinCells.CoopGuide.CoopGuideRules.BlocksWorldJoin(
+            !world.ActivationOnly && (launch == null || ActivationRunMatches(world, context, launch)), world.Complete, world.Routed);
+    }
+
     private static bool WaitForWorldSnapshot(ref bool __result)
     {
         if(!PendingWorld(ModEntry._net,out var state) || state.ActivationOnly || state.Header!=null && state.Graph!=null && state.Manifest!=null)return true;

@@ -122,18 +122,19 @@
         {
           "in": "suite",
           "path": "05-DownedAnchor/DownedAnchorChecks.cs",
-          "sha256": "55515F0545B7BF0FBF3B5A8732F8C85850D612BFB2BB952F9C85535E9CEDE71A",
+          "sha256": "8B1D8B85282A2239FC5968ED01C08291724D45EB79AC1C84E56736DCC778C9F2",
           "to": "DownedAnchorChecks.cs",
           "from": "CoopDownedAnchorFix/DownedAnchorChecks.cs",
           "alpha2Sha256": "55515F0545B7BF0FBF3B5A8732F8C85850D612BFB2BB952F9C85535E9CEDE71A",
-          "copy": "exact"
+          "copy": "derived",
+          "note": "B12-KNOWN-FIX1 covers connected recovery, hazard footprints and the history boundaries."
         },
         {
           "in": "repo",
           "path": "parts/05-DownedAnchor/DownedAnchorRules.cs",
-          "sha256": "ABDDEF9F889C3C6504B84DCE37094F467383B071D353AEC4AFC35F66C9A71559",
+          "sha256": "8A1EB6DA5B943205D901441AE09369973EB062626901580535C047D727F4D793",
           "to": "DownedAnchorRules.cs",
-          "note": "M1 B5b: re-pointed from src:CoopDownedAnchorFix/DownedAnchorRules.cs (EB8EE530...) to the ported part; the file is SRC's text unchanged (parts/order.tsv class unchanged), pinned in its CRLF checkout form (.gitattributes eol=crlf)"
+          "note": "The G9 rules suite compiles the ported part. This pin uses the CRLF checkout bytes."
         }
       ],
       "run": {
@@ -142,9 +143,9 @@
       },
       "expect": {
         "exit": 0,
-        "checks": 42,
+        "checks": 51,
         "lines": [
-          "RESULT: PASS 42/42"
+          "RESULT: PASS 51/51"
         ]
       }
     },
@@ -1320,6 +1321,98 @@
       "note": "the driver plants its 18 rules mutants itself"
     },
     {
+      "id": "rules.CoopGuide",
+      "kind": "rules",
+      "part": 31,
+      "module": "CoopGuide",
+      "files": [
+        {
+          "in": "suite",
+          "path": "31-CoopGuide/Test-Managed.ps1",
+          "sha256": "36606BCF25EA40E66F8D76F9CDF9E41778C11AB06EDF90AA1B528FA735881A2C",
+          "to": "Test-Managed.ps1"
+        },
+        {
+          "in": "suite",
+          "path": "31-CoopGuide/CoopGuideChecks.cs",
+          "sha256": "E9399E60249E64F2C2EC858DA2558DF7082DBFC147AF3BB829ABC9C7372FB510",
+          "to": "CoopGuideChecks.cs"
+        },
+        {
+          "in": "repo",
+          "path": "parts/31-CoopGuide/CoopGuide.cs",
+          "sha256": "BAD8DBCEDF31436180C90B380947A08884AA85E456551744396D48E7153FC5C5",
+          "to": "source/CoopGuide.cs"
+        },
+        {
+          "in": "repo",
+          "path": "parts/31-CoopGuide/CoopGuideRules.cs",
+          "sha256": "ED68D3EFD9F15F51DC488DDEE4955AF20DF86AFEA1A0E8D87FCB7D3291D7B72D",
+          "to": "source/CoopGuideRules.cs"
+        },
+        {
+          "in": "repo",
+          "path": "parts/31-CoopGuide/CoopGuidePlacement.cs",
+          "sha256": "C6B34343620BFFEB5DFA1C701949BA87AFD08DF73F0993D354F573B5AC5B186A",
+          "to": "source/CoopGuidePlacement.cs"
+        },
+        {
+          "in": "repo",
+          "path": "src/Modes/SharedLoot/Rules/LootMode.cs",
+          "sha256": "489CABB4C22B212827F5E679B7791F8DF7CC21083BB6A12AC6771FA5197666B7",
+          "to": "source/LootMode.cs"
+        },
+        {
+          "in": "repo",
+          "path": "src/Compat/PeerCompat.cs",
+          "sha256": "55865218128A4F8DB4699888C3E7626CCC0F91959C13F65767CDC405B0C561F1",
+          "to": "source/PeerCompat.cs"
+        },
+        {
+          "in": "repo",
+          "path": "src/Compat/LegacyNames.cs",
+          "sha256": "3DB8BAA33E58E0D43D63C0E4F9479AD9ECEFD0E1682E1B99FDD3B083EA627963",
+          "to": "source/LegacyNames.cs"
+        },
+        {
+          "in": "repo",
+          "path": "src/Identity/Product.cs",
+          "sha256": "124066A3568B99132937AA54663AF95CDB40E3CDDF0D3727C79EA8DDDDD07D4F",
+          "to": "source/Product.cs"
+        },
+        {
+          "in": "repo",
+          "path": "src/Story/StoryContract.cs",
+          "sha256": "9FC7BA450B41E1D76824CCC6D97007F63FD4C4C4984CDA0EB773CF79C826061E",
+          "to": "source/StoryContract.cs"
+        },
+        {
+          "in": "repo",
+          "path": "src/Story/StoryRoutes.cs",
+          "sha256": "0F4551D39C113FCB86090D0AF65107F511501D30E878B8B658804962F3668D84",
+          "to": "source/StoryRoutes.cs"
+        },
+        {
+          "in": "repo",
+          "path": "src/Story/StoryWire.cs",
+          "sha256": "D27A87620AF053747126520175FED4AE3A0CDACEE818F2086B9964A5ADE2E6AD",
+          "to": "source/StoryWire.cs"
+        }
+      ],
+      "run": {
+        "script": "Test-Managed.ps1",
+        "args": []
+      },
+      "expect": {
+        "exit": 0,
+        "checks": 156,
+        "lines": [
+          "RESULT: PASS 156/156"
+        ]
+      },
+      "note": "CoopGuide rules, native placement with simulated room queries, M3A persistence decisions and the typed NPC constructor source check, with no Alpha2 inputs."
+    },
+    {
       "id": "platform",
       "kind": "platform",
       "assembly": "TwinCells.Tests.Platform",
@@ -1333,7 +1426,7 @@
         {
           "in": "repo",
           "path": "tests/offline/platform/FaultGateTests.cs",
-          "sha256": "EB2722E690BD2CE38FBD4098924760D0C46098AA55C8871EBF4A99CB5E7CF903"
+          "sha256": "0483A1D6C36298C7F9F9C2BAA920EFBF95F5741403E66213F362BAC24CBEFB07"
         },
         {
           "in": "repo",
@@ -1343,7 +1436,7 @@
         {
           "in": "repo",
           "path": "tests/offline/platform/LastStepTests.cs",
-          "sha256": "79D3E645B0747209B56D3731C7E579B3122706FF64C505266D85FB4A652398F5"
+          "sha256": "DD8D7816D1DBC5DFB751FFCAC147E6BA80055FA7CF4DE3E6E6911AC2A6895987"
         },
         {
           "in": "repo",
@@ -1359,7 +1452,7 @@
         {
           "in": "repo",
           "path": "tests/offline/platform/ModuleTableTests.cs",
-          "sha256": "775839C8283823ADC4B4426FD793BCF988E415798F55E160AA15381F5A17C296"
+          "sha256": "CB7258A396EFFE4FAB128082BAC7ED1AE3463EA72CCCCF2B368612932917D100"
         },
         {
           "in": "repo",
@@ -1369,7 +1462,7 @@
         {
           "in": "repo",
           "path": "tests/offline/platform/SwitchTableTests.cs",
-          "sha256": "29054261950640079C309309FACD2BBAFB8718F882A4D06EF79981FCEB692A36",
+          "sha256": "B002B351D9F52A98E682113570FDE3E8E05A890208FE02810806973AFC44ED3A",
           "note": "M2 BETA1 B4: TestSharedLootBetaSwitch and TestSharedLootSurvivesLauncherStrip replace the QA switch test (Shared Loot offered by default, the kill switch TC_SHARED_LOOT_DISABLE, the retired TC_QA_SHARED_LOOT, the 1.0.2 launcher's strip rule); 69 tests in all; M2 B11 GC: the Describe() counts gain the inner switch COOP_FRAME_GCROOT_DISABLE of row 7 (inner=110)"
         },
         {
@@ -1410,8 +1503,8 @@
         "method": "Run"
       },
       "expect": {
-        "total": 70,
-        "pass": 70,
+        "total": 72,
+        "pass": 72,
         "fail": 0,
         "skip": 0
       }
@@ -3145,11 +3238,11 @@
         {
           "in": "suite",
           "path": "19-SyncFixes/ElevatorRideChecks.cs",
-          "sha256": "56C1231472F1DCB7206138ED18BE7CBCBAFF51F81C432E5A379565BE435A3CB2",
+          "sha256": "6673BAAE9400F87AD8AAAB014620D3B6657DA42756683612A6332D82246AB1A7",
           "from": "CoopSyncFixes/ElevatorRideChecks.cs",
           "alpha2Sha256": "C8469F7661B60EC83820917DBC6C09B6918435A6991573F4CD565592A1259EDA",
           "copy": "derived",
-          "note": "M1 B10a-cont: without the pin section (migration design 4.1 row B10; M1 deletes CoopSyncFixesElevatorRide.Pins and PinMatches, port review 6 P2): the pins group (24 checks) and the 7 checks pin matches the loaded base assembly are comment lines, the glue checks of InitializeElevatorRide and InitializeElevatorProtocol no longer expect a PinMatches call (names unchanged); Check also writes a named PASS/FAIL line into Results; every other check is unchanged (193 -> 162). NET batch 2 adds host STATE scheduling and m2-int wire-byte comparisons."
+          "note": "M1 B10a-cont: without the pin section (migration design 4.1 row B10; M1 deletes CoopSyncFixesElevatorRide.Pins and PinMatches, port review 6 P2): the pins group (24 checks) and the 7 checks pin matches the loaded base assembly are comment lines, the glue checks of InitializeElevatorRide and InitializeElevatorProtocol no longer expect a PinMatches call (names unchanged); Check also writes a named PASS/FAIL line into Results; every other check is unchanged (193 -> 162). NET batch 2 adds host STATE scheduling and m2-int wire-byte comparisons. B12-KNOWN adds lift draw-height cadence, reset and wiring checks."
         },
         {
           "in": "suite",
@@ -3219,8 +3312,8 @@
         {
           "mode": "elevator",
           "expect": {
-            "total": 219,
-            "pass": 219,
+            "total": 233,
+            "pass": 233,
             "fail": 0,
             "skip": 0
           }

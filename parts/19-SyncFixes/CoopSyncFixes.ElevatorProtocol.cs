@@ -175,6 +175,7 @@ public sealed partial class CoopSyncFixes
         // Host view of this client's last RIDE report and of its presentation episode (U11).
         public string RideTrack;public bool RideOn,RidePresenting;public double RideOffset,RideMaxCorrection;
         public long RideAt,LastRide,RideLastMoving,RidePinned,RideStartedAt,RideMaxAge,RideMaxHold;
+        public CoopSyncFixesElevatorRide.DrawHeight RideDrawHeight;
     }
     sealed class ElevatorSession
     {

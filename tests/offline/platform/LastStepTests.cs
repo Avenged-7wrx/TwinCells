@@ -97,7 +97,8 @@ namespace TwinCells.Tests.Offline
         {
             WithRecorder((sleeps, _) =>
             {
-                var modules = Enumerable.Range(1, 30).Select(r => SwitchTable.Read(n => null).Module(r)).ToArray();
+                var switches = SwitchTable.Read(n => null);
+                var modules = Enumerable.Range(1, ModuleTable.Count).Select(switches.Module).ToArray();
                 var noProbe = new SwitchSnapshot(modules, null, false, false, null, null, new QaStall("p2.select.enter", 5), new List<string>());
                 TestContext.True(!LastStep.Arm(noProbe), "a stall without the probe flag is not armed");
                 LastStep.Enter("p2.select.enter");

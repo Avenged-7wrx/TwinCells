@@ -25,7 +25,7 @@
 //   * M2 BETA1 B4: Shared Loot is a player beta. The PAIR host may offer it unless TC_SHARED_LOOT_DISABLE=1 (the kill
 //     switch; any other value is reported in a note) or all modules are off. It never depends on COOP_PROBE.
 // Gate G11 reads the table through Describe() (the reading contract in build/gates/G11.ps1): one line per name,
-// "<kind>\t<row>\t<NAME>", kind canonical|alias|inner|innerPrefix|qa|internal|retired, row 1..30, 'all' or '-'.
+// "<kind>\t<row>\t<NAME>", kind canonical|alias|inner|innerPrefix|qa|internal|retired, row 1..31, 'all' or '-'.
 // A name that several parts read (COOP_SYNC_DISABLE_COLORS: parts 7, 10, 19; COOP_SYNC_DISABLE_BRANCHES: parts 19, 20) is
 // declared once, as an inner name of the part that owns its family (19); the other parts list it in Reads.
 // Ten Alpha2 part names are guarded names of gate G6 (src/Compat/LegacyNames.cs GuardedMods); their literals in this file
@@ -56,7 +56,7 @@ namespace TwinCells.Platform
             Internal = Array.AsReadOnly(internals);
         }
 
-        /// <summary>1..30, parts.json order (the folder number parts/NN-ModuleId).</summary>
+        /// <summary>1..31, module table order (the folder number parts/NN-ModuleId).</summary>
         public int Number { get; }
 
         /// <summary>The folder name after NN- (migration design table 1.2).</summary>
@@ -206,7 +206,7 @@ namespace TwinCells.Platform
         /// VERSION note and each QA switch (armed or ignored), in a fixed order.</summary>
         public IReadOnlyList<string> Notes { get; }
 
-        /// <summary>The switch state of module row 1..30.</summary>
+        /// <summary>The switch state of module row 1..31.</summary>
         public ModuleSwitch Module(int row)
         {
             if (row < 1 || row > _modules.Length)
@@ -247,7 +247,7 @@ namespace TwinCells.Platform
         public const string CountersOffName = "TC_PATCH_COUNTERS_DISABLE";
         public const string DifficultyOffName = "TC_DIFFICULTY_DISABLE";
         public const string SharedLootOffName = "TC_SHARED_LOOT_DISABLE";
-        internal const string DifficultyFolder = "31-Difficulty";
+        internal const string DifficultyFolder = "33-Difficulty";
         public const string VersionRemovedName = "COOP_LOBBY_VERSION_DISABLE";
         public const string SteamInviteNonceName = "COOP_STEAM_INVITE_NONCE";
 
@@ -266,7 +266,7 @@ namespace TwinCells.Platform
 
         private static readonly SwitchRow[] RowArray = BuildRows();
 
-        /// <summary>The 30 module rows, parts.json order (Rows[n - 1].Number == n).</summary>
+        /// <summary>The 31 module rows, parts.json order (Rows[n - 1].Number == n).</summary>
         public static IReadOnlyList<SwitchRow> Rows { get; } = Array.AsReadOnly(RowArray);
 
         public static IReadOnlyList<string> Retired { get; } = Array.AsReadOnly(RetiredNames);
@@ -361,6 +361,7 @@ namespace TwinCells.Platform
                 A("COOP_REVIVE_COST_DISABLE"), None, None, None),
             new SwitchRow(30, "TransitionGate", "CoopTransitionGate", "TC_TRANSITION_GATE_DISABLE", A("COOP_PACK_TRANSITION_GATE_DISABLE"),
                 A("COOP_TRANSITION_GATE_DISABLE"), None, None, None),
+            new SwitchRow(31, "CoopGuide", "CoopGuide", "TC_GUIDE_DISABLE", None, None, None, None, None),
         };
 
         /// <summary>The row whose Alpha2 part name is <paramref name="part"/> (ordinal), or null.</summary>
@@ -416,8 +417,8 @@ namespace TwinCells.Platform
         /// <summary>Reads the process environment once (ModuleHost, B3).</summary>
         public static SwitchSnapshot ReadProcess() => Read(Environment.GetEnvironmentVariable);
 
-        /// <summary>Reads every install-time name through <paramref name="env"/> (null or empty = unset) and resolves the
-        /// module switches, the global switch, the QA switches and the notes. Never throws for any value.</summary>
+        /// <summary>Reads every install-time name through <paramref name="env"/> and resolves the module switches,
+        /// the global switch, the QA switches and the notes. Empty values are treated as unset for all switches. Never throws for any value.</summary>
         public static SwitchSnapshot Read(Func<string, string?> env) => Read(env, null);
 
         /// <summary>M1 B3b (gap G2-B3-2): as <see cref="Read(Func{string, string})"/>; <paramref name="qaFaultFits"/>
@@ -425,7 +426,10 @@ namespace TwinCells.Platform
         /// events: @frame only for a frame row, @gameinit only for the game-init row). A value that does not fit is not
         /// armed and gets the note "TC_QA_FAULT=&lt;v&gt; ignored: &lt;Part&gt; has no frame forwarding" (or "... has no
         /// game-init event").</summary>
-        public static SwitchSnapshot Read(Func<string, string?> env, Func<int, QaFaultKind, bool>? qaFaultFits)
+        public static SwitchSnapshot Read(Func<string, string?> env, Func<int, QaFaultKind, bool>? qaFaultFits) =>
+            Read(env, qaFaultFits, includeGuide: true);
+
+        internal static SwitchSnapshot Read(Func<string, string?> env, Func<int, QaFaultKind, bool>? qaFaultFits, bool includeGuide)
         {
             if (env == null)
                 throw new ArgumentNullException(nameof(env));
@@ -476,10 +480,12 @@ namespace TwinCells.Platform
             if (counters != null && !countersOff)
                 notes.Add(CountersOffName + "=" + Show(counters) + " ignored: only the value 1 switches the patch counters off");
 
+            string? guideUnlisted = includeGuide ? null : "CoopGuide is not listed for this run";
+
             // QA (D-M1-10): only with COOP_PROBE=1
             bool probe = Get(ProbeName) == On;
-            var failAfter = ReadFailAfter(Get(QaFailAfterName), Get(QaFailAfterAlias), probe, notes);
-            var fault = ReadFault(Get(QaFaultName), probe, qaFaultFits, notes);
+            var failAfter = ReadFailAfter(Get(QaFailAfterName), Get(QaFailAfterAlias), probe, guideUnlisted, notes);
+            var fault = ReadFault(Get(QaFaultName), probe, qaFaultFits, guideUnlisted, notes);
             var stall = ReadStall(Get(QaStallName), probe, notes);
 
             // Shared Loot (M2 BETA1 B4): on by default, off with the kill switch or with all modules; never tied to COOP_PROBE
@@ -507,7 +513,7 @@ namespace TwinCells.Platform
         private static string ProbeOff(string name, string value) =>
             name + "=" + Show(value) + " ignored: COOP_PROBE is not 1 (QA switches act only in QA runs)";
 
-        private static QaFailAfter? ReadFailAfter(string? canonical, string? alias, bool probe, List<string> notes)
+        private static QaFailAfter? ReadFailAfter(string? canonical, string? alias, bool probe, string? guideUnlisted, List<string> notes)
         {
             if (canonical == null && alias == null)
                 return null;
@@ -528,12 +534,17 @@ namespace TwinCells.Platform
                 notes.Add(name + "=" + Show(value) + " ignored: no module part has this name");
                 return null;
             }
+            if (row.Number == (int)ModuleId.CoopGuide && guideUnlisted != null)
+            {
+                notes.Add(name + "=" + Show(value) + " ignored: " + guideUnlisted);
+                return null;
+            }
 
             notes.Add("QA armed: " + name + "=" + value + (name == QaFailAfterAlias ? " (alias of " + QaFailAfterName + ")" : string.Empty));
             return new QaFailAfter(name, row.Part, row.Number);
         }
 
-        private static QaFault? ReadFault(string? value, bool probe, Func<int, QaFaultKind, bool>? fits, List<string> notes)
+        private static QaFault? ReadFault(string? value, bool probe, Func<int, QaFaultKind, bool>? fits, string? guideUnlisted, List<string> notes)
         {
             if (value == null)
                 return null;
@@ -564,6 +575,11 @@ namespace TwinCells.Platform
             if (fault == null)
             {
                 notes.Add(QaFaultName + "=" + Show(value) + " ignored: expected <Part>@frame, <Part>@gameinit or <Part>@gate:<gate> with a module part name");
+                return null;
+            }
+            if (fault.Row == (int)ModuleId.CoopGuide && guideUnlisted != null)
+            {
+                notes.Add(QaFaultName + "=" + Show(value) + " ignored: " + guideUnlisted);
                 return null;
             }
 

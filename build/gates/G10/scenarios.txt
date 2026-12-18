@@ -10,7 +10,9 @@
 # (the not-built line, no production row is unbuilt any more) = 183.
 # M1 B11b: + csf-rollback-ticket (gap G10-B11-1: CoopSyncFixes' AfterRollback reset and TryGetClientTicket on the real part) = 184.
 # M1 B12a: + not-built-row-switched-off (gap G11-B12-7: pre-pass rule 3, a switched-off row is Off before it is NotBuilt) = 185.
+# Beta 1.2 CoopGuide: default install and kill switch, plus per-row switch and fail-after scenarios.
 order
+guide-default-switch
 switch-CoopCorpseRotationFix-TC_CORPSE_ROTATION_DISABLE
 switch-CoopCorpseRotationFix-COOP_CORPSE_ROTATION_DISABLE
 switch-CoopCorpseRotationFix-COOP_PACK_CORPSE_ROTATION_DISABLE
@@ -74,6 +76,7 @@ switch-CoopReviveCostFix-TC_REVIVE_COST_DISABLE
 switch-CoopReviveCostFix-COOP_PACK_REVIVE_COST_DISABLE
 switch-CoopTransitionGate-TC_TRANSITION_GATE_DISABLE
 switch-CoopTransitionGate-COOP_PACK_TRANSITION_GATE_DISABLE
+switch-CoopGuide-TC_GUIDE_DISABLE
 all-off-TC_MODULES_DISABLE
 all-off-COOP_PACK_DISABLE
 switch-values
@@ -120,6 +123,7 @@ fault-CoopPadFix
 fault-CoopPartyHud
 fault-CoopReviveCostFix
 fault-CoopTransitionGate
+fault-CoopGuide
 fault-alias
 fault-no-probe
 gate-consecutive

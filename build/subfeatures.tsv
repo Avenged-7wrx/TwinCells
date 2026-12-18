@@ -333,21 +333,21 @@
 20-Opt	parts	OptClient::AfterPreUpdate	client	the finalizer on the same target: judges a sampled call's probe (SRC OptClient.cs:109, 143-146)
 20-Opt	parts	OptMinimap::BeforeTrack	minimap	the prefix (First) on ModEntry.Hook_MiniMap_track: bumps the tracker counter of the negative memo (SRC OptMinimap.cs:130, 268)
 20-Opt	parts	OptMinimap::BeforePostUpdate	minimap	the prefix (Last) on Minimapreveal.Hook_MiniMap_postUpdate: the marker loop without the per-tracker dynamic scan (SRC OptMinimap.cs:132, 273-291)
-31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::OnMobLifeInitialized	preset-hp	absolute rewrites after vanilla initLife
-31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::OnMobInitialized	preset-hp	initial health after construction and team assignment
-31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::OnMobSkillsInitialized	preset-hp	clone skill reads native baseline before it splits
-31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::AroundGardenerInitGfx	preset-hp	Gardener maximum derived from its vanilla baseline
-31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::WriteWorldHealth	preset-hp	snapshot host baselines for this world
-31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::ReadWorldHealth	preset-hp	reconcile saved health after world load
-31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::AfterEntityUnserialize	preset-hp	preserve saved effective HP
-31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::AroundBossRushRegister	preset-hp	Boss Rush modifier reads native baseline
-31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::AroundVacuumUpgrade	preset-hp	Vacuum upgrade reads native baseline
-31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::AfterScreamerInitSkills	preset-hp	bind Screamer promotion to its native baseline
-31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::AroundMobRevive	preset-hp	temporary death revive reads native baseline
-31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::AroundInfectionSpawn	preset-hp	scale the infected elite after its last initialization
-31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::AroundCreateSidekick	preset-hp	wait for sidekick ownership and final team
-31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::OnMushroomInitialized	preset-hp	matching summon health on both peers
-31-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::ScaleDamage	preset-damage	local hero enemy damage on Hard
+33-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::OnMobLifeInitialized	preset-hp	absolute rewrites after vanilla initLife
+33-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::OnMobInitialized	preset-hp	initial health after construction and team assignment
+33-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::OnMobSkillsInitialized	preset-hp	clone skill reads native baseline before it splits
+33-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::AroundGardenerInitGfx	preset-hp	Gardener maximum derived from its vanilla baseline
+33-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::WriteWorldHealth	preset-hp	snapshot host baselines for this world
+33-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::ReadWorldHealth	preset-hp	reconcile saved health after world load
+33-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::AfterEntityUnserialize	preset-hp	preserve saved effective HP
+33-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::AroundBossRushRegister	preset-hp	Boss Rush modifier reads native baseline
+33-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::AroundVacuumUpgrade	preset-hp	Vacuum upgrade reads native baseline
+33-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::AfterScreamerInitSkills	preset-hp	bind Screamer promotion to its native baseline
+33-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::AroundMobRevive	preset-hp	temporary death revive reads native baseline
+33-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::AroundInfectionSpawn	preset-hp	scale the infected elite after its last initialization
+33-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::AroundCreateSidekick	preset-hp	wait for sidekick ownership and final team
+33-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::OnMushroomInitialized	preset-hp	matching summon health on both peers
+33-Difficulty	parts	TwinCells.Difficulty.CoopDifficultyHooks::ScaleDamage	preset-damage	local hero enemy damage on Hard
 
 # M2 DualSense: new part 27 feedback hooks.
 27-Pad	parts	DualSenseHooks::AfterControllerConfig	dualsense-bindings	M2 DualSense Hook_Options.configController
@@ -513,3 +513,8 @@
 27-Pad	parts	DualSenseHooks::ObserveQueuedAttack	dualsense-vibration	Local feedback at dc.en.Hook_Mob.queueAttack
 27-Pad	parts	DualSenseHooks::AroundAimedAttack	dualsense-vibration	Local feedback at dc.tool.skill.Hook_OldMobSkill.prepareOnOwnerTarget
 27-Pad	parts	DualSenseHooks::AfterWindup	dualsense-vibration	Local feedback at dc.tool.skill.Hook_OldMobSkill.prepare
+
+# M2 PrisonStart guide
+31-CoopGuide	parts	TwinCells.CoopGuide.CoopGuidePart::AroundStartLevel	coop-guide	Scope the native start-room equipment attach
+31-CoopGuide	parts	TwinCells.CoopGuide.CoopGuidePart::AfterIntro	coop-guide	Arm the matching first-body intro
+31-CoopGuide	parts	TwinCells.CoopGuide.CoopGuidePart::AfterIntroDispose	coop-guide	Release the completed intro to the readiness check

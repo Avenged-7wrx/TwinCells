@@ -234,18 +234,19 @@ function Test-MixedBuildRefusal([bool]$steam) {
     # Protocol 19 has its own legacy notice for both the original mod and Alpha2.
     $shown = $nodeType.GetField('_peerRefusalShown', $instance)
     # Every earlier Twin Cells revision with the build it advertises: 100-106 the branch builds, 107 INT8 fix 2 and the
-    # public Alpha 4 (f406116), 108 INT8 merge 5 (c76d48c) plain and with the story preview; then this build's own story
-    # preview (TC_STORY_PREVIEW=1: the same protocol, another build). Each is refused by the host and by the guest.
+    # public Alpha 4 (f406116), 108 INT8 merge 5 (c76d48c), and the previous betas. The matrix includes story previews
+    # and crossed version/protocol pairs. Each is refused by the host and by the guest.
     $rows = @('110|TwinCells-0.5.0-beta.1', '19|0.8.91', '19|0.8.91+TwinCells-Alpha2') + @(100..106 | ForEach-Object { "$_|TwinCells-0.3.0-alpha.$($_ - 100)" }) + @(
         '107|TwinCells-0.3.0-alpha.7', '107|TwinCells-0.4.0-alpha', '108|TwinCells-0.4.0-alpha',
         '108|TwinCells-0.4.0-alpha+story1r5', '109|TwinCells-0.5.0-beta.1', '109|TwinCells-0.5.0-beta.1+story1r5',
         '110|TwinCells-0.5.0-beta.1+story1r5',
         '110|TwinCells-0.5.1-beta.1', '111|TwinCells-0.5.0-beta.1',
-        '111|TwinCells-0.3.0-alpha.7', '111|TwinCells-0.5.1-beta.1+story1r5')
-    Assert-Value ($rows.Count -eq 21) 'expected 21 mismatched identities'
+        '111|TwinCells-0.3.0-alpha.7', '111|TwinCells-0.5.1-beta.1', '111|TwinCells-0.5.1-beta.1+story1r5',
+        '111|TwinCells-0.5.2-beta.1', '112|TwinCells-0.5.1-beta.1', '112|TwinCells-0.5.2-beta.1+story1r5')
+    Assert-Value ($rows.Count -eq 25 -and $version -eq 112) 'expected 25 mismatched identities against protocol 112'
     foreach ($row in $rows) {
         $protocol = $row.Substring(0, $row.IndexOf('|'))
-        $notice = if ($protocol -eq '19') { 'Both players need Twin Cells 0.5.1-beta.1.' }
+        $notice = if ($protocol -eq '19') { 'Both players need Twin Cells 0.5.2-beta.1.' }
                   else { 'Both players need the same Twin Cells build.' }
         $identity = if ($row -eq '19|0.8.91') { $row } else { "$row+csf1.3a+csfcine1+csfelev1+csfelev2" }
         $server = New-TestServer

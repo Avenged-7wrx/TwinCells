@@ -43,8 +43,8 @@ namespace TwinCells.Platform
     {
         private static int s_exitHooked;
 
-        /// <summary>ModEntry.Initialize, right after StartupGate.Run succeeded (D-M1-01): installs the 30 modules in
-        /// parts.json order. Once per process; never throws.</summary>
+        /// <summary>ModEntry.Initialize, right after StartupGate.Run succeeded (D-M1-01): installs the modules in
+        /// table order, including CoopGuide. Once per process; never throws.</summary>
         public static void Install(ModBase entry)
         {
             ILogger? logger = null;

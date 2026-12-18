@@ -41,6 +41,7 @@ namespace TwinCells.Tests.Parts.G10
         public static IEnumerable<(string Id, Action<Sc> Body)> All()
         {
             yield return ("order", Order);
+            yield return ("guide-default-switch", GuideDefaultSwitch);
             foreach (var r in SwitchTable.Rows)
             {
                 var row = r;
@@ -260,7 +261,7 @@ namespace TwinCells.Tests.Parts.G10
             sc.Env[SwitchTable.DifficultyOffName] = "1";
             sc.Install(19);
             sc.True(CoopDifficultyHooks.UseLegacyHp, "difficulty kill switch selects the player-count HP control");
-            sc.Equal(0, HookHub.InstallLines().Count(l => l.StartsWith("31\t", StringComparison.Ordinal)), "no difficulty hooks in a control process");
+            sc.Equal(0, HookHub.InstallLines().Count(l => l.StartsWith(((int)ModuleId.Difficulty).ToString() + "\t", StringComparison.Ordinal)), "no difficulty hooks in a control process");
         }
 
         private static void DifficultyHookFault(Sc sc)
@@ -361,7 +362,7 @@ namespace TwinCells.Tests.Parts.G10
             sc.Equal(2L, LastStep.Current.Seq, "no mark after the rollback");
         }
 
-        private static readonly int[] FrameRows = { 18, 19, 21, 22, 27 };
+        private static readonly int[] FrameRows = { 18, 19, 21, 22, 27, 31 };
 
         private static ModuleState State(int row) => ModuleHost.StateOf((ModuleId)row);
 
@@ -376,7 +377,7 @@ namespace TwinCells.Tests.Parts.G10
         /// <summary>The summary of a run of default stubs with some rows off, failed or changed.</summary>
         private static string Sum(int[]? off = null, int[]? failed = null, int harmonyDelta = 0, int transpilers = 0, int hooks = 0, int adopted = 0, int rerun = 0, bool incomplete = false, int[]? rows = null)
         {
-            var listed = rows ?? Enumerable.Range(1, 30).ToArray();
+            var listed = rows ?? Enumerable.Range(1, ModuleTable.Count).ToArray();
             off ??= Array.Empty<int>();
             failed ??= Array.Empty<int>();
             var on = listed.Where(n => !off.Contains(n) && !failed.Contains(n)).ToList();
@@ -392,14 +393,14 @@ namespace TwinCells.Tests.Parts.G10
             sc.Install();
             ExpectStart(sc);
             var m = sc.Modules();
-            sc.Equal(32, m.Count, "start line, 30 terminal lines, summary");
+            sc.Equal(ModuleTable.Count + 2, m.Count, "start line, one terminal per module, summary");
             ExpectTerminals(sc, Defaults());
             ExpectSummary(sc, Sum());
             sc.True(m.Count > 0 && m[m.Count - 1].StartsWith("summary:", StringComparison.Ordinal), "the summary is the last line");
-            sc.Seq(Enumerable.Range(1, 30), World.CreateOrder, "Create in parts.json order");
-            sc.Seq(Enumerable.Range(1, 30), World.InitOrder, "Initialize in parts.json order");
+            sc.Seq(Enumerable.Range(1, ModuleTable.Count), World.CreateOrder, "Create in module table order");
+            sc.Seq(Enumerable.Range(1, ModuleTable.Count), World.InitOrder, "Initialize in module table order");
             sc.Equal(0, sc.Hub().Count, "no HookHub line");
-            for (int n = 1; n <= 30; n++)
+            for (int n = 1; n <= ModuleTable.Count; n++)
             {
                 sc.Equal(n == 16 ? ModuleState.Deferred : ModuleState.Installed, State(n), "state of row " + n);
                 sc.True(Present(n), "row " + n + " present");
@@ -412,7 +413,7 @@ namespace TwinCells.Tests.Parts.G10
 
             ModuleHost.Frame(0.016);
             ModuleHost.Frame(0.016);
-            sc.Seq(FrameRows.Concat(FrameRows), World.FrameOrder, "frame forwarding: the five frame rows in table order, every frame");
+            sc.Seq(FrameRows.Concat(FrameRows), World.FrameOrder, "frame forwarding: the six frame rows in table order, every frame");
             ModuleHost.GameInit();
             m = sc.Modules();
             sc.One(m, "^game init: deferred=1$", "the game-init delivery line");
@@ -421,10 +422,36 @@ namespace TwinCells.Tests.Parts.G10
             sc.Equal(4, Call(Targets.Named("G16"), 20), "game-init target result");
             sc.Equal(1, World.GameInitHits, "game-init patch ran");
             sc.Seq(new[] { 16 }, World.GameInitOrder, "OnGameInit for the deferred row only");
-            sc.Equal(32, HookHub.InstallLines().Count, "install list: header and 31 records");
+            sc.Equal(ModuleTable.Count + 2, HookHub.InstallLines().Count, "install list: header and one record per module plus game init");
         }
 
         // ------------------------------------------------------------ switches (Alpha2: switch-<part>, pack-off, switch-values)
+        private static void GuideDefaultSwitch(Sc sc)
+        {
+            const int row = (int)ModuleId.CoopGuide;
+            const string killSwitch = "TC_GUIDE_DISABLE";
+            int initialized = 0, frames = 0;
+            var table = ModuleTable.Rows.Select(r => r.Id == ModuleId.CoopGuide
+                ? r.WithCreate(ctx => new ModuleInstance(new object(), () => initialized++, frame: dt => frames++))
+                : r).ToList();
+
+            sc.Install(table, row);
+            ExpectStart(sc, 1);
+            sc.Equal(ModuleState.Installed, State(row), "the guide installs with default switches");
+            ModuleHost.Frame(0.1);
+            sc.Equal(1, initialized, "default guide initializes once");
+            sc.Equal(1, frames, "default guide receives a frame");
+
+            sc.Env[killSwitch] = "1";
+            sc.Install(table, row);
+            ExpectStart(sc, 1);
+            sc.One(sc.Modules(), Off(row, killSwitch, null), "the killed guide has one switch-off line");
+            sc.Equal(ModuleState.Off, State(row), "the guide kill switch stops install");
+            ModuleHost.Frame(0.1);
+            sc.Equal(1, initialized, "a killed guide never initializes");
+            sc.Equal(1, frames, "a killed guide receives no frame");
+        }
+
         private static void Switch(Sc sc, int row, string var, string? canonical)
         {
             sc.Env[var] = "1";
@@ -454,7 +481,7 @@ namespace TwinCells.Tests.Parts.G10
             sc.True(m.Count > 1 && m[1] == "all modules switched off by " + var + (alias ? " (alias of TC_MODULES_DISABLE)" : ""), "all-off line: " + (m.Count > 1 ? m[1] : "<none>"));
             sc.Equal(0, World.CreateOrder.Count, "no module created");
             sc.Equal(0, Harmony.GetAllPatchedMethods().Count(m => Patched(m)), "no patch at all");
-            for (int n = 1; n <= 30; n++)
+            for (int n = 1; n <= ModuleTable.Count; n++)
                 sc.True(State(n) == ModuleState.Off && !Present(n), "row " + n + " off");
             ModuleHost.Frame(0.1);
             sc.Equal(0, World.FrameOrder.Count, "no frame forwarding");
@@ -543,7 +570,7 @@ namespace TwinCells.Tests.Parts.G10
             ExpectTerminals(sc, Defaults(new Dictionary<int, string> { [row] = Failed(row, Regex.Escape(message), "rollback complete \\(0/0 steps\\)") }));
             ExpectSummary(sc, Sum(failed: new[] { row }));
             sc.Equal(ModuleState.Failed, State(row), "state Failed");
-            sc.Equal(29, World.CreateOrder.Count, "the 29 other modules created");
+            sc.Equal(ModuleTable.Count - 1, World.CreateOrder.Count, "the other modules are created");
         }
 
         private static void FailUnwrap(Sc sc)
@@ -575,7 +602,7 @@ namespace TwinCells.Tests.Parts.G10
             sc.Install();
             ExpectTerminals(sc, Defaults(new Dictionary<int, string> { [18] = Failed(18, "stub frame part failed", "rollback complete \\(1/1 steps\\)") }));
             ModuleHost.Frame(0.1);
-            sc.Seq(new[] { 19, 21, 22, 27 }, World.FrameOrder, "a failed frame module is not forwarded");
+            sc.Seq(FrameRows.Where(n => n != 18), World.FrameOrder, "a failed frame module is not forwarded");
         }
 
         private static void FailCsf(Sc sc)
@@ -597,7 +624,7 @@ namespace TwinCells.Tests.Parts.G10
             var rolled = HookHub.InstallLines().Where(l => l.StartsWith("19\t", StringComparison.Ordinal)).ToList();
             sc.True(rolled.Count == 3 && rolled.All(l => l.Split('\t')[7] == "rolledBack"), "install list: 3 records rolledBack");
             ModuleHost.Frame(0.1);
-            sc.Seq(new[] { 18, 21, 22, 27 }, World.FrameOrder, "the failed frame module is not forwarded");
+            sc.Seq(FrameRows.Where(n => n != 19), World.FrameOrder, "the failed frame module is not forwarded");
         }
 
         private static void FailCsfRollbackIncomplete(Sc sc)
@@ -644,7 +671,7 @@ namespace TwinCells.Tests.Parts.G10
             ExpectSummary(sc, Sum(failed: new[] { 19 }));
             sc.True(!Patched(Targets.Of(19)), "CSF's patch rolled back");
             var keys = PatchCounters.InstalledKeys();
-            sc.Equal(29, keys.Count, "29 installed counter keys");
+            sc.Equal(ModuleTable.Count - 1, keys.Count, "all other counter keys are installed");
             sc.True(!keys.Any(k => k.StartsWith("CoopSyncFixes/", StringComparison.Ordinal)), "0 installed patches for CSF's owner");
             ModuleHost.GameInit();
             sc.One(sc.Modules(), "^CoopShrineDeathFix: companion CoopSyncFixes absent$", "ShrineDeath sees CSF absent through ModuleHost (companion-typed)");
@@ -660,6 +687,7 @@ namespace TwinCells.Tests.Parts.G10
         {
             sc.Env["COOP_PROBE"] = "1";
             sc.Env[name] = Part(row);
+            var rows = Enumerable.Range(1, ModuleTable.Count);
             sc.Install();
             bool alias = name == SwitchTable.QaFailAfterAlias;
             sc.Seq(new[] { "QA armed: " + name + "=" + Part(row) + (alias ? " (alias of TC_QA_MODULE_FAIL_AFTER)" : "") }, Notes(sc), "QA note");
@@ -668,7 +696,7 @@ namespace TwinCells.Tests.Parts.G10
             sc.True(!Patched(Targets.Of(row)), "rolled back: 0 patches of its owner");
             sc.True(!PatchCounters.IsInstalled(row, PatchCounters.Single), "its counter mark cleared");
             sc.Seq(new[] { row }, World.AfterRollbackOrder, "AfterRollback once");
-            sc.True(Enumerable.Range(1, 30).Where(k => k != row).All(k => Patched(Targets.Of(k), World.OwnerOf(k))), "every other module keeps its patch");
+            sc.True(rows.Where(k => k != row).All(k => Patched(Targets.Of(k), World.OwnerOf(k))), "every other module keeps its patch");
         }
 
         private static void FaultNoProbe(Sc sc)
@@ -730,7 +758,7 @@ namespace TwinCells.Tests.Parts.G10
             World.PlanFor(18).AfterInit = e => throw new InvalidOperationException("stub frame part failed");
             sc.Install();
             ModuleHost.Frame(0.25);
-            sc.Seq(new[] { 19, 21, 27 }, World.FrameOrder, "only installed frame modules are forwarded");
+            sc.Seq(FrameRows.Where(n => n != 18 && n != 22), World.FrameOrder, "only installed frame modules are forwarded");
             sc.Equal(0.25, World.Entries[19]!.LastDt, "dt passed through");
         }
 
@@ -862,7 +890,7 @@ namespace TwinCells.Tests.Parts.G10
             sc.Install();
             ExpectTerminals(sc, Defaults(new Dictionary<int, string> { [5] = Failed(5, "Could not load file or assembly 'TwinCells\\.G10\\.Absent[^']*'.*", "rollback complete \\(0/0 steps\\)") }));
             ExpectSummary(sc, Sum(failed: new[] { 5 }));
-            sc.Equal(29, World.CreateOrder.Count, "JIT isolation: every other module created");
+            sc.Equal(ModuleTable.Count - 1, World.CreateOrder.Count, "JIT isolation: every other module created");
         }
 
         private static void ShapeMismatch(Sc sc)
@@ -1243,8 +1271,8 @@ namespace TwinCells.Tests.Parts.G10
             var post = typeof(Patches).GetMethod(nameof(Patches.CountedPost))!;
             var skip = typeof(Patches).GetMethod(nameof(Patches.CountedSkip))!;
             sc.Overrides.Layout = DefaultLayout(
-                "31\t-\t24-Combo\tpostfix\t" + HookHub.MethodKey(post) + "\t" + HookHub.TargetKey(Targets.Named("Value")),
-                "32\t-\t24-Combo\tprefix\t" + HookHub.MethodKey(skip) + "\t" + HookHub.TargetKey(Targets.Named("Skipped")));
+                "32\t-\t24-Combo\tpostfix\t" + HookHub.MethodKey(post) + "\t" + HookHub.TargetKey(Targets.Named("Value")),
+                "33\t-\t24-Combo\tprefix\t" + HookHub.MethodKey(skip) + "\t" + HookHub.TargetKey(Targets.Named("Skipped")));
             World.PlanFor(24).AfterInit = e =>
             {
                 HookHub.Patch(ModuleId.Combo, e.Harmony, Targets.Named("Value"), postfix: HookHub.Postfix(typeof(Patches), nameof(Patches.CountedPost)));
@@ -1253,11 +1281,11 @@ namespace TwinCells.Tests.Parts.G10
             sc.Install();
             ExpectTerminals(sc, Defaults(new Dictionary<int, string> { [24] = Installed(24, 3) }));
             sc.Equal(30, Call(Targets.Named("Value"), 3), "a counted postfix leaves __result unchanged");
-            sc.Equal(1L, PatchCounters.Read(31), "and counts once");
-            sc.Equal(-1, Call(Targets.Named("Skipped"), 2), "a counted skipping prefix keeps its skip and its __result");
             sc.Equal(1L, PatchCounters.Read(32), "and counts once");
+            sc.Equal(-1, Call(Targets.Named("Skipped"), 2), "a counted skipping prefix keeps its skip and its __result");
+            sc.Equal(1L, PatchCounters.Read(33), "and counts once");
             sc.Equal(25, Call(Targets.Of(24), 1), "a counted prefix leaves the result unchanged");
-            sc.True(PatchCounters.IsInstalled(31, PatchCounters.Single) && PatchCounters.IsInstalled(32, PatchCounters.Single), "both marked installed");
+            sc.True(PatchCounters.IsInstalled(32, PatchCounters.Single) && PatchCounters.IsInstalled(33, PatchCounters.Single), "both marked installed");
         }
 
         private static void CounterPerTarget(Sc sc)
@@ -1265,9 +1293,9 @@ namespace TwinCells.Tests.Parts.G10
             var multi = typeof(Patches).GetMethod(nameof(Patches.Multi))!;
             string key = HookHub.MethodKey(multi);
             sc.Overrides.Layout = DefaultLayout(
-                "31\t0\t22-BossTarget\tdirect\t" + key + "\t-",
-                "31\t1\t22-BossTarget\tprefix\t" + key + "\t" + HookHub.TargetKey(Targets.Named("MultiA")),
-                "31\t2\t22-BossTarget\tprefix\t" + key + "\t" + HookHub.TargetKey(Targets.Named("MultiB")));
+                "32\t0\t22-BossTarget\tdirect\t" + key + "\t-",
+                "32\t1\t22-BossTarget\tprefix\t" + key + "\t" + HookHub.TargetKey(Targets.Named("MultiA")),
+                "32\t2\t22-BossTarget\tprefix\t" + key + "\t" + HookHub.TargetKey(Targets.Named("MultiB")));
             World.PlanFor(22).AfterInit = e =>
             {
                 HookHub.Patch(ModuleId.BossTarget, e.Harmony, Targets.Named("MultiA"), prefix: HookHub.Prefix(typeof(Patches), nameof(Patches.Multi)));
@@ -1280,13 +1308,13 @@ namespace TwinCells.Tests.Parts.G10
             for (int i = 0; i < 3; i++)
                 Call(Targets.Named("MultiB"), 1);
             Patches.Multi(null!);
-            sc.Equal(2L, PatchCounters.Read(31, 1), "sub-slot of target A (Harmony passes __originalMethod)");
-            sc.Equal(3L, PatchCounters.Read(31, 2), "sub-slot of target B");
-            sc.Equal(1L, PatchCounters.Read(31, 0), "direct: an ordinary C# call");
-            sc.Equal(0L, PatchCounters.Read(31, PatchCounters.Unmatched), "nothing unmatched");
-            sc.True(PatchCounters.IsInstalled(31, 1) && PatchCounters.IsInstalled(31, 2), "both sub-slots installed");
+            sc.Equal(2L, PatchCounters.Read(32, 1), "sub-slot of target A (Harmony passes __originalMethod)");
+            sc.Equal(3L, PatchCounters.Read(32, 2), "sub-slot of target B");
+            sc.Equal(1L, PatchCounters.Read(32, 0), "direct: an ordinary C# call");
+            sc.Equal(0L, PatchCounters.Read(32, PatchCounters.Unmatched), "nothing unmatched");
+            sc.True(PatchCounters.IsInstalled(32, 1) && PatchCounters.IsInstalled(32, 2), "both sub-slots installed");
             HookHub.Unpatch(ModuleId.BossTarget, World.Entries[22]!.Harmony, Targets.Named("MultiA"), multi);
-            sc.True(!PatchCounters.IsInstalled(31, 1) && PatchCounters.IsInstalled(31, 2), "an uninstall clears only its sub-slot");
+            sc.True(!PatchCounters.IsInstalled(32, 1) && PatchCounters.IsInstalled(32, 2), "an uninstall clears only its sub-slot");
         }
 
         private static void CountersDisabled(Sc sc)
@@ -1324,11 +1352,11 @@ namespace TwinCells.Tests.Parts.G10
                 sc.One(sc.Hub(), "^hits (.* )?" + key + "=\\+3( .*)?$", "the 5-s delta line (3 calls)");
             else
             {
-                // The two Frame calls above also invoke each of the five frame stubs' counted targets.
+                // The two Frame calls above also invoke each of the six frame stubs' counted targets.
                 sc.Equal(3L, PatchCounters.Read(1), "three explicit calls");
-                foreach (int row in new[] { 18, 19, 21, 22, 27 })
+                foreach (int row in FrameRows)
                     sc.Equal(2L, PatchCounters.Read(row), "two frame calls for row " + row);
-                sc.One(sc.Hub(), "^hits changed=6 total=13$", "the 5-s player summary (3 explicit + 10 frame calls)");
+                sc.One(sc.Hub(), "^hits changed=7 total=15$", "the 5-s player summary (3 explicit + 12 frame calls)");
                 sc.None(sc.Hub(), "^hits .*?=\\+", "no per-key lines for players");
             }
             if (probe)
@@ -1340,11 +1368,11 @@ namespace TwinCells.Tests.Parts.G10
             if (probe)
             {
                 sc.Equal(2, sc.FileWrites, "two files at 30 s");
-                sc.True(sc.Files.TryGetValue(ModuleHost.CountersFile, out var c) && c.Count == 33 && c[0] == "# key\tslot\tsub\thits" &&
-                    c[^1] == "# dualsense\t0\t0\t0\tNone", "counter table: header, 30 cells, unconfigured and pad capability");
-                sc.True(sc.Files.TryGetValue(ModuleHost.InstallListFile, out var l) && l.Count == 32 &&
+                sc.True(sc.Files.TryGetValue(ModuleHost.CountersFile, out var c) && c.Count == ModuleTable.Count + 3 && c[0] == "# key\tslot\tsub\thits" &&
+                    c[^1] == "# dualsense\t0\t0\t0\tNone", "counter table: header, one cell per module, unconfigured and pad capability");
+                sc.True(sc.Files.TryGetValue(ModuleHost.InstallListFile, out var l) && l.Count == ModuleTable.Count + 2 &&
                     l[0].StartsWith("# module\tpart\tkind", StringComparison.Ordinal) && l[^1] == "# dualsense\t0\t0\t0\tNone",
-                    "install list: header, 30 records and the matching pad capability");
+                    "install list: header, one record per module and the matching pad capability");
                 ModuleHost.AtExit();
                 sc.Equal(4, sc.FileWrites, "written again at process exit");
             }
@@ -1513,14 +1541,14 @@ namespace TwinCells.Tests.Parts.G10
         {
             sc.Overrides.MissingBuildData = new[] { ModuleHost.TranspilersResource };
             sc.Install();
-            ExpectTerminals(sc, Enumerable.Range(1, 30).ToDictionary(n => n, n => "^" + P(n) + " " + Ver(n) + " failed: build data missing \\(TwinCells\\.Transpilers\\.tsv\\)$"));
+            ExpectTerminals(sc, Enumerable.Range(1, ModuleTable.Count).ToDictionary(n => n, n => "^" + P(n) + " " + Ver(n) + " failed: build data missing \\(TwinCells\\.Transpilers\\.tsv\\)$"));
             sc.Equal(0, World.CreateOrder.Count, "no built module runs without its build data");
             ModuleHost.ReadBuildData(_ => null, out var rows, out var layout, out var missing);
             sc.True(rows.Count == 0 && layout.SlotCount == 0 && missing.SequenceEqual(new[] { ModuleHost.TranspilersResource, ModuleHost.PatchMethodsResource }), "both resources absent");
             var tLine = "1\t08-Inventory\tA.B::C\tA.B::D()\t2\treported\t-";
             var pLines = DefaultLayoutLines();
             ModuleHost.ReadBuildData(n => n == ModuleHost.TranspilersResource ? new[] { "# header", tLine } : pLines, out rows, out layout, out missing);
-            sc.True(rows.Count == 1 && rows[0].Slot == 1 && layout.SlotCount == 30 && missing.Count == 0, "both resources read");
+            sc.True(rows.Count == 1 && rows[0].Slot == 1 && layout.SlotCount == ModuleTable.Count && missing.Count == 0, "both resources read");
             bool threw = false;
             try { ModuleHost.ReadBuildData(n => n == ModuleHost.TranspilersResource ? new[] { "1\t08-Inventory\tA.B::C\tA.B::D()\t0-2\treported\t-" } : pLines, out _, out _, out _); }
             catch (FormatException) { threw = true; }
@@ -1775,12 +1803,13 @@ namespace TwinCells.Tests.Parts.G10
                 [19] = typeof(global::CoopSyncFixes),
                 // M1 B11-pre: row 20 (integrated after row 19 in B11a)
                 [20] = typeof(global::CoopOpt),
+                [31] = typeof(global::TwinCells.CoopGuide.CoopGuidePart),
             };
             // M1 B9a (gap G8-B9-1 of offline verification): the map is tied to the built set, so a batch that builds a row and
             // forgets its entry here (or lists a row that is not built) fails instead of skipping the check silently
             var builtRows = Enumerable.Range(1, ModuleTable.Count).Where(n => ModuleTable.Row((ModuleId)n).Built).ToList();
             sc.Seq(builtRows, entries.Keys.OrderBy(k => k).ToList(), "CheckCreates lists exactly the rows the code table builds");
-            var frameRows = new[] { 18, 19, 21, 22, 27 };   // M1 B7a: rows 21 and 22 are frame rows too (ModuleTable, PartTable.g.cs); M1 B10a: row 19
+            var frameRows = new[] { 18, 19, 21, 22, 27, 31 };
             var gameInitRows = new[] { 16 };   // M1 B9a: row 16 is the one game-init row (ModuleTable)
             foreach (var kv in entries)
             {
@@ -2432,7 +2461,7 @@ namespace TwinCells.Tests.Parts.G10
                                                    ["TC_FRAME_DISABLE"] = "1", ["COOP_PACK_LOBBY_DISABLE"] = "1",
                                                    ["TC_PARTY_HUD_DISABLE"] = "1", ["COOP_PACK_TRANSITION_GATE_DISABLE"] = "1",
                                                    ["TC_SHRINE_DEATH_DISABLE"] = "1", ["COOP_PACK_SHRINE_DISABLE"] = "1",
-                                                   ["COOP_PACK_DEATH_SOUND_DISABLE"] = "1", ["COOP_PACK_OPT_DISABLE"] = "1" }
+                                                   ["COOP_PACK_DEATH_SOUND_DISABLE"] = "1", ["COOP_PACK_OPT_DISABLE"] = "1", ["TC_GUIDE_DISABLE"] = "1" }
                 : new Dictionary<string, string>();
             // M1 B7b (D-M1-16): TwinCells' data root without a marker beside the Alpha2 pack's folder with one (B7bInstalled reads them)
             if (!switchOne)
@@ -2446,17 +2475,15 @@ namespace TwinCells.Tests.Parts.G10
                 Environment = n => switches.TryGetValue(n, out var v) ? v : null,
                 DataRoot = System.IO.Path.Combine(PadDataDir, "TwinCells"),
             };
-            var built = new[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30 };
-            sc.Equal(0, ModuleTable.NotBuilt, "the code table builds every row: 1, 2, 3, 4, 5, 6, 7 and 10 (B8a), 8, 9, 11, 12, 13, 14, 15, 16 and 17 (B9a), 18, 19 (B10a), 20 (B11-pre, B11a), 21, 22, 23, 24 (B7a), 25 (B9b), 26, 27, 29 (B7b), 28 and 30 (B8b)");
-            foreach (var n in built)
-                sc.True(ModuleTable.Row((ModuleId)n).Built, "row " + n + " has its Create");
+            sc.Equal(0, ModuleTable.NotBuilt, "the code table builds every row");
+            foreach (var row in ModuleTable.Rows)
+                sc.True(row.Built, "row " + row.Number + " has its Create");
             CheckCreates(sc);
             sc.True(ModuleHost.InstallOnce(inputs, sc.Sink), "the first Install runs");
-            var m = sc.Modules();
-            sc.Equal("start: modules=30 dll=g10 build=g10", m.FirstOrDefault(), "start line");
+            ExpectStart(sc);
             string row18 = switchOne ? Off(18, "TC_STEAM_INVITE_DISABLE", null)
                                      : "^" + P(18) + " " + Ver(18) + " installed in \\d+ ms: harmony=21 transpilers=6 selfAsserted=6 hooks=0 adopted=21$";
-            var expect = Enumerable.Range(1, 30).ToDictionary(n => n, n => n == 18 ? row18 : "^" + P(n) + " not built$");
+            var expect = Enumerable.Range(1, ModuleTable.Count).ToDictionary(n => n, n => n == 18 ? row18 : "^" + P(n) + " not built$");
             expect[1] = switchOne ? Off(1, "TC_CORPSE_ROTATION_DISABLE", null) : "^" + P(1) + " " + Ver(1) + " installed in \\d+ ms: harmony=1 transpilers=0 breadcrumbs=1 hooks=0 adopted=0$";
             expect[2] = switchOne ? Off(2, "COOP_SYNC_DISABLE_DEAD_CAMERA", "TC_DEAD_CAMERA_DISABLE") : "^" + P(2) + " " + Ver(2) + " installed in \\d+ ms: harmony=1 transpilers=1 breadcrumbs=2 hooks=0 adopted=0$";
             // M1 B5b: part 3 installs its 43 Harmony entries on 23 targets (3 single patches and 20 prefix/finalizer pairs, all with
@@ -2514,8 +2541,11 @@ namespace TwinCells.Tests.Parts.G10
             // M1 B11-pre: part 20 installs OptClient's prefix and finalizer on MobsSynchronization.Hook_Mob_preUpdate and OptMinimap's two prefixes;
             // OptHost only binds at Initialize (its patches are the late installs of its IOnGameEndInit receiver, B11preInstalled)
             expect[20] = switchOne ? Off(20, "COOP_PACK_OPT_DISABLE", "TC_OPT_DISABLE") : "^" + P(20) + " " + Ver(20) + " installed in \\d+ ms: harmony=4 transpilers=0 hooks=0 adopted=0$";
+            // Part 31 attempts the native attach hook by default and fails closed offline.
+            expect[31] = switchOne ? Off(31, "TC_GUIDE_DISABLE", null) : Failed(31, "Object reference not set to an instance of an object\\.", "rollback complete \\(0/0 steps\\)");
             ExpectTerminals(sc, expect);
-            ExpectSummary(sc, switchOne ? Summary(0, 0, 30, 0, 0, 0) : Summary(21, 1, 0, 8, 0, 117, transpilers: 14, adopted: 21));
+            ExpectSummary(sc, switchOne ? Summary(0, 0, ModuleTable.Count, 0, 0, 0) : Summary(21, 1, 0, 9, 0, 117, transpilers: 14, adopted: 21));
+            sc.True(!global::TwinCells.CoopGuide.CoopGuidePart.Listed, "a switched-off or failed guide leaves its Options controls hidden");
             var pin = DeadBaseMethod("PinAnchoredGroundedCorpse");
             var ensure = DeadBaseMethod("EnsureViewportTracksHero");
             var resolve = AnchorMethod();
@@ -2638,7 +2668,7 @@ namespace TwinCells.Tests.Parts.G10
                 Guarded(sc, "B9aInstalled", B9aInstalled);
             }
             var present = switchOne ? new int[0] : new[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 18, 20, 22, 23, 26, 28, 29 };
-            for (int n = 1; n <= 30; n++)
+            for (int n = 1; n <= ModuleTable.Count; n++)
                 sc.True(Present(n) == present.Contains(n), "row " + n + (present.Contains(n) ? " present" : " not present"));
             if (!switchOne)
             {
@@ -2761,8 +2791,9 @@ namespace TwinCells.Tests.Parts.G10
             {
                 [29] = Failed(29, "HookHub\\.Commit\\(ReviveCost\\) without its open transaction", "rollback complete \\(1/1 steps\\)"),
                 [30] = "^CoopTransitionGate 0\\.2\\.0-alpha failed: host error: HookHub\\.Begin\\(TransitionGate\\) while the transaction of Diag is open$",
+                [31] = "^CoopGuide " + Ver(31) + " failed: host error: HookHub\\.Begin\\(CoopGuide\\) while the transaction of Diag is open$",
             }));
-            ExpectSummary(sc, Sum(failed: new[] { 29, 30 }));
+            ExpectSummary(sc, Sum(failed: new[] { 29, 30, 31 }));
             sc.True(Patched(Targets.Of(16), World.OwnerOf(16)), "row 16's Initialize patch is on before game init");
             ModuleHost.GameInit();
             // M1 B3 fixes round 2 (verifier finding "HookHub.Begin throws at game init: Failed but keeps its Initialize
@@ -3263,11 +3294,11 @@ namespace TwinCells.Tests.Parts.G10
         {
             sc.Install(sc.Table().Select(r => r.Number == 20 ? r.WithCreate(null) : r).ToList());
             ExpectTerminals(sc, Defaults(new Dictionary<int, string> { [20] = "^" + P(20) + " not built$" }));
-            ExpectSummary(sc, Summary(28, 1, 0, 0, 1, 29));
+            ExpectSummary(sc, Summary(29, 1, 0, 0, 1, 30));
             sc.Equal(ModuleState.NotBuilt, State(20), "row 20 is NotBuilt");
             sc.True(!ModuleHost.Present(ModuleId.Opt), "a NotBuilt row is not Present");
             sc.True(!Patched(Targets.Of(20)), "nothing installed for row 20");
-            sc.True(Enumerable.Range(1, 30).Where(k => k != 20).All(k => Patched(Targets.Of(k), World.OwnerOf(k))), "every other stub row keeps its patch");
+            sc.True(Enumerable.Range(1, ModuleTable.Count).Where(k => k != 20).All(k => Patched(Targets.Of(k), World.OwnerOf(k))), "every other stub row keeps its patch");
         }
 
         /// <summary>M1 B12a (gap G11-B12-7 of offline verification): ModuleHost pre-pass rule 3 (src/Platform/ModuleHost.cs header:
@@ -3280,7 +3311,7 @@ namespace TwinCells.Tests.Parts.G10
             var withoutCreate20 = sc.Table().Select(r => r.Number == 20 ? r.WithCreate(null) : r).ToList();// (not not-built-row's line: Test-GateNegatives anchors a seed on it)
             sc.Install(withoutCreate20);
             ExpectTerminals(sc, Defaults(new Dictionary<int, string> { [20] = Off(20, "TC_OPT_DISABLE", null) }));
-            ExpectSummary(sc, Summary(28, 1, 1, 0, 0, 29));
+            ExpectSummary(sc, Summary(29, 1, 1, 0, 0, 30));
             sc.Equal(ModuleState.Off, State(20), "row 20 is Off (the switch is read before the missing Create)");
             sc.True(!ModuleHost.Present(ModuleId.Opt), "an Off row is not Present");
             sc.True(!World.CreateOrder.Contains(20), "an Off row is never created");

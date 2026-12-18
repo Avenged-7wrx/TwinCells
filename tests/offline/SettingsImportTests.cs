@@ -135,11 +135,20 @@ namespace TwinCells.Tests.Offline
         {
             // Every property belongs to an import set or is explicitly local to Twin Cells.
             var props = typeof(MultiplayerSettingsData).GetProperties().Select(p => p.Name).ToArray();
+            var localOnly = new[]
+            {
+                nameof(MultiplayerSettingsData.CoopDifficulty),
+                nameof(MultiplayerSettingsData.GuideEnabled),
+                nameof(MultiplayerSettingsData.GuideSeen)
+            };
             var all = LegacySettingsImport.ImportKeys.Concat(LegacySettingsImport.ModuleSwitchKeys).Concat(LegacySettingsImport.DebugKeys)
-                .Concat(LegacySettingsImport.DiagnosticKeys).Append(nameof(MultiplayerSettingsData.CoopDifficulty)).ToArray();
+                .Concat(LegacySettingsImport.DiagnosticKeys).Concat(localOnly).ToArray();
             TestContext.SameItems(props, all, "known import and Twin Cells-only properties");
-            var old = LegacySettingsImport.Import("{\"CoopDifficulty\":\"Hard\"}");
-            TestContext.SameItems(new[] { nameof(MultiplayerSettingsData.CoopDifficulty) }, old.UnknownKeys, "difficulty preference is local");
+            var old = LegacySettingsImport.Import("{\"CoopDifficulty\":\"Hard\",\"GuideEnabled\":false,\"GuideSeen\":true}");
+            TestContext.SameItems(localOnly, old.UnknownKeys, "difficulty and guide preferences are local");
+            var data = Newtonsoft.Json.JsonConvert.DeserializeObject<MultiplayerSettingsData>(old.Json)!;
+            TestContext.Equal(true, data.GuideEnabled, "missing guide toggle defaults on");
+            TestContext.Equal(false, data.GuideSeen, "missing guide history defaults unseen");
             TestContext.Equal(5, LegacySettingsImport.ImportKeys.Count, "5 imported keys");
             TestContext.Equal(9, LegacySettingsImport.ModuleSwitchKeys.Count, "9 module switches");
             TestContext.Equal(5, LegacySettingsImport.DebugKeys.Count, "5 debug keys");

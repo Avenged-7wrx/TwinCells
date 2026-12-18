@@ -144,6 +144,7 @@ Present, and its `not installed: CoopSyncFixes is not loaded` text stays SRC's f
 | `modules.note-qa-no-probe` | g10 | `{VAR}={v} ignored: COOP_PROBE is not 1 (QA switches act only in QA runs)` | a QA switch outside a QA run |
 | `modules.note-qa-precedence` | g10 | `COOP_QA_PACK_FAIL_AFTER={v} ignored: TC_QA_MODULE_FAIL_AFTER={v2} takes precedence` | both fail-after names set, different values |
 | `modules.note-qa-no-part` | g10 | `{VAR}={v} ignored: no module part has this name` | fail-after names no Alpha2 part |
+| `modules.note-qa-guide-unlisted` | static | `{VAR}={v} ignored: CoopGuide is not listed for this run` | QA diagnostic for a test run that explicitly omits the guide |
 | `modules.note-qa-armed-fail-after` | g10 | `QA armed: {VAR}={Part}[ (alias of TC_QA_MODULE_FAIL_AFTER)]` | TC_QA_MODULE_FAIL_AFTER or its alias armed |
 | `modules.note-qa-fault-bad` | g10 | `TC_QA_FAULT={v} ignored: expected <Part>@frame, <Part>@gameinit or <Part>@gate:<gate> with a module part name` | malformed TC_QA_FAULT (the angle brackets are literal text) |
 | `modules.note-qa-fault-frame` | g10 | `TC_QA_FAULT={v} ignored: {Part} has no frame forwarding` | M1 B3b (gap G2-B3-2): @frame for a module without frame forwarding |
@@ -347,3 +348,43 @@ USB movement diagnostics report the first failed operation for each open attempt
 
 The `ignore.dualsense-motion-format` field identifies a change to the shared mix. The `msg.dualsense.coverage` line counts approved plays with a captured clip, procedural fallback, and silent uncaptured grenades for one level.
 The `ignore.dualsense-motion-default-check` field identifies the render role for a failed default-endpoint lookup.
+
+## Downed anchor runtime diagnostics
+
+`parts/05-DownedAnchor/DownedAnchorPatch.cs` writes a decision for a checked local death. The legacy resolver runs first, so its `[NetMod][ReviveAnchor]` lines describe the provisional anchor. These native play diagnostics describe the result of the postfix.
+
+| Format | Meaning |
+|---|---|
+| `[CoopDownedAnchorFix] Downed anchor kept: {Decision}` | `Keep`. With the check enabled, the supported death position passed the hazard check. With the check disabled, the observed legacy anchor was Supported or Unknown and was kept. |
+| `[CoopDownedAnchorFix] Replaced unsupported downed anchor: {Decision}` | `History`, `StraightDown` or `NearestGround` recovered an Unsupported death position. |
+| `[CoopDownedAnchorFix] Selected safe downed anchor: {Decision}` | The same recovery actions from a Supported or Unknown death position. |
+| `[CoopDownedAnchorFix] Unsupported downed anchor left unchanged: {Decision}` | `Keep` with the check disabled and an Unsupported legacy anchor. |
+| `[CoopDownedAnchorFix] No safe downed ground found: {Decision}` | `NoSafeGround`. All checked candidates failed or the bounded search was exhausted. The legacy anchor was kept. |
+| `[CoopDownedAnchorFix] Preserved original anchor; level grid unavailable: {Decision}` | `NoSafeGround`, `failure=GridUnavailable`. The legacy anchor was kept. |
+| `[CoopDownedAnchorFix] Preserved original anchor; check failed: {Error} {Decision}` | `NoSafeGround`, `failure=<base exception type>`. `{Error}` is the base exception message. The legacy anchor was kept. |
+
+`{Decision}` includes `original` (legacy anchor), `support` (Supported, Unsupported or Unknown), `death` (lethal feet), `environmental` (recent environmental damage flag captured before the legacy resolver), `samples` (history samples supplied to the check), `action`, `final` (published anchor) and `disabled` (observe-only switch). Coordinate pairs are X,Y in pixels. `support` classifies the death position in active mode and the legacy anchor in observe-only mode. It is Unknown if classification was unavailable. The environmental flag describes the last damage event. Active hazard checks also use earlier environmental contacts that are still recent.
+
+`History` means a connected history sample, `StraightDown` means the first floor directly below, and `NearestGround` means the first qualifying cell in the bounded connected search. The two failure forms with a `failure` field append it after `disabled`. Exhausted search and missing grid each warn once per process. Exceptions warn once per base exception type. `LastDecision` still updates for each attempt that reaches a decision or failure.
+
+## First-room guide
+
+Part 31 installs as `CoopGuide 1.0.0` and emits `[TwinCells.Modules] CoopGuide: …` using `modules.part-note`. Trace the opening through `intro armed`, `intro complete`,
+`registration savedEntities=False` and `spawn room=… cell=… anchor=…`. A skipped
+spawn includes its reason.
+
+`start` identifies greet or Talk, language and loot mode. `line shown` and
+`line revealed` carry the bubble ID, including `5a` or `5b`. The sequence logs
+`complete` or `cancel reason=… revealed=…`. Disposal logs `teardown reason=…`.
+The spawn, visuals, speech deck and line-show records include elapsed
+milliseconds for the audit.
+
+`guide stage={name} {ok|fail} {detail}` records the first success and first
+failure of each stage per process. The stages identify construction, registration,
+positioning, base graphics, atlas, sprite, animation, init, speech, teardown and
+the asynchronous seen write. A successful seen write records its scope.
+
+A persistence operation that fails logs `persistence failed op={op} scope={scope} error={ExceptionType}`
+through `modules.part-note`. `op` identifies `read`, `write` or `clear`. `scope` identifies `Pair`
+or `ManualSlot`. A reset of all local pair markers reports the first pair failure once. The failure line records the exception type. `spawn skipped reason=scope-unavailable`
+records an unavailable persistence scope.

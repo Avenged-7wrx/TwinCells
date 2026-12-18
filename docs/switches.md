@@ -9,7 +9,7 @@ copy of the names in `offline verification` (outside this repository).
 
 ## Rules
 
-- **Install-time module switches** (kinds `canonical` and `alias` of rows 1-30 and `all`). ModuleHost reads them once,
+- **Install-time module switches** (kinds `canonical` and `alias` of rows 1-31 and `all`). ModuleHost reads them once,
   when the mod starts. Only the exact value `1` switches something off; any other value is ignored with a note in the log.
   The canonical name is `TC_<X>_DISABLE`; every Alpha2 pack row switch `COOP_PACK_*` is an alias, and the three PT3
   suspect parts (1, 2, 14) also accept their promoted inner name. A module that is off installs nothing: no patch, no
@@ -227,6 +227,7 @@ canonical name an alias stands for; default; when it is read; effect. Order: as 
 | `TC_TRANSITION_GATE_DISABLE` | canonical | 30 | CoopTransitionGate | - | unset | install (ModuleHost) | part 30 installs nothing |
 | `COOP_PACK_TRANSITION_GATE_DISABLE` | alias | 30 | CoopTransitionGate | `TC_TRANSITION_GATE_DISABLE` | unset | install (ModuleHost) | pack row switch; switches the module off |
 | `COOP_TRANSITION_GATE_DISABLE` | inner | 30 | CoopTransitionGate | - | unset | install (part), tested per call | the hooks stay and pass through (CPTG1 is still consumed) |
+| `TC_GUIDE_DISABLE` | canonical | 31 | CoopGuide | - | unset | install (ModuleHost) | skips installing the first-room guide |
 | `TC_MODULES_DISABLE` | canonical | all | TwinCells | - | unset | install (ModuleHost) | no module installs; line "all modules switched off by <VAR>" |
 | `COOP_PACK_DISABLE` | alias | all | TwinCells | `TC_MODULES_DISABLE` | unset | install (ModuleHost) | the pack switch of Alpha2; switches all modules off |
 | `TC_QA_MODULE_FAIL_AFTER` | qa | - | TwinCells | - | unset (QA only) | install (ModuleHost), only with COOP_PROBE=1 | QA: the named module (Alpha2 part name) fails after its install and is rolled back |
@@ -240,6 +241,15 @@ canonical name an alias stands for; default; when it is read; effect. Order: as 
 | `COOP_PACK_SHARED_PROXY_DISABLE` | retired | - | TwinCells | - | - | install (ModuleHost note) | retired: logged "ignored (retired)" |
 | `COOP_QA_OPT_T3_SYMBOLIC` | retired | - | TwinCells | - | - | install (ModuleHost note) | retired: logged "ignored (retired)" |
 | `TC_QA_SHARED_LOOT` | retired | - | TwinCells | - | - | install (ModuleHost note) | retired in M2 BETA1 B4 (the COOP_PROBE preview of Shared Loot): logged "ignored (retired)"; the mode is a player beta |
+
+## First-room guide
+
+Part 31 installs by default. Options > Multiplayer settings includes **Guide in the first room**
+(default on) and **Show the guide again**. Switching the first setting off suppresses the
+guide. The second clears the local manual-slot marker and the current pair's local
+greeting marker. When no pair is connected, it clears the greeting markers for all
+local pairs. Confirmation appears after the reset succeeds. Set `TC_GUIDE_DISABLE=1` before startup to skip
+the part entirely, including its hooks and Options controls.
 
 ## DualSense feedback
 

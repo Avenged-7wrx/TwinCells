@@ -43,6 +43,7 @@ modules.note-value-shared-loot	modules	static	src/Platform/SwitchTable.cs	TC_SHA
 modules.note-qa-no-probe	modules	g10	src/Platform/SwitchTable.cs	{VAR}={v} ignored: COOP_PROBE is not 1 (QA switches act only in QA runs)	a QA switch outside a QA run
 modules.note-qa-precedence	modules	g10	src/Platform/SwitchTable.cs	COOP_QA_PACK_FAIL_AFTER={v} ignored: TC_QA_MODULE_FAIL_AFTER={v2} takes precedence	both fail-after names set, different values
 modules.note-qa-no-part	modules	g10	src/Platform/SwitchTable.cs	{VAR}={v} ignored: no module part has this name	fail-after names no Alpha2 part
+modules.note-qa-guide-unlisted	modules	static	src/Platform/SwitchTable.cs	{VAR}={v} ignored: CoopGuide is not listed for this run	QA diagnostic for a test run that explicitly omits the guide
 modules.note-qa-armed-fail-after	modules	g10	src/Platform/SwitchTable.cs	QA armed: {VAR}={Part}[ (alias of TC_QA_MODULE_FAIL_AFTER)]	TC_QA_MODULE_FAIL_AFTER or its alias armed
 modules.note-qa-fault-bad	modules	g10	src/Platform/SwitchTable.cs	TC_QA_FAULT={v} ignored: expected <Part>@frame, <Part>@gameinit or <Part>@gate:<gate> with a module part name	malformed TC_QA_FAULT (the angle brackets are literal text)
 modules.note-qa-fault-frame	modules	g10	src/Platform/SwitchTable.cs	TC_QA_FAULT={v} ignored: {Part} has no frame forwarding	M1 B3b (gap G2-B3-2): @frame for a module without frame forwarding

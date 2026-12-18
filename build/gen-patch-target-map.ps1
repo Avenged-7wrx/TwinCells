@@ -84,7 +84,7 @@ param(
 #   not-installed (M1 B12b, gap G12-B12b-4): an env:<VAR>=<v> reason whose VAR is no switch name of docs/switches.md (its
 #               table is pinned to SwitchTable.Describe() by SwitchesDocTests); docs/switches.md is required with -M1Exit
 #               or once all 30 are built; a reason other than env:, role:, process:worker, physical-pad, no-row-yet, post-p1
-#               and profile:hp=1 / profile:dmg=1 (31-Difficulty only);
+#               and profile:hp=1 / profile:dmg=1 (33-Difficulty only);
 #   -InstallList: per run, a build-list target the install list does not show in state "installed" (column 8; undone,
 #               takenOver, rolledBack and rollbackFailed records do not count, M1 B12a) and that no not-installed.tsv
 #               reason excuses in that run: env:<VAR>=<v> only when the run's -RunEnv sets VAR=v (M1 B12b; without
@@ -120,6 +120,7 @@ $ExitRewrites = @('M2a-frame-scheduler', 'M2a-player-registry', 'M2a-position-ga
   'M2b-mob-hygiene', 'M2b-handleline-ordinal', 'M2b-direct-edits', 'M3-remote-intent-applier', 'M3-apply-host-death', 'M3-client-consume-peek',
   'M4-exit-rendezvous', 'M4-deaths-held', 'M4-life-state', 'M5-menu-hud', 'M6-handshake-admission')
 $ReasonRx = '^(env:[A-Z][A-Z0-9_]*=\S+|role:host|role:client|process:worker|physical-pad|no-row-yet|post-p1|profile:(hp|dmg)=1)$'
+$EnvReasonRx = '^env:(?<name>[A-Z][A-Z0-9_]*)=(?<value>\S+)$'
 try {
   if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'run with pwsh 7' }
   if (-not $RepoRoot) { $RepoRoot = $Repo }
@@ -328,8 +329,7 @@ try {
     }
   }
 } catch { Write-Host "gen-patch-target-map ERROR: $($_.Exception.Message)"; exit 2 }
-# The Part names of the 30 module folders (the module line's {Part}; the Alpha2 part names, src/Platform/ModuleTable.cs and
-# build/gates/G6.ps1 ContainedParts), for -ModuleLog and the counter key text
+# Part names for -ModuleLog and the counter key text. The 30 Alpha2 modules are followed by the guide and Difficulty owner.
 $PartNames = @{
   '01' = 'CoopCorpseRotationFix'; '02' = 'CoopDeadCameraFix'; '03' = 'CoopDiag'; '04' = 'CoopDialogPresenceFix'; '05' = 'CoopDownedAnchorFix'
   '06' = 'CoopFlintFix'; '07' = 'CoopFrameFix'; '08' = 'CoopInventoryFix'; '09' = 'CoopLoadFix'; '10' = 'CoopLobby'; '11' = 'CoopMobRegistrationFix'
@@ -337,7 +337,7 @@ $PartNames = @{
   '18' = 'CoopSteamInviteFix'; '19' = 'CoopSyncFixes'; '20' = 'CoopOpt'; '21' = 'CoopBossOutroFix'; '22' = 'CoopBossTargetFix'
   '23' = 'CoopBranchVisibilityFix'; '24' = 'CoopComboFix'; '25' = 'CoopDeathSoundFix'; '26' = 'CoopNameplateFix'; '27' = 'CoopPadFix'
   '28' = 'CoopPartyHud'; '29' = 'CoopReviveCostFix'; '30' = 'CoopTransitionGate'
-  '31' = 'Difficulty'
+  '31' = 'CoopGuide'; '33' = 'Difficulty'
 }
 
 $problems = [Collections.Generic.List[string]]::new()
@@ -392,10 +392,10 @@ if ($exitRules) {
 # ---- build/not-installed.tsv reasons (M1 B12b, gap G12-B12b-4)
 foreach ($n in $notInst) {
   if ($n[2] -notmatch $ReasonRx) { Problem 'not-installed' "$($n[0]) $($n[1]): reason '$($n[2])' is not env:<VAR>=<v>, role:host, role:client, process:worker, physical-pad, no-row-yet, post-p1 or profile:hp=1 / profile:dmg=1"; continue }
-  if ($n[2] -like 'profile:*' -and $n[0] -ne '31-Difficulty') { Problem 'not-installed' "$($n[0]) $($n[1]): profile reasons apply to 31-Difficulty only"; continue }
-  if ($n[2] -like 'env:*' -and $null -ne $switchNames) {
-    $var = $n[2].Substring(4, $n[2].IndexOf('=') - 4)
-    if (-not $switchNames.Contains($var)) { Problem 'not-installed' "$($n[0]) $($n[1]): env reason names $var, which is no switch name of docs/switches.md" }
+  if ($n[2] -like 'profile:*' -and $n[0] -ne '33-Difficulty') { Problem 'not-installed' "$($n[0]) $($n[1]): profile reasons apply to 33-Difficulty only"; continue }
+  if ($n[2] -match $EnvReasonRx) {
+    $var = $Matches.name
+    if ($null -ne $switchNames -and -not $switchNames.Contains($var)) { Problem 'not-installed' "$($n[0]) $($n[1]): env reason names $var, which is no switch name of docs/switches.md" }
   }
 }
 
@@ -550,7 +550,7 @@ foreach ($e in $entries) {
       $status = if ($apply.Count -eq 0) { $retCol } elseif ($terminal) { $parts -join '; ' } else { ($parts -join '; ') + "; then $retCol" }
       $group = if ($apply.Count -gt 0) { $apply[0].M } else { $d[3] }
       if ($e.Part -eq '18-SteamInvite') { $status = $Part18Status; $group = 'M7' }
-      if ($e.Part -eq '31-Difficulty') { $status = 'lazy at run start'; $group = 'M2'; $retCol = 'kept' }
+      if ($e.Part -eq '33-Difficulty') { $status = 'lazy at run start'; $group = 'M2'; $retCol = 'kept' }
       $statusDone++
     }
   }
@@ -560,11 +560,12 @@ foreach ($e in $entries) {
     $e.Method -cin @('DialogPresencePatch::AfterFrame','CoopSyncFixes::TickCinematicPresentation')
   # A reviewed M2 hook is outside the schema of the archived M1 digest. Fresh counter tables still require every key.
   $isDualSense = $e.Part -eq '27-Pad' -and $e.Method -clike 'DualSenseHooks::*'
+  $isCoopGuide = $e.Part -eq '31-CoopGuide' -and $e.Method -clike 'TwinCells.CoopGuide.CoopGuidePart::*'
   $postP1 = $e.Reason -contains 'post-p1'
-  if ($postP1 -and ($e.Part -ne '27-Pad' -or $e.Method -notlike 'DualSenseHooks::*')) {
-    Problem 'counters' "post-p1 is reserved for the M2 DualSense installs: $($e.Part) $($e.Method) on $($e.Target)"
+  if ($postP1 -and !$isDualSense -and !$isCoopGuide) {
+    Problem 'counters' "post-p1 is reserved for the M2 DualSense and CoopGuide installs: $($e.Part) $($e.Method) on $($e.Target)"
   }
-  if ($usingM1Archive -and $e.Part -eq '31-Difficulty') {
+  if ($usingM1Archive -and $e.Part -eq '33-Difficulty') {
     $cRows = 'pending: difficulty requires new P1'
   } elseif ($usingM1Archive -and $presenceTarget) {
     $cRows = 'pending: guarded presence requires new P1'
@@ -665,8 +666,10 @@ foreach ($run in $install.Keys) {
     $nn = [int]$e.Part.Substring(0, 2)
     # M1 B12a: only a record in state "installed" (column 8) shows the install; an undone, taken-over or rolled-back record does not
     $seen = $set.Contains("$nn|$($e.Target)")
-    # M1 B12b (gap G12-B12b-4): an env: reason holds only when the run's environment sets VAR=v
-    $envHolds = @($e.Reason | Where-Object { $_ -like 'env:*' -and $null -ne $em -and $em[$_.Substring(4, $_.IndexOf('=') - 4)] -eq $_.Substring($_.IndexOf('=') + 1) })
+    $envHolds = @($e.Reason | Where-Object {
+      if ($null -eq $em -or $_ -notmatch $EnvReasonRx) { return $false }
+      $em[$Matches.name] -eq $Matches.value
+    })
     $roleHolds = @($e.Reason | Where-Object { $_ -like 'role:*' -and $role -and $_.Substring(5) -ne $role })
     $padMask = if ($null -ne $padCap) { DualSenseLateMask $e } else { 0 }
     if ($padMask -ne 0 -and $padCap.State -in 'Pending', 'Failed', 'Legacy') { continue }
@@ -683,8 +686,8 @@ foreach ($run in $install.Keys) {
     if (!$padRequired) {
       if ($envHolds.Count -gt 0) { $excusedByEnv++; continue }
       if ($roleHolds.Count -gt 0) { $excusedByRole++; continue }
-      # the difficulty profile excuse (31-Difficulty only; padRequired is never set outside part 27)
-      if ($e.Part -eq '31-Difficulty') {
+      # the difficulty profile excuse (33-Difficulty only; padRequired is never set outside part 27)
+      if ($e.Part -eq '33-Difficulty') {
         $profile = $difficultyProfiles[$run]
         if ($null -ne $profile -and (($e.Reason -contains 'profile:hp=1' -and $profile.hp -eq '1') -or
             ($e.Reason -contains 'profile:dmg=1' -and $profile.dmg -eq '1'))) { continue }

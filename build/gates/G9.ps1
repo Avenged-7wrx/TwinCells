@@ -33,6 +33,7 @@ param(
 #                  pinned lines print (B2 review round 1). A rules row whose part is built (the build's type-origin.tsv
 #                  has a type of origin parts/<NN-Module>) or has its parts/<NN-Module> folder, while one of its files is
 #                  still "in":"src", fails: the part's batch re-points it (migration design 4.1; B2 review round 1).
+#                  Part 31 CoopGuide adds a rules suite with repository-owned fixtures and sources.
 #   kind platform  the platform suite of batch B2a (tests/offline/platform/*.cs on src/Platform, src/Diagnostics and
 #                  build/lib/PartsPass.cs, through tests/offline/TestKit.cs).
 #   kind replay    legacy/ProtocolReplay.Tests/LaunchProtocolReplayTests.cs (pinned) with the xUnit shim of
@@ -136,7 +137,7 @@ $Required = [ordered]@{
   suites  = @('rules.Diag', 'rules.DialogPresence', 'rules.DownedAnchor', 'rules.Frame', 'rules.Load', 'rules.LobbyCap',
               'rules.LobbyColor', 'rules.LobbyUi', 'rules.LobbyRefresh', 'rules.OptClient', 'rules.OptHost', 'rules.OptMinimap',
               'rules.BossOutro', 'rules.BossTarget', 'rules.BranchVisibility', 'rules.Combo', 'rules.DeathSound', 'rules.Nameplate',
-              'rules.PadAbi', 'rules.PadRules', 'rules.PartyHud', 'rules.ReviveCost', 'rules.TransitionGate', 'platform', 'replay',
+              'rules.PadAbi', 'rules.PadRules', 'rules.PartyHud', 'rules.ReviveCost', 'rules.TransitionGate', 'rules.CoopGuide', 'platform', 'replay',
               'worker.SteamInviteOffline', 'worker.SteamInviteHost',
               'bound.CorpseRotation', 'bound.DeadCamera', 'bound.ReviveBoundary', 'bound.LastStep', 'bound.Flint', 'bound.Inventory',
               'bound.MobRegistration', 'bound.Network', 'bound.RuneDrop', 'bound.Load', 'bound.BossOutro', 'bound.BossTarget', 'bound.PartyHud',
@@ -342,6 +343,12 @@ foreach ($s in $suiteRows) {
         if (@($pf | Where-Object { -not $_ -or $_ -ceq 'control-expectation' }).Count -gt 0) { $probs.Add("bound suite mode '$($m.mode)': expect.failed names an empty check or control-expectation (the control expectation passes in every mode)") }
         if ([Collections.Generic.HashSet[string]]::new([string[]]$pf, [StringComparer]::Ordinal).Count -ne $pf.Count) { $probs.Add("bound suite mode '$($m.mode)': expect.failed repeats a name") }
       }
+    }
+  } elseif ($id -ceq 'rules.CoopGuide') {
+    # Part 31 is new. Its rules and fixtures originate in this repo.
+    if ($s.part -ne 31 -or $s.module -cne 'CoopGuide' -or $s.alpha2Part -or $s.repoint -or
+        @($s.files | Where-Object { $_.in -eq 'src' -or $_.from }).Count -gt 0) {
+      $probs.Add('rules.CoopGuide must name part 31 CoopGuide and repository-owned sources')
     }
   } elseif (-not ([string]$s.repoint -match '^B([5-9]|1[01])$')) { $probs.Add("rules suite without a re-pointing batch B5-B11 ('$($s.repoint)')") }
   $rf = [Collections.Generic.List[object]]::new(); $resolvedFiles[$id] = $rf

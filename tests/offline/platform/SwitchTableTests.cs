@@ -59,7 +59,7 @@ namespace TwinCells.Tests.Offline
             return SwitchTable.Read(n => env.TryGetValue(n, out var v) ? v : null);
         }
 
-        private static int[] OffRows(SwitchSnapshot s) => Enumerable.Range(1, 30).Where(s.IsOff).ToArray();
+        private static int[] OffRows(SwitchSnapshot s) => Enumerable.Range(1, ModuleTable.Count).Where(s.IsOff).ToArray();
 
         public static void TestDifficultySwitches(TestContext ctx)
         {
@@ -76,7 +76,7 @@ namespace TwinCells.Tests.Offline
         // ---------------------------------------------------------------- the table
         public static void TestRowsMatchDesign(TestContext ctx)
         {
-            TestContext.Equal(30, SwitchTable.Rows.Count, "module rows");
+            TestContext.Equal(31, SwitchTable.Rows.Count, "module rows");
             for (int i = 0; i < 30; i++)
             {
                 var r = SwitchTable.Rows[i];
@@ -96,7 +96,10 @@ namespace TwinCells.Tests.Offline
             TestContext.Equal("COOP_SYNC_DISABLE_DEAD_CAMERA", SwitchTable.Rows[1].Aliases[0], "row 2 promoted alias");
             TestContext.Equal("COOP_REVIVE_BOUNDARY_DISABLE", SwitchTable.Rows[13].Aliases[0], "row 14 promoted alias");
             foreach (var r in SwitchTable.Rows)
-                TestContext.Equal(r.Number == 1 || r.Number == 2 || r.Number == 14 ? 2 : 1, r.Aliases.Count, "alias count of row " + r.Number);
+                TestContext.Equal(r.Number == 31 ? 0 : r.Number == 1 || r.Number == 2 || r.Number == 14 ? 2 : 1, r.Aliases.Count, "alias count of row " + r.Number);
+            var guide = SwitchTable.RowOfFolder("31-CoopGuide");
+            TestContext.True(guide != null && guide.Part == "CoopGuide" && guide.Canonical == "TC_GUIDE_DISABLE" &&
+                             guide.Internal.Count == 0, "guide registers only its install kill switch");
             TestContext.True(SwitchTable.RowOfPart("coopsyncfixes") == null && SwitchTable.RowOfPart("CoopPack") == null && SwitchTable.RowOfPart(null) == null, "RowOfPart is exact");
             TestContext.True(SwitchTable.RowOfFolder("19-Opt") == null && SwitchTable.RowOfFolder("31-X") == null && SwitchTable.RowOfFolder("7-Frame") == null, "RowOfFolder is exact");
         }
@@ -104,7 +107,7 @@ namespace TwinCells.Tests.Offline
         public static void TestDescribeObeysG11Rules(TestContext ctx)
         {
             var lines = SwitchTable.Describe();
-            var line = new Regex("^(canonical|alias|inner|innerPrefix|qa|internal|retired)\t([1-9]|[12][0-9]|30|all|-)\t[A-Z][A-Z0-9_]*$");
+            var line = new Regex("^(canonical|alias|inner|innerPrefix|qa|internal|retired)\t([1-9]|[12][0-9]|3[01]|all|-)\t[A-Z][A-Z0-9_]*$");
             foreach (var l in lines)
                 TestContext.True(line.IsMatch(l), "G11 contract line: " + l.Replace("\t", "<TAB>"));
             var rows = lines.Select(l => l.Split('\t')).ToList();
@@ -123,7 +126,7 @@ namespace TwinCells.Tests.Offline
             string Count(string kind) => kind + "=" + rows.Count(c => c[0] == kind);
             // M2 BETA1 B4: + canonical TC_SHARED_LOOT_DISABLE; TC_QA_SHARED_LOOT moved from qa to retired
             // M2 B11 GC: + inner COOP_FRAME_GCROOT_DISABLE (row 7)
-            TestContext.Equal("canonical=34 alias=34 inner=110 innerPrefix=4 qa=4 internal=2 retired=3",
+            TestContext.Equal("canonical=35 alias=34 inner=110 innerPrefix=4 qa=4 internal=2 retired=3",
                 string.Join(" ", new[] { "canonical", "alias", "inner", "innerPrefix", "qa", "internal", "retired" }.Select(Count)), "Describe() counts");
             // every name a row reads but does not declare is declared by another row
             foreach (var r in SwitchTable.Rows)
@@ -343,6 +346,39 @@ namespace TwinCells.Tests.Offline
             TestContext.Equal(0, OffRows(on).Length, "QA switches switch no module off");
         }
 
+        public static void TestGuideKillSwitch(TestContext ctx)
+        {
+            const int row = (int)ModuleId.CoopGuide;
+            var unset = Read();
+            TestContext.True(!unset.Module(row).Off && unset.Notes.Count == 0, "guide is enabled by default");
+            var invalid = Read("TC_GUIDE_DISABLE", "true");
+            TestContext.True(!invalid.Module(row).Off, "a non-1 kill switch leaves the guide enabled");
+            TestContext.Equal("TC_GUIDE_DISABLE=true ignored: only the value 1 switches a module off",
+                string.Join(" | ", invalid.Notes), "one invalid-value note");
+            var off = Read("TC_GUIDE_DISABLE", "1");
+            TestContext.True(off.Module(row).Off && off.Notes.Count == 0, "exact kill switch disables the guide");
+        }
+
+        public static void TestQaGuideRequiresListedRow(TestContext ctx)
+        {
+            const string unlisted = " ignored: CoopGuide is not listed for this run";
+            var on = Read("COOP_PROBE", "1", "TC_QA_MODULE_FAIL_AFTER", "CoopGuide", "TC_QA_FAULT", "CoopGuide@frame");
+            TestContext.True(on.FailAfter?.Row == (int)ModuleId.CoopGuide && on.Fault?.Row == (int)ModuleId.CoopGuide,
+                "guide accepts both QA switches by default");
+            TestContext.Equal(2, on.Notes.Count(n => n.StartsWith("QA armed: ", StringComparison.Ordinal)), "both armed notes");
+
+            var omitted = SwitchTable.Read(n => n switch
+            {
+                "COOP_PROBE" => "1",
+                "COOP_QA_PACK_FAIL_AFTER" => "CoopGuide",
+                "TC_QA_FAULT" => "CoopGuide@gate:CoopGuide.Test",
+                _ => null,
+            }, null, includeGuide: false);
+            TestContext.True(omitted.FailAfter == null && omitted.Fault == null, "an explicitly omitted row arms neither QA switch");
+            TestContext.Equal("COOP_QA_PACK_FAIL_AFTER=CoopGuide" + unlisted + " | TC_QA_FAULT=CoopGuide@gate:CoopGuide.Test" + unlisted,
+                string.Join(" | ", omitted.Notes), "one ignored note per QA switch");
+        }
+
         // M1 B3a (gap G2-B3-4, mutant qa-alias-no-probe): the alias COOP_QA_PACK_FAIL_AFTER alone arms nothing without
         // COOP_PROBE=1 either (verify-b2-platform-r2/adv/AdvR2Tests.cs TestQaAliasOnlyWithProbe)
         public static void TestQaAliasOnlyWithProbe(TestContext ctx)
@@ -422,8 +458,8 @@ namespace TwinCells.Tests.Offline
                 foreach (var inner in r.Inner)
                     TestContext.True(inner == "COOP_LOBBY_VERSION_DISABLE" || !asked.Contains(inner), "inner name " + inner + " is not read by the table");
             bool threw = false;
-            try { s.Module(31); } catch (ArgumentOutOfRangeException) { threw = true; }
-            TestContext.True(threw, "Module(31) throws");
+            try { s.Module(32); } catch (ArgumentOutOfRangeException) { threw = true; }
+            TestContext.True(threw, "Module(32) throws");
             threw = false;
             try { s.Module(0); } catch (ArgumentOutOfRangeException) { threw = true; }
             TestContext.True(threw, "Module(0) throws");

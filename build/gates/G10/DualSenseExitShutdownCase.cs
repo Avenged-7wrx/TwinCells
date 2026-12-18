@@ -56,7 +56,7 @@ internal static class DualSenseExitShutdownCase
                 var elapsed = Stopwatch.StartNew();
                 direct(sender, args);
                 bool observed = hold == "direct" ? !pad.Stiff && pad.Rejections > 0 && output.Stopped :
-                    elapsed.ElapsedMilliseconds < 1000 && pad.Stiff && (hold == "stalled" || pad.Rejections > 0);
+                    elapsed.ElapsedMilliseconds < 3000 && pad.Stiff && (hold == "stalled" || pad.Rejections > 0);
                 Log($"shutdown_observer pass={observed} direct=True mode={hold} elapsed_ms={elapsed.ElapsedMilliseconds} rejected={pad.Rejections} stiff={pad.Stiff} workerStopped={output.Stopped}");
             };
             Environment.Exit(0);

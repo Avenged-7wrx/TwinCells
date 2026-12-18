@@ -216,7 +216,7 @@ namespace TwinCells.Tests.Offline
             // M1 B11-pre: part 20 Opt is built too and adds the GameProxy members only it reads (T3's stand-ins: Entity.canBeHit,
             // ModalPopUp.get_Class and _ModalPopUp.get_ME; VerifyT3Proxy's hero subclasses Beheaded and Richter; the hook delegate types are core).
             var built = new HashSet<string>(new[] { "CorpseRotation", "DeadCamera", "Diag", "DialogPresence", "DownedAnchor", "Flint", "Frame", "Inventory", "Load", "Lobby", "MobRegistration", "Network", "Perf", "Revive", "RuneDrop", "ShrineDeath", "Shrine", "SteamInvite", "SyncFixes", "Opt",
-                                                    "BossOutro", "BossTarget", "BranchVisibility", "Combo", "DeathSound", "Nameplate", "Pad", "PartyHud", "ReviveCost", "TransitionGate", "SharedLoot" }, StringComparer.Ordinal);
+                                                    "BossOutro", "BossTarget", "BranchVisibility", "Combo", "DeathSound", "Nameplate", "Pad", "PartyHud", "ReviveCost", "TransitionGate", "CoopGuide", "SharedLoot" }, StringComparer.Ordinal);
             TestContext.True(lines.All(l => l.EndsWith("\tcore", StringComparison.Ordinal) ||
                                             (l.LastIndexOf('\t') > 0 && l.Substring(l.LastIndexOf('\t') + 1).Split(',').All(built.Contains))),
                              "every committed line has the owner column core or the ModuleIds of the built parts (B5a, B5b)");

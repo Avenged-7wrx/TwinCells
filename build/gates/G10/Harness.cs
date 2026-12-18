@@ -116,7 +116,7 @@ namespace TwinCells.Tests.Parts.G10
         /// removed, or the real rows of a part beside a stand-in row).</summary>
         public void Install(IReadOnlyList<ModuleRow> table, params int[] rows)
         {
-            var ids = (rows.Length == 0 ? Enumerable.Range(1, 30) : rows).Select(n => (ModuleId)n).ToArray();
+            var ids = (rows.Length == 0 ? Enumerable.Range(1, ModuleTable.Count) : rows).Select(n => (ModuleId)n).ToArray();
             var o = Overrides;
             o.Environment = name => Env.TryGetValue(name, out var v) ? v : null;
             o.Clock = () => Now;
@@ -152,10 +152,10 @@ namespace TwinCells.Tests.Parts.G10
         /// <summary>The counter layout of the default stubs: slot n = row n's prefix PNN on its target TNN.</summary>
         public static PatchCounterLayout DefaultLayout(params string[] extra) => PatchCounterLayout.Parse(DefaultLayoutLines().Concat(extra));
 
-        public static List<string> DefaultLayoutLines()
+        public static List<string> DefaultLayoutLines(int lastRow = ModuleTable.Count)
         {
             var lines = new List<string>();
-            for (int n = 1; n <= 30; n++)
+            for (int n = 1; n <= lastRow; n++)
             {
                 var row = ModuleTable.Row((ModuleId)n);
                 var pm = typeof(Patches).GetMethod("P" + n.ToString("D2"))!;
@@ -193,7 +193,7 @@ namespace TwinCells.Tests.Parts.G10
         public static Dictionary<int, string> Defaults(IDictionary<int, string>? changed = null, IEnumerable<int>? rows = null)
         {
             var d = new Dictionary<int, string>();
-            foreach (var n in rows ?? Enumerable.Range(1, 30))
+            foreach (var n in rows ?? Enumerable.Range(1, ModuleTable.Count))
                 d[n] = changed != null && changed.TryGetValue(n, out var r) ? r : Installed(n);
             return d;
         }
@@ -211,7 +211,7 @@ namespace TwinCells.Tests.Parts.G10
                 sc.True(Regex.IsMatch(sums[0], regex), "summary '" + sums[0] + "' !~ /" + regex + "/");
         }
 
-        public static void ExpectStart(Sc sc, int modules = 30)
+        public static void ExpectStart(Sc sc, int modules = ModuleTable.Count)
         {
             var m = sc.Modules();
             sc.True(m.Count > 0 && m[0] == "start: modules=" + modules + " dll=g10 build=g10", "first line is the start line: " + (m.Count > 0 ? m[0] : "<none>"));
