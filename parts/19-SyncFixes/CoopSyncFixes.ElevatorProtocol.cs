@@ -10,12 +10,13 @@ using System.Threading;
 using DeadCellsMultiplayerMod;
 using HarmonyLib;
 using Newtonsoft.Json;
+using TwinCells.Network;
 using TwinCells.Platform;
 public sealed partial class CoopSyncFixes
 {
     // Enabled by the integrated entry point before either peer connects.
     const string ElevatorCapability="+csfelev1", ElevatorTag="CSFEL1|";
-    const int ElevatorMessageFreshMs=1500, ElevatorStateKeepaliveMs=1000;
+    const int ElevatorMessageFreshMs=1500, ElevatorStateKeepaliveMs=1000, ElevatorLineBytes=8192;
     const BindingFlags ElevatorInstanceFlags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
     static readonly ConditionalWeakTable<NetNode,ElevatorSession> ElevatorSessions=new();
     sealed class ElevatorMessage
@@ -26,7 +27,7 @@ public sealed partial class CoopSyncFixes
         [JsonIgnore] public object ReceivedConnection;
         [JsonIgnore] public long ReceivedAt;
         public double Xr,Yr,Ty,Dy,Bdy,Speed;
-        // RIDE only (client -> host, optional token +csfelev2; Alpha2 U11). Default values are not written, so SUB, ACT,
+        // RIDE only (both directions with optional +csfelev2). Default values are not written, so SUB, ACT,
         // ACK and STATE keep the exact Alpha1 JSON text.
         [JsonProperty(DefaultValueHandling=DefaultValueHandling.Ignore)] public int Ride;
         [JsonProperty(DefaultValueHandling=DefaultValueHandling.Ignore)] public double Offset;
@@ -68,6 +69,8 @@ public sealed partial class CoopSyncFixes
         internal static ElevatorMessage FromLine(string line)=>(line!=null?ReadCanonical(line):null)??
             JsonConvert.DeserializeObject<ElevatorMessage>(Encoding.UTF8.GetString(Convert.FromBase64String(line.Substring(ElevatorTag.Length).TrimEnd('\r','\n'))));
         static ElevatorMessage ReadCanonical(string line)=>line.Length>=ElevatorTag.Length && Canonical()?Parse(line):null;
+        // Every key once, in order, nothing more: only a line that EncodeLine itself would write, whatever Newtonsoft is set to.
+        internal static ElevatorMessage Exact(string line)=>line!=null && line.StartsWith(ElevatorTag,StringComparison.Ordinal)?Parse(line):null;
         static ElevatorMessage Parse(string line)
         {
             var s=CsfElevatorScratch.Take();
@@ -169,13 +172,21 @@ public sealed partial class CoopSyncFixes
     {
         public object Connection;public bool Steam;public string Token,Floor;
         public long LastRequest,BuildSerial,LastSeen;
+        public bool Requests;   // +liftreq1 on this connection: the ACT is answered (B59)
         public object PositionRecord;public long PositionSequence,PositionSeenAt;
         // The pump replaces the peer when its connection or subscription token changes.
         public readonly Dictionary<string,(ElevatorMotion Motion,long At)> SentStates=new();
-        // Host view of this client's last RIDE report and of its presentation episode (U11).
+        // Per-subscription host sender. The incoming report below never drives the outgoing one.
+        public string SentRideTrack;public long SentRideAt;
+        // Remote rider and presentation episode (guest sessions only have the host, id 1).
         public string RideTrack;public bool RideOn,RidePresenting;public double RideOffset,RideMaxCorrection;
         public long RideAt,LastRide,RideLastMoving,RidePinned,RideStartedAt,RideMaxAge,RideMaxHold;
         public CoopSyncFixesElevatorRide.DrawHeight RideDrawHeight;
+    }
+    // B59, host: an accepted ACT whose lift has not come to its first stop yet. The owner is the subscription, not the seat.
+    sealed class ElevatorStart
+    {
+        public ElevatorPeer Owner;public long Request;public bool Moved,Stopped;
     }
     sealed class ElevatorSession
     {
@@ -184,13 +195,20 @@ public sealed partial class CoopSyncFixes
         public readonly Dictionary<string,ElevatorMessage> Latest=new();
         public readonly Dictionary<string,long> AcceptedSequences=new();
         public IntPtr Pointer;public int Build;public string Floor,Token,Boot=Guid.NewGuid().ToString("N"),RemoteBoot;
-        public long Epoch,RemoteEpoch,Sequence,Request,LastSend,LastSubscribe,LocalBuildSerial;
-        public bool WelcomeAccepted;
+        public long Epoch,RemoteEpoch,Sequence,Request,LastSend,LastRegularSend,LastSubscribe,LastAck,LocalBuildSerial;
+        public bool WelcomeAccepted,UrgentSend;
+        public string PendingTrack;public IntPtr PendingHero;public long PendingUntil;
         // Client side of U11: the host's WELCOME carried +csfelev2; the RIDE being reported; the ride-log episode.
         public bool RemoteRide,RideLogMoved;public string RideTrack,RideLogType,RideLogLevelId,RideLogTrack;
         public long RideSequence,LastRideSend,RideLogStart,RideLogSent,RideLogApplied,RideLogSkipped;public IntPtr RideLogLift,RideLogLevel;public long[] RideLogBuckets;
         // gc-opt P04: the lists of the host's 10 Hz send in PumpElevators (game thread), taken out while in use.
         public List<string> SendTracks;public List<dc.en.inter.Elevator> SendUnique;public List<KeyValuePair<int,ElevatorPeer>> SendPeers;
+        // B59. Guest: the newest valid STATE per track, applied or held back, and the one lift it started itself. Host: accepted requests.
+        public readonly Dictionary<string,ElevatorMessage> Truth=new();public LiftPrediction Prediction;
+        public readonly Dictionary<string,ElevatorStart> Starts=new();
+        // Guest. HostAway: the host said that he is in another room of this floor. Alone: he is or was, so the lifts here are the guest's
+        // own, except the ones in Taken, which follow the host again. LastCall: the last ACT for the host's empty lift.
+        public bool HostAway,Alone;public readonly HashSet<string> Taken=new();public long LastCall;
     }
     static void InitializeElevatorProtocol(Harmony harmony)
     {
@@ -220,11 +238,40 @@ public sealed partial class CoopSyncFixes
     }
     static void AdvertiseElevators(ref string __result)
     {if(ElevatorModuleInitialized)__result=__result.TrimEnd('\r','\n')+ElevatorCapability+"\n";}
-    // U11: +csfelev2 is optional (PLAN-ALPHA2.md section 4 rule 7): advertised only while RIDE runs here; its absence
-    // never fails a handshake, it only keeps RIDE off for that partner (the client sends RIDE only to a host that
-    // advertised it; a host receives RIDE only from such a client).
+    // TCP and Steam both send BuildWelcomeLine before the ID required by SUB. RIDE installs before
+    // connect and can only trip OFF, so a ready host has advertised +csfelev2 in that WELCOME.
+    // The guest advertises independently in HELLO. Retain the first offer by transport, never by slot.
+    static readonly ConditionalWeakTable<object,object> ElevatorRideOffers=new();
+    static void RememberElevatorHello(object connection,string line)
+    {
+        if(CoopSyncFixesElevatorRide.HasToken(line))ElevatorRideOffers.GetValue(connection,_=>new object());
+    }
+    static void ObserveElevatorHello(NetNode net,int id,string line)
+    {
+        try
+        {
+            if(!ElevatorRideReady() || !net.IsHost)return;
+            lock(CsfWire.ClientsLock(net))
+            {
+                bool steam=CsfWire.Steam(net);
+                var connection=CsfWire.Clients(net,steam)?[id];
+                // The prefix sees HELLO before validation. Only a completed connection with a
+                // nonce-checked SUB can use this offer. A later HELLO cannot upgrade it.
+                if(connection!=null && !(steam?CsfElevatorConnections.SteamReady:CsfElevatorConnections.ClientReady)(connection))
+                    RememberElevatorHello(connection,line);
+            }
+        }
+        catch(Exception e){ElevatorRideFault(e);}
+    }
+    static bool GuestElevatorKind(ElevatorSession session,string kind)=>
+        kind=="ACK" || kind=="STATE" || kind=="RIDE" && session.WelcomeAccepted && session.RemoteRide && ElevatorRideReady() && !ElevatorRideAdvertisementFailed;
+    // A failed advertisement breaks the WELCOME guarantee even before the normal three-fault trip.
+    static volatile bool ElevatorRideAdvertisementFailed;
     static void AdvertiseElevatorRide(ref string __result)
-    {try{if(ElevatorRideReady() && __result!=null)__result=CoopSyncFixesElevatorRide.AppendToken(__result);}catch(Exception e){ElevatorRideFault(e);}}
+    {
+        try{if(ElevatorRideReady() && __result!=null)__result=CoopSyncFixesElevatorRide.AppendToken(__result);}
+        catch(Exception e){ElevatorRideAdvertisementFailed=true;ElevatorRideFault(e);}
+    }
     static void StripElevatorRideToken(ref string line)
     {try{if(ElevatorModuleInitialized)CoopSyncFixesElevatorRide.TryStripToken(ref line);}catch{ /* A strip failure leaves the line to the strict validators. */ }}
     // RejectIncompatiblePeer(line, expectedTag) passes the unstripped line (the validator's own copy is the one stripped).
@@ -255,21 +302,30 @@ public sealed partial class CoopSyncFixes
     }
     static bool ReadElevatorWire(NetNode __instance,string line,int? senderId,ref string forwardLine,ref bool __result)
     {
-        if(line==null || !line.StartsWith(ElevatorTag,StringComparison.Ordinal))return true;
+        if(line==null || !line.StartsWith(ElevatorTag,StringComparison.Ordinal))
+        {
+            if(senderId>1 && line!=null && line.StartsWith("HELLO|",StringComparison.OrdinalIgnoreCase))
+                ObserveElevatorHello(__instance,senderId.Value,line);
+            return true;
+        }
         forwardLine=null;__result=true; // Never forward an extension message through the base router.
         try
         {
-            if(!CurrentElevatorNode(__instance) || line.Length>8192)return false;
+            if(!CurrentElevatorNode(__instance) || line.Length>ElevatorLineBytes)return false;
             if(!TakeReceivedLineAge(__instance,line,senderId,out var receivedAt))return false;
             // ID is the causal proof that the strict handshake finished. An extension
             // packet before ID is consumed without parsing or touching game objects.
-            if(!__instance.IsHost && (!ElevatorSessions.TryGetValue(__instance,out var negotiated) || !negotiated.WelcomeAccepted ||
+            ElevatorSession negotiated=null;
+            if(!__instance.IsHost && (!ElevatorSessions.TryGetValue(__instance,out negotiated) || !negotiated.WelcomeAccepted ||
                 !ClientConnections.TryGetValue(__instance,out _) || __instance.id<=1))return false;
             if(__instance.IsHost && (!senderId.HasValue || senderId.Value<=1))return false;
-            var value=ElevatorMessage.FromLine(line);   // gc-opt P04: the old expression's result for every line
+            bool requests=__instance.PeerSupports(__instance.IsHost?senderId.Value:1,Extension113.LiftReq1);
+            var exact=requests?ElevatorMessage.Exact(line):null;
+            var value=exact??ElevatorMessage.FromLine(line);   // gc-opt P04: the old expression's result for every line
             if(value==null || value.V!=1 || !Guid.TryParseExact(value.Token,"N",out _) ||
                 value.BuildSerial<=0 || string.IsNullOrEmpty(value.Floor) || value.Floor.Length>1024 ||
-                (__instance.IsHost ? CoopSyncFixesElevatorRide.HostKind(value.Kind,ElevatorRideReady())==CoopSyncFixesElevatorRide.HostDrop : value.Kind!="ACK" && value.Kind!="STATE"))return false;
+                (__instance.IsHost ? CoopSyncFixesElevatorRide.HostKind(value.Kind,ElevatorRideReady())==CoopSyncFixesElevatorRide.HostDrop : !GuestElevatorKind(negotiated,value.Kind) && !(requests && value.Kind=="NACK")))return false;
+            if(requests && value.Kind is "ACT" or "STATE" or "NACK" && (exact==null || !StrictElevatorMessage(value)))return false;
             value.Sender=__instance.IsHost?senderId.Value:1;
             if(__instance.IsHost)
             {
@@ -285,6 +341,15 @@ public sealed partial class CoopSyncFixes
         }
         catch { /* Malformed extension data cannot disconnect the underlying game session. */ }
         return false;
+    }
+    // B59, with +liftreq1 only. ACT and NACK name one press and carry no motion. A STATE's motion is checked where it is accepted.
+    static bool StrictElevatorMessage(ElevatorMessage value)
+    {
+        if(value.Ride!=0 || value.Offset!=0 || value.Request<0)return false;
+        if(value.Kind=="STATE")return true;
+        return value.Request>0 && value.Epoch>0 && value.Sequence==0 && Guid.TryParseExact(value.Boot,"N",out _) && CoopSyncFixesElevatorRide.ValidTrack(value.Track) &&
+            (value.Cx|value.Cy|value.Left|value.Right|value.Top|value.Bottom|value.Width|value.MoveDir)==0 &&
+            value.Xr==0 && value.Yr==0 && value.Ty==0 && value.Dy==0 && value.Bdy==0 && value.Speed==0;
     }
     // gc-opt P04: the same line, written by ElevatorMessage.EncodeLine into kept buffers (one string per line) while
     // ElevatorMessage.Canonical() holds; otherwise, and for null, the old expression.
@@ -322,7 +387,7 @@ public sealed partial class CoopSyncFixes
     static string EncodeElevatorPeerMessage(ElevatorPeer peer,ElevatorMessage message,string nonce)
     {
         message.ConnectionNonce=nonce;message.BuildSerial=peer.BuildSerial;
-        return ElevatorEncode(message);
+        return peer.Requests?message.EncodeLine():ElevatorEncode(message);   // a +liftreq1 peer reads the exact grammar only
     }
     static bool ElevatorSendPeer(NetNode net,int id,ElevatorPeer peer,ElevatorMessage message)
     {
@@ -333,17 +398,21 @@ public sealed partial class CoopSyncFixes
         var method=CsfWire.Sender(steam);
         // gc-opt P04: the same MethodInfo.Invoke with a kept argument array (Invoke copies the arguments; cleared after).
         var line=EncodeElevatorPeerMessage(peer,message,context.Nonce);
+        if(peer.Requests && line.Length>ElevatorLineBytes)return false;
         var arguments=CsfElevatorArgs.Take(steam?3:2);arguments[0]=connection;arguments[1]=line;
         try{method.Invoke(net,arguments);}finally{CsfElevatorArgs.Give(arguments);}
         return true;
     }
-    static void ElevatorSendHost(NetNode net,ElevatorMessage message)
+    static bool ElevatorSendHost(NetNode net,ElevatorMessage message)
     {
-        if(!CurrentElevatorNode(net) || !ClientConnections.TryGetValue(net,out var context) || !ElevatorSessions.TryGetValue(net,out var session) || !session.WelcomeAccepted)return;
+        if(!CurrentElevatorNode(net) || !ClientConnections.TryGetValue(net,out var context) || !ElevatorSessions.TryGetValue(net,out var session) || !session.WelcomeAccepted)return false;
         message.ConnectionNonce=context.Nonce;
         message.BuildSerial=session.LocalBuildSerial;
-        var line=ElevatorEncode(message);var arguments=CsfElevatorArgs.Take(1);arguments[0]=line;   // gc-opt P04: kept argument array
-        try{CsfElevatorArgs.HostSend.Invoke(net,arguments);}finally{CsfElevatorArgs.Give(arguments);}
+        bool exact=message.Kind=="ACT" && net.PeerSupports(1,Extension113.LiftReq1);
+        var line=exact?message.EncodeLine():ElevatorEncode(message);
+        if(exact && line.Length>ElevatorLineBytes)return false;
+        var arguments=CsfElevatorArgs.Take(1);arguments[0]=line;   // gc-opt P04: kept argument array
+        try{CsfElevatorArgs.HostSend.Invoke(net,arguments);return true;}finally{CsfElevatorArgs.Give(arguments);}
     }
 
     // ---- gc-opt P04: buffers and text rules of the elevator wire line (nested Csf* holders, no outer member) ----

@@ -75,6 +75,18 @@ internal sealed class DualSenseSdl : ISdlPadApi
     private GetError? _steamInput;
     private UShortProperty? _steamSettings;
     private nint _steamModule;
+    private static readonly object SteamGate = new();
+    private static bool s_steamGone;
+
+    // The game is about to unload the Steam client. False when a pad worker is still asking it.
+    internal static bool TryRetireSteam(int waitMs)
+    {
+        if (!Monitor.TryEnter(SteamGate, waitMs))
+            return false;
+        s_steamGone = true;
+        Monitor.Exit(SteamGate);
+        return true;
+    }
 
     // Read the owning process's existing Steam Input session. Never initialise Steam or poll it per frame.
     bool ISdlPadApi.SteamOwnsPlayStation
@@ -89,8 +101,9 @@ internal sealed class DualSenseSdl : ISdlPadApi
                 _steamSettings = Optional<UShortProperty>(module, "SteamAPI_ISteamInput_GetSessionInputConfigurationSettings");
                 _steamModule = module;
             }
-            if (module != 0 && _steamPipe?.Invoke() is > 0 && _steamSettings != null && _steamInput?.Invoke() is nint input && input != 0)
-                return (_steamSettings(input) & 1) != 0; // k_ESteamInputConfigurationEnableType_Playstation
+            lock (SteamGate)
+                if (!s_steamGone && module != 0 && _steamPipe?.Invoke() is > 0 && _steamSettings != null && _steamInput?.Invoke() is nint input && input != 0)
+                    return (_steamSettings(input) & 1) != 0; // k_ESteamInputConfigurationEnableType_Playstation
             // Until a Steam-launched session can be identified, leave its physical Sony to stock.
             return !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("SteamVirtualGamepadInfo")) ||
                 !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("SteamGameId")) ||

@@ -2,6 +2,7 @@ using dc.en;
 using dc.hxbit;
 using dc.pr;
 using dc.tool;
+using dc.tool.hero;
 using HaxeProxy.Runtime;
 using Hashlink.Proxy;
 using Hashlink.Proxy.Objects;
@@ -63,7 +64,7 @@ internal static class NativeHeroBody
     // occurrences must go through a known list projection or the strict refusal below.
     private static bool TargetSlot(HaxeObject? owner,HaxeObject obj)
     {
-        if (owner==null || !Replica(obj)) return false;
+        if (owner==null || !Replica(obj) && obj is not HeroDeadCorpse) return false;
         // Only Entity-valued fields read by serialize in the pinned bytecode.
         foreach (var name in TargetFields)
             if (owner.GetType().GetProperty(name) is { } p && p.PropertyType==typeof(dc.Entity) &&
@@ -73,13 +74,46 @@ internal static class NativeHeroBody
     private static readonly string[] TargetFields=("aTarget currentTarget e focused focusedPet grabbed ignoredItem item " +
         "lastTriggerer magnetedTo nemesisTarget owner parent revealer shieldTarget snappedEnt source target tJumpTarget tracked").Split(' ');
 
-    internal static ArrayObj? WithoutReplicas(ArrayObj? list)
+    internal static ArrayObj? WithoutReplicas(ArrayObj? list) =>
+        Without(list,static value => Replica(value) || value is HeroDeadCorpse || value is MobThreat row && Replica(row.e) || LeftByPartner(value));
+
+    // The body of a downed player belongs to a scene of the mod, and no scene comes back with a save. Older builds left such
+    // bodies on the saved floor. Without their cd they end the game on its first frame.
+    internal static void DropBodies(Game game)
+    {
+        static void Drop(ArrayObj? list)
+        {
+            for (int i=(list?.length ?? 0)-1;i>=0;i--)
+                if (list!.getDyn(i) is HeroDeadCorpse body) list.remove(body);
+        }
+        static void Clean(Level? level)
+        {
+            if (level==null) return;
+            Drop(level.savedEntities);
+            Drop(level.teamHero?.members); Drop(level.teamMob?.members); Drop(level.teamProp?.members);
+        }
+        Clean(game.curLevel);
+        for (int i=0;i<(game.subLevels?.length ?? 0);i++) Clean(game.subLevels!.getDyn(i) as Level);
+    }
+
+    // The replica fights here with a copy of the partner's weapon. What that leaves on this floor for a while names the copy or
+    // the replica: an arrow in an enemy or a wall, the stone of the Tombstone, the power of a blow. It goes with the replica.
+    // The partner's own body brings his weapon and its ammo.
+    private static bool LeftByPartner(object? value)
+    {
+        // The mirrored weapon gives its power to the host's own hero (the Gold Digger), so the item tells whose it is.
+        if (value is dc.Power power && Replica(power.owner)) return true;
+        var item=value switch { dc.Power blow => blow.item, dc.en.loot.Ammo shot => shot.item, TombstoneEntity stone => stone.weaponItem, _ => null };
+        return item!=null && ReplicaPrivate?.Contains(item.HashlinkPointer)==true;
+    }
+
+    private static ArrayObj? Without(ArrayObj? list,Func<object?,bool> drop)
     {
         ArrayObj? filtered=null;
         for (int i=0;list!=null && i<list.length;i++)
         {
             var value=list.getDyn(i);
-            if (Replica(value) || value is MobThreat row && Replica(row.e))
+            if (drop(value))
             {
                 if (filtered!=null) continue;
                 filtered=(ArrayObj)ModCore.Utilities.ArrayUtils.CreateDyn().array;
@@ -90,12 +124,48 @@ internal static class NativeHeroBody
         return filtered ?? list;
     }
 
+    // The parts of a hero body that name actors he has summoned or deployed: followers, linked actors and the turrets
+    // and traps of each skill. The game fills them again when he uses the gear.
+    private readonly record struct HelperList(HaxeObject Owner,bool Linked = false)
+    {
+        internal ArrayObj? Items
+        {
+            get => Owner is Hero hero ? Linked ? hero.entitiesLinked : hero.sideKicks : ((HeroActiveSkill)Owner).entities;
+            set
+            {
+                if (Owner is not Hero hero) ((HeroActiveSkill)Owner).entities=value!;
+                else if (Linked) hero.entitiesLinked=value!;
+                else hero.sideKicks=value!;
+            }
+        }
+    }
+    private static List<HelperList> HelperLists(Hero hero)
+    {
+        var lists=new List<HelperList> { new(hero), new(hero,true) };
+        var skills=hero.activeSkillsManager?.activeSkills;
+        for (int i=0;skills!=null && i<skills.length;i++)
+            if (skills.getDyn(i) is HeroActiveSkill skill) lists.Add(new(skill));
+        return lists;
+    }
+
+    // An actor of the floor itself, not one that travels inside the hero.
+    private static bool OnFloor(dc.Entity actor)
+    {
+        bool Listed(ArrayObj? entries)
+        {
+            for (int i=0; entries != null && i<entries.length; i++)
+                if (entries.getDyn(i) is dc.Entity item && Same(item,actor)) return true;
+            return false;
+        }
+        return actor._level is { } level && (Listed(level.entities) || Listed(level.savedEntities));
+    }
+
     internal static void WriteLevel(Hook_Level.orig_serialize orig,Level level,Serializer s)
     {
         if (!NativeProjection.Writing) { orig(level,s); return; }
-        var saved=level.savedEntities;
-        try { level.savedEntities=WithoutReplicas(saved)!; orig(level,s); }
-        finally { level.savedEntities=saved; }
+        var saved=level.savedEntities; var powers=level.powers;
+        try { level.savedEntities=WithoutReplicas(saved)!; level.powers=WithoutReplicas(powers)!; orig(level,s); }
+        finally { level.savedEntities=saved; level.powers=powers; }
     }
     internal static void WriteTeam(Hook_Team.orig_serialize orig,Team team,Serializer s)
     {
@@ -114,11 +184,14 @@ internal static class NativeHeroBody
 
     internal static void Known(Hook_Serializer.orig_addKnownRef orig, Serializer s, Serializable value)
     {
-        if (value == null || !NativeProjection.Writing) { orig(s,value!); return; }
+        if (value == null || !NativeProjection.Writing && capture == null) { orig(s,value!); return; }
         var old=parent; var before=referring;
         var gameChunk=inGameChunk;
         var obj=value.AsObject<HaxeObject>();
-        if (TargetSlot(old,obj)) { orig(s,NativeProjection.Source!.hero.ToVirtual<Serializable>()); return; }
+        if (NativeProjection.Writing && TargetSlot(old,obj)) { orig(s,NativeProjection.Source!.hero.ToVirtual<Serializable>()); return; }
+        // The thrown head of the Homunculus rune names the skill that threw it, a part of the hero. The game takes a head without
+        // one, as its scenes make it: Homunculus.comeBack #9645 then only starts no wait before the next throw.
+        if (NativeProjection.Writing && old is Homunculus && obj is HeroMainSkill) { orig(s,null!); return; }
         if (old==null) inGameChunk=obj is Game;
         if (TraceRefusals) (trace ??= new()).Add((obj,value.__uid));
         try { referring=old; parent=obj; orig(s,value); }
@@ -127,10 +200,10 @@ internal static class NativeHeroBody
 
     internal static void Any(Hook_Serializer.orig_addAnyRef orig, Serializer s, Serializable value)
     {
-        if (value == null || !NativeProjection.Writing) { orig(s,value!); return; }
+        if (value == null || !NativeProjection.Writing && capture == null) { orig(s,value!); return; }
         var old=parent; var before=referring;
         var obj=value.AsObject<HaxeObject>();
-        if (TargetSlot(old,obj)) { orig(s,NativeProjection.Source!.hero.ToVirtual<Serializable>()); return; }
+        if (NativeProjection.Writing && TargetSlot(old,obj)) { orig(s,NativeProjection.Source!.hero.ToVirtual<Serializable>()); return; }
         if (TraceRefusals) (trace ??= new()).Add((obj,value.__uid));
         try { referring=old; parent=obj; orig(s,value); }
         finally { if (TraceRefusals) trace!.RemoveAt(trace.Count-1); referring=before; parent=old; }
@@ -169,38 +242,47 @@ internal static class NativeHeroBody
             // These are independently serialized world values (e.g. Pet.item, Bullet.itemAmmoRef,
             // Power.item and the level's active powers). Reuse their native identity when the
             // original owner's private body is decoded. Never publish an Inventory or hero manager.
-            bool contextual = obj switch {
-                // Every native Item-bearing field in the pinned world schema belongs
-                // to a Power, an Entity (also grenades, ammo and floor fixtures), or
-                // the paired/alternate item of an already matched item. The body's
-                // private Inventory and its list remain outside the world stream.
-                InventItem => referring is dc.Power or dc.Entity ||
-                    referring is InventItem previous && ContextRefs?.ContainsKey(previous.HashlinkPointer)==true,
+            // A passive power (Vampirism, the Diverse Deck) stands in the list of the level and in the hero's skills, and it writes
+            // timers of its own. The body refers to the power alone, so they need no anchor. A private Cooldown comes this far
+            // only through such a power.
+            bool timer = obj switch {
+                Cooldown => referring is dc.Power power && ContextRefs?.ContainsKey(power.HashlinkPointer) == true,
+                dc.tool._Cooldown.CdInst => referring is Cooldown timers && SharedGuard.Contains(timers.HashlinkPointer),
+                _ => false };
+            bool contextual = timer || obj switch {
+                // The floor keeps every item it was made with, also after a hero has taken it: Room.loots and
+                // secretLevels, MerchantData.items, the loot of level.Mob, LoreManager.allEvents. Hero.pickItem #2008
+                // moves that same item, and the game's own save writes it once for both. Actors, powers and an item's
+                // paired or alternate form name it as well. An item leads to nothing but such items, so of the classes
+                // that write one only an Inventory is private.
+                InventItem => referring is not (null or Inventory),
                 dc.Power or CPoint or dc.level.Room or dc.level.LevelMap or dc.Viewport => true,
                 _ => false };
             if (!inGameChunk || ContextRefs==null || !contextual)
                 throw Refusal("World refers directly to a private hero component",obj,value.__uid);
             if (value.__uid == 0 || ContextRefs.Count >= 2048 && !ContextRefs.ContainsKey(obj.HashlinkPointer))
-                throw new InvalidDataException("Invalid shared component UID");
-            ContextRefs[obj.HashlinkPointer]=new(value.__uid,"component",Type:obj.GetType().FullName);
+                throw Refusal("Invalid shared component UID",obj,value.__uid);
+            if (!timer) ContextRefs[obj.HashlinkPointer]=new(value.__uid,"component",Type:obj.GetType().FullName);
         }
         orig(s,value);
         if (scope == null || scope.Writer.HashlinkPointer != s.HashlinkPointer) return;
         var id = value.__uid;
         if (scope.Anchors.ContainsKey(id) || scope.Owned.Contains(obj.HashlinkPointer)) return;
-        var anchor = ContextRefs?.GetValueOrDefault(obj.HashlinkPointer) ?? Describe(scope.Game,obj,id);
+        WorldRef? anchor;
+        try { anchor = ContextRefs?.GetValueOrDefault(obj.HashlinkPointer) ?? Describe(scope.Game,obj,id); }
+        catch (InvalidDataException ex) { throw Refusal(ex.Message,obj,id); }
         if (anchor == null) { scope.Owned.Add(obj.HashlinkPointer); return; }
-        if (id == 0 || scope.Anchors.Count >= 2048) throw new InvalidDataException("Invalid hero world reference");
+        if (id == 0 || scope.Anchors.Count >= 2048) throw Refusal("Invalid hero world reference",obj,id);
         scope.Anchors.Add(id,anchor);
         s.refs.set(id,value);
     }
 
     private static bool Same(HaxeObject a, HaxeObject? b) => a.HashlinkPointer == b?.HashlinkPointer;
 
-    private static InvalidDataException Refusal(string reason,HaxeObject obj,int uid)
+    internal static InvalidDataException Refusal(string reason,HaxeObject obj,int uid)
     {
-        if (TraceRefusals) PairRefTrace.Report(reason,trace,obj,uid,NativeProjection.Source,SharedGuard);
-        return new(reason);
+        if (TraceRefusals) PairRefTrace.Report(reason,trace,obj,uid,NativeProjection.Source ?? capture?.Game,SharedGuard ?? capture?.Owned);
+        return new($"{reason}: {obj.GetType().FullName} uid={uid} in {referring?.GetType().FullName ?? "the save itself"}");
     }
     private static string LevelId(Level level) => level.map?.id?.ToString() ?? throw new InvalidDataException("Missing level identity");
 
@@ -248,13 +330,7 @@ internal static class NativeHeroBody
         {
             // Inline private actors (e.g. attached effects) travel with the hero. An actor
             // also present in the level must be linked to that world's existing instance.
-            bool Listed(dc.hl.types.ArrayObj? entries)
-            {
-                for (int i=0; entries != null && i<entries.length; i++)
-                    if (entries.getDyn(i) is dc.Entity item && Same(item,actor)) return true;
-                return false;
-            }
-            if (Listed(owner.entities) || Listed(owner.savedEntities))
+            if (OnFloor(actor))
                 {
                     var link = InLevel(id,"actor",owner) with {
                         Type=actor.GetType().FullName, EntityId=actor.lastUniqId, ActorUid=actor.__uid };
@@ -267,9 +343,9 @@ internal static class NativeHeroBody
         return null;
     }
 
-    private static HaxeObject? Resolve(Game g, WorldRef link, bool allowMissingFocus = false)
+    private static HaxeObject? Resolve(Game g, WorldRef link, bool allowMissingActor = false)
     {
-        bool optionalActor = allowMissingFocus && link.Kind == "actor";
+        bool optionalActor = allowMissingActor && link.Kind == "actor";
         switch (link.Kind)
         {
             case "component":
@@ -339,20 +415,26 @@ internal static class NativeHeroBody
         var focus = hero.focused;
         var parent = hero.parent;
         var lastHit = hero.lastHitHero;
-        var followers=hero.sideKicks;
-        var linked=hero.entitiesLinked;
+        // A guest's helpers live only in his own world. The shared world image is the host's, so a reference to them
+        // could never be loaded again.
+        bool guest=PairMode.Bound is { Host:false };
+        var helpers=HelperLists(hero).ConvertAll(list=>(List:list,list.Items));
         capture = scope;
+        NativeHeroBody.parent = hero; // the owner of his fields in a refusal
+        if (TraceRefusals) (trace ??= new()).Add((hero,hero.__uid));
         try
         {
-            hero.sideKicks=WithoutReplicas(followers)!;
-            hero.entitiesLinked=WithoutReplicas(linked)!;
+            foreach (var (list,items) in helpers)
+                list.Items=guest ? Without(items,static value => Replica(value) || value is dc.Entity e && !FixedTile(e) && OnFloor(e))
+                    : WithoutReplicas(items);
             hero.focused=FocusForSave(focus, personalCapture:true)!;
             if (Replica(parent) || parent is Hero && !Same(parent,hero)) hero.parent=null!;
             if (lastHit != null && !Same(lastHit,hero)) hero.lastHitHero=null!;
             hero.serialize(writer);
         }
-        finally { capture = null; hero.focused=focus; hero.parent=parent; hero.lastHitHero=lastHit;
-            hero.sideKicks=followers; hero.entitiesLinked=linked; }
+        finally { capture = null; NativeHeroBody.parent = null; hero.focused=focus; hero.parent=parent; hero.lastHitHero=lastHit;
+            if (TraceRefusals) trace!.RemoveAt(trace.Count-1);
+            foreach (var (list,items) in helpers) list.Items=items; }
         if (!owned.Contains(game.hero.inventory.HashlinkPointer))
             throw new InvalidDataException("Pinned Hero serializer did not visit its inventory");
         return new(NativeHero.CopyBytes(writer.endSave(Ref<int>.Null),PairStore.HeroLimit),scope.Anchors.Values.ToArray());
@@ -366,31 +448,27 @@ internal static class NativeHeroBody
         try
         {
             var external = new HashSet<int>();
-            dc.Entity? missingFocus = null;
+            List<(int Uid,dc.Entity Marker)>? missing = null;
             foreach (var link in body.Anchors)
             {
                 if (!external.Add(link.Uid)) throw new InvalidDataException("Duplicate hero world reference");
-                var target = Resolve(game,link,allowMissingFocus:true);
+                var target = Resolve(game,link,allowMissingActor:true);
                 if (target == null)
                 {
-                    // B11 wrote Hero.focused as an ordinary actor anchor. Only a
-                    // single reference, decoded into that exact slot, is optional.
-                    if (missingFocus != null || !SoleReference(body.Hxbit,link.Uid))
-                        throw new InvalidDataException("Missing hero world actor");
-                    // The external UID has no type in the body. Supply an inert Entity
-                    // marker and accept it only if the reader put it in Hero.focused.
-                    var empty = dc.Type.Class.createEmptyInstance.Invoke(dc.en.inter.ItemDrop.Class);
-                    target = missingFocus = empty as dc.en.inter.ItemDrop ?? HaxeProxyUtils.AsHaxe<dc.en.inter.ItemDrop>((HashlinkObj)empty);
+                    if (CountReferences(body.Hxbit,link.Uid) == 0) throw new InvalidDataException("Missing hero world actor");
+                    var marker = Placeholder(link.Type);
+                    (missing ??= new()).Add((link.Uid,marker));
+                    target = marker;
                 }
                 reader.refs.set(link.Uid,target.ToVirtual<Serializable>());
             }
             game.hero.unserialize(reader);
             if (reader.inPos != bytes.length) throw new InvalidDataException("Trailing native hero state");
-            if (missingFocus != null)
-            {
-                if (!Same(missingFocus,game.hero.focused)) throw new InvalidDataException("Missing hero world actor");
-                game.hero.focused=null!;
-            }
+            // Earlier builds stored the focus and a guest's helpers as ordinary actors. Both are transient. Every
+            // reference to the missing actor must sit in those places, any other one still needs him.
+            if (missing != null)
+                foreach (var (uid,marker) in missing)
+                    if (Retire(game.hero,marker) != CountReferences(body.Hxbit,uid)) throw new InvalidDataException("Missing hero world actor");
             // Only detached objects get new process-local identities. Preserve every alias,
             // including the skills' references into inventory, and the shared world IDs.
             var remap = new Serializer {remapObjs = new dc.haxe.ds.ObjectMap()};
@@ -404,16 +482,66 @@ internal static class NativeHeroBody
         finally { reader.endLoad(); }
     }
 
-    // On v35 addObjRef encodes a large UID as 0x80 followed by a little-endian
-    // int. A coincidental second byte match conservatively refuses migration.
-    private static bool SoleReference(ReadOnlySpan<byte> body,int uid)
+    // The game gives a passive power its frames only from the list of the level, and Level.onReload #2352, which follows a full load,
+    // its timers. The shared floor lists the host's, and here they would belong to whoever plays. A guest's own ones travel inside
+    // his body, in no list.
+    internal static void BindPassivePowers(Game game)
     {
-        if (uid < 128) return false;
+        var hero=game.hero;
+        var own=hero.activeSkillsManager?.passivePowers;
+        var missing=new Dictionary<IntPtr,dc.PassivePower>();
+        for (int i=0; i<(own?.length ?? 0); i++)
+            if (own!.getDyn(i) is dc.PassivePower power) missing[power.HashlinkPointer]=power;
+        var mine=missing.Keys.ToHashSet();
+        void Settle(Level? level)
+        {
+            if (level?.powers is not { } powers) return;
+            for (int i=powers.length-1; i>=0; i--)
+                if (powers.getDyn(i) is dc.PassivePower power && !missing.Remove(power.HashlinkPointer) &&
+                    !mine.Contains(power.HashlinkPointer) && Same(hero,power.owner)) powers.remove(power);
+        }
+        Settle(game.curLevel);
+        for (int i=0; i<(game.subLevels?.length ?? 0); i++) Settle(game.subLevels!.getDyn(i) as Level);
+        foreach (var power in missing.Values) hero._level?.powers?.push(power);
+    }
+
+    // The external UID has no type in the body, but the reader casts every slot. Supply an inert actor of the saved type.
+    private static dc.Entity Placeholder(string? type)
+    {
+        var actor = type == null ? null : typeof(dc.Entity).Assembly.GetType(type);
+        var own = typeof(dc.Entity).IsAssignableFrom(actor)
+            ? actor!.GetProperty("Class",System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.Static|
+                System.Reflection.BindingFlags.DeclaredOnly)?.GetValue(null) as dc.hl.Class : null;
+        var empty = dc.Type.Class.createEmptyInstance.Invoke(own ?? dc.en.inter.ItemDrop.Class);
+        return empty as dc.Entity ?? HaxeProxyUtils.AsHaxe<dc.Entity>((HashlinkObj)empty);
+    }
+
+    // Removes the marker from the transient places of the decoded hero and returns how often it was there.
+    private static int Retire(Hero hero,dc.Entity marker)
+    {
+        int found=0;
+        if (Same(marker,hero.focused)) { hero.focused=null!; found++; }
+        foreach (var list in HelperLists(hero))
+        {
+            if (list.Items is not { } items) continue;
+            int before=items.length;
+            if (Without(items,value => value is HaxeObject entry && Same(entry,marker)) is { } kept && kept.length!=before)
+            { list.Items=kept; found+=before-kept.length; }
+        }
+        return found;
+    }
+
+    // On v35 addObjRef encodes a large UID as 0x80 followed by a little-endian
+    // int. A small UID cannot be counted, and a coincidental byte match conservatively refuses migration.
+    private static int CountReferences(ReadOnlySpan<byte> body,int uid)
+    {
+        if (uid < 128) return 0;
         Span<byte> word=stackalloc byte[5];
         word[0]=0x80;
         System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(word[1..],uid);
-        int first=body.IndexOf(word);
-        return first>=0 && body[(first+1)..].IndexOf(word)<0;
+        int count=0;
+        for (int at=body.IndexOf(word);at>=0;at=body.IndexOf(word)) { count++; body=body[(at+1)..]; }
+        return count;
     }
 
     private static IEnumerable<KeyValuePair<int,Serializable>> References(Serializer reader)
@@ -428,7 +556,7 @@ internal static class NativeHeroBody
     }
 }
 
-// Called only by the two fail-closed guards, while the actual writer stack and its
+// Called only by the fail-closed guards, while the actual writer stack and its
 // temporary projections are still live. Read only fields from the hxbit schema.
 internal static class PairRefTrace
 {
@@ -510,7 +638,7 @@ internal static class PairRefTrace
         {
             var frames=stack?.ToList() ?? new();
             if(frames.Count==0 || frames[^1].Object.HashlinkPointer!=target.HashlinkPointer) frames.Add((target,id));
-            var path=new System.Text.StringBuilder(frames[0].Object switch { Game=>"world.mainGame",dc.User=>"world.user",GameData=>"world.mainGameData",_=>"world" });
+            var path=new System.Text.StringBuilder(frames[0].Object switch { Hero=>"hero",Game=>"world.mainGame",dc.User=>"world.user",GameData=>"world.mainGameData",_=>"world" });
             for(int i=0;i<frames.Count;i++)
             {
                 var (obj,uid)=frames[i];

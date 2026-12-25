@@ -19,7 +19,7 @@ public static partial class PairNativeFixture
         for (int i = 0; i < 7; i++) sub.map.rooms.push(Blank<Room>());
         var child = Blank<Room>();
         child.isZChild = true;
-        child.zLinks = new ArrayObj();
+        child.zLinks = VmList();
         var link = Blank<virtual_contentClue_doorId_id_map_>();
         link.id = id;
         child.zLinks.push(link);

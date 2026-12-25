@@ -12,7 +12,7 @@ internal sealed partial class NativeLoot
     private readonly Queue<(IEnumerator<Replica> Replicas,LootMatches Locals, LinkedList<(dc.en.loot.GenericCell Actor,string? Producer)> Cells,
         IEnumerator<(Entity Actor,string? Producer)>? Closed)> disposal = new();
 
-    internal bool AwaitingEquipmentScan(ItemDrop drop) => !host && scanPass != 3 && drop.isNew &&
+    internal bool AwaitingEquipmentScan(ItemDrop drop) => !host && scanPass != 3 && (drop.isNew || LootEquipment.IsTreasure(drop.item)) &&
         LiveLevel?.HashlinkPointer == drop._level.HashlinkPointer;
 
     internal void StartScan(Level level)
@@ -38,7 +38,13 @@ internal sealed partial class NativeLoot
                 {
                     if (host && pending.Count != 0) return false;
                     scanPass = 3;
-                    if (recoveredFloor != null) { FloorOrigins = recoveredFloor; recoveredFloor = null; }
+                    if (recoveredFloor != null)
+                    {
+                        // The rest of a loaded floor can still lie in rooms the host has not entered.
+                        unvisited = unvisited.RemoveRange(recoveredFloor.Keys);
+                        FloorOrigins = recoveredFloor;
+                        recoveredFloor = null;
+                    }
                     Restoring = null;
                     return true;
                 }
@@ -65,6 +71,7 @@ internal sealed partial class NativeLoot
                     if (scanPass == 0)
                     {
                         if (actor is ShopBooth or UpgradeShrine) stockOwners[actor.HashlinkPointer] = actor;
+                        else if (host && emptied.Count != 0 && actor is TreasureChest chest) OpenEmptied(chest);
                     }
                     else if (Kind(actor) != SliceKind.Other)
                     {
@@ -89,12 +96,14 @@ internal sealed partial class NativeLoot
         purgeThrough = -1;
         replacementCut = hadCut;
         hadCut = true;
+        cutDone = false;
     }
 
     internal bool FinishClientCut(long deadline)
     {
         if (scanPass != 3 || cells.Count != 0 || disposal.Count != 0) return false;
-        if (purgeThrough < 0) purgeThrough = unpaired.Last;
+        // The snapshot is complete. From here on the guest has nothing to add (MakesWay).
+        if (purgeThrough < 0) { purgeThrough = unpaired.Last; cutDone = true; }
         for (int i=0;i<LootWire.CutSteps;i++)
         {
             var local = unpaired.TakeThrough(purgeThrough);
@@ -121,6 +130,8 @@ internal sealed partial class NativeLoot
     internal void Depart()
     {
         departing = true;
+        // The door can also lead to another room of this floor. OnFloor forgets these copies on a new one.
+        if (!host) LeaveReplicas();
         DetachFloor();
         // Keep CaptureLevel until the next PAIR/CSF scope so a native pickup on
         // the still-installed departing level cannot acquire ordinary authority.
@@ -138,6 +149,7 @@ internal sealed partial class NativeLoot
             pending = new();
         }
         DetachFloor();
+        Dispose(left);
         CaptureLevel = null;
     }
 
@@ -187,5 +199,5 @@ internal sealed partial class NativeLoot
     }
     internal bool DisposalComplete => disposal.Count == 0 && !DisarmsPending;
     internal bool NeedsFrame => !DisposalComplete || Enabled &&
-        (cells.Count != 0 || boundPickups.Count != 0 || childContacts.Count != 0 || !host && scanPass != 3);
+        (cells.Count != 0 || boundPickups.Count != 0 || childContacts.Count != 0 || Offering || !host && scanPass != 3);
 }

@@ -21,6 +21,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 {
                     internal readonly Recipe Recipe = recipe;
                     internal readonly Key? Priorities = priorities;
+                    internal Key? Tail;
                     internal Material? Material;
                     internal Ready? Ready;
                     internal RuntimeShader? Pending;
@@ -38,7 +39,6 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 private static readonly HashSet<Key> tails = new();
                 private static Recipe[] catalog = Array.Empty<Recipe>();
                 private static readonly List<Slot> slots = new();
-                private static readonly HashSet<Key> knownShapes = new();
                 private static readonly Key[] requested = new Key[64];
                 private static int requestCount;
                 private static readonly bool measureMaterials = Environment.GetEnvironmentVariable("TC_SHADER_TIMING") == "1";
@@ -48,6 +48,12 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 private static Shader? carrier;
                 private static int basePriority, cursor, generation, preparedCount, ordinaryCount, setupRuns, failed;
                 private static long setupTicks, repairSlices, repairOverruns, maximumRepairTicks, hits;
+                // The two guardian passes and the ordinary crowd control finish before a loading screen ends, whatever they cost.
+                private const int Essential = 3;
+                // What the loading screen that is up now has already spent here, frames included.
+                private static long spent;
+                private static readonly long Budget = Stopwatch.Frequency / 2, SliceTicks = Stopwatch.Frequency / 30;
+                internal static void NewScreen() => spent = 0;
                 private static Witness? primary, alternate;
                 private static bool reporting;
                 internal static bool Guarding => adapter is { IsApplied: true };
@@ -56,31 +62,48 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 {
                     if (!Guarding || tails.Count == 0 || !ReadKey(list?.HashlinkPointer ?? 0, out var key)) return false;
                     if (tails.Contains(key)) return true;
-                    // Store values only. Preparing clones, growing the catalog and touching
-                    // the native compiler are restricted to the next opaque load.
-                    if (requestCount < requested.Length && knownShapes.Contains(key.Instances))
-                    {
-                        for (int i = 0; i < requestCount; i++) if (requested[i] == key) return false;
-                        requested[requestCount++] = key;
-                    }
+                    Met(key);
                     return false;
                 }
 
-                private static void LearnPriorities()
+                // Store values only. Preparing clones, growing the catalog and touching
+                // the native compiler are restricted to the next opaque load.
+                private static void Met(in Key key)
                 {
-                    for (int i = 0; i < requestCount; i++)
+                    for (int i = 0; i < requestCount; i++) if (requested[i] == key) return;
+                    if (requestCount < requested.Length) requested[requestCount++] = key;
+                }
+
+                // The enemies that he has met without a program of ours are the next ones, before the rest of the catalog. One whose
+                // effects have other priorities than the catalog knows gets a slot of its own.
+                private static void PutMetFirst()
+                {
+                    int count = requestCount;
+                    requestCount = 0;
+                    if (count == 0) return;
+                    var first = new List<Slot>();
+                    for (int i = 0; i < slots.Count; i++)
                     {
-                        var tail = requested[i];
-                        var priorities = tail.Priorities;
-                        for (int j = 0; j < catalog.Length; j++)
+                        var slot = slots[i];
+                        if (slot.Priorities != null) continue;
+                        var tail = slot.Tail ??= slot.Material?.Tail ?? TailOf(slot.Recipe);
+                        for (int j = 0; j < count; j++)
                         {
-                            var slot = slots[j];
-                            if (slot.Material?.Tail.Instances != tail.Instances) continue;
-                            if (!slots.Exists(s => ReferenceEquals(s.Recipe, slot.Recipe) && s.Priorities == priorities))
-                                slots.Add(new Slot(slot.Recipe, priorities));
+                            if (requested[j] == tail)
+                            {
+                                if (i >= Essential) first.Add(slot);
+                                continue;
+                            }
+                            if (requested[j].Instances != tail.Instances) continue;
+                            var priorities = requested[j].Priorities;
+                            first.Add(slots.Find(s => ReferenceEquals(s.Recipe, slot.Recipe) && s.Priorities == priorities) ??
+                                new Slot(slot.Recipe, priorities));
                         }
                     }
-                    requestCount = 0;
+                    if (first.Count == 0) return;
+                    slots.RemoveAll(first.Contains);
+                    slots.InsertRange(Essential, first);
+                    cursor = Essential;
                 }
 
                 private static RuntimeShader? Resident(Cache cache, ShaderList chain)
@@ -98,10 +121,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 {
                     // A driver replacement leaves the stock trie and shader instances intact.
                     // A different CacheFile must resolve each disk specialization again.
-                    bool newCache = !ReferenceEquals(owner, cache) || basePriority != priority;
+                    bool newCache = !Same(owner, cache) || basePriority != priority;
                     prepared.Clear();
                     tails.Clear();
-                    knownShapes.Clear();
                     Volatile.Write(ref primary, null);
                     Volatile.Write(ref alternate, null);
                     preparedCount = ordinaryCount = cursor = 0;
@@ -111,11 +133,12 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                         slot.Pending = newCache ? null : slot.Pending ?? slot.Ready?.Runtime;
                         slot.Ready = null;
                         slot.ActiveTicks = 0;
-                        if (newCache) { slot.Material = null; slot.Resolved = false; }
+                        if (newCache) { slot.Material = null; slot.Tail = null; slot.Resolved = false; }
                     }
                     if (newCache)
                     {
                         variants.Clear();
+                        stages.Clear();
                         sources.Clear();
                         outputs.Clear();
                         var linkers = cache.linkers;
@@ -155,11 +178,17 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     // IntMap.get is declared dynamic in GameProxy. Keep identity comparison
                     // statically bound on the draw thread.
                     object? current = ownerDriver!.programs.get(ready.Id);
-                    return ReferenceEquals(current, ready.Program) && ready.Program.p == ready.Handle;
+                    return Same(current as HaxeProxy.Runtime.HaxeProxyBase, ready.Program) && ready.Program.p == ready.Handle;
                 }
 
                 private static bool NeedsPreparation(Slot slot) =>
                     !slot.Resolved || slot.Material != null && (slot.Ready == null || !IsResident(slot.Ready));
+
+                private static bool Unprepared(int count)
+                {
+                    for (int i = 0; i < count; i++) if (NeedsPreparation(slots[i])) return true;
+                    return false;
+                }
 
                 // The pinned RuntimeShader constructor reserves an ID from the same global
                 // UID as stock. Never overwrite/remove a program, or mutate a registered runtime.
@@ -213,7 +242,6 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     }
                     prepared[m.Key] = slot.Ready = new Ready(index, runtime, runtime.id, p, p.p.Value, witness);
                     tails.Add(m.Tail);
-                    knownShapes.Add(m.Tail.Instances);
                     slot.Pending = null;
                     if (old == null && slot.Priorities == null)
                     {
@@ -232,13 +260,14 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
                 // Yield between indivisible compiler/driver calls. Restore the actual prior
                 // program before every loading-screen present, including failed builds.
+                // A frame waits for the display, so the slice is longer than one. With 4 ms half of the budget went into waiting.
                 private static void Slice(dc.h3d.impl.GlDriver driver, ref int index, int end, long loadEnd)
                 {
                     var active = driver.curShader;
                     RuntimeShader? prior = null;
                     bool saved = false;
                     long start = Stopwatch.GetTimestamp();
-                    long sliceEnd = Math.Min(loadEnd, start + Stopwatch.Frequency / 250);
+                    long sliceEnd = Math.Min(loadEnd, start + SliceTicks);
                     int first = index;
                     try
                     {
@@ -284,12 +313,17 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                         repairSlices++;
                         long elapsed = Stopwatch.GetTimestamp() - start;
                         maximumRepairTicks = Math.Max(maximumRepairTicks, elapsed);
-                        if (elapsed > Stopwatch.Frequency / 120) repairOverruns++;
+                        if (elapsed > 2 * SliceTicks) repairOverruns++;
                     }
                 }
 
                 private static bool maintaining, checkedLink;
                 internal static bool PresentingCover { get; private set; }
+
+                // Called for every map of a floor. They are all built under one loading screen and share one budget: each with half a
+                // second of its own, a floor with ten maps kept the guest five seconds longer than the host. What is left over comes while
+                // the next door waits (WhileWaiting) and on the next loading screens, first of all what he has met by then. Until then the
+                // game draws these enemies with its own program, so nothing is compiled in a fight.
                 internal static void AtLoadBoundary(dc.Main main, dc.Boot boot)
                 {
                     if (maintaining) return;
@@ -312,16 +346,18 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                             finally { PresentingCover = false; }
                             return engine.lastTime > rendered && window.lastFrame > swapped &&
                                 window.lastFrame >= engine.lastTime && engine.ready && Covered(main, boot) &&
-                                ReferenceEquals(dc.Boot.Class.ME, boot) && ReferenceEquals(Cache.Class.INST, cache) &&
-                                ReferenceEquals(dc.h3d.Engine.Class.CURRENT, engine) && ReferenceEquals(engine.driver, driver) &&
-                                ReferenceEquals(dc.hxd.Window.Class.inst?.window, window) &&
-                                ReferenceEquals(boot.s2d?.ctx?.baseShader, basis);
+                                Same(dc.Boot.Class.ME, boot) && Same(Cache.Class.INST, cache) &&
+                                Same(dc.h3d.Engine.Class.CURRENT, engine) && Same(engine.driver, driver) &&
+                                Same(dc.hxd.Window.Class.inst?.window, window) &&
+                                Same(boot.s2d?.ctx?.baseShader, basis);
                         }
 
-                        bool changed = !ReferenceEquals(cache, owner) || !ReferenceEquals(driver, ownerDriver) || basePriority != basis.priority;
+                        bool changed = !Same(cache, owner) || !Same(driver, ownerDriver) || basePriority != basis.priority;
+                        PutMetFirst();
                         // Checking the resident map does not select a driver program. A fully
-                        // warm visit needs neither a forced scene draw nor an SDL swap.
-                        if (!changed && checkedLink && Guarding && requestCount == 0 && !slots.Exists(NeedsPreparation)) return;
+                        // warm visit needs neither a forced scene draw nor an SDL swap. Neither does a map behind the budget.
+                        if (!changed && checkedLink && Guarding &&
+                            !Unprepared(spent >= Budget ? Essential : slots.Count)) return;
                         // The forced scene draws the stock loading mask too. Unless the game's own last
                         // frame already put the opaque cover on screen, keep stock rendering until a later
                         // load presents it.
@@ -332,26 +368,22 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                             catalog = ReadCatalog();
                             foreach (var recipe in catalog) slots.Add(new Slot(recipe));
                         }
-                        LearnPriorities();
                         if (changed) Bind(cache, driver, basis.priority);
                         Resume();
-                        // The two guardian passes and the ordinary crowd control finish
-                        // before returning to the native factory/reveal continuation.
-                        const int essential = 3;
                         int critical = 0;
-                        while (critical < essential)
+                        while (critical < Essential)
                         {
-                            Slice(driver, ref critical, essential, long.MaxValue);
-                            if (critical < essential && !Present()) return;
+                            Slice(driver, ref critical, Essential, long.MaxValue);
+                            if (critical < Essential && !Present()) return;
                         }
-                        if (cursor < essential) cursor = essential;
-                        long limit = start + Stopwatch.Frequency / 2;
+                        if (cursor < Essential) cursor = Essential;
+                        long limit = start + Budget - spent;
                         while (cursor < slots.Count && Stopwatch.GetTimestamp() < limit)
                         {
                             Slice(driver, ref cursor, slots.Count, limit);
                             if (cursor < slots.Count && !Present()) return;
                         }
-                        if (cursor >= slots.Count) cursor = essential;
+                        if (cursor >= slots.Count) cursor = Essential;
                         if (!checkedLink && slots[0].Ready is { } ready)
                         {
                             Action<Ready, Witness, nint> record = RecordLink;
@@ -363,9 +395,28 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     finally
                     {
                         maintaining = false;
+                        spent += Stopwatch.GetTimestamp() - start;
                         if (setupRuns == 0) setupTicks = Stopwatch.GetTimestamp() - start;
                         setupRuns++;
                     }
+                }
+
+                // The door of the guest waits for a line of the host behind the opaque cover, one frame after the other. A slice in each
+                // of them keeps nobody waiting, so it does not count against the budget. The first loading screen has set all of this up.
+                internal static void WhileWaiting(dc.Boot boot)
+                {
+                    if (maintaining || !checkedLink || !Guarding || !frameSeen || !Same(Cache.Class.INST, owner) ||
+                        dc.h3d.Engine.Class.CURRENT is not { ready: true } engine || !Same(engine.driver, ownerDriver) ||
+                        boot.s2d?.ctx?.baseShader?.priority != basePriority ||
+                        dc.hxd.Window.Class.inst?.window is not { } window || !CoverPresented(engine, window)) return;
+                    maintaining = true;
+                    try
+                    {
+                        PutMetFirst();
+                        Slice(ownerDriver!, ref cursor, slots.Count, long.MaxValue);
+                        if (cursor >= slots.Count) cursor = Essential;
+                    }
+                    finally { maintaining = false; }
                 }
 
                 internal static void Resume()
@@ -387,7 +438,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     variants.Clear();
                     outputs.Clear();
                     tails.Clear();
-                    knownShapes.Clear();
+                    stages.Clear();
                     owner=null; ownerDriver=null; compiler=null; carrier=null; program=null; zeroOffset=null;
                     primary=alternate=null;
                     requestCount=cursor=preparedCount=ordinaryCount=0;
@@ -466,6 +517,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             orig(main, color, () => {
                 bool previous = insideLevelFactory;
                 insideLevelFactory = true;
+                ClientMobDraw.NewLoadingScreen();
                 try
                 {
                     var process = next();
@@ -482,6 +534,12 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (main == null || !main.isLoading || !MultiplayerSettingsStorage.EnableMobsSync) return;
             try { ClientMobDraw.RepairShaders(main); }
             catch (Exception e) { Serilog.Log.Warning("Mob shader load failed {Error}", e.Message); }
+        }
+        // CoopSyncFixes holds the door of a guest until the host's line is here, and calls this in each frame of that wait.
+        internal static void PrepareWhileWaiting()
+        {
+            try { ClientMobDraw.UseWait(); }
+            catch (Exception) { /* The loading screen behind it tries the same again, and it says what is wrong. */ }
         }
         internal static void ReportMobShaders() { if (IsClient(LobbySession.NetRef)) ClientMobDraw.ReportShaders("stats"); }
         internal static void ReportMobShaderWindow(string phase) => ClientMobDraw.ReportShaders(phase);

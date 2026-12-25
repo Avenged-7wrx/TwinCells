@@ -87,8 +87,27 @@ if ($Phase -eq 'Red') {
     $freed = if ($hit.Success) { [long]$hit.Groups[2].Value } else { 0 }
     $bad = [regex]::Matches($codes, '(^|,)-\d+:\d+').Count
     Test-Row "the receiver saw HL_EV_GC_SEARCH_ROOT in every collection (seen=$seen collections=$($n.collections))" ($seen -eq $n.collections)
+    # B02 consumes the existing monotonic search-root count, including collections without repairs.
+    $watchType = $tc.GetType('DeadCellsMultiplayerMod.Tools.RuntimeHitchWatch', $true)
+    $snapshot = $watchType.GetMethod('Frame', [Reflection.BindingFlags]'Static,NonPublic')
+    Test-Row "frame watch available with the probe off" ($null -ne $snapshot)
+    if ($snapshot) {
+        $frame = $snapshot.CreateDelegate([Func[long,long,bool,string]])
+        $now = [Diagnostics.Stopwatch]::GetTimestamp()
+        $null = $frame.Invoke($now,0,$false)
+        $before = $part::Collections
+    }
+    $wrapperOk = $suite::CheckLiveWrapper($repair)
+    if ($snapshot) {
+        $delta = $part::Collections - $before
+        $gap = [Diagnostics.Stopwatch]::Frequency
+        $line1 = $frame.Invoke($now+$gap,$gap,$false)
+        $line2 = $frame.Invoke($now+2*$gap,$gap,$false)
+        Test-Row "HITCH contains the actual HashLink collection delta ($delta)" ($delta -gt 0 -and $line1.Contains(" hl=$delta "))
+        Test-Row "HITCH does not repeat the last HashLink collection" ($line2.Contains(' hl=0 '))
+    }
     Test-Row "repair freed the leftover in every collection that had one (freed=$freed leftovers=$($n.leftovers) codes=[$codes])" ($freed -eq $n.leftovers -and $bad -eq 0)
-    Test-Row "repair calls Free() once and clears the nonzero wrapper word of a live HashLink object before sweep" ($suite::CheckLiveWrapper($repair))
+    Test-Row "repair calls Free() once and clears the nonzero wrapper word of a live HashLink object before sweep" $wrapperOk
     Test-Row "with the repair: no stale Free() (staleFrees=$($n.staleFrees))" ($n.staleFrees -eq 0)
     Test-Row "with the repair: no slot write outside a live block start (interior=$($n.interiorWrites) crossPage=$($n.crossPageFaults)+$($n.crossPageWrites))" (($n.interiorWrites + $n.crossPageFaults + $n.crossPageWrites) -eq 0)
     Test-Row "with the repair: every kept proxy keeps its link and identity (lostLinks=$($n.lostLinks) duplicates=$($n.duplicates))" (($n.lostLinks + $n.duplicates) -eq 0)

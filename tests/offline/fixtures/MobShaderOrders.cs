@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using dc.hxsl;
 
 public static partial class MobDrawNative
@@ -143,6 +144,11 @@ public static partial class MobDrawChecks
             MobDrawNative.MainInstance.isLoading = false;
             Console.WriteLine(FormattableString.Invariant($"FRAME-COST subscribed={MobDrawNative.TransitionSubscriber != null} samples=129 gameplayPairMedianUs={gameplay:F3} gameplayBytes={gameplayBytes} loadingPairMedianUs={loading:F3} loadingBytes={loadingBytes}"));
             Assert(gameplayBytes == 0 && loadingBytes == 0, "subscribed render callbacks allocated");
+            return;
+        }
+        if (mode == "LoadingScreen")
+        {
+            LoadingScreens(row => { Setup(false, keepSession: true); Body(row); return Draw(true).px; });
             return;
         }
         if (mode != "ColdMenuBudget")
@@ -332,5 +338,163 @@ public static partial class MobDrawChecks
         Console.WriteLine($"ORDER mode={mode} drained={drained} firstPx={first.px} corrected={corrected}/60 visibleHxSL={MobDrawNative.Compiles-cpu} visibleGL={MobDrawNative.GpuPrepares-gpu} stockMisses={MobDrawNative.ColdRequests-misses}");
         Assert(corrected == 60 && MobDrawNative.Compiles == cpu && MobDrawNative.GpuPrepares == gpu &&
             MobDrawNative.ColdRequests == misses, "first eligible guardian lost verified smoothing");
+    }
+
+    // A walk through a door builds all maps of the next floor under one loading screen, and each of them passes
+    // Level.entitiesPostCreate. In the first in-game runs (T1-E, F and G) every map cost the guest 0.48 s: 3.5 to 5.5 s more
+    // than the host on a floor with seven to ten maps, and nothing if the whole floor came through one Main.transition.
+    private static void LoadingScreens(Func<MobDrawNative.ShaderCase, double> px)
+    {
+        var main = MobDrawNative.MainInstance;
+        var prepared = MobDrawNative.CountPrepared();
+        int failed = 0, floors = 0;
+        // One material takes 3 ms of the compiler and 8 ms of the driver, so the whole catalog needs many floors, as in the game.
+        static void Busy(int ms)
+        {
+            long end = System.Diagnostics.Stopwatch.GetTimestamp() + ms * System.Diagnostics.Stopwatch.Frequency / 1000;
+            while (System.Diagnostics.Stopwatch.GetTimestamp() < end) System.Threading.Thread.SpinWait(32);
+        }
+        MobDrawNative.OnPrivateCompile = () => Busy(3);
+        MobDrawNative.OnGlBuild = () => Busy(8);
+        int onGameplay = 0;
+        MobDrawNative.PresentationOverride = () => {
+            MobDrawNative.ForcedFrames++;
+            if (!MobDrawNative.FrontCovered) onGameplay++;
+            // A swap waits for the display.
+            System.Threading.Thread.Sleep(5);
+            MobDrawNative.SubmitOrderFrame();
+        };
+        // A map passes the mod's own hook. What follows there belongs to the enemies of the map and not to this test.
+        var stop = new OperationCanceledException();
+        Field("RoomCreated").SetValue(null, (Action<dc.pr.Level>)(_ => throw stop));
+        var hook = ms.GetMethod("Hook_Level_entitiesPostCreate", Any)!.CreateDelegate<Action<dc.pr.Hook_Level.orig_entitiesPostCreate, dc.pr.Level>>();
+        void Room()
+        {
+            try { hook(_ => { }, level); throw new InvalidOperationException("the hook has not reached the room"); }
+            catch (OperationCanceledException reached) when (ReferenceEquals(reached, stop)) { }
+        }
+        // What the held door of the guest calls in each frame (CoopSyncFixes.TickNativeTransitionGates).
+        var held = ms.GetMethod("PrepareWhileWaiting", Any)?.CreateDelegate<Action>();
+        // The floor of one seat: how long the mod keeps the loading screen, in ms, how much it prepares meanwhile, and its frames.
+        (double Ms, int Builds, int Forced, double First, double Late, int Waiting) Floor(int maps, int rtt)
+        {
+            main.isLoading = false; main.mask.alpha = 0;
+            for (int i = 0; i < 3; i++) MobDrawNative.SubmitOrderFrame(native: true);
+            main.isLoading = true; main.mask.alpha = 1;
+            MobDrawNative.SubmitOrderFrame(native: true);
+            double ms = 0, first = 0;
+            int builds = MobDrawNative.GpuPrepares, forced = MobDrawNative.ForcedFrames;
+            // The door waits under the cover until the host has built his floor and his line is here. T1-F: 32 to 126 frames.
+            double line = 300 + rtt, late;
+            long door = System.Diagnostics.Stopwatch.GetTimestamp();
+            while ((late = System.Diagnostics.Stopwatch.GetElapsedTime(door).TotalMilliseconds - line) < 0)
+            {
+                System.Threading.Thread.Sleep(5);
+                MobDrawNative.SubmitOrderFrame(native: true);
+                held?.Invoke();
+            }
+            int waiting = MobDrawNative.GpuPrepares - builds;
+            for (int map = 0; map < maps; map++)
+            {
+                long start = System.Diagnostics.Stopwatch.GetTimestamp();
+                Room();
+                double took = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                if (map == 0) first = took;
+                ms += took;
+            }
+            main.isLoading = false; main.mask.alpha = 0;
+            MobDrawNative.SubmitOrderFrame(native: true);
+            return (ms, MobDrawNative.GpuPrepares - builds, MobDrawNative.ForcedFrames - forced, first, late, waiting);
+        }
+        void Row(bool ok, string what) { if (!ok) failed++; Console.WriteLine($"{(ok ? "PASS" : "FAIL")} LOADING-SCREEN {what}"); }
+
+        MobDrawNative.ShaderCase Enemy(params System.Type[] stages) => MobDrawNative.Catalog.Single(row =>
+        {
+            int i = 0;
+            for (var n = row.Tail; n != null; n = n.next) if (i >= stages.Length || n.s.GetType() != stages[i++] || n.s.constBits != 0) return false;
+            return i == stages.Length && row.Pass == "ad70e08c" && row.Bits == 7;
+        });
+        var guardian = Guardian("ad70e08c");
+        // The ordinary bodies are the slots 3 to 65 of the catalog, and this one stands at 218: the Concierge and the last boss.
+        var marked = Enemy(typeof(dc.shader.Outline), typeof(dc.shader.NormalMap), typeof(dc.shader.DirLighted));
+        var concierge = Enemy(typeof(dc.shader.NormalMap), typeof(dc.shader.DirLighted), typeof(dc.shader.GlowKey), typeof(dc.shader.ColorMap));
+        // One of the last materials, and its game gives the first effect another priority than the catalog knows.
+        var odd = Enemy(typeof(dc.shader.Reflected), typeof(dc.shader.NormalMap), typeof(dc.shader.DirLighted), typeof(dc.shader.GlowKey), typeof(dc.shader.ColorMap));
+        double Odd()
+        {
+            int stock = odd.Tail!.s.priority;
+            odd.Tail.s.priority = 5;
+            try { return px(odd); }
+            finally { odd.Tail.s.priority = stock; }
+        }
+        var netRef = session.GetProperty("NetRef", Any)!;
+        var hostNet = Blank<NetNode>();
+        foreach (var (field, value) in new (string, object)[] { ("ID", 1), ("_role", Enum.Parse(node.Assembly.GetType("NetRole")!, "Host")),
+            ("_useSteamTransport", true), ("_cts", new System.Threading.CancellationTokenSource()), ("_sync", new object()) })
+            node.GetField(field, Any)!.SetValue(hostNet, value);
+        foreach (int rtt in new[] { 30, 120, 250 })
+        {
+            // Another file cache needs every material again.
+            MobDrawNative.ReplaceBackend(true);
+            foreach (int maps in new[] { 3, 7, 10 })
+            {
+                netRef.SetValue(null, hostNet);
+                Assert(hostNet.IsHost && hostNet.IsAlive, "the host is no host");
+                var host = Floor(maps, rtt);
+                netRef.SetValue(null, net);
+                int before = prepared();
+                var guest = Floor(maps, rtt);
+                floors++;
+                bool whole = prepared() == 753;
+                // The budget, the material that runs over it and the frame behind it.
+                Row(host.Builds == 0 && host.Forced == 0 && host.Ms < 20, FormattableString.Invariant($"rtt={rtt} maps={maps} host: {host.Ms:F0} ms, prepared {host.Builds}"));
+                Row(guest.Ms < 600, FormattableString.Invariant($"rtt={rtt} maps={maps} guest: {guest.Ms:F0} ms on the loading screen, {guest.First:F0} ms of it for the first map, forced frames {guest.Forced}"));
+                // The time that the door waits anyway is not lost, and it does not wait longer for that. The first floor behind a new
+                // file cache has nothing to go on with.
+                Row((whole || maps == 3 || guest.Waiting >= (300 + rtt) / 33) && guest.Late < 100, FormattableString.Invariant($"rtt={rtt} maps={maps} guest: {guest.Waiting} prepared while his door waited, and it has opened {guest.Late:F0} ms behind the host's line"));
+                // What is left over comes with the next floors, and never while the player plays. What he has met comes first.
+                int cpu = MobDrawNative.Compiles, gpu = MobDrawNative.GpuPrepares;
+                double first = px(guardian), body = px(marked), boss = px(concierge), strange = Odd();
+                Row((whole || guest.Builds > 10) && first == 20 && cpu == MobDrawNative.Compiles && gpu == MobDrawNative.GpuPrepares && onGameplay == 0,
+                    $"rtt={rtt} maps={maps} guest: prepared {guest.Builds} here and {prepared()} in all (before {before}), first guardian px={first}, built while he plays {MobDrawNative.GpuPrepares - gpu}, forced frames over the game {onGameplay}");
+                Row(maps == 3 || body == 20 && boss == 20 && strange == 20, $"rtt={rtt} maps={maps} guest: smoothed px of a marked enemy {body}, the Concierge {boss} and one with a priority of its own {strange}{(maps == 3 ? ", not asked for on the first floor" : "")}");
+            }
+        }
+        // He meets an enemy whose effects are prepared, but for another pass. It is drawn raw, and the next loading screen has it.
+        MobDrawNative.ReplaceBackend(true);
+        Floor(3, 30);
+        static string Effects(MobDrawNative.ShaderCase row)
+        {
+            string text = "";
+            for (var n = row.Tail; n != null; n = n.next) text += FormattableString.Invariant($"{n.s.instance.id}:{n.s.priority} ");
+            return text;
+        }
+        var ready = MobDrawNative.Catalog.Where(row => row.Tail != null && px(row) == 20).ToHashSet();
+        var known = ready.Select(Effects).ToHashSet();
+        var others = MobDrawNative.Catalog.Where(row => row.Tail != null && !ready.Contains(row) && known.Contains(Effects(row))).ToArray();
+        Assert(others.Length != 0, "no effects are prepared for one pass only");
+        MobDrawNative.ForgetMet();
+        double early = others.Sum(px);
+        Floor(1, 30);
+        Row(early == 0 && others.All(row => px(row) == 20), $"effects that were prepared for another pass only: {others.Length} materials, px={early}, behind the next loading screen {string.Join(' ', others.Select(px))}");
+        MobDrawNative.OnPrivateCompile = MobDrawNative.OnGlBuild = null;
+        while (prepared() < 753 && floors++ < 40) Floor(1, 30);
+        Row(prepared() == 753, $"the whole catalog is there after {floors} floors ({prepared()} of 753)");
+        var warm = Floor(10, 120);
+        Row(warm.Forced == 0 && warm.Builds == 0, FormattableString.Invariant($"a floor with nothing left to prepare: {warm.Ms:F1} ms, forced frames {warm.Forced}"));
+        // The game's memory has been collected, and the same cache, driver and programs come under other wrappers.
+        MobDrawNative.RewrapNatives();
+        double kept = px(guardian);
+        warm = Floor(10, 120);
+        Row(kept == 20 && px(guardian) == 20 && warm.Forced == 0 && warm.Builds == 0, FormattableString.Invariant($"the same objects under new wrappers: guardian px={kept} and {px(guardian)} behind the next floor, {warm.Ms:F1} ms, prepared again {warm.Builds}"));
+        // The catalog does not know this one. He meets it on every floor, and no loading screen shows a frame more for that.
+        var unknown = guardian.Tail!.s.instance;
+        guardian.Tail.s.instance = MobDrawNative.OtherInstance();
+        double raw = px(guardian);
+        guardian.Tail.s.instance = unknown;
+        warm = Floor(10, 120);
+        Row(raw == 0 && warm.Forced == 0 && warm.Builds == 0, FormattableString.Invariant($"after an enemy that the catalog does not know (px={raw}): {warm.Ms:F1} ms, forced frames {warm.Forced}"));
+        Field("RoomCreated").SetValue(null, null);
+        Assert(failed == 0, failed + " loading screen rows failed");
     }
 }

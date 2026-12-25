@@ -11,7 +11,7 @@ namespace TwinCells.Identity
         public const string Name = "TwinCells";
 
         /// <summary>SemVer of this build. build/build.ps1 checks that it equals build/version.txt.</summary>
-        public const string Version = "0.5.2-beta.1";
+        public const string Version = "0.5.3-beta.1";
 
         /// <summary>Build field shared by HELLO, WELCOME and both sets of Steam lobby keys.</summary>
         public const string Build = Name + "-" + Version;
@@ -20,7 +20,7 @@ namespace TwinCells.Identity
         /// Network protocol. Deliberately far from the 0.5.1 / Alpha2 value 19, so every older peer refuses us on the
         /// protocol number before it looks at anything else (project plan section 5.6).
         /// </summary>
-        public const int Protocol = 112;
+        public const int Protocol = 113;
 
         /// <summary>DCCM config name: coremod/config/TwinCells.Settings.json.</summary>
         public const string SettingsConfigName = Name + ".Settings";
@@ -32,6 +32,6 @@ namespace TwinCells.Identity
         public const string AutoStartMutexName = Name + ".AutoStart";
 
         /// <summary>Source marker printed at start-up ("[NetMod] Source build: ...").</summary>
-        public const string SourceMarker = Build + "-p112";
+        public const string SourceMarker = Build + "-p113";
     }
 }

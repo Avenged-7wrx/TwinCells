@@ -86,13 +86,19 @@ try {
     }
     if ($variant -or $name -in 'ColdAdmission','ColdHostOff') { $files += "$PSScriptRoot/AdmissionOrderChecks.cs" }
     if ($name -eq 'NativeOrder') { $files += "$PSScriptRoot/NativeOrderChecks.cs" }
-    if ($name -in 'BossRooms','LocalReward') {
+    $rebuild = $variant -and $name -in 'NativeOrder','SameCell','Switch'
+    if (!$variant -or $rebuild -or $name -in 'BossRooms','LocalReward') {
         $stage = Join-Path $work 'story-boundaries'
         $null = New-Item -ItemType Directory -Path $stage
+        $flags = @('--historical')
         if ($variant) {
             Copy-Item -LiteralPath "$OutputDir/physical-source/BossReplicaOwnerChecks.cs" -Destination $stage
-        }
-        & $Python "$PSScriptRoot/Prepare-Fix15.py" $repo $StoryRoot $stage --historical
+            if ($rebuild) {
+                Copy-Item -LiteralPath "$OutputDir/physical-source/WireHistory.cs" -Destination $stage
+                $flags += '--rebuild'
+            }
+        } else { $flags += '--direct' }
+        & $Python "$PSScriptRoot/Prepare-Fix15.py" $repo $StoryRoot $stage @flags
         if ($LASTEXITCODE) { throw 'Could not bind the historical native story endpoints' }
         $files = foreach ($source in $files) {
             $bound = Join-Path $stage ([IO.Path]::GetFileName($source))

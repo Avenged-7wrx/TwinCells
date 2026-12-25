@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Threading;
 using dc;
 using dc.en;
 using dc.h2d;
@@ -19,7 +20,7 @@ using Hashlink.Virtuals;
 using ModCore.Events;
 using ModCore.Events.Interfaces.Game;
 using ModCore.Utilities;
-using Serilog;
+using TwinCells.Diagnostics;
 
 namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 {
@@ -509,16 +510,19 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 s_lastIgnoredDuplicateIdentityToken = 0;
                 s_levelIdentityGeneration = 0;
             }
+            MobSyncTrace.Drain();
 
             try { LobbySession.NetRef?.ClearMobSyncQueues(); } catch { }
         }
 
         internal static void ResetMobTrackingStateLocked()
         {
+            GuestOrder.Reset();
             s_livingTrackedBossCacheTickMs = 0;
             s_encounterRegistrations.Clear();
             s_finishedRuntimeBirths.Clear();
             BossPartRoster.Reset();
+            s_replicaFailures.Clear();
             s_ownedHitsBeforeState.Clear();
             s_boundOwnedHits.Clear();
             s_deferredOwnedReplicas.Clear();
@@ -571,7 +575,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             hostMobTypeBySyncId.Clear();
             ClearHostClientInterestLocked();
             hostLastSentMobStatesBySyncId.Clear();
+            hostAnimRepeatsBySyncId.Clear();
             clientLastAcceptedHostPositionFrameBySyncId.Clear();
+            clientAnimEdges.Clear();
             s_lastHostActiveReliableKeyframeFrame = -99999.0;
             s_lastHostActiveReliableKeyframeToken = 0;
             s_lastHostBossReliableKeyframeFrame = -99999.0;
@@ -593,6 +599,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             // Per-encounter boss arena state must not survive into the next level/fight.
             BeholderArenaSync.Reset();
             s_hostDeathTombstonesBySyncId.Clear();
+            HostStrikes.Forget();
             s_clientMobTombstonesBySyncId.Clear();
             s_lastHostAuthoritativeFullResyncFrame = -99999.0;
             s_lastHostAuthoritativeFullResyncToken = 0;
@@ -600,6 +607,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             s_lastHostMobRegistryToken = 0;
             s_lastHostMobRegistrySendFrame = -99999.0;
             s_hostMobRegistryResendsRemaining = 0;
+            s_hostRegistrations.Clear();
+            s_hostBirths.Clear();
             hostDetectedTargets.Clear();
 
             // Scratch collections can retain destroyed Haxe proxy references across levels when an
@@ -612,6 +621,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             s_pendingMobHitAppliesScratch.Clear();
             s_mobHitMergeScratch.Clear();
             clientPendingBossAttacks.Clear();
+            s_waitingCues.Clear();
             s_resolvedClientBossAttacksScratch.Clear();
             s_drawsScratch.Clear();
             s_moveSnapshotsScratch.Clear();
@@ -676,6 +686,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         {
             lock (Sync)
             {
+                // OwnerBindingsReady and MOBREG can restore held HP before the state drain.
+                if (s_deferredOwnedReplicas.Count != 0 && LobbySession.NetRef is { } net && IsClient(net))
+                    GuestOrder.Begin(net);
                 return s_levelIdentityReady && currentLevel != null && s_levelIdentityToken > 0;
             }
         }
@@ -726,6 +739,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             clientQueuedOldSkillMarkers.Remove(mob);
             hostLastSentContactTargetUserIdByMob.Remove(mob);
             clientLastReportedMobLife.Remove(mob);
+            ForgetClientHitStateLocked(mob);
             clientLastAppliedAnimPayloadByMob.Remove(mob);
             clientLastAnimationApplyFrameByMob.Remove(mob);
             clientLastForcedBossAnimByMob.Remove(mob);
@@ -789,12 +803,15 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             clientAiLockedMobs.Remove(mob);
             s_trackedMobValidationPending = true;
 
-            MobSyncTrace.LogBindSyncId(
-                "temporary_unregister_retained",
-                syncId,
-                BuildMobStateTypeSignature(mob),
-                GetWorldX(mob),
-                GetWorldY(mob));
+            if (MobSyncTrace.EntityDebug || syncId == ClientFocusDesyncSyncId)
+            {
+                MobSyncTrace.LogBindSyncId(
+                    "temporary_unregister_retained",
+                    syncId,
+                    BuildMobStateTypeSignature(mob),
+                    GetWorldX(mob),
+                    GetWorldY(mob));
+            }
         }
 
         private static int FindExactTrackedMobIndexLocked(Mob mob)
@@ -835,6 +852,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     mappedSyncId = ownedSyncId;
                 LogRemoveAttemptLocked(mob, mappedSyncId, reason);
             }
+            RememberDepartureLocked(mob);
             TryCaptureClientTombstoneForMappedMobLocked(mob, reason);
             CleanupTrackedMobCachesLocked(mob);
             if (mob != null)
@@ -885,6 +903,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             clientQueuedOldSkillMarkers.Remove(mob);
             hostLastSentContactTargetUserIdByMob.Remove(mob);
             clientLastReportedMobLife.Remove(mob);
+            ForgetClientHitStateLocked(mob);
             clientLastAppliedAnimPayloadByMob.Remove(mob);
             clientLastAnimationApplyFrameByMob.Remove(mob);
             clientLastForcedBossAnimByMob.Remove(mob);
@@ -898,6 +917,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (!MobToId.TryGetValue(mob, out var syncId))
                 return;
 
+            GuestOrder.ById.Remove(syncId);
             ClearPerSyncIdCachesLocked(syncId);
         }
 
@@ -916,6 +936,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             hostMobTypeBySyncId.Remove(syncId);
             hostClientInterestUsersBySyncId.Remove(syncId);
             hostLastSentMobStatesBySyncId.Remove(syncId);
+            hostAnimRepeatsBySyncId.Remove(syncId);
             hostObservedMobStatesBySyncId.Remove(syncId);
             hostDirtyFlagsBySyncId.Remove(syncId);
             hostDirtyQueuedSyncIds.Remove(syncId);
@@ -1058,12 +1079,15 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     }
                     trackedMobIndices[mappedMob] = repairedIndex;
                     s_trackedMobValidationPending = true;
-                    MobSyncTrace.LogBindSyncId(
-                        "reverse_registry_repair",
-                        syncId,
-                        BuildMobStateTypeSignature(mappedMob),
-                        GetWorldX(mappedMob),
-                        GetWorldY(mappedMob));
+                    if (MobSyncTrace.EntityDebug || syncId == ClientFocusDesyncSyncId)
+                    {
+                        MobSyncTrace.LogBindSyncId(
+                            "reverse_registry_repair",
+                            syncId,
+                            BuildMobStateTypeSignature(mappedMob),
+                            GetWorldX(mappedMob),
+                            GetWorldY(mappedMob));
+                    }
                 }
                 else
                 {
@@ -1093,12 +1117,15 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     trackedMobIndices[mappedMob] = localIndex;
                     MobToId[mappedMob] = syncId;
                     s_trackedMobValidationPending = true;
-                    MobSyncTrace.LogBindSyncId(
-                        "reattach_live_mapping",
-                        syncId,
-                        BuildMobStateTypeSignature(mappedMob),
-                        GetWorldX(mappedMob),
-                        GetWorldY(mappedMob));
+                    if (MobSyncTrace.EntityDebug || syncId == ClientFocusDesyncSyncId)
+                    {
+                        MobSyncTrace.LogBindSyncId(
+                            "reattach_live_mapping",
+                            syncId,
+                            BuildMobStateTypeSignature(mappedMob),
+                            GetWorldX(mappedMob),
+                            GetWorldY(mappedMob));
+                    }
                 }
                 else
                 {
@@ -1161,12 +1188,15 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 {
                     IdToMob[syncId] = trueOwner;
                     s_trackedMobValidationPending = true;
-                    MobSyncTrace.LogBindSyncId(
-                        "registry_mismatch_repaired",
-                        syncId,
-                        BuildMobStateTypeSignature(trueOwner),
-                        GetWorldX(trueOwner),
-                        GetWorldY(trueOwner));
+                    if (MobSyncTrace.EntityDebug || syncId == ClientFocusDesyncSyncId)
+                    {
+                        MobSyncTrace.LogBindSyncId(
+                            "registry_mismatch_repaired",
+                            syncId,
+                            BuildMobStateTypeSignature(trueOwner),
+                            GetWorldX(trueOwner),
+                            GetWorldY(trueOwner));
+                    }
                     mob = trueOwner;
                     return true;
                 }
@@ -1228,7 +1258,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (IdToMob.TryGetValue(syncId, out var mappedMob) && mappedMob != null)
             {
                 MobSyncTrace.LogStaleTrackedMapping(syncId, FindTrackedMobIndexLocked(mappedMob), reason);
-                LogRemoveAttemptLocked(mappedMob, syncId, "invalidate:" + reason);
+                if (syncId == ClientFocusDesyncSyncId || MobSyncTrace.EntityDebug)
+                    LogRemoveAttemptLocked(mappedMob, syncId, "invalidate:" + reason);
                 if (MobToId.TryGetValue(mappedMob, out var reverseSyncId) && reverseSyncId == syncId)
                 {
                     ClientMobDraw.Forget(mappedMob);
@@ -1237,7 +1268,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             }
             else
             {
-                LogRemoveAttemptLocked(null, syncId, "invalidate:" + reason);
+                if (syncId == ClientFocusDesyncSyncId || MobSyncTrace.EntityDebug)
+                    LogRemoveAttemptLocked(null, syncId, "invalidate:" + reason);
             }
 
             IdToMob.Remove(syncId);
@@ -1432,8 +1464,192 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             });
         }
 
-        // Keep the client batch scratch after IsSyncMobByType so OptClient's closure ordinal stays pinned.
-        private static readonly Dictionary<int, (string Anim, string State)> s_batchPayloadsScratch = new();
+        // Keep batch scratch after IsSyncMobByType so OptClient's closure ordinal stays pinned.
+        private static readonly List<Mob> s_hostRegistrations = new();
+        private static readonly HashSet<int> s_hostBirths = new();
+
+        // Managed replays also request a full roster independently of the live send schedule.
+        private static void BuildHostMobRegistryEntriesLocked(int generation, List<NetNode.MobRegistryEntry> dst) =>
+            BuildHostRegistry(generation, dst, full: true);
+
+        private static readonly Dictionary<int, (string Anim, double AnimTime, string State)> s_batchPayloadsScratch = new();
+        // Protected by Sync, with the same lifetime as the last sent mob state.
+        private static readonly Dictionary<int, int> hostAnimRepeatsBySyncId = new();
+
+        // Guest-only order within one reliable link epoch. Admission runs under
+        // NetNode._sync. All ledger and owner work runs here under the mob lock.
+        internal static class GuestOrder
+        {
+            internal static readonly Dictionary<int, (long Hp, long Meta)> ById = new();
+            internal static readonly HashSet<int> SkippedHealth = new();
+            internal static readonly HashSet<int> StaleMetadata = new();
+            internal static readonly Dictionary<int, long> ExplicitPayload = new();
+            internal static readonly List<long> Hits = new();
+            internal static List<NetNode.MobStateSnapshot>? LiveStates;
+            private static readonly List<long> Filtered = new();
+            private static NetNode.MobAdmission? link;
+
+            internal static readonly PerfCounters.Counter HpSkips = new("hpOrderSkips");
+            internal static readonly PerfCounters.Counter MetaApplied = new("stalePoseMeta");
+            static GuestOrder() => PerfCounters.Register("MOB_ORDER", HpSkips, MetaApplied);
+
+            // RetryDeferredOwnedReplicas transfers the rows into three lists and
+            // removes the owner before applying them. Keep the parallel stamps
+            // through replay, then retire them at the next drain.
+            private sealed class Held(DeferredOwnedReplica owner)
+            {
+                internal readonly DeferredOwnedReplica Owner = owner;
+                internal long State, Meta;
+                internal string? Payload;
+                internal readonly List<long> Hits = new();
+                internal int Next;
+            }
+            private static readonly Dictionary<int, Held> waiting = new();
+
+            internal static void Reset()
+            {
+                link = null;
+                GiantHands.Reset();
+                ById.Clear();
+                waiting.Clear();
+                SkippedHealth.Clear();
+                StaleMetadata.Clear();
+                ExplicitPayload.Clear();
+                Hits.Clear();
+                LiveStates = null;
+            }
+
+            internal static void Begin(NetNode net)
+            {
+                var current = net.GuestAdmission;
+                bool cut = !ReferenceEquals(link, current);
+                if (cut)
+                {
+                    GiantHands.Reset();
+                    ById.Clear();
+                    GuestStrikes.ForgetPlaces();
+                }
+                link = current;
+                if (waiting.Count == 0) return;
+                foreach (var (id, held) in waiting)
+                {
+                    if (!s_deferredOwnedReplicas.TryGetValue(id, out var owner) || !ReferenceEquals(owner, held.Owner))
+                        waiting.Remove(id);
+                    else if (cut)
+                    {
+                        // An epoch change need not rebuild the local level. Preserve
+                        // the publication, but don't restore health from old rows.
+                        if (held.State != 0) owner.LatestState = null;
+                        owner.Hits?.Clear();
+                        owner.HitsBeforeState = 0;
+                        waiting.Remove(id);
+                    }
+                }
+            }
+
+            internal static List<long>? StateRows(IReadOnlyList<NetNode.MobStateSnapshot> states)
+            {
+                SkippedHealth.Clear();
+                StaleMetadata.Clear();
+                ExplicitPayload.Clear();
+                var original = LiveStates;
+                if (original == null || link?.Find(original) is not { } rows) return null;
+                if (ReferenceEquals(original, states)) return rows;
+
+                // Part 19 can replace the argument with a stable subsequence.
+                // Match all filter inputs, including snapshot time and elite life.
+                Filtered.Clear();
+                int next = 0;
+                for (int i = 0; i < states.Count; i++)
+                {
+                    var row = states[i];
+                    while (next < original.Count)
+                    {
+                        var source = original[next++];
+                        if (source.Index != row.Index || source.Generation != row.Generation ||
+                            source.Time != row.Time || source.Life != row.Life) continue;
+                        Filtered.Add(rows[next - 1]);
+                        break;
+                    }
+                }
+                return Filtered;
+            }
+
+            internal static (long Hp, long Meta) ReplayState(int id)
+            {
+                if (s_boundOwnedStates.Count != 0 && waiting.TryGetValue(id, out var held))
+                    return (held.State, held.Meta);
+                return default; // e.g. direct join manifest
+            }
+
+            private static Held ForOwner(int id, DeferredOwnedReplica owner)
+            {
+                if (!waiting.TryGetValue(id, out var held) || !ReferenceEquals(held.Owner, owner))
+                    waiting[id] = held = new(owner);
+                return held;
+            }
+
+            internal static void Remember(int id, long hp, long meta)
+            {
+                if (hp == 0 && !waiting.ContainsKey(id)) return;
+                var owner = s_deferredOwnedReplicas[id];
+                var held = ForOwner(id, owner);
+                held.State = hp;
+                if (owner.LatestState is not { } state) return;
+                // Delta omission can span drains while a boss part waits. Keep
+                // the source ordinal of the last explicit group (including "~").
+                if (hp != 0 && string.IsNullOrEmpty(state.StatePayload) && held.Payload != null)
+                {
+                    owner.LatestState = new NetNode.MobStateSnapshot(id, state.X, state.Y, state.Dir, state.Life,
+                        state.MaxLife, state.AnimPayload, state.Type, held.Payload, state.Generation,
+                        state.Time, state.Dx, state.Dy);
+                    return;
+                }
+                held.Payload = string.IsNullOrEmpty(state.StatePayload) ? null : state.StatePayload;
+                held.Meta = held.Payload == null ? 0 : meta;
+            }
+
+            internal static void Hold(int id, long ordinal)
+            {
+                if (ordinal == 0 || !s_deferredOwnedReplicas.TryGetValue(id, out var owner)) return;
+                var held = ForOwner(id, owner);
+                var hits = owner.Hits!;
+                while (held.Hits.Count < hits.Count - 1) held.Hits.Add(0);
+                held.Hits.Add(ordinal);
+                // RestorePendingPartHealth reads the partition *before* retry.
+                // A positive echo admitted before the retained state belongs on
+                // its left, even when the hit queue drained second this frame.
+                if (ordinal < held.State && hits[^1].Hp > 0 && owner.HitsBeforeState == hits.Count - 1)
+                    owner.HitsBeforeState++;
+            }
+
+            internal static long Hit(IReadOnlyList<NetNode.MobHit> hits, int index, int id)
+            {
+                if (ReferenceEquals(hits, s_mobHitMergeScratch))
+                    return index < Hits.Count ? Hits[index] : 0;
+                if ((ReferenceEquals(hits, s_ownedHitsBeforeState) || ReferenceEquals(hits, s_boundOwnedHits)) &&
+                    waiting.TryGetValue(id, out var held) && held.Next < held.Hits.Count)
+                    return held.Hits[held.Next++];
+                return 0;
+            }
+
+            internal static bool SupersededBeforeBind(int id, long ordinal) =>
+                ordinal != 0 && waiting.TryGetValue(id, out var held) && ordinal < held.State;
+
+            internal static bool AcceptHealth(int id, long ordinal, int life)
+            {
+                if (ordinal == 0) return true;
+                var prior = ById.GetValueOrDefault(id);
+                if (ordinal <= prior.Hp)
+                {
+                    if (life <= 0) return true; // terminal overrides never move the cursor back
+                    HpSkips.Add();
+                    return false;
+                }
+                ById[id] = (ordinal, prior.Meta);
+                return true;
+            }
+        }
 
         private static void EnsureMobTracked(Mob mob)
         {
@@ -1533,6 +1749,11 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     trackedMobs.Add(mob);
                     trackedMobIndices[mob] = trackedMobs.Count - 1;
                 }
+                // #29003 -> Entity.bump #833 clears affect 74 before the first preUpdate.
+                // The affect hook can therefore be the first owner of a new ID. Only minting
+                // reaches here, never a rebuild, another lookup or a second native wrapper.
+                s_hostBirths.Add(syncId);
+                EnqueueHostMobDirtyLocked(syncId, HostMobDirtyFlags.State | HostMobDirtyFlags.ForceState | HostMobDirtyFlags.Initial);
                 return true;
             }
         }
@@ -1542,9 +1763,14 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (syncId < 0)
                 return null;
 
-            var hadIdToMob = IdToMob.TryGetValue(syncId, out var preMob) && preMob != null;
-            var hadMobToId = preMob != null && MobToId.TryGetValue(preMob, out var preRev) && preRev == syncId;
-            var preDestroyed = ReadMobDestroyedSafe(preMob);
+            // The mapping can be repaired or removed below. Only diagnostics need
+            // the old values. Focus breadcrumbs also distinguish a missing id.
+            var debug = MobSyncTrace.EntityDebug;
+            Mob? preMob = null;
+            var hadIdToMob = (debug || syncId == ClientFocusDesyncSyncId) &&
+                IdToMob.TryGetValue(syncId, out preMob) && preMob != null;
+            var hadMobToId = debug && preMob != null && MobToId.TryGetValue(preMob, out var preRev) && preRev == syncId;
+            var preDestroyed = debug && ReadMobDestroyedSafe(preMob);
 
             if (TryGetTrackedMobBySyncIdLocked(syncId, out var mappedMob) && mappedMob != null)
             {
@@ -1581,7 +1807,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             {
                 if (!DoesLevelMatchCurrentIdentityLocked(mob._level))
                 {
-                    LogResolveFailLocked(syncId, true, hadMobToId, ReadMobDestroyedSafe(mob), "level_mismatch");
+                    LogResolveFailLocked(syncId, true, hadMobToId, debug && ReadMobDestroyedSafe(mob), "level_mismatch");
                     return null;
                 }
             }
@@ -1597,7 +1823,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 return mob;
             }
 
-            LogResolveFailLocked(syncId, true, hadMobToId, ReadMobDestroyedSafe(mob), "add_tracked_failed");
+            LogResolveFailLocked(syncId, true, hadMobToId, debug && ReadMobDestroyedSafe(mob), "add_tracked_failed");
             return null;
         }
 
@@ -2082,13 +2308,18 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (hadOldSyncId && oldSyncId >= 0 && oldSyncId != syncId)
             {
                 LogRemoveAttemptLocked(mob, oldSyncId, "rebind_vacate_old_id");
+                GuestOrder.ById.Remove(oldSyncId);
                 ClearPerSyncIdCachesLocked(oldSyncId);
             }
 
             if (IdToMob.TryGetValue(syncId, out var displacedMob) && displacedMob != null &&
                 !ReferenceEquals(displacedMob, mob))
             {
+                GuestOrder.ById.Remove(syncId);
                 ClientMobDraw.Forget(displacedMob);
+                if (displacedMob is dc.en.mob.S_ZombieFly or dc.en.mob.FlyZombie or dc.en.mob.Fugitive && IsClient(LobbySession.NetRef))
+                    NativeChildren.Replaced(displacedMob, mob);
+                ForgetClientHitStateLocked(displacedMob);
                 MobToId.Remove(displacedMob);
                 s_mobSyncAliases.Remove(displacedMob);
             }
@@ -2199,5 +2430,21 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             return false;
         }
 
+        // A producer can be inside an outer lock even after its own lock block.
+        // Another thread must observe release before consuming its captured rows.
+        internal static class TraceMonitor
+        {
+            internal static bool Held => Monitor.IsEntered(Sync);
+
+            internal static bool Released
+            {
+                get
+                {
+                    if (!Monitor.TryEnter(Sync)) return false;
+                    Monitor.Exit(Sync);
+                    return true;
+                }
+            }
+        }
     }
 }

@@ -11,10 +11,12 @@ using dc.hl.types;
 using dc.pr;
 using dc.tool;
 using dc.tool.weap;
+using HaxeProxy.Runtime;
 using TwinCells.Modes.SharedLoot;
 using TwinCells.Pairs;
 using Level=dc.pr.Level;
 using Math=System.Math;
+using Serializable=Hashlink.Virtuals.virtual___uid_getCLID_getSerializeSchema_serialize_unserialize_unserializeInit_;
 
 // SL5 batch 1 regressions R1-R6 and R8. Both simulated PCs start from the PAIR menu (Test-SharedLootGateway.ps1).
 // Every native stand-in below follows the pinned bytecode order cited in the project plan section 1 and calls the
@@ -32,7 +34,7 @@ public static partial class SharedLootFix1
             foreach(var name in names.Split(' '))
                 foreach(var op in new[]{"add_","remove_"})
                     Hooks.Patch(type.GetMethod(op+name),prefix:new HarmonyMethod(typeof(SharedLootFix1),nameof(RecordPlayHook)));
-        Props(typeof(Hero),"cells goldCombo inventory");Props(typeof(dc.tool.Inventory),"items");Props(typeof(GameData),"money");
+        Props(typeof(Hero),"cells goldCombo inventory focused");Props(typeof(dc.tool.Inventory),"items");Props(typeof(GameData),"money");
         Props(typeof(ItemDrop),"longPressPickup allowSale");Props(typeof(ShopBooth),"item");Props(typeof(UpgradeShrine),"item");
         Props(typeof(Game),"user");Props(typeof(dc.User),"userId deathMoney deathCells deathItem heroSkin heroHeadSkin");
         foreach(var ctor in new[]{typeof(ItemDrop).GetConstructors().Single(c=>c.GetParameters().Length==6),
@@ -373,6 +375,16 @@ public static partial class SharedLootFix1
             var r=Since(b);
             Expect(calls==1&&r.Length==1&&S(r[0],"Route")=="Excluded"&&I(r[0],"Intent")==0,$"{name} native={calls} [{ShowAll(r)}]");
         }
+        // NET13 SAVEFIX. The room's record hands its own item to the drop, the hero then holds that same item, and the pair save has to take it.
+        {
+            var entry=Blank<dc.level.RoomLoot.FreeItem>();PairNativeFixture.Set(entry,Item("Weapon",i=>PairNativeFixture.Set(i,true,"startItem")),"Param2");
+            var room=Blank<dc.level.Room>();var loots=Blank<ArrayObj>();Append(loots,entry);PairNativeFixture.Set(room,loots,"loots");
+            var bow=PairNativeFixture.Get<InventItem>(entry,"Param2");var drop=DropOf(bow);
+            Activate(server,drop,false,(d,by)=>PickNow(server,d,by));
+            var answer=SaveAnswer(room,h);
+            Expect(Holds(h,bow)&&drop.destroyed&&answer=="written",$"StartItem taken by the host, the save says: {answer}");
+            Remove(h,bow);
+        }
         // ShopBooth.onActivate: new ItemDrop (ShopBooth.hx:152), init, then pickItem (161): no activation intent.
         {
             var seller=Blank<ShopBooth>();PairNativeFixture.Set(seller,level,"_level");var bought=Item("Weapon");PairNativeFixture.Set(seller,bought,"item");Init(server.Native,seller);
@@ -385,6 +397,27 @@ public static partial class SharedLootFix1
         }
         foreach(var n in notes)Console.WriteLine("OBSERVED "+n);
         Result(ok,"GateExclusions "+notes.Count(n=>n.StartsWith("ok"))+"/"+notes.Count);
+    }
+
+    // Game -> Room -> the item of its record, as the native writer visits them, while the hero's body owns what he carries.
+    static string SaveAnswer(dc.level.Room room,Hero hero)
+    {
+        var named=PairNativeFixture.Get<InventItem>(PairNativeFixture.Get<ArrayObj>(room,"loots").getDyn(0),"Param2");
+        Props(typeof(Serializable),"__uid");
+        var unwrap=typeof(HaxeVirtual).GetMethods().Single(m=>m.DeclaringType==typeof(HaxeVirtual)&&m.Name=="AsObject").MakeGenericMethod(typeof(HaxeObject));
+        Hooks.Patch(unwrap,prefix:new HarmonyMethod(typeof(PairNativeFixture),nameof(PairNativeFixture.Unwrap)));
+        Serializable View(HaxeObject o){Serializable view=null;PairNativeFixture.Wrap(o,ref view);return view;}
+        NativeProjection.Writing=true;NativeProjection.Source=game;
+        NativeHeroBody.SharedGuard=Enumerable.Range(0,hero.inventory.items.length).Select(i=>((InventItem)hero.inventory.items.getDyn(i)).HashlinkPointer).ToHashSet();
+        NativeHeroBody.ContextRefs=new();
+        try
+        {
+            NativeHeroBody.Known((s,_)=>NativeHeroBody.Known((s2,_)=>NativeHeroBody.Known(
+                (s3,v)=>NativeHeroBody.Reference((_,_)=>{},s3,v),s2,View(named)),s,View(room)),null,View(game));
+            return NativeHeroBody.ContextRefs.ContainsKey(named.HashlinkPointer)?"written":"written twice";
+        }
+        catch(System.IO.InvalidDataException e){return e.Message;}
+        finally{NativeProjection.Writing=false;NativeProjection.Source=null;NativeHeroBody.SharedGuard=null;NativeHeroBody.ContextRefs=null;}
     }
 
     // R4: recycle is a nested witness of the activation intent; coins are its ordered children.

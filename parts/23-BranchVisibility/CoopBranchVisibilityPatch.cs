@@ -299,6 +299,8 @@ public static class CoopBranchVisibilityPatch
             // PDOWN supplies the body anchor. ZROOM remains valid after either peer cuts its display pose.
             if(!net.TryGetDownedRoom(id,downed.ReceivedAtTicks,out var roomLevel,out var roomToken))return false;
             bool hidden=Decide(mod,id,roomToken.HasValue,roomLevel,roomToken,downed.LevelId,out bool same);
+            // The hold time spares a body on the screen from a flicker. Never put a new one up in the wrong room meanwhile.
+            if(!revive&&TrackOf(id).Last==R.Relation.Different&&!mod.HasDownedBody(id))hidden=true;
             bool keep=R.CorpseInScope(levelEquals,hidden);
             if(!revive)ModEntry.LocalCorpse?.Invoke(net,downed,keep&&same);
             if(!keep)

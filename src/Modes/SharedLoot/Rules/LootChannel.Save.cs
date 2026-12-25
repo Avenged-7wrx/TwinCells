@@ -42,14 +42,14 @@ internal sealed partial class LootChannel
 
         // Door and checkpoint cuts share the settlement rule and sequence space,
         // never the withdrawal bit. A ready refresh cannot reopen a frozen save.
-        internal bool PollSave(out Guid id, out string? hash, out int balance)
+        internal bool PollSave(out Guid id, out string? hash, out int balance, int holdMs = LootLedger.LeaseDurationMs)
         {
             id = default; hash = null; balance = 0;
             if (!channel.IsHost || !channel.Settled || channel.economy?.Bank is not { } bank) return false;
             if (!closingSave)
             {
                 closingSave = true;
-                saveDeadline = checked(milliseconds()+LootLedger.LeaseDurationMs);
+                saveDeadline = checked(milliseconds()+holdMs);
                 saveBoundary = effects.CaptureBoundary();
             }
             if (effects.WaitingThrough(saveBoundary) || !SettledEffects()) return false;

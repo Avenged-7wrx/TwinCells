@@ -7,6 +7,42 @@ using Steamworks;
 public sealed partial class NetNode
 {
     private ulong _observedPairHost;
+    private long _nextSteamStateTicks;
+
+    private string RecordSteamStart(ISteamP2PBridge bridge, string inProcessError)
+    {
+        var reason = SteamTelemetry.Started(bridge, _role, inProcessError);
+        if (bridge is SteamP2PInProcessBridge)
+            _nextSteamStateTicks = Stopwatch.GetTimestamp() + 5L * Stopwatch.Frequency;
+        return reason;
+    }
+
+    // Same reader as TryReadPacket, including idle polls. Never hold the slot and SDK locks together.
+    private void SampleSteamState(SteamP2PInProcessBridge bridge)
+    {
+        long now = Stopwatch.GetTimestamp();
+        if (_nextSteamStateTicks == 0 || now < _nextSteamStateTicks) return;
+        if (_role == NetRole.Client)
+        {
+            _nextSteamStateTicks = now + 5L * Stopwatch.Frequency;
+            bridge.SampleSessionState(_steamHostId.m_SteamID);
+            return;
+        }
+
+        Span<ulong> peers = stackalloc ulong[MaxClientSlots];
+        int count = 0;
+        if (!Monitor.TryEnter(_clientsLock)) return; // Retry on the next poll.
+        try
+        {
+            foreach (var pair in _steamClients)
+                if (count < peers.Length) peers[count++] = pair.Value.SteamId.m_SteamID;
+        }
+        finally { Monitor.Exit(_clientsLock); }
+
+        _nextSteamStateTicks = now + 5L * Stopwatch.Frequency;
+        foreach (ulong peer in peers[..count]) bridge.SampleSessionState(peer);
+        bridge.SampleLobby();
+    }
 
     internal TwinCells.Pairs.PairIdentity VerifiedSteamPair(ulong claimed, int peerSlot, ulong lobbyOwner, bool lobbyMember)
     {
@@ -61,72 +97,162 @@ public sealed partial class NetNode
 
         return true;
     }
+    // A prepared bridge belongs to a single menu request until the synchronous node
+    // constructor claims it. Nothing is published by a worker or a Steam callback.
+    [ThreadStatic] private static SteamStart? s_publishing;
+
+    internal sealed class SteamStart(NetRole role, CSteamID hostId, int port,
+        SteamConnect.SteamLobbyVisibility visibility, Serilog.ILogger? log) : IDisposable
+    {
+        private string _ip = string.Empty;
+        private Task<string>? _address;
+        private SteamConnect.MenuLobby? _lobby;
+        private Task<ISteamP2PBridge?>? _worker;
+        private readonly CancellationTokenSource _stop = new();
+        private ISteamP2PBridge? _bridge;
+        internal string InProcessError = string.Empty, Error = string.Empty;
+        internal NetRole Role => role;
+        internal bool Ready => _bridge != null;
+
+        internal bool Poll()
+        {
+            if (_worker != null)
+            {
+                if (!_worker.IsCompleted) return false;
+                _bridge = _worker.GetAwaiter().GetResult();
+                _worker = null;
+                if (_bridge is { IsRunning: false })
+                {
+                    Error = "Steam worker exited before publication";
+                    _bridge.Dispose();
+                    _bridge = null;
+                }
+                return true;
+            }
+
+            if (!SteamP2PInProcessBridge.PendingRetirement.IsCompleted) return false;
+            if (role == NetRole.Host)
+            {
+                _address ??= Task.Run(SteamConnect.ResolveBestHostIp);
+                if (!_address.IsCompleted) return false;
+                _ip = _address.GetAwaiter().GetResult();
+                if (_lobby == null)
+                {
+                    _lobby = new SteamConnect.MenuLobby();
+                    if (_lobby.Begin(port, _ip, visibility, out InProcessError)) return false;
+                }
+                else
+                {
+                    if (_lobby.Waiting) return false;
+                    if (_lobby.Finish(port, _ip, visibility, out _bridge, out InProcessError)) return true;
+                }
+                _lobby.Abandon();
+                _lobby = null;
+            }
+            else if (SteamP2PInProcessBridge.TryStartClient(hostId, out _bridge, out InProcessError))
+                return true;
+
+            _worker = Task.Run(StartWorker);
+            return false;
+        }
+
+        // Direct, non-menu factory callers retain the synchronous contract.
+        internal ISteamP2PBridge? StartDirect()
+        {
+            ISteamP2PBridge? bridge;
+            if (role == NetRole.Host)
+            {
+                _ip = SteamConnect.ResolveBestHostIp();
+                if (SteamP2PInProcessBridge.TryStartHost(port, _ip, visibility, out bridge, out InProcessError) &&
+                    bridge?.HostLobbyResult?.Success == true) return bridge;
+            }
+            else if (SteamP2PInProcessBridge.TryStartClient(hostId, out bridge, out InProcessError))
+                return bridge;
+            bridge?.Dispose();
+            return StartWorker();
+        }
+
+        private ISteamP2PBridge? StartWorker()
+        {
+            var reason = string.IsNullOrWhiteSpace(InProcessError)
+                ? $"In-process Steam P2P {role} failed" : InProcessError;
+            if (role == NetRole.Host)
+                log?.Warning("[NetNode] In-process Steam P2P host start failed: {Error}", reason);
+            else
+                log?.Warning("[NetNode] In-process Steam P2P client start failed: {Error}", reason);
+            for (int attempt = 1; attempt <= 2 && !_stop.IsCancellationRequested; attempt++)
+            {
+                if (SteamP2PWorkerBridge.TryStart(role, hostId, port, role == NetRole.Host ? _ip : null,
+                    visibility, out var worker, out var error))
+                {
+                    if (worker != null && (role == NetRole.Client || worker.HostLobbyResult?.Success == true))
+                        return worker;
+                    error = worker?.HostLobbyResult?.Error ?? "Steam worker became ready without a lobby";
+                    worker?.Dispose();
+                }
+                Error = string.IsNullOrWhiteSpace(error) ? reason : $"in-process: {reason}; worker: {error}";
+                if (role == NetRole.Host)
+                    log?.Warning("[NetNode] Steam P2P host worker start attempt {Attempt}/2 failed: {Error}", attempt, error);
+                else
+                    log?.Warning("[NetNode] Steam P2P client worker start attempt {Attempt}/2 failed: {Error}", attempt, error);
+                if (attempt < 2 && _stop.Token.WaitHandle.WaitOne(350)) break;
+            }
+            return null;
+        }
+
+        internal void Publish(Action create)
+        {
+            try
+            {
+                s_publishing = this;
+                create();
+            }
+            finally { s_publishing = null; }
+        }
+
+        internal ISteamP2PBridge? Claim(NetRole expected, CSteamID host, out string reason, out string error)
+        {
+            if (role != expected || hostId != host) throw new InvalidOperationException("Steam start changed");
+            s_publishing = null;
+            reason = InProcessError;
+            error = Error;
+            var bridge = _bridge;
+            _bridge = null;
+            return bridge;
+        }
+
+        public void Dispose()
+        {
+            _lobby?.Abandon();
+            _bridge?.Dispose();
+            _stop.Cancel();
+            // The pipe handshake itself has no cancellation token. If it wins the race,
+            // stop its child even when no further frame or main-thread queue drain runs.
+            if (_worker == null) _stop.Dispose();
+            else _ = _worker.ContinueWith(done =>
+            {
+                _stop.Dispose();
+                if (done.IsCompletedSuccessfully) done.Result?.Dispose();
+                else if (done.Exception != null) log?.Debug(done.Exception, "Cancelled Steam worker start");
+            }, TaskScheduler.Default);
+        }
+    }
+
+    private ISteamP2PBridge? TakeSteamBridge(out string inProcessError, out string error)
+    {
+        if (s_publishing != null)
+            return s_publishing.Claim(_role, _steamHostId, out inProcessError, out error);
+        using var start = new SteamStart(_role, _steamHostId, _steamHostPort, _steamLobbyVisibility, _log);
+        var bridge = start.StartDirect();
+        inProcessError = start.InProcessError;
+        error = start.Error;
+        return bridge;
+    }
+
     private void StartSteamHost()
     {
         _cts = new CancellationTokenSource();
-        ISteamP2PBridge? bridge = null;
-        var error = string.Empty;
-        var hostIp = SteamConnect.ResolveBestHostIp();
-
-        // The game process already owns a working SteamAPI instance. Prefer that path instead of
-        // spawning a second process that frequently cannot initialize Steam and returns an empty
-        // startup event. Keep the isolated worker as a fallback for installations where in-process
-        // lobby/P2P access is unavailable.
-        if (SteamP2PInProcessBridge.TryStartHost(
-                _steamHostPort,
-                hostIp,
-                _steamLobbyVisibility,
-                out var inProcessBridge,
-                out var inProcessError) &&
-            inProcessBridge?.HostLobbyResult?.Success == true)
-        {
-            bridge = inProcessBridge;
-        }
-        else
-        {
-            error = string.IsNullOrWhiteSpace(inProcessError)
-                ? "In-process Steam P2P host failed"
-                : inProcessError;
-            try { inProcessBridge?.Dispose(); } catch { }
-            _log.Warning("[NetNode] In-process Steam P2P host start failed: {Error}", error);
-        }
-
-        if (bridge == null)
-        {
-            var inProcessFailure = error;
-            for (var attempt = 1; attempt <= 2; attempt++)
-            {
-                if (SteamP2PWorkerBridge.TryStart(
-                        NetRole.Host,
-                        new CSteamID(0),
-                        _steamHostPort,
-                        hostIp,
-                        _steamLobbyVisibility,
-                        out var workerBridge,
-                        out var workerError))
-                {
-                    if (workerBridge?.HostLobbyResult?.Success == true)
-                    {
-                        bridge = workerBridge;
-                        error = string.Empty;
-                        break;
-                    }
-
-                    workerError = workerBridge?.HostLobbyResult?.Error ?? "Steam worker became ready without a lobby";
-                    try { workerBridge?.Dispose(); } catch { }
-                }
-
-                error = string.IsNullOrWhiteSpace(workerError)
-                    ? inProcessFailure
-                    : $"in-process: {inProcessFailure}; worker: {workerError}";
-                _log.Warning(
-                    "[NetNode] Steam P2P host worker start attempt {Attempt}/2 failed: {Error}",
-                    attempt,
-                    workerError);
-                if (attempt < 2)
-                    Thread.Sleep(350);
-            }
-        }
+        var bridge = TakeSteamBridge(out var inProcessError, out var error);
 
         if (bridge == null)
         {
@@ -145,10 +271,11 @@ public sealed partial class NetNode
         _steamBridge = bridge;
         bridge.SetReliableFailureHandler(OnReliableSteamWriteFailed);
         _steamHostStartupResult = bridge.HostLobbyResult;
+        var reason = RecordSteamStart(bridge, inProcessError);
         _log.Information(
-            "[NetNode][Steam] Host started with Steam P2P transport ({Transport}), lobbyId={LobbyId}",
+            "[NetNode][Steam] Host started with Steam P2P transport ({Transport}), lobbyId={LobbyId} path={Path:l} reason={Reason:l}",
             bridge is SteamP2PInProcessBridge ? "in-process" : "worker fallback",
-            bridge.HostLobbyResult?.LobbyId ?? 0UL);
+            bridge.HostLobbyResult?.LobbyId ?? 0UL, bridge is SteamP2PInProcessBridge ? "bridge" : "worker", reason);
         _steamTransportTask = Task.Run(() => SteamBridgeLoop(_cts.Token));
         _steamKeepAliveTask = Task.Run(() => SteamKeepAliveLoop(_cts.Token));
     }
@@ -156,52 +283,7 @@ public sealed partial class NetNode
     private void StartSteamClient()
     {
         _cts = new CancellationTokenSource();
-        ISteamP2PBridge? bridge = null;
-        var error = string.Empty;
-
-        if (SteamP2PInProcessBridge.TryStartClient(_steamHostId, out var inProcessBridge, out var inProcessError))
-        {
-            bridge = inProcessBridge;
-        }
-        else
-        {
-            error = string.IsNullOrWhiteSpace(inProcessError)
-                ? "In-process Steam P2P client failed"
-                : inProcessError;
-            try { inProcessBridge?.Dispose(); } catch { }
-            _log.Warning("[NetNode] In-process Steam P2P client start failed: {Error}", error);
-        }
-
-        if (bridge == null)
-        {
-            var inProcessFailure = error;
-            for (var attempt = 1; attempt <= 2; attempt++)
-            {
-                if (SteamP2PWorkerBridge.TryStart(
-                        NetRole.Client,
-                        _steamHostId,
-                        0,
-                        null,
-                        SteamConnect.SteamLobbyVisibility.FriendsOnly,
-                        out var workerBridge,
-                        out var workerError))
-                {
-                    bridge = workerBridge;
-                    error = string.Empty;
-                    break;
-                }
-
-                error = string.IsNullOrWhiteSpace(workerError)
-                    ? inProcessFailure
-                    : $"in-process: {inProcessFailure}; worker: {workerError}";
-                _log.Warning(
-                    "[NetNode] Steam P2P client worker start attempt {Attempt}/2 failed: {Error}",
-                    attempt,
-                    workerError);
-                if (attempt < 2)
-                    Thread.Sleep(350);
-            }
-        }
+        var bridge = TakeSteamBridge(out var inProcessError, out var error);
 
         if (bridge == null)
         {
@@ -210,16 +292,18 @@ public sealed partial class NetNode
             MainThreadPump.EnqueueMainThreadCoalesced("net:client-connect-failed", () =>
             {
                 if (IsCurrentNetworkSession())
-                    LobbySession.NotifyClientConnectFailed();
+                    LobbySession.NotifyClientConnectFailed(LobbySession.JoinFailure.NoSteam);
             });
             return;
         }
 
         _steamBridge = bridge;
         bridge.SetReliableFailureHandler(OnReliableSteamWriteFailed);
+        var reason = RecordSteamStart(bridge, inProcessError);
         _log.Information(
-            "[NetNode][Steam] Client started with Steam P2P transport ({Transport})",
-            bridge is SteamP2PInProcessBridge ? "in-process" : "worker fallback");
+            "[NetNode][Steam] Client started with Steam P2P transport ({Transport}) path={Path:l} reason={Reason:l}",
+            bridge is SteamP2PInProcessBridge ? "in-process" : "worker fallback",
+            bridge is SteamP2PInProcessBridge ? "bridge" : "worker", reason);
         _steamTransportTask = Task.Run(() => SteamBridgeLoop(_cts.Token));
         _steamKeepAliveTask = Task.Run(() => SteamKeepAliveLoop(_cts.Token));
         _ = Task.Run(() => ConnectWithRetrySteamBridgeAsync(_cts.Token));
@@ -239,7 +323,8 @@ public sealed partial class NetNode
                     TrySendSteamKeepAlive();
                 else
                     TrySendTcpKeepAlive();
-                await Task.Delay(SteamKeepAlivePollMs, ct).ConfigureAwait(false);
+                FlushStalledFrame();
+                await Task.Delay(_batchSends ? StalledFramePollMs : SteamKeepAlivePollMs, ct).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) { }
@@ -294,7 +379,7 @@ public sealed partial class NetNode
             MainThreadPump.EnqueueMainThreadCoalesced("net:client-connect-failed", () =>
             {
                 if (IsCurrentNetworkSession())
-                    LobbySession.NotifyClientConnectFailed();
+                    LobbySession.NotifyClientConnectFailed(LobbySession.JoinFailure.NoSteam);
             });
             return;
         }
@@ -308,7 +393,7 @@ public sealed partial class NetNode
             MainThreadPump.EnqueueMainThreadCoalesced("net:client-connect-failed", () =>
             {
                 if (IsCurrentNetworkSession())
-                    LobbySession.NotifyClientConnectFailed();
+                    LobbySession.NotifyClientConnectFailed(LobbySession.JoinFailure.SameAccount);
             });
             return;
         }
@@ -323,8 +408,11 @@ public sealed partial class NetNode
             });
             _log.Information("[NetNode] Steam client connecting to hostSteamId={HostSteamId}", _steamHostId.m_SteamID);
 
-            var helloBytes = Encoding.UTF8.GetBytes(BuildHelloLine());
-            if (!bridge.TrySend(_steamHostId.m_SteamID, EP2PSend.k_EP2PSendReliable, SteamP2PChannelClientToHost, helloBytes, out var sendError))
+            // The ID can arrive during the pause between two attempts. A HELLO after it means a new process to the host.
+            bool joined;
+            lock (_sync) joined = _hasRemote && ID > 0;
+            var helloBytes = Encoding.UTF8.GetBytes(HelloOffer());
+            if (!joined && !bridge.TrySend(_steamHostId.m_SteamID, EP2PSend.k_EP2PSendReliable, SteamP2PChannelClientToHost, helloBytes, out var sendError))
             {
                 _log.Warning("[NetNode] Steam HELLO send failed: {Error}", sendError);
             }
@@ -355,7 +443,8 @@ public sealed partial class NetNode
                 MainThreadPump.EnqueueMainThreadCoalesced("net:client-connect-failed", () =>
                 {
                     if (IsCurrentNetworkSession())
-                        LobbySession.NotifyClientConnectFailed();
+                        LobbySession.NotifyClientConnectFailed(Volatile.Read(ref _firstWelcomeLine) == null
+                            ? LobbySession.JoinFailure.NoAnswer : LobbySession.JoinFailure.Handshake);
                 });
                 break;
             }
@@ -400,7 +489,7 @@ public sealed partial class NetNode
 
     private async Task ReadSteamPackets(ISteamP2PBridge bridge, CancellationToken ct)
     {
-        _lastSteamPacketReceivedTicks = Stopwatch.GetTimestamp();
+        long opened = _lastSteamPacketReceivedTicks = Stopwatch.GetTimestamp(), longestSilence = 0;
         var expectedChannel = _role == NetRole.Host ? SteamP2PChannelClientToHost : SteamP2PChannelHostToClient;
         var worker = bridge as SteamP2PWorkerBridge;
         using var poll = bridge is SteamP2PInProcessBridge ? new SteamPollTimer() : null;
@@ -408,12 +497,15 @@ public sealed partial class NetNode
         while (!ct.IsCancellationRequested && !_disposed)
         {
             var hasPacket = false;
+            if (bridge is SteamP2PInProcessBridge native) SampleSteamState(native);
 
             // Admit on read; do not accumulate a second, unbounded payload list.
             for (int packetCount = 0; packetCount < 256 && bridge.TryReadPacket(out var packet); packetCount++)
             {
                 hasPacket = true;
-                _lastSteamPacketReceivedTicks = Stopwatch.GetTimestamp();
+                long received = Stopwatch.GetTimestamp();
+                longestSilence = Math.Max(longestSilence, received - _lastSteamPacketReceivedTicks);
+                _lastSteamPacketReceivedTicks = received;
                 if (packet.Channel != expectedChannel)
                     continue;
 
@@ -421,14 +513,17 @@ public sealed partial class NetNode
                 {
                     if (_steamHostId.m_SteamID != 0UL && packet.RemoteSteamId != _steamHostId.m_SteamID)
                         continue;
+                    // The host answers with WELCOME first. A KICK before it belongs to the session this guest just left.
+                    if (Volatile.Read(ref _firstWelcomeLine) == null && IsTerminal(packet.Payload.TrimEnd()))
+                        continue;
                     if (_observedPairHost == 0)
                         Volatile.Write(ref _observedPairHost, packet.RemoteSteamId);
                     await ProcessIncomingSteamPayloadAsync(packet.Payload, 1, null, ct).ConfigureAwait(false);
                 }
                 else
                 {
-                    var remoteSteamId = new CSteamID(packet.RemoteSteamId);
-                    if (!TryGetOrRegisterSteamClient(remoteSteamId, out var connection) || connection == null)
+                    var connection = await SeatOf(bridge, packet, ct).ConfigureAwait(false);
+                    if (connection == null)
                         continue;
                     connection.MarkPacketReceived();
                     await ProcessIncomingSteamPayloadAsync(packet.Payload, connection.AssignedId, connection, ct).ConfigureAwait(false);
@@ -437,16 +532,34 @@ public sealed partial class NetNode
 
             while (bridge.TryReadWarning(out var warning))
             {
+                if (worker != null) SteamTelemetry.WorkerFailure(warning, reliable: false);
                 _log.Warning("[NetNode][Steam] P2P worker: {Warning}", warning);
+            }
+            if (worker is { LobbyLost: true })
+            {
+                worker.LobbyLost = false;
+                NotifyHostLobbyLost();
             }
 
             while (bridge.TryReadSessionFail(out var failedSteamId))
             {
                 hasPacket = true;
                 var failureTicks = Stopwatch.GetTimestamp();
+                var failedSeat = _role == NetRole.Host ? FindSteamSeat(failedSteamId, out _) : null;
+                bool ends = _role == NetRole.Client
+                    ? failedSteamId == _steamHostId.m_SteamID && Volatile.Read(ref ID) > 0 &&
+                        OwnsSteamFailure(opened, _lastSteamPacketReceivedTicks, longestSilence)
+                    : failedSeat is { HandshakeComplete: true } && (failedSeat.TookOver ||
+                        OwnsSteamFailure(failedSeat.Opened, failedSeat.LastPacketReceivedTicks, failedSeat.LongestSilence));
                 _log.Warning(
-                    "[NetNode][Steam] P2P session failure callback: remote={RemoteId}; granting recovery grace before disconnect",
-                    failedSteamId);
+                    "[NetNode][Steam] P2P session failure callback: remote={RemoteId}; {Outcome:l}",
+                    failedSteamId, ends ? "queued lines are lost, ending the session" : "granting recovery grace before disconnect");
+                if (ends)
+                {
+                    if (failedSeat != null) EndLostGuestLink(failedSeat);
+                    else EndLostHostLink();
+                    continue;
+                }
                 if (_role == NetRole.Client && failedSteamId == _steamHostId.m_SteamID)
                 {
                     _ = Task.Run(async () =>
@@ -462,6 +575,7 @@ public sealed partial class NetNode
                             // session recovered and must not be torn down.
                             if (Interlocked.Read(ref _lastSteamPacketReceivedTicks) > failureTicks)
                             {
+                                RequestDrawResync();
                                 _log.Information("[NetNode][Steam] P2P session recovered during grace: remote={RemoteId}", failedSteamId);
                                 return;
                             }
@@ -500,6 +614,7 @@ public sealed partial class NetNode
 
                                 if (connToCleanup.LastPacketReceivedTicks > failureTicks)
                                 {
+                                    RequestDrawResync();
                                     _log.Information(
                                         "[NetNode][Steam] Client P2P session recovered during grace: remote={RemoteId} assignedId={AssignedId}",
                                         failedSteamId,
@@ -541,11 +656,7 @@ public sealed partial class NetNode
                         "[NetNode][Steam] client receive timeout after {Elapsed:F1}s (limit {Limit:F1}s) - closing session",
                         elapsed,
                         SteamReceiveTimeoutSeconds);
-                    MainThreadPump.EnqueueMainThreadCoalesced("net:cleanup-client", () =>
-                    {
-                        if (IsCurrentNetworkSession())
-                            CleanupClient();
-                    });
+                    EndLostHostLink();
                     return;
                 }
             }
@@ -599,18 +710,14 @@ public sealed partial class NetNode
             return;
         }
 
-        List<SteamClientConnection> clients;
-        lock (_clientsLock)
-        {
-            if (_steamClients.Count == 0)
-                return;
-
-            clients = new List<SteamClientConnection>(_steamClients.Values);
-        }
+        BroadcastSlots<SteamClientConnection> clients = default;
+        int count = SnapshotPeers(_steamClients, ref clients);
+        if (count == 0) return;
 
         _lastSteamKeepAliveSentTicks = now;
-        foreach (var client in clients)
+        for (int i = 0; i < count; i++)
         {
+            var client = clients[i];
             TrySendSteamPayload(bridge,
                 client.SteamId.m_SteamID,
                 EP2PSend.k_EP2PSendUnreliable,
@@ -801,14 +908,16 @@ public sealed partial class NetNode
         }
 
         long arrival = MotionNow();
-        var lines = payload.Split('\n');
-        for (int i = 0; i < lines.Length; i++)
+        int offset = 0;
+        while (offset < payload.Length)
         {
-            var line = lines[i].Trim();
-            if (line.Length == 0)
-                continue;
-
+            int length = payload.AsSpan(offset).IndexOf('\n');
+            if (length < 0) length = payload.Length - offset;
+            var body = payload.AsSpan(offset, length).Trim();
+            offset += length + 1;
+            if (body.IsEmpty) continue;
             if (cancellationToken.IsCancellationRequested) return;
+            var line = body.Length == payload.Length ? payload : body.ToString();
             try
             {
                 await DispatchReceivedLine(line, arrival, senderId, senderConnection).ConfigureAwait(false);
@@ -825,21 +934,19 @@ public sealed partial class NetNode
     {
         if (!MayForwardInteraction(line)) return;
         bool tagged = NeedsBranchSupport(line);
-        List<SteamClientConnection> snapshot;
+        BroadcastSlots<SteamClientConnection> snapshot = default;
+        int count = 0;
         lock (_clientsLock)
         {
-            snapshot = new List<SteamClientConnection>(_steamClients.Count);
             foreach (var c in _steamClients.Values)
             {
                 if (c.AssignedId != sender.AssignedId && (!tagged || c.BranchSupport))
-                    snapshot.Add(c);
+                    snapshot[count++] = c;
             }
         }
 
-        foreach (var client in snapshot)
-        {
-            _ = SendLineToSteamClientSafe(client, line);
-        }
+        for (int i = 0; i < count; i++)
+            _ = SendLineToSteamClientSafe(snapshot[i], line);
     }
 
     internal void CleanupHostSteamClient(SteamClientConnection sender)
@@ -876,7 +983,8 @@ public sealed partial class NetNode
         }
         // Retire() fenced all further admission. The one FIFO places close after every
         // already admitted packet, even if a world-write continuation is still parked.
-        _ = ReleaseSteamAddress(sender, _steamBridge);
+        // A returned guest already talks on this Steam session. Only its seat is old.
+        _ = ReleaseSteamAddress(sender, sender.Returned ? null : _steamBridge);
 
         if (wasConnected)
         {

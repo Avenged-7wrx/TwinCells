@@ -67,13 +67,53 @@ public sealed partial class CoopSyncFixes
    il.Emit(OpCodes.Ldarg_1);il.Emit(OpCodes.Call,typeof(CoopSyncFixes).GetMethod(nameof(CineVisualShouldUpdate),Flags));il.Emit(OpCodes.Brtrue,forward);il.Emit(OpCodes.Ret);
    il.MarkLabel(forward);il.Emit(OpCodes.Ldarg_0);il.Emit(OpCodes.Ldarg_1);il.Emit(OpCodes.Ldarg_2);il.Emit(OpCodes.Callvirt,types[0].GetMethod("Invoke"));
    il.Emit(OpCodes.Ldarg_1);il.Emit(OpCodes.Call,typeof(CoopSyncFixes).GetMethod(nameof(CineVisualUpdateCompleted),Flags));il.Emit(OpCodes.Ret);
-   CineVisualUpdateHook=dm.CreateDelegate(ev.EventHandlerType);RuntimeHelpers.PrepareDelegate(CineVisualUpdateHook);HookHub.AddEvent(ModuleId.SyncFixes,ev,CineVisualUpdateHook,HookHub.Method(typeof(CoopSyncFixes),nameof(CineVisualShouldUpdate)));// M1 HOOK (migration design 1.4 item 6): the adapter calls CineVisualShouldUpdate first (build/partspass-rules.tsv addevent-probe)
+   CineVisualUpdateHook=dm.CreateDelegate(ev.EventHandlerType);RuntimeHelpers.PrepareDelegate(CineVisualUpdateHook);
+   // Bind both accessors to the same validated event at startup. The first lease
+   // invokes the add branch on the presentation thread, never during initialization.
+   CineVisualSubscription=install=>{
+    if(install){
+     NativeHookRoutes.Prepare();
+     HookHub.AddEvent(ModuleId.SyncFixes,ev,CineVisualUpdateHook,HookHub.Method(typeof(CoopSyncFixes),nameof(CineVisualShouldUpdate)));
+    }
+    else HookHub.Remove(ModuleId.SyncFixes,ev,CineVisualUpdateHook);
+   };
    CineVisualManagersInitialized=true;
   }catch{
-   if(ev!=null && CineVisualUpdateHook!=null)try{HookHub.Remove(ModuleId.SyncFixes,ev,CineVisualUpdateHook);}catch{}// M1 HOOK
    foreach(var patch in patched)try{if(patch.Prefix==null)HookHub.Unpatch(ModuleId.SyncFixes,harmony,patch.Original,HarmonyPatchType.Prefix,harmony.Id);else HookHub.Unpatch(ModuleId.SyncFixes,harmony,patch.Original,patch.Prefix);}catch{}// M1 HOOK: Unpatch(original, prefix) through HookHub; for the two multi-target prefixes (no MethodInfo held, see above) Unpatch(original, Prefix, CSF's id), which removes exactly that prefix (CSF's only one on the four targets)
    CineVisualUpdateHook=null;throw;
   }
+ }
+ private static Action<bool> CineVisualSubscription;
+ private static bool CineVisualRouteInstalled,CineVisualRemovalPending;
+ // An accessor may have thrown after changing the list. Complete removal before
+ // trying to attach the delegate again, and never publish an unguarded shadow.
+ private static bool SetCineVisualRoute(bool wanted)
+ {
+  if(!CineVisualThread())return false;
+  if(!CineVisualRemovalPending && CineVisualRouteInstalled==wanted)return true;
+  if((CineVisualRemovalPending || CineVisualRouteInstalled) && !RemoveCineVisualRoute())return false;
+  if(!wanted)return true;
+  // Attack events are consumed once. Retry a transient failure before this admission ends.
+  for(int attempt=0;attempt<2;attempt++){
+   try{
+    CineVisualSubscription(true);
+    CineVisualRouteInstalled=true;
+    return true;
+   }catch{
+    CineVisualErrors++;
+    if(!RemoveCineVisualRoute())break;
+   }
+  }
+  return false;
+ }
+ private static bool RemoveCineVisualRoute()
+ {
+  CineVisualRemovalPending=true;
+  try{
+   CineVisualSubscription(false);
+   CineVisualRouteInstalled=CineVisualRemovalPending=false;
+   return true;
+  }catch{CineVisualErrors++;return false;}
  }
  private static bool CineVisualThread(bool adopt=false)
  {
@@ -193,12 +233,18 @@ public sealed partial class CoopSyncFixes
   }catch{CineVisualErrors++;if(!detached){CineVisualFreeze(lease,"retire-failed");return;}}
   CineVisualBySprite.Remove(lease.SpritePtr);if(lease.Shadow!=null)CineVisualByManager.Remove(lease.Shadow.HashlinkPointer);
   Volatile.Write(ref CineVisualManagerSnapshot,new HashSet<IntPtr>(CineVisualByManager.Keys));CineVisualRetired++;
+  // The display is back in its pose from before the scene, but the partner may have sent a newer loop since.
+  if(lease.Kind=="body")lease.Net?.ReofferBody(lease.RemoteId,newSprite:false);
  }
  private static void CineVisualBeforeOriginal()
  {
-  if(!CineVisualManagersInitialized || CineVisualBySprite.Count==0 || !CineVisualThread())return;
+  if(!CineVisualManagersInitialized || (CineVisualBySprite.Count==0 && !CineVisualRouteInstalled && !CineVisualRemovalPending) || !CineVisualThread())return;
+  // Render validation can retire a shadow inside _update. Defer that last removal
+  // until the next game-thread boundary, outside the in-flight callback.
+  if(CineVisualBySprite.Count==0){SetCineVisualRoute(false);return;}
   try{foreach(var lease in new List<CineVisualLease>(CineVisualBySprite.Values))if(!CineVisualScope(lease))CineVisualLeaveOrFreeze(lease,"scope-ended-before-original");}
   catch{CineVisualErrors++;foreach(var lease in CineVisualBySprite.Values)CineVisualFreeze(lease,"scope-query-failed");}
+  if(CineVisualBySprite.Count==0)SetCineVisualRoute(false);
  }
  private static bool CineVisualBeforeReceive()
  {
@@ -286,6 +332,7 @@ public sealed partial class CoopSyncFixes
    if(!CineVisualCallbacks(lease,true)){CineVisualUnsupported++;return null;}
    var shadow=new AnimManager(sprite.ToVirtual<SpriteView>());shadow.onEnterFrame=null;shadow.genSpeed=original.genSpeed;lease.Shadow=shadow;
    if(!CineVisualScope(lease) || sprite._animManager?.HashlinkPointer!=original.HashlinkPointer || !CineVisualCallbacks(lease)){shadow.destroy();return null;}
+   if(!SetCineVisualRoute(true)){shadow.destroy();return null;}
    CineVisualBySprite.Add(lease.SpritePtr,lease);CineVisualByManager.Add(shadow.HashlinkPointer,lease);
    Volatile.Write(ref CineVisualManagerSnapshot,new HashSet<IntPtr>(CineVisualByManager.Keys));sprite._animManager=shadow;CineVisualLeasesCreated++;return shadow;
   }catch{CineVisualErrors++;CineVisualLastReason="manager-admission-error";if(admission?.Shadow!=null)CineVisualRetire(admission,"admission-rollback");return null;}

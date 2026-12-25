@@ -262,7 +262,7 @@ public static class CoopTransitionGatePatch
         }
         catch{return "?";}
     }
-    static void EnsureSession(NetNode net)
+    internal static void EnsureSession(NetNode net)// null also between two worlds (ModEntry.ForgetEndedWorld)
     {
         if(ReferenceEquals(net,Session))return;
         Session=net;PartnerId=0;PartnerSeenMs=0;CapSentMs=0;ResendMs=0;PartnerLevel=null;PartnerDone.Clear();Entries.Clear();Left.Reset();LevelId=null;PartnerJoined=false;

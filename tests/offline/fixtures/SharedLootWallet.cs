@@ -43,6 +43,7 @@ public static partial class SharedLootFix1
     {
         if (row=="TxWalletReconnect") { StartWalletReconnect(); return; }
         if (row=="TxWalletCosts") { MeasureWallet(); return; }
+        if (row=="TxWalletDeathGold") { DeathGoldInASave(); return; }
         bool hostFirst = row=="TxWalletHost";
         var first = hostFirst ? server : peer;
         var second = hostFirst ? peer : server;
@@ -86,15 +87,80 @@ public static partial class SharedLootFix1
         var hook=(Hook_GoldOre.hook_pickUp)pairHooks["Hook_GoldOre.pickUp"];
         hook((g,h)=>NativeAdd(h,g.value),drop,Me(server));
         Want(Money==44 && !PairNativeDrops.OwnsActor(drop),"PAIR reward/ticket");
-        Want(Outbound(server).Length==0 && ledger.Balance==7,"death reward entered bank");
-        NativeAdd(Me(server),1);SettleWallet();Both(8);
+        // DECISIONS O6: the gold of the last run goes into the one bank, once.
+        SettleWallet();Both(44);
+        NativeSpend(Me(server),36);SettleWallet();Both(8);
         CarryWalletToNextFloor(ledger);
         PersonalMoney(first);
         Both(12);
-        PropMoneySources(first);
-        Both(27);
-        Want(hudMoney[server]==27 && hudMoney[peer]==27,"HUD disagrees with settled wallets");
-        Console.WriteLine($"OBSERVED {row} New 20/73 -> 20/20, claimed 7, gain 5, nested/negative debit 24+11 -> 0, recut +9/-4/+2 -> 7, PAIR death 37 excluded, reconciled=8/8");
+        PropMoneySources(first); // nuggets and gold piles are shared, see SharedLootMoney.cs
+        Both(22);
+        Want(hudMoney[server]==22 && hudMoney[peer]==22,"HUD disagrees with settled wallets");
+        Console.WriteLine($"OBSERVED {row} New 20/73 -> 20/20, claimed 7, gain 5, nested/negative debit 24+11 -> 0, recut +9/-4/+2 -> 7, PAIR death 37 -> 44/44, spent 36 -> 8/8");
+    }
+
+    // The host takes the gold of the last run while a save is being settled. The save has it once, and so has the next Continue.
+    static void DeathGoldInASave()
+    {
+        var user=SaveStandIns();
+        user.deathMoney=37;
+        PairNativeDrops.Ready(game,Me(server));
+        var coin=Living().OfType<GoldOre>().Single(PairNativeDrops.OwnsActor);
+        PairNativeIO.Save((_,_)=>throw new Exception("unsettled native save"),user,false);
+        Me(server); SharedLootRun.Frame();
+        Want(Get<bool>(Get<object>(server.Run,"candidate"),"closingSave") && retries==0,"the cut is not open yet");
+        ((Hook_GoldOre.hook_pickUp)pairHooks["Hook_GoldOre.pickUp"])((g,h)=>NativeAdd(h,g.value),coin,Me(server));
+        Want(Money==57 && user.deathMoney==0,"the coin did not pay the host");
+        for(int n=0;n<64 && retries==0;n++) WireTurn();
+        SettleWallet();
+        int Wallet(Seat seat) { Me(seat); return Money; }
+        int host=Wallet(server), guest=Wallet(peer);
+        var pair=server.Pair; pair.Flush();
+        var question=pair.Confirmation();
+        pair.ConfirmPeer(pair.Players.Peer,pair.CoopId,9,123,question.Challenge,peer.Pair.FrozenHero(question).Encode());
+        pair.Flush();
+        var head=pair.Store.Head;
+        Want(PairStore.Playable(head,out var saved),"the save cannot be continued");
+        var taken=head.Manifest.Drops.Single(d=>d.Kind==DeathReward.Money);
+        var next=new PairDrops(); next.Adopt(head,pair.Players);
+        int laid=0;
+        next.Deliver(pair.Players.Local,pair.Players.Peer,HeroRecord.Starter(pair.Players.Local) with { Profile=NativeProjection.Profile(user) },"fixture",_=>++laid);
+        Console.WriteLine($"OBSERVED death gold 37 on 20: wallets={host}/{guest} saves={retries} saved bank={saved.Bank} taken={taken.Taken} laid down again={laid}");
+        Want(host==57 && guest==57 && retries==1 && saved.Bank==57 && taken.Taken && laid==0,"the gold of the last run is gone or there twice");
+    }
+
+    // Swapped roles or Ordinary -> Shared Loot. The guest owns a reserve before the first CSF ticket.
+    static void GuestGoldBeforeTicket(bool fault)
+    {
+        Props(typeof(GameData),"gameSeed curRunId");
+        var hero=Me(peer);
+        var user=Blank<dc.User>(); PairNativeFixture.Set(game,user,"user");
+        peer.Pair.BindRewardOwner();
+        user.deathMoney=37;
+        PairNativeDrops.Ready(game,hero);
+        var coin=Living().OfType<GoldOre>().Single(PairNativeDrops.OwnsActor);
+        int calls=0;
+        void Touch()
+        {
+            ((Hook_GoldOre.hook_pickUp)pairHooks["Hook_GoldOre.pickUp"])((g,h)=>{ calls++; NativeAdd(h,g.value); },coin,Me(peer));
+            KillAt(peer,coin); // pickUpdate tries to destroy even a refused coin.
+        }
+        Want(!peer.Native.Enabled && !peer.Channel.Faulted && !peer.Link.LootOff,"expected unopened loot world");
+        Touch();
+        Console.WriteLine($"OBS guest before ticket calls={calls} wallet={Money} dead={coin.destroyed} owned={PairNativeDrops.OwnsActor(coin)}");
+        Want(calls==0 && Money==73 && !coin.destroyed && PairNativeDrops.OwnsActor(coin),"guest spent reserve before opening");
+        if(fault) peer.Channel.Fault("fixture-before-ticket");
+        else { ClientCommitted(); SharedLootRun.Frame(); Want(peer.Native.Enabled,"first ticket did not open world"); }
+        Touch();
+        Want(calls==1 && coin.destroyed && !PairNativeDrops.OwnsActor(coin),"held coin did not release once");
+        if(fault) Want(peer.Channel.Faulted && peer.Link.LootOff && Money==110,"fault did not release local pickup");
+        else
+        {
+            SettleWallet();
+            Me(server); Want(Money==57 && server.Channel.Ledger.Balance==57,"host missed guest reserve");
+            Me(peer); Want(Money==57,"opening wallet overwrote guest reserve");
+        }
+        Console.WriteLine($"OBS guest reserve 37 fault={fault} calls={calls} wallet={Money}");
     }
 
     static void SettleWallet()
@@ -238,19 +304,17 @@ public static partial class SharedLootFix1
             else original.DynamicInvoke(args);
         }
         Run("Hook_BreakableProp.onDie",(Hook_BreakableProp.orig_onDie)(_=>Produce(1)),Blank<BreakableProp>());
-        Run("Hook_GoldNugget.onDie",(Hook_GoldNugget.orig_onDie)(_=>Produce(2)),Blank<GoldNugget>());
-        Run("Hook_PileOfGold.drop",(Hook_PileOfGold.orig_drop)((_,n,_)=>Produce(n)),Blank<PileOfGold>(),3,0d);
         Run("Hook_PiggyBank.drop",(Hook_PiggyBank.orig_drop)((_,n,_)=>Produce(n)),Blank<PiggyBank>(),4,0d);
         Run("Hook_VaniaTorch.onDamage",(Hook_VaniaTorch.orig_onDamage)((_,_)=>Produce(5)),Blank<VaniaTorch>(),Blank<dc.tool.atk.AttackData>());
         var coins=Living().OfType<GoldOre>().OrderBy(c=>c.value).ToArray();
-        Want(coins.Select(c=>c.value).SequenceEqual(new[]{1,2,3,4,5}),"prop factory did not return five live coins");
+        Want(coins.Select(c=>c.value).SequenceEqual(new[]{1,4,5}),"prop factory did not return three live coins");
         Want(Outbound(owner).Length==0 && coins.All(c=>owner.Native.IsPersonal((c.HashlinkPointer,c.__uid))),"prop currency entered the shared actor/claim path");
         var pick=(Hook_GoldOre.hook_pickUp)pairHooks["Hook_GoldOre.pickUp"];
         foreach(var coin in coins) { pick((g,h)=>NativeAdd(h,g.value),coin,Me(owner));KillAt(owner,coin); }
         var records=Outbound(owner);string tag=owner==server?"LOOT_WALLET|":"LOOT_GAIN|";
         Want(records.Length==1 && records[0].StartsWith(tag),"prop observations did not coalesce");
         Incoming(owner==server?peer:server,records); for(int i=0;i<4;i++)WireTurn();
-        Console.WriteLine("OBSERVED BreakableProp, GoldNugget, PileOfGold, PiggyBank, VaniaTorch factory/init/GC: five local coins, +15, one "+tag+" record");
+        Console.WriteLine("OBSERVED BreakableProp, PiggyBank, VaniaTorch factory/init/GC: three local coins, +10, one "+tag+" record");
     }
 
     static void CarryWalletToNextFloor(LootLedger old)
@@ -330,7 +394,7 @@ public static partial class SharedLootFix1
         var ready=AccessTools.Method(typeof(SharedLootRun),"DoorCanPublishReady");
         Me(server);
         var exits=Blank<LevelExitSync>();Set(exits,"_log",Serilog.Log.Logger);
-        Set(exits,"_pairDoor",new PairDoorWindow());Set(exits,"_localDoorKey","fixture-door");Set(exits,"_localPressed",true);
+        Set(exits,"_localDoorKey","fixture-door");Set(exits,"_localPressed",true);
         NativeFixtureExit(); var target=nativeExit;
         Want(server.Net.IsAlive,"host socket must be live for coordinated transition");
         bool Ready(bool pressed) { Me(peer); return (bool)ready.Invoke(null,new object[]{peer.Net,pressed}); }

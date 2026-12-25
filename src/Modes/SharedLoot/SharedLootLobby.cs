@@ -29,4 +29,35 @@ internal static class SharedLootLobby
     internal static string OffNotice(bool russian) => russian
         ? "Общая добыча отключена до конца забега из-за ошибки. Игра продолжается в обычном режиме."
         : "Shared Loot is off for the rest of this run after an error. Play continues as Ordinary.";
+
+    // Shown once per chest when the partner opened his copy of it while the two players were in different rooms.
+    internal static string EmptyChestNotice(bool russian) => russian
+        ? "Напарник уже открыл этот сундук."
+        : "Your partner already opened this chest.";
+
+    // Follows the notice above, and repeats when a player quits such a run: no later shared save can be proven any more.
+    internal static string UnsavedNotice(bool russian) => russian
+        ? "Прогресс этого забега больше не сохраняется. Продолжение начнётся с последнего общего сохранения."
+        : "Progress is no longer saved in this run. Continue returns to the last shared save.";
+
+    // Save and Quit while the partner stands in another room: the first press stays in the run, the next one leaves.
+    internal static string ApartNotice(bool russian) => russian
+        ? "Для сохранения встретьтесь с напарником в одной комнате. Выйдите ещё раз, чтобы уйти без сохранения."
+        : "Meet your partner in the same room to save. Quit again to leave without saving.";
+
+    internal static string CutNotice(bool russian) => russian
+        ? "Сохранение не готово. Завершите выбор предмета или выйдите ещё раз без сохранения."
+        : "Save pending. Finish any item swap or quit again to leave without saving.";
+
+    // Save and Quit while a scene, a dialog or a popup is open, on this PC or on the host's: the same two steps.
+    internal static string SceneNotice(bool russian, bool partner) => partner
+        ? russian ? "Дождитесь конца сцены или выбора предмета у напарника. Выйдите ещё раз, чтобы уйти без сохранения."
+            : "Wait for your partner to finish the scene or item swap. Quit again to leave without saving."
+        : russian ? "Идёт сцена. Дождитесь её конца, чтобы сохраниться, или выйдите ещё раз без сохранения."
+            : "A scene is open. Wait for its end to save, or quit again to leave without saving.";
+
+    // Shown to the host once per run, when he first leaves a floor after the partner's connection was lost.
+    internal static string AloneNotice(bool russian) => russian
+        ? "Напарника нет: общий прогресс не сохраняется. Продолжение начнётся с последнего общего сохранения."
+        : "Your partner is gone: shared progress is not saved. Continue returns to the last shared save.";
 }

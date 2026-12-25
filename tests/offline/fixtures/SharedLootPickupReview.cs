@@ -51,7 +51,7 @@ public static partial class SharedLootFix1
         SeatOn(s);
         Stub(typeof(LevelExitSync),"FindExitTargetByCoordinates",typeof(SharedLootFix1),nameof(FindNativeExit));
         Stub(typeof(LevelExitSync),"TriggerExitTransition",typeof(SharedLootFix1),nameof(Transition));
-        var exit=Blank<LevelExitSync>();Set(exit,"_log",Serilog.Log.Logger);Set(exit,"_pairDoor",new PairDoorWindow());
+        var exit=Blank<LevelExitSync>();Set(exit,"_log",Serilog.Log.Logger);
         NativeFixtureExit();
         return exit;
     }

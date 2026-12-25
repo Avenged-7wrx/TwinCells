@@ -72,9 +72,20 @@ public sealed partial class CoopSyncFixes
         {
             var tracked=Field("currentLevel") as Level;
             if(tracked?.HashlinkPointer==active.HashlinkPointer && (bool)Field("s_levelIdentityReady"))return;
+        }
+        // The registry of the room the guest has just left still knows the enemies he owned there.
+        LeaveRoom();
+        // A hit can arrive after the route hook. Keep ordinary frames batched,
+        // and recheck the registry after crossing the transport boundary.
+        FlushGuestBranchHits();
+        lock(Gate)
+        {
+            var tracked=Field("currentLevel") as Level;
+            if(tracked?.HashlinkPointer==active.HashlinkPointer && (bool)Field("s_levelIdentityReady"))return;
             // A cached native level does not run entitiesPostCreate on return.
             // Clear only after the actual hero has entered and the cine has ended;
             // otherwise vanilla's replace_empty guard keeps the parent registry.
+            KeepRoomNames(tracked);
             Invoke("ClearTrackingForLevelChange");
             if(!(bool)Invoke("RebuildMobArray",active))
                 throw new InvalidOperationException("Cannot rebuild authoritative active branch");

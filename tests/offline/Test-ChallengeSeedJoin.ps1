@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Build, [string]$RefDir, [string]$HlbootDat,
-    [ValidatePattern('^(Tcp|Steam)(Mismatch|Matching|Checkpoint|WarmCheckpoint)$')][string]$Case)
+    [ValidatePattern('^(Tcp|Steam)(Mismatch|Matching|Checkpoint|WarmCheckpoint|MainMap|RiftCounter|MainMapMatching|MainMapOff)$')][string]$Case)
 # Q2 #2 regression (crash-risk engineering review): a late joiner into a Challenge rift builds the rift's map inside the route
 # root's load with native Game.genSecretLevel, whose seed is data.gameSeed + Game.getUniqId(). A joiner who skipped levels the
 # host walked through holds another counter; the join must still build the host's Challenge and continue. The host walks its
@@ -35,11 +35,15 @@ try {
         if ($Case) {
             # Mismatch: the host walked PrisonStart and PrisonCourtyard before the route root (2 ids); Matching: PrisonStart only.
             $scenario = $Case -replace '^(Tcp|Steam)', ''
-            $walked = if ($scenario -eq 'Mismatch') { 2 } else { 1 }
+            # MainMap and RiftCounter: the host walked two levels too. The joiner's level counter follows the host's from then on.
+            $walked = if ($scenario -in 'Mismatch', 'MainMap', 'RiftCounter') { 2 } else { 1 }
+            if ($scenario -eq 'MainMapMatching') { $scenario = 'MainMap' }
+            if ($scenario -eq 'MainMapOff') { $walked = 2; $env:COOP_SYNC_DISABLE_ROUTE_GENERATED_GRAPH = '1' }
             $failed = $type::Run($Case.StartsWith('Steam'), $scenario, $walked)
         } else {
             $failed = $type::BytecodePin([IO.Path]::GetFullPath($HlbootDat))
-            foreach ($child in 'TcpMismatch', 'SteamMismatch', 'TcpMatching', 'SteamMatching', 'TcpCheckpoint', 'SteamCheckpoint', 'TcpWarmCheckpoint', 'SteamWarmCheckpoint') {
+            foreach ($child in 'TcpMismatch', 'SteamMismatch', 'TcpMatching', 'SteamMatching', 'TcpCheckpoint', 'SteamCheckpoint', 'TcpWarmCheckpoint', 'SteamWarmCheckpoint',
+                'TcpMainMap', 'SteamMainMap', 'TcpMainMapMatching', 'TcpMainMapOff', 'TcpRiftCounter', 'SteamRiftCounter') {
                 & (Join-Path $PSHOME 'pwsh.exe') -NoProfile -File $PSCommandPath -Build $Build -RefDir $RefDir -HlbootDat $HlbootDat -Case $child
                 Write-Output "CASE $child exit=$LASTEXITCODE"
                 if ($LASTEXITCODE -ne 0) { $failed++ }

@@ -150,13 +150,26 @@ $setReady.Invoke($null, @($true, $true, $false))
 Use-Endpoint $server $hostRole $hostIntent $true
 foreach ($record in ($clientBridge.Delivered | Select-Object -Skip 1)) { Feed $server (Wire $record) $peer }
 $continue.Invoke($null, @($null))
-Assert-Value ($probe::NativeCalls -eq 1) 'fresh Hard receipt did not allow native Continue'
+Assert-Value ($canLaunch.Invoke($server, @($hardRev)) -and $probe::NativeCalls -eq 0) 'a Ready guest still let the host continue a manual slot'
+# Alone, the host may. A guest that connects during the load has not accepted anything and cannot enter
+# this run. The commit must not wait for it: RUNCOMMIT is what tells it to leave.
+$remotes = $nodeType.GetField('_remotes', $instance).GetValue($server)
+$null = $world.Remove($peer)
+$peer.Retire()
+$null = $table.Remove(2)
+$remotes.Clear()
+$continue.Invoke($null, @($null))
+Assert-Value ($probe::NativeCalls -eq 1) 'the host alone could not continue its slot'
+$peer = New-TestPeer 103 2
+$table.Add(2, $peer)
+$null = $world.Add($peer)
+Assert-Value (!$canLaunch.Invoke($server, @($hardRev))) 'the late guest already consented'
 $body = $sessionType.GetMethod('CommitHostContinuedRun', $static)
 Assert-Value ($body.Invoke($null, @($server, 42, 'PrisonStart', 0, 0))) 'continued run did not commit'
 Wait-PeerWrites $peer
 $currentDescriptor = $coordinator.GetMethod('GetCurrentHostDescriptor', $static)
 Assert-Value ($currentDescriptor.Invoke($null, $null).CoopDifficulty -eq 3 -and (Run-Tags $serverBridge) -ceq 'RUNCOMMIT,RUNEXEC') 'committed Continue did not retain the approved save level'
-Write-Host "PASS ordinary Continue revoked Easy revision=$easyRev, then launched saved Hard revision=$hardRev with fresh Ready. EN/RU first and changed notices verified."
+Write-Host "PASS ordinary Continue revoked Easy revision=$easyRev, refused Hard revision=$hardRev with a Ready guest, then launched it for the host alone. EN/RU first and changed notices verified."
 
 $profileType.GetMethod('EndRun', $instance).Invoke($profile, @('fixture-reset')) | Out-Null
 $onRoleChanged.Invoke($null, @($hostRole, $noneRole))

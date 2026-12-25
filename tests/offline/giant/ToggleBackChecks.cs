@@ -17,6 +17,27 @@ public static partial class BossReplicaOwnerChecks
         if (PhysicalSetting != enabled) Require(MenuSwitch() == enabled, "menu failed");
     }
 
+    // This menu option leaves mob sync active. ToggleMobsSyncSetting itself
+    // clears tracking, so the archived off/on teardown is checked separately.
+    static void ToggleWavePosition()
+    {
+        var menu = Sync.Assembly.GetTypes().Single(t => t.Name == "SettingsUI");
+        var toggle = Method(menu, "ToggleVerticalSyncSetting").CreateDelegate<Func<bool>>();
+        bool changed = toggle();
+        RunFrames(3);
+        Require(toggle() != changed && PhysicalSetting, "vertical position menu round trip failed");
+    }
+
+    static int RetainedHostParts(NetNode.MobRegistryEntry[] rows, BeholderTtcl[] originals, Beholder owner)
+    {
+        bool Once(dc.hl.types.ArrayObj list, BeholderTtcl part) =>
+            Arrays[list].Take(list.length).Count(m => ReferenceEquals(m, part)) == 1;
+        return rows.Where((row, i) => ById(row.NetId) is BeholderTtcl part &&
+            ReferenceEquals(part, originals[i]) && ReferenceEquals(part.bldr, owner) &&
+            part.initDone && !part.destroyed && Once(level.entities, part) &&
+            Once(Buckets[TentacleClass], part) && Once(Buckets[32068], part) && Once(Buckets[38538], part)).Count();
+    }
+
     static Mob MakeReceiptRoom(System.Type type)
     {
         if (type != typeof(DookuBeast)) {
@@ -119,7 +140,7 @@ public static partial class BossReplicaOwnerChecks
             BeginMode("existing client");
             PhysicalHandshake();
             SetMenu(false);
-            reviewAwardList = new dc.hl.types.ArrayObj();
+            reviewAwardList = NativeList();
             reviewAwardValues = new object?[8];
             level.game = ReviewGame;
             ReviewGame.endGameAchievements = reviewAwardList;

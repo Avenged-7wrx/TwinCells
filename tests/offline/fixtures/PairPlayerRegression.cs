@@ -73,6 +73,7 @@ public static partial class PairNativeFixture
             Interactions(); // no sockets, capture the product SendRaw output
             Properties(typeof(dc.Entity),"xr yr _targetable destroyed");
             Properties(typeof(Door),"broken locked _closed");
+            Properties(typeof(VineLadder),"used");
             Stub(typeof(Teleport),"open",nameof(RecordTeleportOpen));
             Stub(typeof(VineLadder),"activate",nameof(CountVine));
             Stub(typeof(Door),"open",nameof(CountDoor));
@@ -549,14 +550,10 @@ public static partial class PairNativeFixture
         void Counter(string name,object value)=>t.GetField(name,All).SetValue(null,value);
         int start=log.Lines.Count;
         bool idle=MeasureStats(stats,"idle",100);
-        Counter("_hintsNoStacks",1L); stats(200);
-        Check(log.Lines.Count==start,"no first stats for idle or no-stacks alone");
-        Counter("_directPassed",141L); Counter("_perStackKnown",true); Counter("_perStack",0.15);
-        Counter("_kSeen",42L); Counter("_hintsScaled",31L);
+        Check(log.Lines.Count==start,"no first stats while idle");
+        Counter("_directPassed",141L);
         stats(300);
-        const string first="[CoopComboFix] stats replaySkipped=0 bossSkipped=0 kingSkipped=0 ownDirectHits=141 "+
-            "perStackSeen=42(k=0.15) hintsScaled=31 hintsNoStacks=1 hintsUnsupported=0 hostTermRemoved=0 "+
-            "hostNoStacks=0 unknownK=0 faults=0";
+        const string first="[CoopComboFix] stats replaySkipped=0 bossSkipped=0 kingSkipped=0 ownDirectHits=141 faults=0";
         Check(log.Lines.Skip(start).Single()==first,"first meaningful Combo line");
         Counter("_directPassed",142L);
         bool active=MeasureStats(stats,"active",60299);
@@ -565,11 +562,11 @@ public static partial class PairNativeFixture
         string second=first.Replace("ownDirectHits=141","ownDirectHits=142");
         Check(log.Lines.Count==start+2 && log.Lines.Last()==second,"60 s inclusive");
         bool quiet=MeasureStats(stats,"unchanged-after-period",120300);
-        Counter("_hintsUnsupported",3L); stats(120301);
-        Check(log.Lines.Count==start+3 && log.Lines.Last()==second.Replace("hintsUnsupported=0","hintsUnsupported=3"),
+        Counter("_bossSkips",3L); stats(120301);
+        Check(log.Lines.Count==start+3 && log.Lines.Last()==second.Replace("bossSkipped=0","bossSkipped=3"),
             "change after a quiet period is immediate");
-        Counter("_perStack",0.125); stats(1);
-        Check(log.Lines.Count==start+4 && log.Lines.Last().Contains("(k=0.125)"),"clock rollback");
+        Counter("_kingSkips",2L); stats(1);
+        Check(log.Lines.Count==start+4 && log.Lines.Last().Contains("kingSkipped=2"),"clock rollback");
         var breaker=(TwinCells.Platform.FaultGate)t.GetField("Breaker",All).GetValue(null);
         for (int i=0;i<8;i++) breaker.Fail();
         stats(60001);

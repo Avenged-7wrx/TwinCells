@@ -1670,9 +1670,9 @@ namespace TwinCells.Tests.Parts.G10
         // its prefixes on GhostHero.DisposeKingRuntime and the two ModEntry.DisposeClientSlot* (one multi-target method, a
         // counter sub-slot per target) and part 23's four postfixes and its one transpiler on two targets (slots 13 and 14, gap
         // G3-P-4: each install decides its own slot). Parts 21 and 24 subscribe native hooks (Hook_Behemoth.tryToPreventDeath;
-        // Hook_Mob.onDirectHitFromHero and, with Part B, two more) after their Harmony patches: offline the GameProxy add
+        // Hook_Mob.onDirectHitFromHero) after their Harmony patches: offline the GameProxy add
         // accessor needs the HashLink VM, as part 14's does, so both fail closed there with their Harmony patches undone by
-        // their own catch through HookHub.Unpatch (rollback 3/3 and 8/8 steps, nothing left). Their gates and part 4's (gap
+        // their own catch through HookHub.Unpatch (rollback 3/3 and 5/5 steps, nothing left). Their gates and part 4's (gap
         // G6-B7-3) are built inside their own module's call, so TC_QA_FAULT=<Part>@gate:<owner> arms them (checklist K6).
         // install-once-switch switches parts 21 and 23 off by their canonical switches and 22 and 24 by their aliases.
         private const string OutroOwner = "CoopBossOutroFix.Outro.20261112";
@@ -1696,7 +1696,7 @@ namespace TwinCells.Tests.Parts.G10
 
         private static MethodBase[] BranchTranspilerTargets() => new[] { LegacyMethod("DeadCellsMultiplayerMod.ModEntry", "ApplyRemoteDownedGhostPositions"), LegacyMethod("DeadCellsMultiplayerMod.ModEntry", "FindNearestReviveTarget") };
 
-        private static MethodBase[] ComboTargets() => new[] { LegacyMethod(MsType, "TryReplayIncomingSpecialHitReaction"), LegacyMethod(MsType, "TryApplyHostBossFinishingHit"), LegacyMethod(MsType, "ReadAttackIntentDamage"), LegacyMethod("NetNode", "RejectIncompatiblePeer") };
+        private static MethodBase[] ComboTargets() => new[] { LegacyMethod(MsType, "TryReplayIncomingSpecialHitReaction"), LegacyMethod(MsType, "TryApplyHostBossFinishingHit") };
 
         private static bool OwnerPatched(string owner) => Harmony.GetAllPatchedMethods().Any(mm => Patched(mm, owner));
 
@@ -1893,10 +1893,10 @@ namespace TwinCells.Tests.Parts.G10
             sc.One(sc.Hub(), "^" + P(23) + " transpiler 14 on DeadCellsMultiplayerMod\\.ModEntry::FindNearestReviveTarget\\(\\): sites=1/1 ok$", "part 23's transpiler decides slot 14 in its install on FindNearestReviveTarget");
             sc.Equal(6, lines.Count(l => l.StartsWith("23\t", O) && l.Contains("\tinstalled\t", O)), "part 23's six installed records");
             sc.True(global::CoopBranchVisibilityPatch.Ready && !global::CoopBranchVisibilityPatch.Disabled && global::CoopBranchVisibilityPatch.InitializationError == null, "part 23 is ready: error " + (global::CoopBranchVisibilityPatch.InitializationError ?? "none"));
-            // part 24: Part A and Part B's eight Harmony patches were made, then the native add accessor of Hook_Mob.onDirectHitFromHero
+            // part 24: its five Harmony patches (Part A) were made, then the native add accessor of Hook_Mob.onDirectHitFromHero
             // failed (offline, as part 21); its own catch undid them through HookHub.Unpatch
             var l24 = lines.Where(l => l.StartsWith("24\t", O)).ToList();
-            sc.True(l24.Count == 8 && l24.All(l => !l.Contains("\tinstalled\t", O) && !l.Contains("\tnative\t", O)), "part 24: eight Harmony records, none left installed, no native record: " + string.Join(" | ", l24.Take(3)));
+            sc.True(l24.Count == 5 && l24.All(l => !l.Contains("\tinstalled\t", O) && !l.Contains("\tnative\t", O)), "part 24: five Harmony records, none left installed, no native record: " + string.Join(" | ", l24.Take(3)));
             sc.True((global::ComboFixPatch.InitializationError ?? "").StartsWith("Object reference not set to an instance of an object.", O) && !global::ComboFixPatch.Installed, "part 24 failed at its first native subscription: " + global::ComboFixPatch.InitializationError);
             sc.True(ComboTargets().All(t => !Patched(t, ComboOwner)) && !Patched(DiagFrameTarget(), ComboOwner) && !InventoryTargets().Any(t => Patched(t, ComboOwner)), "part 24 left no patch");
             // checklist K6 (FaultGate header) and gap G6-B7-3: each part's static gate holder is built inside its own module's call
@@ -2510,7 +2510,7 @@ namespace TwinCells.Tests.Parts.G10
             expect[21] = switchOne ? Off(21, "TC_BOSSOUTRO_DISABLE", null) : "^" + P(21) + " " + Ver(21) + " failed: Object reference not set to an instance of an object\\.; rollback complete \\(3/3 steps\\)$";
             expect[22] = switchOne ? Off(22, "COOP_PACK_BOSS_TARGET_DISABLE", "TC_BOSS_TARGET_DISABLE") : "^" + P(22) + " " + Ver(22) + " installed in \\d+ ms: harmony=4 transpilers=0 hooks=0 adopted=0$";
             expect[23] = switchOne ? Off(23, "TC_BRANCH_VISIBILITY_DISABLE", null) : "^" + P(23) + " " + Ver(23) + " installed in \\d+ ms: harmony=6 transpilers=2 hooks=0 adopted=0$";
-            expect[24] = switchOne ? Off(24, "COOP_PACK_COMBO_DISABLE", "TC_COMBO_DISABLE") : "^" + P(24) + " " + Ver(24) + " failed: Object reference not set to an instance of an object\\.; rollback complete \\(8/8 steps\\)$";
+            expect[24] = switchOne ? Off(24, "COOP_PACK_COMBO_DISABLE", "TC_COMBO_DISABLE") : "^" + P(24) + " " + Ver(24) + " failed: Object reference not set to an instance of an object\\.; rollback complete \\(5/5 steps\\)$";
             // M1 B7b: parts 26 (two postfixes) and 29 (a prefix, a prefix and postfix, a postfix on three targets); part 27 fails closed
             // offline at its first native subscription (the GameProxy add accessor needs the HashLink VM, as part 14's), nothing recorded
             expect[26] = switchOne ? Off(26, "TC_NAMEPLATE_DISABLE", null) : "^" + P(26) + " " + Ver(26) + " installed in \\d+ ms: harmony=2 transpilers=0 hooks=0 adopted=0$";

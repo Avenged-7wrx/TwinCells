@@ -79,12 +79,12 @@ public static partial class PairNativeFixture
             Main.map.id = Sub.map.id = Text(biome);
             var room = Blank<Room>();
             room.isZChild = true;
-            room.zLinks = new ArrayObj();
+            room.zLinks = VmList();
             var link = Blank<virtual_contentClue_doorId_id_map_>();
             link.id = 42;
             room.zLinks.push(link);
             Sub.map.rooms.push(room);
-            Game.subLevels = new ArrayObj();
+            Game.subLevels = VmList();
             Game.subLevels.push(Sub);
             Game.subLevels.push(Main);
             Game.curLevel = inSub ? Sub : Main;
@@ -200,13 +200,13 @@ public static partial class PairNativeFixture
                 ((IDictionary)typeof(NetNode).GetField("_clients", All).GetValue(hn))[2] = connection;
                 fromHost = new StreamReader(client.GetStream()); fromClient = new StreamReader(accepted.GetStream());
             }
-            string Room(ExitPeer sender)
-            {
-                int branch = CoopBranchVisibilityPatch.TokenFor(sender.Game.curLevel, out _);
-                return $"ZROOM|{sender.Net.id}|{sender.Main.map.id}|{branch}" + (tagged ? "|b=" + branch : "");
-            }
-            hn.HandleLine(Room(peer), 2, out _);
-            cn.HandleLine(Room(host), 1, out _);
+            Announce(host, peer, tagged);
+            Announce(peer, host, tagged);
+        }
+        internal static void Announce(ExitPeer sender, ExitPeer reader, bool tagged)
+        {
+            int branch = CoopBranchVisibilityPatch.TokenFor(sender.Game.curLevel, out _);
+            reader.Net.HandleLine($"ZROOM|{sender.Net.id}|{sender.Main.map.id}|{branch}" + (tagged ? "|b=" + branch : ""), sender.Net.IsHost ? 1 : 2, out _);
         }
         internal string Read(bool hostSent, string verb)
         {
@@ -467,18 +467,20 @@ public static partial class PairNativeFixture
 
     static readonly FieldInfo liveLoot = AccessTools.Field(typeof(SharedLootRun),"current");
     const string ExitCoop = "00000000000000000000000000000001";
-    sealed class ExitWorld : ILootWorldSource
+    // As the product: every room of the host has its own epoch, and the guest holds a ticket only in the host's room.
+    sealed class ExitWorld(ExitPeer side, ExitPeer host) : ILootWorldSource
     {
         public bool TryRead(out LootWorld world)
         {
-            world = new(ExitCoop,7,new("00000000000000000000000000000002",9,23,42,"Castle",123));
-            return true;
+            bool sub = host.Game.curLevel == host.Sub;
+            world = new(ExitCoop,7,new("00000000000000000000000000000002",sub ? 10 : 9,23,42,"Castle",123));
+            return side == host || (side.Game.curLevel == side.Sub) == sub;
         }
     }
 
     // Substitute the admitted PAIR state and CSF epoch. Run the shipped gateway, snapshot,
     // wallet, ordered senders and transaction handlers on each peer's physical connection.
-    static void BindExitLoot(ExitPeer side, object physical)
+    static void BindExitLoot(ExitPeer side, ExitPeer host, object physical)
     {
         var link = new NetNode.PairLink(physical);
         var exchange = Blank<PairExchange>();
@@ -488,12 +490,15 @@ public static partial class PairNativeFixture
         link.Worker = Blank<PairWorker>();
         Field(link.Worker,"current",exchange);
         Field(side.Net,"_pairLink",link);
+        // The restart generation both PCs agreed on when they connected.
+        Field(side.Net,"_pairedPositionGeneration",7L);
+        if (!side.Net.IsHost) Field(side.Net,"_clientBaselineReceived",1);
         side.Game.data = Blank<dc.tool.GameData>();
         side.Main.map.seed = side.Sub.map.seed = 123;
         side.Loot = (SharedLootRun)Activator.CreateInstance(typeof(SharedLootRun),All,null,new object[]{side.Net,ExitCoop},null);
         side.Focus();
         Field(side.Loot,"connection",link);
-        Field(side.Loot,"source",new ExitWorld());
+        Field(side.Loot,"source",new ExitWorld(side,host));
         side.Net.LootEffectsPending = side.Net.HasEarlierLootEffects;
         AccessTools.Method(typeof(SharedLootRun),"ActivateTransactions").Invoke(side.Loot,null);
         if (side.Net.LootLink != link || SharedLootRun.Gate != side.Loot || !side.Channel.RequireWalletAck)
@@ -504,6 +509,7 @@ public static partial class PairNativeFixture
     {
         InstallRouteDoors();
         Properties(typeof(dc.libs.Process),"destroyed");
+        Properties(typeof(dc.pr.Level),"newLoots"); // the guest looks at the waiting rewards when he comes into a room
         var helper = typeof(HaxeProxy.Runtime.HaxeProxyBase).Assembly.GetType("HaxeProxy.Runtime.Internals.HaxeProxyHelper",true);
         Stub(helper,"AddHook",nameof(Skip));
         Stub(helper,"RemoveHook",nameof(Skip));
@@ -535,18 +541,17 @@ public static partial class PairNativeFixture
 
     static void LiveLootExit(bool steam,bool hostDown,bool sub,bool rescue,List<string> failures)
     {
-        var host = new ExitPeer(true,hostDown && sub,false,"Castle");
-        var guest = new ExitPeer(false,!hostDown && sub,false,"Castle");
+        var host = new ExitPeer(true,false,false,"Castle");
+        var guest = new ExitPeer(false,false,false,"Castle");
         var down = hostDown ? host : guest;
         var live = hostDown ? guest : host;
-        var room = down.Game.curLevel;
         var hero = down.Game.hero;
         using var wire = new ExitWire(host,guest,steam,true);
         foreach (var side in new[]{host,guest})
         {
             SetRoute(side,rescue ? "TeleportZ" : "Exit",false);
             Set(routeDoors[side],true,"visible");
-            BindExitLoot(side,side == host ? wire.HostPeer : null);
+            BindExitLoot(side,host,side == host ? wire.HostPeer : null);
         }
         int fences=0,acks=0,commits=0,gains=0;
         bool settled=false, early=false;
@@ -586,6 +591,16 @@ public static partial class PairNativeFixture
         bool Drained() => host.Channel.Settled && guest.Channel.Settled && host.Channel.IdleSender && guest.Channel.IdleSender;
         for (int i=0;i<64 && !Drained();i++) Turn();
         if (!Drained()) throw new Exception("K3 opening snapshot and wallet did not settle");
+        if (sub)
+        {
+            // One player goes through the Z-door alone. His partner's loot world stays behind or closes with the new epoch.
+            down.Focus();
+            down.Game.curLevel = down.Game.hero._level = down.Sub;
+            ExitWire.Announce(down,live,true);
+            for (int i=0;i<4;i++) Turn();
+            if (guest.Channel.Settled) throw new Exception("the guest's loot world is still open in another room");
+        }
+        var room = down.Game.curLevel;
         host.Refresh(); guest.Refresh(); // Observe transport membership before the remote downed update.
         down.Down=true; live.RemoteDown();
         Update(host); Update(guest); Turn();
@@ -606,17 +621,28 @@ public static partial class PairNativeFixture
             }
             if(host.Crossings==0) Update(host);
             if(guest.Crossings==0) Update(guest);
-            if(frame<10 && (host.Net.NextExitTransitionSequence!=0 || host.Crossings+guest.Crossings+down.Switches!=0)) early=true;
+            // Nobody can acknowledge a fence from another room. Only a downed host still waits for his follow delay.
+            if(frame<(!sub ? 10 : hostDown && !rescue ? 5 : 0) && (host.Net.NextExitTransitionSequence!=0 || host.Crossings+guest.Crossings+down.Switches!=0)) early=true;
             if(frame==4 && !rescue && hostDown && fences!=0) early=true;
         }
         Turn();
+        // A downed host lies in his room for a while, so the gain of the guest gets into the one purse from another room. A living
+        // host leaves at once. Then it waits in the journal of the guest for the next floor.
+        if (sub)
+        {
+            var economy=AccessTools.Field(typeof(LootChannel),"economy").GetValue(guest.Channel);
+            int waiting=(int)AccessTools.Field(economy.GetType(),"count").GetValue(economy);
+            settled=hostDown ? waiting==0 && host.Game.data.money==7 && guest.Game.data.money==7 : waiting==1;
+        }
+        int expected=sub ? 0 : 1;
         string row=$"{(steam?"Steam":"TCP")} down={(hostDown?"host":"guest")} room={(sub?"Z":"main")} rescue={rescue}";
         Console.WriteLine($"K3 live {row} fence={fences} ack={acks} commits={commits} host={host.Crossings} guest={guest.Crossings} switches={down.Switches} penalty={down.Penalties} gain={gains} settled={settled} early={early}");
         bool moved = rescue
             ? down.Crossings==0 && down.Switches==0 && down.Down && down.Game.curLevel==room && down.Game.hero==hero &&
                 down.FollowNotices==0 && (!hostDown || (bool)Coordinator.GetField("_rescueAuthorized",All).GetValue(down.Sync))
-            : down.Crossings==1 && down.Switches==(sub?1:0) && down.Game.curLevel.map==routeMaps[down] && down.FollowNotices==1;
-        if(!moved || early || !settled || gains!=1 || fences!=1 || acks!=1 || commits!=1 ||
+            : down.Crossings==1 && down.Switches==(sub?1:0) && down.Game.curLevel.map==routeMaps[down] &&
+                down.FollowNotices==(sub && !hostDown ? 0 : 1); // the living host leaves at once, as in Ordinary
+        if(!moved || early || !settled || gains!=expected || fences!=expected || acks!=expected || commits!=1 ||
             host.Net.NextExitTransitionSequence!=1 || guest.Net.LastAppliedExitTransitionSequence!=1 ||
             live.Crossings!=1 || live.Game.curLevel.map!=routeMaps[live] || live.Penalties+down.Penalties+down.Errors+live.Errors!=0 ||
             host.Channel.Faulted || guest.Channel.Faulted) failures.Add(row);

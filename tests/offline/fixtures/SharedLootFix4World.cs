@@ -62,7 +62,7 @@ public static partial class SharedLootFix1
         SeatOn(peer);
         Stub(typeof(LevelExitSync),"FindExitTargetByCoordinates",typeof(SharedLootFix1),nameof(FindNativeExit));
         Stub(typeof(LevelExitSync),"TriggerExitTransition",typeof(SharedLootFix1),nameof(Transition));
-        var exits=Blank<LevelExitSync>();Set(exits,"_log",Serilog.Log.Logger);Set(exits,"_pairDoor",new PairDoorWindow());
+        var exits=Blank<LevelExitSync>();Set(exits,"_log",Serilog.Log.Logger);
         var hero=Blank<Hero>();NativeFixtureExit();
         void ConsumeExit()=>AccessTools.Method(typeof(LevelExitSync),"ConsumeExitTransitionCommits").Invoke(exits,new object[]{peer.Net,hero,level});
         string commit="EXITCOMMIT|6|4|5|fixture|next";
@@ -104,8 +104,7 @@ public static partial class SharedLootFix1
             Stub(typeof(MS),"RunClientAuthoritativeBossDeath",typeof(SharedLootFix1),nameof(ApplyBoss));
             Hooks.Patch(AccessTools.Method(typeof(NetNode),"TryHandleMobTrafficLineCore"),prefix:new HarmonyMethod(typeof(CoopSyncFixes),"ValidateWireReceive"),
                 postfix:new HarmonyMethod(typeof(CoopSyncFixes),"PreserveWireRelay"),finalizer:new HarmonyMethod(typeof(CoopSyncFixes),"ReleaseWireReceive"));
-            string nonce=ConnectionNonce();
-            string prefix=$"MOBEPOCH|{ticket.Run},{ticket.Epoch},{ticket.Generation},{ticket.Floor},{nonce}|";
+            string prefix=IndexedPrefix;
             string death=prefix+MobWireCodec.BuildMobDieLine(
                 new NetNode.MobDie(1,43,4,5,23,bossType,throneReward ? 'T' : default)).TrimEnd();
             string reg=prefix+MobWireCodec.BuildMobRegistryLine(23,

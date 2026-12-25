@@ -22,11 +22,16 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Linq;
 namespace dc.hl.types { public class ArrayObj {
-    public object[] items=[];
-    public int length=>items.Length;
+    public object[] items;
+    public int length=>items?.Length ?? 0;
     public object getDyn(int i)=>items[i];
 } }
-namespace dc.pr { public class Game {
+namespace dc.pr { public class Level {
+    public List<object> entities=[],savedEntities=[],entitiesGC=[];
+    // Level.unregisterEntity #2358 and Level.runEntitiesGC #2356.
+    public bool unregisterEntity(Checks.HeroDeadCorpse e){ if(e._level!=this)throw new Exception(); savedEntities.Remove(e); return entities.Remove(e); }
+    public void runEntitiesGC(){ while(entitiesGC.Count>0){ var e=(Checks.HeroDeadCorpse)entitiesGC[0]; e.dispose(); unregisterEntity(e); } }
+} public class Game {
     public static class Class { public static Game ME=new(); }
     public Checks.Hero hero;
     public Checks.Cine curCine;
@@ -42,7 +47,7 @@ public class Checks {
         public Level map=>this;
         public Level entitiesByClass=>this;
         public Room getRoomAt(int x,int y)=>new(x<20?1:2);
-        public dc.hl.types.ArrayObj entries=new();
+        public dc.hl.types.ArrayObj entries=new() { items=[] };
         public object get(int id)=>entries;
     }
     public class Hero {
@@ -54,18 +59,48 @@ public class Checks {
         public bool failCells;
         int n=17;
         public int cells {get=>n;set{if(failCells && value==0) throw new Exception();n=value;}}
-        public dc.hl.types.ArrayObj blueprints=new();
+        public dc.hl.types.ArrayObj blueprints=new() { items=[] };
     }
-    class HeroDeadCorpse {
+    public class HeroDeadCorpse {
         public static int made,unmasked;
         public int cells;
+        public dc.pr.Level _level;
+        public bool destroyed,broken;
+        public object cd=new();
         public HeroDeadCorpse(Checks _, Hero h){made++;if(h.cells!=0||h.blueprints.length>0)unmasked++;}
         public void init(){}
+        // Entity.destroy #861 and Entity.dispose #866.
+        public void destroy(){ if(destroyed)return; _level.entitiesGC.Add(this); destroyed=true; }
+        public void dispose(){ if(!destroyed||broken)throw new Exception(); cd=null; _level.entitiesGC.Remove(this); }
+    }
+    class RemoteScene {
+        public HeroDeadCorpse _corpse;
+        bool _lethalFallStarted=true;
+        void ClearInteractionLightTip(){} void ClearCorpsePointer(){} static void RemoveBody(HeroDeadCorpse body)=>RemoteDownedCorpse.RemoveBody(body);
+        $((Get-Methods 'legacy/GhostCine/GhostDead/RemoteDownedCorpse.cs' DisposeCorpse).Replace('private void','public void'))
+    }
+    class OwnScene {
+        public HeroDeadCorpse _corpse;
+        bool _lethalFallStarted=true;
+        $((Get-Methods 'legacy/GhostCine/GhostDead/DeadBase.cs' DisposeCorpse).Replace('private void','public void'))
+    }
+    void Removal() {
+        foreach(bool own in new[]{true,false}) foreach(string state in new[]{"lies","destroyed","dispose-fails","level-frame-first"}){
+            var level=new dc.pr.Level(); var enemy=new object();
+            var body=new HeroDeadCorpse(this,new Hero()) { _level=level, broken=state=="dispose-fails" };
+            foreach(var list in new[]{level.entities,level.savedEntities}) { list.Add(enemy); list.Add(body); }
+            if(state is "destroyed" or "level-frame-first") body.destroy();
+            if(state=="level-frame-first") level.runEntitiesGC();
+            if(own) new OwnScene { _corpse=body }.DisposeCorpse(); else new RemoteScene { _corpse=body }.DisposeCorpse();
+            if(state!="dispose-fails") level.runEntitiesGC();
+            Check("BODY removed own="+own+" "+state+" saved="+level.savedEntities.Count,
+                level.savedEntities.Count==1 && level.entities.Count==1 && level.entities[0]==enemy && level.savedEntities[0]==enemy);
+        }
     }
     class ArrayUtils {
         public static bool fail;
         public static ArrayUtils CreateDyn()=>fail?throw new Exception():new();
-        public object array=new dc.hl.types.ArrayObj();
+        public object array=new dc.hl.types.ArrayObj { items=[] };
     }
     Hero _hero=new();
     $(Get-Methods 'legacy/GhostCine/GhostDead/DeadBase.cs' CreateCorpseWithoutDrops)
@@ -81,7 +116,9 @@ public class Checks {
         }
     }
     public class Cine {public bool destroyed;}
-    class DeadBase:Cine{} class RemoteDownedCorpse:Cine{} class HeroDeath:Cine{}
+    class DeadBase:Cine{} class RemoteDownedCorpse:Cine{
+        $(Get-Methods 'legacy/GhostCine/GhostDead/RemoteDownedCorpse.cs' RemoveBody)
+    } class HeroDeath:Cine{}
     class HeroDeathBase:Cine{} class HeroDeathContinue:Cine{} class HeroDeathRespawn:Cine{} class HeroDeathDLCP:Cine{}
     class Intro:Cine{} class Phase:Cine{}
     class HiddenTrigger {
@@ -96,14 +133,20 @@ public class Checks {
     class NetNode {
         public int id=2;
         public bool IsAlive=true,IsHost=true;
+        public long BossPlacementWorld=>0;
+        public bool RestartPending=>false;
+        public bool pending=true;
         public int released;
         public bool TryConsumeBossHeroTeleportEvents(out List<(int UserId,double X,double Y,int Dir)> teleports){
-            teleports=[(1,100,100,1)];return true;
+            teleports=pending ? [(1,100,100,1)] : [];
+            pending=false;
+            return teleports.Count>0;
         }
         public static void ReleaseConsumedList<T>(List<T> rows){}
         public void MarkPositionTeleport(){}
     }
     NetNode _net=new();
+    (NetNode Source,long World,string Arena,(int UserId,double X,double Y,int Dir) Placement)? _heldBossHeroTeleport;
     string levelId="BossRushZone",_lastBossCineSentLevelId;
     long _lastBossCineSentTick,_suppressBossTriggerNetSendUntilTick;
     const double BossHeroTeleportEchoSuppressSeconds=1,BossHeroTeleportYOffsetPx=20;
@@ -144,7 +187,9 @@ public class Checks {
         _netRole=NetRole.Client; _net.IsHost=false;
         me.fail=true;
         try{ApplyReceivedBossHeroTeleport();}catch(InvalidOperationException){}
-        me.fail=false; ApplyReceivedBossHeroTeleport(); ApplyReceivedBossHeroTeleport();
+        me.fail=false; ApplyReceivedBossHeroTeleport();
+        Check("PLATFORM P03 retry without retransmission",me.moves==1);
+        _net.pending=true; ApplyReceivedBossHeroTeleport();
         Check("PLATFORM P03 retry after failed move then duplicate moves="+me.moves,me.moves==1);
     }
     class BossRushDoor {
@@ -191,6 +236,7 @@ public class Checks {
     NetNode _sequenceConnection;
     bool IsInteractionEventForCurrentLevel(string level,int branch)=>level=="A" && branch==0;
     Elevator FindElevatorByPos(Level level,int x,int y)=>lift;
+    static bool RidesByEnd(Elevator elevator)=>false; // an ordinary lift
     $(Get-Methods 'legacy/Interaction/InteractionSync.Elevators.cs' @('ApplyRemoteElevatorStateEvents','TryApplyElevatorRemoteState'))
     $(Get-Methods 'legacy/Interaction/InteractionSync.cs' UseSequenceConnection)
     void Lift(){
@@ -256,7 +302,9 @@ public class Checks {
     static bool _hooksInstalled,s_traceLevelLoads;
     static int _installedHooks;
     bool _clientLevelReadAheadHooks,_clientTransitionHook;
-    object _levelLoad;
+    object _levelLoad,_playerLoad;
+    long _lastHeld;
+    static class CoopDiagTimers {internal static long HeldNow()=>17;}
     int _readAheadCine;
     void FinishLevelLoad(object o,string reason){}
     $(Get-Methods 'legacy/Tools/PlayPopupWindowGuard.cs' EnsureHooks)
@@ -279,10 +327,14 @@ public class Checks {
         Check("PLATFORM P07 reverse partial removal",load.count==1 && transition.count==1);
         SetClientLevelReadAheadHooks(false);
         Check("PLATFORM P07 clean removal",load.count==0 && transition.count==0);
+        _playerLoad=new();
+        _lastHeld=0;
+        SetClientLevelReadAheadHooks(false);
+        Check("PLATFORM P07 reset even when already disabled",_playerLoad==null && _lastHeld==17);
     }
     public static int Run(){
         var c=new Checks();
-        c.Boss(); c.Door(); c.Corpse(); c.Lift(); c.BossAttacks(); c.Hooks();
+        c.Boss(); c.Door(); c.Corpse(); c.Removal(); c.Lift(); c.BossAttacks(); c.Hooks();
         return c.failed;
     }
 }
@@ -300,5 +352,18 @@ function Request-Reload([string]$payload,[int]$boss) {
 }
 $actual=@((Request-Reload A 1),(Request-Reload A 1),(Request-Reload B 2),(Request-Reload C 2),(Request-Reload C 3))
 if (($actual -join ',') -ne 'True,False,True,True,True') {"FAIL WORLD W13 $actual";$failed++} else {"PASS WORLD W13 $actual"}
+# W13 also checks the position passed to the native transition in the shipped DLL.
+$proxy = Join-Path ([IO.Directory]::CreateTempSubdirectory("tc-rune-").FullName) 'GameProxy.dll'
+try {
+    & "$repo/build/retarget-gameproxy.ps1" -In "$RefDir/GameProxy.dll" -Out $proxy
+    $refs = '0Harmony','Serilog','Steamworks.NET','HaxeProxy','HashlinkSharp','ModCore.Common','ModCore' | ForEach-Object { "$RefDir/$_.dll" }
+    $fixture = & "$repo/build/gates/Compile-InMemory.ps1" -AsPartsFixture -Sources "$PSScriptRoot/fixtures/BossRuneReload.cs" -References ($refs + $proxy + $assembly.Location)
+    $client = New-Client $true
+    $nodeType.GetField('_cts', $instance).SetValue($client, [Threading.CancellationTokenSource]::new())
+    $failed += $fixture.GetType('BossRuneReload', $true)::Run($client)
+} finally {
+    if (Test-Path -LiteralPath $proxy) { Remove-Item -LiteralPath $proxy -Force }
+    [IO.Directory]::Delete([IO.Path]::GetDirectoryName($proxy))
+}
 if ($failed) {throw "B11 UNPROVEN failures=$failed"}
 'B11 UNPROVEN PASS'

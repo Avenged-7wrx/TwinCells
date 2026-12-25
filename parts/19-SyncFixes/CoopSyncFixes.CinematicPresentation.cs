@@ -1,6 +1,5 @@
 using System;
 using System.Globalization;
-using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -8,11 +7,15 @@ using System.Text;
 using dc.pr;
 using dc.libs.heaps.slib;
 using DeadCellsMultiplayerMod;
+using DeadCellsMultiplayerMod.Ghost;
 using DeadCellsMultiplayerMod.Ghost.GhostBase;
+using DeadCellsMultiplayerMod.PortableCore;
 using HarmonyLib;
 using HaxeProxy.Runtime;
 using ModCore.Utilities;
 using TwinCells.Platform;
+using TwinCells.Presence;
+using AnimInstance=dc.libs.heaps.slib._AnimManager.AnimInstance;
 public sealed partial class CoopSyncFixes
 {
     // Enabled by the integrated entry point before any network connection.
@@ -23,17 +26,24 @@ public sealed partial class CoopSyncFixes
     private sealed class CineHandshake {public bool WelcomeAccepted;}
     private static readonly ConditionalWeakTable<NetNode,CineHandshake> CineHandshakes=new();
     private sealed class CineVisualAnimation
-    {public IntPtr Level,Cine;public long Expires;public int Sender;public string RemoteLevel,Animation;public int? Queue;public bool? Flag;}
+    {
+        public IntPtr Level,Cine;
+        public long Expires;
+        public int Sender;
+        public string RemoteLevel,Animation;
+        public int? Queue;
+        public bool? Flag;
+        public CineFacing Facing;
+    }
     private static readonly ConditionalWeakTable<NetNode,List<CineVisualAnimation>> CineVisualQueues=new();
     private static readonly BindingFlags CineInstance=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
-    private static readonly Type CineWeaponSupport=typeof(DeadCellsMultiplayerMod.Ghost.KingWeaponSupport);// M1 NAME (D-M1-05)
-    // This partial's initializer runs before the shared readonly Flags field.
-    // Use a constant mask so the native animation filter cannot become null.
-    private const BindingFlags CineStatic=BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
-    private static readonly MethodInfo CineUnsafeAnim=CineWeaponSupport.GetMethod("IsUnsafeRemoteGhostAnimation",CineStatic);
+    private static Func<string,bool> CineAttackAnim;
+    private static Func<bool> CineTransitionActive,CineCreationBlocked;
+    private static FieldInfo CineClientsLock,CineTcpClients,CineSteamClients;
+    private static Dictionary<string,PropertyInfo> CineOwners;
     private static long CinePresentationFrames,CinePresentationPositions,CinePresentationAnimations,CinePresentationSent,CinePresentationReceived;
     // Alpha2 U9 (PLAN-ALPHA2.md issue 2 step 4 and issue 6 R1). Switches: COOP_SYNC_DISABLE_CINEMATIC_BRANCH,
-    // COOP_SYNC_DISABLE_CINEMATIC_HEADS. No initializer here reads the shared Flags field (see above).
+    // COOP_SYNC_DISABLE_CINEMATIC_HEADS.
     private static bool CineBranchOff,CineHeadsOff,CineBranchApiLooked;
     private static Func<bool> CineBranchActive;
     private static Func<int,string,int,bool,bool> CineBranchHide;
@@ -41,11 +51,36 @@ public sealed partial class CoopSyncFixes
     private static readonly List<GhostKing> CinePresentedGhosts=new();
     private static long CinePresentationBranchSkips,CinePresentationHeads;
 
+    // Bind before installing or advertising any hooks. Only the accessors are cached, never
+    // the state of a transition, a Hero, a network session or one of its connections.
+    private static bool BindCinePresentation(Type entry,Type node)
+    {
+        try {
+            var attack=entry.GetMethod("IsAttackAnim",Flags).CreateDelegate<Func<string,bool>>();
+            var transition=entry.GetProperty("IsRemoteKingTransitionActive",Flags).GetMethod.CreateDelegate<Func<bool>>();
+            var blocked=entry.GetProperty("IsRemoteKingCreationBlocked",Flags).GetMethod.CreateDelegate<Func<bool>>();
+            var gate=node.GetField("_clientsLock",CineInstance);
+            var tcp=node.GetField("_clients",CineInstance);
+            var steam=node.GetField("_steamClients",CineInstance);
+            if(gate?.FieldType!=typeof(object) || tcp?.FieldType!=typeof(Dictionary<int,NetNode.ClientConnection>) ||
+                steam?.FieldType!=typeof(Dictionary<int,NetNode.SteamClientConnection>))return false;
+            var owners=new Dictionary<string,PropertyInfo>(StringComparer.Ordinal);
+            foreach(var name in new[]{"dc.cine.HealFountain","dc.cine.MeetCollector","dc.cine.MeetCollectorIntern",
+                "dc.cine.MeetScribe","dc.cine.MeetBlacksmith","dc.cine.MeetSmallBS","dc.cine.TailorDaughterCine"})
+                owners.Add(name,typeof(Game).Assembly.GetType(name,true).GetProperty("hero",CineInstance));
+            RuntimeHelpers.RunClassConstructor(typeof(CsfElevatorRemote).TypeHandle);
+            RuntimeHelpers.RunClassConstructor(typeof(CineFacing).TypeHandle);
+            CineAttackAnim=attack;CineTransitionActive=transition;CineCreationBlocked=blocked;
+            CineClientsLock=gate;CineTcpClients=tcp;CineSteamClients=steam;CineOwners=owners;
+            return true;
+        } catch {return false;}
+    }
+
     private static void InitializeCinematicPresentation(Harmony harmony)
     {
         if(CineModuleInitialized || Disabled("CINEMATIC_PRESENTATION"))return;
         CineBranchOff=Disabled("CINEMATIC_BRANCH");CineHeadsOff=Disabled("CINEMATIC_HEADS");
-        if(CineUnsafeAnim==null)throw new MissingMethodException("Pinned cinematic animation safety filter is unavailable");
+        if(!BindCinePresentation(typeof(ModEntry),typeof(NetNode)))return;
         if(ModEntry._net?.IsAlive==true)throw new InvalidOperationException("Initialize cinematic capability before connecting peers");
         foreach(var name in new[]{nameof(NetNode.BuildHelloLine),nameof(NetNode.BuildWelcomeLine)})// M1 TARGET (D-M1-23 c, accepted superset: an inline array of constants that the foreach iterates)
             HookHub.Patch(ModuleId.SyncFixes,harmony,HookHub.Method(typeof(NetNode),name),postfix:HookHub.Postfix(typeof(CoopSyncFixes),nameof(AdvertiseCinematicPresentation),HarmonyLib.Priority.Last));// M1 HOOK (migration design 1.4)
@@ -88,53 +123,72 @@ public sealed partial class CoopSyncFixes
     private static List<(int Id,object Connection,bool Steam,string Nonce)> CinematicPeers(NetNode net)
     {
         var result=new List<(int,object,bool,string)>();
-        if(net==null || RejectedConnections.TryGetValue(net,out _))return result;
-        var gate=typeof(NetNode).GetField("_clientsLock",CineInstance).GetValue(net);
-        lock(gate)foreach(var field in new[]{"_clients","_steamClients"}){
-            var peers=(IDictionary)typeof(NetNode).GetField(field,CineInstance).GetValue(net);if(peers==null)continue;
-            foreach(DictionaryEntry peer in peers){var connection=peer.Value;
-                if(connection==null || !(bool)connection.GetType().GetProperty("HandshakeComplete").GetValue(connection) ||
-                    !HostConnections.TryGetValue(connection,out var context))continue;
-                result.Add(((int)peer.Key,connection,field=="_steamClients",context.Nonce));
-            }
-        }
+        CollectCinePeers(net,0,default,ref result);
         return result;
     }
-    private static void SendCinematicPeer(NetNode net,(int Id,object Connection,bool Steam,string Nonce) peer,string[] fields)
+
+    // Validate the sender and collect the other completed peers under the same lock.
+    // A two-player receive needs no peer list. Sender zero requests the full snapshot.
+    private static bool CollectCinePeers(NetNode net,int sender,ReadOnlySpan<char> nonce,
+        ref List<(int Id,object Connection,bool Steam,string Nonce)> targets)
     {
-        // Validate incarnation after releasing _clientsLock, and target only that
-        // completed connection. Never broadcast extension tags to incomplete peers.
-        var current=CinematicPeers(net).Find(p=>p.Id==peer.Id && ReferenceEquals(p.Connection,peer.Connection));
-        if(current.Connection==null || current.Nonce!=peer.Nonce)return;
-        fields[2]=peer.Nonce;var line=string.Join("|",fields)+"\n";
-        var method=typeof(NetNode).GetMethod(peer.Steam?"SendLineToSteamClientSafe":"SendLineToClientSafe",CineInstance);
-        method.Invoke(net,peer.Steam?new object[]{peer.Connection,line,null}:new object[]{peer.Connection,line});CinePresentationSent++;
+        if(net==null || RejectedConnections.TryGetValue(net,out _))return false;
+        bool accepted=false;
+        lock(CineClientsLock.GetValue(net)){
+            foreach(var peer in (Dictionary<int,NetNode.ClientConnection>)CineTcpClients.GetValue(net)){
+                if(peer.Value?.HandshakeComplete!=true || !HostConnections.TryGetValue(peer.Value,out var context))continue;
+                if(peer.Key==sender)accepted|=nonce.SequenceEqual(context.Nonce);
+                else (targets??=new()).Add((peer.Key,peer.Value,false,context.Nonce));
+            }
+            foreach(var peer in (Dictionary<int,NetNode.SteamClientConnection>)CineSteamClients.GetValue(net)){
+                if(peer.Value?.HandshakeComplete!=true || !HostConnections.TryGetValue(peer.Value,out var context))continue;
+                if(peer.Key==sender)accepted|=nonce.SequenceEqual(context.Nonce);
+                else (targets??=new()).Add((peer.Key,peer.Value,true,context.Nonce));
+            }
+        }
+        return accepted;
     }
 
-    private static bool IsPresentationCine(string name)=>name=="dc.cine.HealFountain" || name=="dc.cine.MeetCollector" ||
-        name=="dc.cine.MeetCollectorIntern" || name=="dc.cine.MeetScribe" || name=="dc.cine.MeetBlacksmith" ||
-        name=="dc.cine.MeetSmallBS" || name=="dc.cine.TailorDaughterCine";
+    private static void SendCinematicPeer(NetNode net,(int Id,object Connection,bool Steam,string Nonce) peer,
+        ReadOnlySpan<char> prefix,ReadOnlySpan<char> suffix)
+    {
+        // Check the same slot, connection and nonce again before addressing the line.
+        // Never hold the clients lock over a send or bypass the patched send methods.
+        if(RejectedConnections.TryGetValue(net,out _))return;
+        lock(CineClientsLock.GetValue(net)){
+            if(peer.Steam){
+                if(!((Dictionary<int,NetNode.SteamClientConnection>)CineSteamClients.GetValue(net)).TryGetValue(peer.Id,out var steam) ||
+                    !ReferenceEquals(steam,peer.Connection) || !steam.HandshakeComplete)return;
+            } else if(!((Dictionary<int,NetNode.ClientConnection>)CineTcpClients.GetValue(net)).TryGetValue(peer.Id,out var tcp) ||
+                !ReferenceEquals(tcp,peer.Connection) || !tcp.HandshakeComplete)return;
+            if(!HostConnections.TryGetValue(peer.Connection,out var current) || current.Nonce!=peer.Nonce)return;
+        }
+        var line=string.Concat(prefix,peer.Nonce,suffix,"\n");
+        if(peer.Steam)_=net.SendLineToSteamClientSafe((NetNode.SteamClientConnection)peer.Connection,line,null);
+        else _=net.SendLineToClientSafe((NetNode.ClientConnection)peer.Connection,line);
+        CinePresentationSent++;
+    }
 
     private static bool CinematicPresentationContext(out Game game,out Level level)
     {
+        game=null;level=null;
+        if(ModEntry.me==null)return false;
         game=Game.Class.ME;level=game?.hero?._level;var net=ModEntry._net;
         if(!CineModuleInitialized || net==null || RejectedConnections.TryGetValue(net,out _) || !net.IsAlive || !net.HasRemote || game==null || game.destroyed || level==null || level.destroyed ||
             level.map==null || !level.map.initDone || level.isSubLevel || level.isSecret || game.hero.destroyed || !game.hero.awake || !game.hero.initDone ||
             game.hero.controller?.parent==null || game.hero.cd?.fastCheck==null || game.curCine==null ||
-            game.curCine.destroyed || !IsPresentationCine(game.curCine.GetType().FullName))return false;
-        if(!(bool)Lobby.GetMethod("IsInActualRun",Flags).Invoke(null,null) ||
-            (bool)typeof(ModEntry).GetMethod("IsLocalPlayerDowned",Flags).Invoke(null,null) ||
+            game.curCine.destroyed || !CineOwners.TryGetValue(game.curCine.GetType().FullName,out var ownerProperty))return false;
+        if(!LobbySession.IsInActualRun() || ModEntry.IsLocalPlayerDowned() ||
             ModEntry.me?.HashlinkPointer!=game.hero.HashlinkPointer || level.game?.HashlinkPointer!=game.HashlinkPointer ||
             game.curLevel?.HashlinkPointer!=level.HashlinkPointer || CineRun(net)==null)return false;
         // MobsSynchronization intentionally retains its previous playable level in
         // stable T_* collector/healing rooms. Its mob-world pointer cannot identify
         // the actual interactive scene. Bind presentation to the initialized native
         // Game/Hero/Level and accepted run; packets/ghosts remain independently scoped.
-        foreach(var name in new[]{"IsRemoteKingTransitionActive","IsRemoteKingCreationBlocked"})
-            if((bool)(typeof(ModEntry).GetProperty(name,Flags)?.GetValue(null)??false))return false;
+        if(CineTransitionActive() || CineCreationBlocked())return false;
         // Some interactive cinematics expose their owner. Never present through
         // a cinematic owned by a different Hero, or a transition/corpse cinematic.
-        if(game.curCine.GetType().GetProperty("hero",CineInstance)?.GetValue(game.curCine) is dc.en.Hero owner &&
+        if(ownerProperty?.GetValue(game.curCine) is dc.en.Hero owner &&
             owner.HashlinkPointer!=game.hero.HashlinkPointer)return false;
         return true;
     }
@@ -142,10 +196,9 @@ public sealed partial class CoopSyncFixes
     private static GhostKing PresentationGhost(NetNode net,Level level,int remoteId,string remoteLevel)
     {
         if(remoteId<=0 || remoteId==net.id || remoteLevel!=level.map.id.ToString() ||
-            (bool)typeof(ModEntry).GetMethod("IsRemotePlayerDowned",Flags).Invoke(null,new object[]{remoteId}))return null;
-        var args=new object[]{net.id,remoteId,0};
-        if(!(bool)typeof(ModEntry).GetMethod("TryGetClientIndex",Flags).Invoke(null,args))return null;
-        var ghost=ModEntry.clients[(int)args[2]];
+            ModEntry.IsRemotePlayerDowned(remoteId) || !ModEntry.TryGetClientIndex(net.id,remoteId,out var index) ||
+            ModEntry.clientIds[index]!=remoteId)return null;
+        var ghost=ModEntry.clients[index];
         return ghost!=null && !ghost.destroyed && ghost.life>0 && ghost._level?.HashlinkPointer==level.HashlinkPointer &&
             ghost.spr!=null && !ghost.spr.destroyed?ghost:null;
     }
@@ -153,42 +206,171 @@ public sealed partial class CoopSyncFixes
     private static bool PlayPresentationSprite(HSprite sprite,string animation,int? queue,bool? flag,bool force)
     {
         if(sprite==null || sprite.destroyed || sprite._animManager==null || string.IsNullOrWhiteSpace(animation) || animation.Length>128 ||
-            (bool)CineUnsafeAnim.Invoke(null,new object[]{animation}))return false;
+            KingWeaponSupport.IsUnsafeRemoteGhostAnimation(animation))return false;
         var name=animation.AsHaxeString();if(sprite.lib?.groups?.exists(name)!=true)return false;
-        bool loop=(bool)typeof(ModEntry).GetMethod("ShouldLoopRemoteAnim",Flags).Invoke(null,new object[]{animation});
-        if(!force && loop && sprite.groupName?.ToString()==animation)return false;
-        // Generated optional-argument signatures reference runtime CoreLib;
-        // bridge nullable arguments by reflection instead of facade mixing.
+        bool loop=ModEntry.IsRemoteLoop(animation);
+        // A refresh of a loop already on this live sprite needs no restart.
+        if(!force && loop && sprite.groupName?.ToString()==animation)return true;
         var visual=GetCineVisualManager(sprite);if(visual==null)return false;
-        var playback=(AnimManager)typeof(AnimManager).GetMethod("play").Invoke(visual,new object[]{name,queue,flag});
-        if(loop)typeof(AnimManager).GetMethod("loop").Invoke(playback,new object[]{null});
+        // A missing timeline can return the unchanged manager. Do not stop or
+        // claim an old visual when the requested attack did not start.
+        var prior=force ? CineFacing.Front(visual) : IntPtr.Zero;
+        var playback=visual.play(name,queue,flag);
+        if(playback==null || (force && playback.stack?.length==1 && CineFacing.Front(playback)==prior))return false;
+        if(loop)playback.loop(null);
         else playback.stopOnLastFrame(Ref<bool>.Null);
         CinePresentationAnimations++;return true;
+    }
+
+    // The local visual owns its facing separately from the ordinary weapon queue. Bind
+    // the sender's motion scope at admission and take the initial Dir just before play.
+    private struct CineFacing
+    {
+        internal static readonly CineVisualAnimation[] Held=new CineVisualAnimation[NetNode.MaxClientSlots];
+        private static readonly Type State=typeof(NetNode).GetNestedType("RemotePlayerState",BindingFlags.NonPublic);
+        private static readonly Func<object,long> World=CsfStubs.Reader<long>(typeof(NetNode),"_positionWorld"),
+            Segment=CsfStubs.Reader<long>(State,"PositionSegment"),SlotBase=CsfStubs.Reader<long>(State,"PositionSlotBase");
+        private static readonly Func<object,bool> Display=CsfStubs.Reader<bool>(State,"HasDisplayPosition");
+        private static readonly Func<object,int> Direction=CsfStubs.Reader<int>(State,"Dir");
+        private static readonly Func<object,PositionHistory> History=CsfStubs.Reader<PositionHistory>(State,"History");
+
+        private PositionHistory history;
+        private long world,segment,slotBase,cut,sample,bound;
+        private IntPtr king,sprite,playback;
+        internal int Dir;
+
+        internal static CineFacing Capture(NetNode net,int id,GhostKing ghost)
+        {
+            var scope=new CineFacing {king=ghost.HashlinkPointer,sprite=ghost.spr.HashlinkPointer};
+            lock(CsfElevatorRemote.Sync(net)){
+                var actor=CsfElevatorRemote.Remotes(net)[CsfElevatorBoxes.Int(id)];
+                if(actor==null)return default;
+                scope.history=History(actor);
+                scope.world=World(net);scope.segment=Segment(actor);scope.slotBase=SlotBase(actor);
+                scope.cut=scope.history.CutRevision;
+            }
+            return scope;
+        }
+
+        // All reads of the mutable feed share the producer lock. No native calls under it.
+        private object ActorLocked(NetNode net,CineVisualAnimation visual)
+        {
+            var actor=CsfElevatorRemote.Remotes(net)[CsfElevatorBoxes.Int(visual.Sender)];
+            return actor!=null && CsfElevatorRemote.HasRemote(actor) && Display(actor) &&
+                CsfElevatorRemote.LevelId(actor)==visual.RemoteLevel && History(actor)==history &&
+                history.CutRevision==cut && World(net)==world && Segment(actor)==segment && SlotBase(actor)==slotBase
+                ? actor : null;
+        }
+        private bool Matches(GhostKing ghost) =>
+            history!=null && ghost.HashlinkPointer==king && ghost.spr.HashlinkPointer==sprite;
+
+        internal bool Prepare(NetNode net,CineVisualAnimation visual,GhostKing ghost)
+        {
+            if(!Matches(ghost))return false;
+            lock(CsfElevatorRemote.Sync(net)){
+                var actor=ActorLocked(net,visual);
+                if(actor==null)return false;
+                Dir=Direction(actor);
+                sample=history.LatestSampleTime;
+                bound=net.MotionNow();
+                return true;
+            }
+        }
+
+        internal bool Hold(NetNode net,CineVisualAnimation visual,GhostKing ghost,long now,ref int cursorDir)
+        {
+            if(!Matches(ghost))return false;
+            // A frozen lease keeps the instance in front without ever advancing it. In any
+            // case one swing lasts a second at most, like a pose the ordinary presenter latches.
+            bool playing=playback!=IntPtr.Zero && playback==Front(ghost.spr._animManager) &&
+                now-bound<=System.Diagnostics.Stopwatch.Frequency &&
+                !(CineVisualBySprite.TryGetValue(sprite,out var lease) && lease.Frozen);
+            lock(CsfElevatorRemote.Sync(net)){
+                var actor=ActorLocked(net,visual);
+                if(actor==null)return false;
+                // The attack visual can beat its turn POS by a frame. Correct the
+                // same live swing once the turn arrives, without extending the window.
+                int latest=Direction(actor);
+                if(playing && latest!=Dir && history.InAttackTurnWindow(bound)){
+                    Dir=latest;
+                    sample=history.LatestSampleTime;
+                }
+                if(playing || !history.CursorReached(now,sample))return true;
+                // Placement may have landed at a solid after the snapshot's preview.
+                cursorDir=history.PreviewDir(now,latest);
+            }
+            return false;
+        }
+
+        // _update drives stack[0]. A queued append behind it has not started yet.
+        // stopOnLastFrame leaves the sprite group visible after the stack is cleared.
+        internal static IntPtr Front(AnimManager manager)
+        {
+            var stack=manager?.stack;
+            return stack!=null && stack.length>0 && stack.getDyn(0) is AnimInstance instance
+                ? instance.HashlinkPointer : IntPtr.Zero;
+        }
+
+        internal bool Started(HSprite body)
+        {
+            var manager=body._animManager;
+            if(manager?.stack?.length!=1)return false;
+            playback=Front(manager);
+            return playback!=IntPtr.Zero;
+        }
+
+        internal static void RetireMissing(int presented)
+        {
+            for(int slot=0;slot<Held.Length;slot++){
+                if(Held[slot]==null || (presented & (1<<slot))!=0)continue;
+                Held[slot]=null;
+                ModEntry.InvalidatePresentedDir(slot);
+            }
+        }
     }
 
     private static void TickCinematicPresentation(ref bool __result)
     {
         try {
             if(__result || !CinematicPresentationContext(out var game,out var level)){
+                CineFacing.RetireMissing(0);
                 if(ModEntry._net!=null)CineVisualQueues.Remove(ModEntry._net);CineBranchSkipped.Clear();return;
             }
             __result=true;
             CinePresentationFrames++;var net=ModEntry._net;CinePresentedGhosts.Clear();
-            long drawTime=net.MotionNow();
+            long drawTime=ModEntry.FrameTicks??net.MotionNow();
+            int presented=0;
             if(net.TryConsumeRemoteSnapshot(out var snapshots)){
             try {foreach(var remote in snapshots){
                 // A partner in a sub-level or secret room of this map is not presented here (issue 2).
                 if(CinematicRemoteInOtherBranch(level,remote.Id,remote.RoomLevelId,remote.RoomId,remote.HasRoom))continue;
                 var ghost=PresentationGhost(net,level,remote.Id,remote.LevelId);
                 if(ghost==null || !double.IsFinite(remote.X) || !double.IsFinite(remote.Y))continue;
-                ghost.setPosPixel(remote.X,remote.Y);ghost.dir=remote.Dir;
+                if(!ModEntry.TryGetClientIndex(net.id,remote.Id,out var slot))continue;
+                ghost.setPosPixel(remote.X,remote.Y);
                 ModEntry.PlaceRemoteSprite(net,remote.Id,ghost,drawTime,remote.X,remote.Y,0,true);
+                var held=CineFacing.Held[slot];
+                int cursorDir=remote.Dir;
+                bool keep=held!=null && held.Sender==remote.Id && held.Level==level.HashlinkPointer &&
+                    held.Cine==game.curCine.HashlinkPointer && held.RemoteLevel==remote.LevelId &&
+                    held.Facing.Hold(net,held,ghost,drawTime,ref cursorDir);
+                ghost.dir=keep ? held.Facing.Dir : cursorDir;
                 CinePresentationPositions++;
-                if(remote.HasAnim)PlayPresentationSprite(ghost.spr,remote.Anim,remote.AnimQueue,remote.AnimG,false);
-                if(remote.HasHeadAnim)PlayPresentationSprite(ghost.head?.customHeadSpr,remote.HeadAnim,null,null,false);
+                if(remote.HasAnim && PlayPresentationSprite(ghost.spr,remote.Anim,remote.AnimQueue,remote.AnimG,false)){
+                    net.AckAnimation(remote.Id);
+                    // A body change can replace the swing on this very draw.
+                    if(keep && !held.Facing.Hold(net,held,ghost,drawTime,ref cursorDir)){
+                        keep=false;
+                        ghost.dir=cursorDir;
+                    }
+                }
+                if(keep)presented|=1<<slot;
+                if(remote.HasHeadAnim && PlayPresentationSprite(ghost.head?.customHeadSpr,remote.HeadAnim,null,null,false))
+                    net.AckHeadAnimation(remote.Id,remote.HeadAnim);
                 CinePresentedGhosts.Add(ghost);
             }}finally {NetNode.ReleaseConsumedList(snapshots);}
             }
+            CineFacing.RetireMissing(presented);
             if(ModEntry.ProbeCinematicHeads)PresentCinematicHeads(game);
             // Ordered HandleLine callbacks run in the frame's network pump.
             // Apply fresh attack visuals after snapshot locomotion, so an older
@@ -198,7 +380,19 @@ public sealed partial class CoopSyncFixes
                     if(visual.Level!=level.HashlinkPointer || visual.Cine!=game.curCine.HashlinkPointer || visual.Expires<Environment.TickCount64)continue;
                     if(CineBranchSkipped.TryGetValue(visual.Sender,out var otherBranch) && otherBranch)continue;
                     var ghost=PresentationGhost(net,level,visual.Sender,visual.RemoteLevel);
-                    if(ghost!=null)PlayPresentationSprite(ghost.spr,visual.Animation,visual.Queue,visual.Flag,true);
+                    if(ghost==null || !ModEntry.TryGetClientIndex(net.id,visual.Sender,out var slot) ||
+                        !visual.Facing.Prepare(net,visual,ghost))continue;
+                    // The ordinary presenter runs before this postfix on the return frame.
+                    // Invalidate now, and keep the previous facing if the visual declines.
+                    ModEntry.InvalidatePresentedDir(slot);
+                    int previous=ghost.dir;
+                    bool played=false;
+                    try {
+                        ghost.dir=visual.Facing.Dir;
+                        played=PlayPresentationSprite(ghost.spr,visual.Animation,visual.Queue,visual.Flag,true) &&
+                            visual.Facing.Started(ghost.spr);
+                        if(played)CineFacing.Held[slot]=visual;
+                    } finally {if(!played)ghost.dir=previous;}
                 }}finally {events.Clear();}
             }
         } catch(Exception error){Serilog.Log.Warning(error,"[CoopSyncFixes] Cinematic presentation frame skipped");}
@@ -267,32 +461,42 @@ public sealed partial class CoopSyncFixes
         return null;
     }
 
-    private static object CineRun(NetNode net)=>Coordinator.GetMethod(net.IsHost?"GetCurrentHostDescriptor":"GetCurrentRemoteDescriptor",Flags).Invoke(null,null);
-    private static object CineProperty(object value,string name)=>value?.GetType().GetProperty(name)?.GetValue(value);
+    private static object CineRun(NetNode net)=>net.IsHost?RunLaunchCoordinator.GetCurrentHostDescriptor():RunLaunchCoordinator.GetCurrentRemoteDescriptor();
+    // The existing visual lease helper also calls this for its three descriptor fields.
+    private static object CineProperty(object value,string name)=>value is RunLaunchDescriptor run?name switch {
+        "SessionId"=>run.SessionId,"RunId"=>run.RunId,"Sequence"=>run.Sequence,_=>null
+    }:null;
     private static string CineEncode(string value)=>Convert.ToBase64String(Encoding.UTF8.GetBytes(value));
     private static void SendCinematicAttackAnimation(AnimManager self,dc.String plays,int? queueAnim,bool? g)
     {
         try {
             var net=ModEntry._net;var hero=Game.Class.ME?.hero;
             if(!CineModuleInitialized || net==null || RejectedConnections.TryGetValue(net,out _) || !net.IsAlive || !net.HasRemote || hero==null || hero.destroyed || hero.life<=0 ||
-                hero.spr?._animManager?.HashlinkPointer!=self?.HashlinkPointer ||
-                (bool)typeof(ModEntry).GetMethod("IsLocalPlayerDowned",Flags).Invoke(null,null) ||
-                (bool)CineWeaponSupport.GetProperty("IsInKingContext",Flags).GetValue(null))return;
+                hero.spr?._animManager?.HashlinkPointer!=self?.HashlinkPointer)return;
             var animation=plays?.ToString();
-            if(string.IsNullOrEmpty(animation) || animation.Length>128 || !(bool)typeof(ModEntry).GetMethod("IsAttackAnim",Flags).Invoke(null,new object[]{animation}) ||
-                (bool)CineUnsafeAnim.Invoke(null,new object[]{animation}))return;
-            var run=CineRun(net);if(run==null || hero._level?.map==null)return;
-            var line=CineAnimTag+net.id+"|-|"+((Guid)CineProperty(run,"SessionId")).ToString("N")+"|"+
-                ((long)CineProperty(run,"RunId")).ToString(CultureInfo.InvariantCulture)+"|"+
-                ((int)CineProperty(run,"Sequence")).ToString(CultureInfo.InvariantCulture)+"|"+
+            if(string.IsNullOrEmpty(animation) || animation.Length>128 || !CineAttackAnim(animation) ||
+                ModEntry.IsLocalPlayerDowned() || KingWeaponSupport.IsInKingContext || KingWeaponSupport.IsUnsafeRemoteGhostAnimation(animation))return;
+            var run=(RunLaunchDescriptor)CineRun(net);if(run==null || hero._level?.map==null)return;
+            var prefix=CineAnimTag+net.id+"|";
+            var suffix="|"+run.SessionId.ToString("N")+"|"+
+                run.RunId.ToString(CultureInfo.InvariantCulture)+"|"+run.Sequence.ToString(CultureInfo.InvariantCulture)+"|"+
                 CineEncode(hero._level.map.id.ToString())+"|"+CineEncode(animation)+"|"+
                 (queueAnim?.ToString(CultureInfo.InvariantCulture)??"-")+"|"+(g.HasValue?(g.Value?"1":"0"):"-");
-            if(net.IsHost){var fields=line.Split('|');foreach(var peer in CinematicPeers(net))SendCinematicPeer(net,peer,fields);}
+            if(net.IsHost){foreach(var peer in CinematicPeers(net))SendCinematicPeer(net,peer,prefix,suffix);}
             else if(CineHandshakes.TryGetValue(net,out var handshake) && handshake.WelcomeAccepted && ClientConnections.TryGetValue(net,out var context)){
-                var fields=line.Split('|');fields[2]=context.Nonce;
-                typeof(NetNode).GetMethod("SendLineSafe",CineInstance).Invoke(net,new object[]{string.Join("|",fields)+"\n"});CinePresentationSent++;
+                _=net.SendLineSafe(prefix+context.Nonce+suffix+"\n");CinePresentationSent++;
             }
         } catch(Exception error){Serilog.Log.Warning(error,"[CoopSyncFixes] Cinematic attack animation skipped");}
+    }
+
+    // Keep the receipt count exact without constructing text outside a scene. Up to 128
+    // UTF-8 bytes always fit 128 UTF-16 units. Only longer fields need a character count.
+    private static bool ValidUnpresentedCineText(ReadOnlySpan<char> encoded)
+    {
+        if(!System.Buffers.Text.Base64.IsValid(encoded,out var bytes) || bytes<1 || bytes>384)return false;
+        if(bytes<=128)return true;
+        Span<byte> data=stackalloc byte[384];
+        return Convert.TryFromBase64Chars(encoded,data,out var written) && Encoding.UTF8.GetCharCount(data[..written])<=128;
     }
 
     private static bool ReadCinematicAttackAnimation(NetNode __instance,string line,int? senderId,ref string forwardLine,ref bool __result)
@@ -304,33 +508,43 @@ public sealed partial class CoopSyncFixes
         if(RejectedConnections.TryGetValue(__instance,out _)){__result=false;return false;}
         try {
             if(!CineModuleInitialized || !ReferenceEquals(__instance,ModEntry._net) || !__instance.IsAlive || line.Length>2048)return false;
-            var parts=line.TrimEnd('\r','\n').Split('|');
-            if(parts.Length!=10 || !int.TryParse(parts[1],NumberStyles.None,CultureInfo.InvariantCulture,out var id) || id<=0 || id==__instance.id ||
+            var text=line.AsSpan().TrimEnd("\r\n");
+            Span<Range> parts=stackalloc Range[11]; // An eleventh range rejects trailing fields.
+            if(text.Split(parts,'|')!=10 || !int.TryParse(text[parts[1]],NumberStyles.None,CultureInfo.InvariantCulture,out var id) || id<=0 || id==__instance.id ||
                 __instance.IsHost && (!senderId.HasValue || senderId.Value!=id) ||
-                !Guid.TryParseExact(parts[2],"N",out _) || !Guid.TryParseExact(parts[3],"N",out var session) ||
-                !long.TryParse(parts[4],NumberStyles.None,CultureInfo.InvariantCulture,out var runId) ||
-                !int.TryParse(parts[5],NumberStyles.None,CultureInfo.InvariantCulture,out var sequence))return false;
+                !Guid.TryParseExact(text[parts[2]],"N",out _) || !Guid.TryParseExact(text[parts[3]],"N",out var session) ||
+                !long.TryParse(text[parts[4]],NumberStyles.None,CultureInfo.InvariantCulture,out var runId) ||
+                !int.TryParse(text[parts[5]],NumberStyles.None,CultureInfo.InvariantCulture,out var sequence))return false;
+            List<(int Id,object Connection,bool Steam,string Nonce)> targets=null;
             if(__instance.IsHost){
-                if(!CinematicPeers(__instance).Exists(p=>p.Id==id && p.Nonce==parts[2]))return false;
+                if(!CollectCinePeers(__instance,id,text[parts[2]],ref targets))return false;
             } else if(!CineHandshakes.TryGetValue(__instance,out var handshake) || !handshake.WelcomeAccepted ||
-                !ClientConnections.TryGetValue(__instance,out var context) || context.Nonce!=parts[2])return false;
-            var run=CineRun(__instance);
-            if(run==null || session!=(Guid)CineProperty(run,"SessionId") || runId!=(long)CineProperty(run,"RunId") || sequence!=(int)CineProperty(run,"Sequence"))return false;
-            var remoteLevel=Encoding.UTF8.GetString(Convert.FromBase64String(parts[6]));
-            var animation=Encoding.UTF8.GetString(Convert.FromBase64String(parts[7]));
-            if(remoteLevel.Length<1 || remoteLevel.Length>128 || animation.Length<1 || animation.Length>128)return false;
+                !ClientConnections.TryGetValue(__instance,out var context) || !text[parts[2]].SequenceEqual(context.Nonce))return false;
+            // Local eligibility must never suppress a relay, even if a native context read faults.
+            Game game=null;Level level=null;
+            bool present=targets==null && CinematicPresentationContext(out game,out level);
+            var run=(RunLaunchDescriptor)CineRun(__instance);
+            if(run==null || session!=run.SessionId || runId!=run.RunId || sequence!=run.Sequence)return false;
             int? queue=null;bool? flag=null;
-            if(parts[8]!="-"){if(!int.TryParse(parts[8],NumberStyles.Integer,CultureInfo.InvariantCulture,out var parsed))return false;queue=parsed;}
-            if(parts[9]!="-"){if(parts[9]!="0" && parts[9]!="1")return false;flag=parts[9]=="1";}
-            if(__instance.IsHost)foreach(var peer in CinematicPeers(__instance))if(peer.Id!=id)SendCinematicPeer(__instance,peer,parts);
+            if(!text[parts[8]].SequenceEqual("-")){if(!int.TryParse(text[parts[8]],NumberStyles.Integer,CultureInfo.InvariantCulture,out var parsed))return false;queue=parsed;}
+            if(!text[parts[9]].SequenceEqual("-")){if(!text[parts[9]].SequenceEqual("0") && !text[parts[9]].SequenceEqual("1"))return false;flag=text[parts[9]].SequenceEqual("1");}
+            if(!present && targets==null){
+                if(ValidUnpresentedCineText(text[parts[6]]) && ValidUnpresentedCineText(text[parts[7]]))CinePresentationReceived++;
+                return false;
+            }
+            var remoteLevel=Encoding.UTF8.GetString(Convert.FromBase64String(text[parts[6]].ToString()));
+            var animation=Encoding.UTF8.GetString(Convert.FromBase64String(text[parts[7]].ToString()));
+            if(remoteLevel.Length<1 || remoteLevel.Length>128 || animation.Length<1 || animation.Length>128)return false;
+            if(targets!=null)foreach(var peer in targets)SendCinematicPeer(__instance,peer,text[..parts[2].Start],text[parts[2].End..]);
             CinePresentationReceived++;
-            if(CinematicPresentationContext(out var game,out var level)){
+            if(present || CinematicPresentationContext(out game,out level)){
                 var ghost=PresentationGhost(__instance,level,id,remoteLevel);
                 if(ghost!=null){
                     var events=CineVisualQueues.GetValue(__instance,_=>new List<CineVisualAnimation>());
                     if(events.Count>=64)events.RemoveAt(0);
                     events.Add(new CineVisualAnimation {Level=level.HashlinkPointer,Cine=game.curCine.HashlinkPointer,
-                        Expires=Environment.TickCount64+250,Sender=id,RemoteLevel=remoteLevel,Animation=animation,Queue=queue,Flag=flag});
+                        Expires=Environment.TickCount64+250,Sender=id,RemoteLevel=remoteLevel,Animation=animation,Queue=queue,Flag=flag,
+                        Facing=CineFacing.Capture(__instance,id,ghost)});
                 }
             }
         } catch(Exception error){Serilog.Log.Warning(error,"[CoopSyncFixes] Cinematic animation message rejected");}

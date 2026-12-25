@@ -10,12 +10,91 @@ using HaxeProxy.Runtime.Internals.Cache;
 using DeadCellsMultiplayerMod.Ghost.GhostBase;
 using DeadCellsMultiplayerMod.KingHead;
 using DeadCellsMultiplayerMod.Tools;
+using TwinCells.Diagnostics;
+
+// Read peer identity and level under the receive lock. Apply only on the game thread.
+// Keep at most two snapshots per peer, in last-arrival order (an item can move slots).
+public sealed partial class NetNode
+{
+    private List<(RemoteWeaponSnapshot Item, int Seat, long World)>? _entryWeapons;
+
+    internal void ClearEntryWeapons(HashSet<int>? keep = null)
+    {
+        if (_entryWeapons == null) return;
+        if (keep == null) _entryWeapons.Clear();
+        else
+            for (int i = _entryWeapons.Count - 1; i >= 0; --i)
+                if (!keep.Contains(_entryWeapons[i].Item.Id)) _entryWeapons.RemoveAt(i);
+    }
+
+    internal void DeferEntryWeapons()
+    {
+        lock (_sync)
+        {
+            if (!TryConsumeRemoteWeaponSnapshots(out var updates)) return;
+            try
+            {
+                foreach (var item in updates)
+                {
+                    if (item.Slot is not (0 or 1) || !IsPlayerId(item.Id) || item.Id == id) continue;
+                    var slots = _entryWeapons ??= new(2 * MaxClientSlots);
+                    for (int i = 0; i < slots.Count; ++i)
+                    {
+                        var old = slots[i].Item;
+                        if (old.Id != item.Id || old.Slot != item.Slot) continue;
+                        slots.RemoveAt(i);
+                        break;
+                    }
+                    slots.Add((item, SeatRevision(item.Id), _downedWorld));
+                }
+            }
+            finally { ReleaseConsumedList(updates); }
+        }
+    }
+
+    internal bool HasEntryWeapons => _entryWeapons is { Count: > 0 };
+
+    internal void PrependEntryWeapons(string level, ref List<RemoteWeaponSnapshot> updates)
+    {
+        var slots = _entryWeapons!;
+        lock (_sync)
+        {
+            for (int i = slots.Count - 1; i >= 0; --i)
+            {
+                var (item, seat, world) = slots[i];
+                if (world != _downedWorld || seat != SeatRevision(item.Id) ||
+                    string.IsNullOrWhiteSpace(level) || !_remotes.TryGetValue(item.Id, out var peer) ||
+                    !peer.HasRemote || peer.AnnouncedLevelId != level) continue;
+
+                bool superseded = false;
+                foreach (var live in updates)
+                    if (live.Id == item.Id && live.Slot == item.Slot) { superseded = true; break; }
+                if (superseded) continue;
+                // A consume without a fresh INV returns the shared empty list.
+                if (ReferenceEquals(updates, EmptyListCache<RemoteWeaponSnapshot>.Instance))
+                    updates = RentConsumedList<RemoteWeaponSnapshot>(slots.Count);
+                updates.Insert(0, item);
+            }
+            slots.Clear();
+        }
+    }
+}
 
 namespace DeadCellsMultiplayerMod
 {
+    internal static class AnimCounters
+    {
+        internal static readonly PerfCounters.Counter Resends = new("resends");
+        internal static readonly PerfCounters.Counter DedupSkips = new("dedupSkips");
+        internal static readonly PerfCounters.Counter GuardSkips = new("guardSkips");
+
+        static AnimCounters() => PerfCounters.Register("ANIM", Resends, DedupSkips, GuardSkips);
+    }
+
     // Compose with the sprite's current alpha. Stop writing as soon as the reveal ends.
     internal struct SpriteFade
     {
+        internal static Action<int>? FirstVisible;
         private IntPtr _sprite;
         private double _base, _applied;
 
@@ -280,6 +359,8 @@ namespace DeadCellsMultiplayerMod
 
             int senderId = net.id;
             if (senderId <= 0) return;
+            if (!string.Equals(lvl, _localLastDoorMarkerLevelId, StringComparison.Ordinal))
+                _localTeleport.Cut();
             net.LevelSend(senderId, lvl);
         }
 
@@ -295,7 +376,7 @@ namespace DeadCellsMultiplayerMod
                 return;
 
             var effectiveLevelId = string.IsNullOrWhiteSpace(targetLevelId)
-                ? GetCurrentLevelId()
+                ? GetPresenceLevelId()
                 : targetLevelId.Trim();
             if (string.IsNullOrWhiteSpace(effectiveLevelId))
                 return;
@@ -321,9 +402,19 @@ namespace DeadCellsMultiplayerMod
             SendRoomTarget(targetLevelId, branchToken, force);
         }
 
+        // Same live-level preference and Trim as GetCurrentLevelId. Let it handle
+        // unavailable native state and the stored levelId fallback during transitions.
+        private string GetPresenceLevelId()
+        {
+            string? live;
+            try { live = LevelIdCache.Get(me?._level); }
+            catch { live = null; }
+            return string.IsNullOrWhiteSpace(live) ? GetCurrentLevelId() : live.Trim();
+        }
+
         private bool TryGetCurrentVisibilityContext(out string levelContextId, out int branchToken)
         {
-            levelContextId = GetCurrentLevelId();
+            levelContextId = GetPresenceLevelId();
             branchToken = 0;
 
             Level? currentLevel = me?._level;
@@ -333,7 +424,7 @@ namespace DeadCellsMultiplayerMod
             if (currentLevel == null)
                 return !string.IsNullOrWhiteSpace(levelContextId);
 
-            var liveLevelId = currentLevel.map?.id?.ToString();
+            var liveLevelId = LevelIdCache.Get(currentLevel);
             if (!string.IsNullOrWhiteSpace(liveLevelId))
                 levelContextId = liveLevelId.Trim();
 
@@ -433,22 +524,83 @@ namespace DeadCellsMultiplayerMod
             if (markerToken < 0)
                 return;
 
+            levelId = levelId?.Trim() ?? string.Empty;
             if (_localLastDoorMarkerLevelId != levelId || _localLastDoorMarkerToken != markerToken)
+            {
+                _localTeleport.Cut();
                 _net?.CutPositionHistory();
-            _localLastDoorMarkerLevelId = string.IsNullOrWhiteSpace(levelId)
-                ? string.Empty
-                : levelId.Trim();
+                // Only a live level change retires held placements. A branch
+                // marker in the same level and the first binding do not.
+                if (!string.IsNullOrEmpty(_localLastDoorMarkerLevelId) && levelId.Length != 0 &&
+                    _localLastDoorMarkerLevelId != levelId && _net is { IsHost: false } net)
+                {
+                    // A consumed placement can still be waiting for the hero to revive.
+                    _heldBossHeroTeleport = null;
+                    if (net.TryConsumeBossHeroTeleportEvents(out var stale))
+                        NetNode.ReleaseConsumedList(stale);
+                }
+            }
+            _localLastDoorMarkerLevelId = levelId;
             _localLastDoorMarkerToken = markerToken;
         }
 
         internal void ResetLocalHeroPositionSendCache() => _net?.ForceNextPosition();
+
+        // Native onTeleportation can run on either side of the move. Keep one
+        // previous sample in the same coordinate system as TickSend.
+        private struct LocalTeleport
+        {
+            private double _lastX, _lastY, _fromX, _fromY;
+            private string? _level;
+            private long _until, _cutFramePlusOne, _bossCut;
+
+            private static bool Moved(double dx, double dy) => dx * dx + dy * dy > 24 * 24;
+
+            internal void Cut()
+            {
+                _until = 0;
+                _level = null;
+                _cutFramePlusOne = BootFrame + 1;
+            }
+
+            internal void Arm(double x, double y, long now)
+            {
+                if (_cutFramePlusOne == BootFrame + 1) return;
+                bool moved = _level != null && Moved(x - _lastX, y - _lastY);
+                _fromX = moved ? _lastX : x;
+                _fromY = moved ? _lastY : y;
+                _until = now + Stopwatch.Frequency;
+            }
+
+            internal bool Sample(NetNode net, double x, double y, string level, long bossCut)
+            {
+                // A received boss placement already marks its own POS segment.
+                if ((_level != null && _level != level) || _bossCut != bossCut) Cut();
+                _bossCut = bossCut;
+                _level = level;
+                _lastX = x;
+                _lastY = y;
+                if (_until == 0) return false;
+                if (net.MotionNow() >= _until) { _until = 0; return false; }
+                if (!Moved(x - _fromX, y - _fromY)) return false;
+                _until = 0;
+                return true;
+            }
+        }
+
+        private LocalTeleport _localTeleport;
 
         private void SendHeroCoords()
         {
             var hero = me;
             var sprite = hero?.spr;
             if (_netRole == NetRole.None || _net == null || sprite == null) return;
-            _net.TickSend(sprite.x, sprite.y, hero!.dir, hero._level?.map?.id?.ToString() ?? GetCurrentLevelId());
+            double x = sprite.x, y = sprite.y;
+            var level = LevelIdCache.Get(hero!._level) ?? GetCurrentLevelId();
+            if (_localTeleport.Sample(_net, x, y, level, _suppressBossTriggerNetSendUntilTick))
+                _net.MarkPositionTeleport();
+            _net.TickSend(x, y, hero.dir, level);
+            MaybeReaffirmHeroAnim();
         }
 
         public static double[] rLastX = new double[NetNode.MaxClientSlots];
@@ -491,7 +643,30 @@ namespace DeadCellsMultiplayerMod
             if (client != null && !IsRemoteKingTransitionActive)
             {
                 if (!string.Equals(prev, cleaned, StringComparison.Ordinal) || client.spr == null)
-                    client.ApplyRemoteSkin(cleaned);
+                    s_pendingSkins |= 1 << index;
+            }
+        }
+
+        // Presence runs right after the pump, so an ordinary frame shows the outfit at once. A local
+        // scene cannot rebuild a head: there the whole old outfit stays until the scene is over.
+        private static int s_pendingSkins;
+
+        private void ApplyPendingSkins()
+        {
+            if (s_pendingSkins == 0) return;
+            var pending = s_pendingSkins;
+            s_pendingSkins = 0;
+            for (int i = 0; i < clients.Length; i++)
+            {
+                if ((pending & (1 << i)) == 0 || clients[i] is not { } client || clientSkins[i] is not { } skin) continue;
+                var old = client.spr;
+                client.ApplyRemoteSkin(skin);
+                if (client.spr is not { } sprite || sprite.HashlinkPointer == old?.HashlinkPointer) continue;
+                // The head and the nickname hang under the removed sprite, and the new one is idle.
+                ScheduleGhostHeadRecreate(i, immediate: true);
+                _net?.ReofferBody(clientIds[i], newSprite: true);
+                if (!string.IsNullOrWhiteSpace(clientLabels[i]))
+                    _ghost?.SetLabel(client, clientLabels[i]);
             }
         }
 
@@ -564,6 +739,7 @@ namespace DeadCellsMultiplayerMod
                 newHead.init(localLevel, attachRoot, Ref<bool>.From(ref fromUI));
                 clientHeads[slot] = newHead;
                 client.head = newHead;
+                clientLastHeadAnims[slot] = null;
                 pendingClientHeadRecreate[slot] = false;
                 clientNextHeadRecreateTick[slot] = 0;
                 MarkGhostHeadDirty(slot, immediate: true);
@@ -600,6 +776,31 @@ namespace DeadCellsMultiplayerMod
             king.MotionFade.Apply(sprite, opacity);
             sprite.x = x;
             sprite.y = y;
+            if (opacity > 0) SpriteFade.FirstVisible?.Invoke(id);
+        }
+
+        private static bool NeedsReviveRenderRepair(int slot, GhostKing client)
+        {
+            var sprite = client.spr;
+            return sprite == null || !client.visible || !sprite.visible || client.isOutOfGame ||
+                clientHeads[slot] == null || client.head == null || client.MotionSprite != sprite.HashlinkPointer;
+        }
+
+        // The cinematic presenter sets dir outside this cache. All three wire values,
+        // including zero, must be written on the first ordinary presentation afterwards.
+        internal static void InvalidatePresentedDir(int slot) => clientLastDirs[slot] = int.MinValue;
+
+        // The partner of a host who plays on alone is at the title or in the lobby, still connected, and his last pose is still
+        // here. In this world he has no body that enemies could fight, in a scene of the host as well. His next world brings him back.
+        private void RemoveAbsentPartner(NetNode net)
+        {
+            if (_remoteDowned.Count != 0) PruneRemoteDownedStates(net);
+            for (int i = 0; i < clients.Length; i++)
+            {
+                if (clients[i] is not { } absent) continue;
+                absent._targetable = false;
+                QueueClientDisposeWithTransition(i);
+            }
         }
 
         internal void ReceiveGhostCoords()
@@ -615,17 +816,18 @@ namespace DeadCellsMultiplayerMod
             if (IsRemoteKingTransitionActive || IsRemoteKingCreationBlocked)
                 return;
 
-            if (!net.TryConsumeRemoteSnapshot(out var remotes))
+
+            if (!net.ConsumeRemoteSnapshot(out var remotes, forPlacement: true))
                 return;
 
             try
             {
                 var localId = net.id;
-                var localLevelId = GetCurrentLevelId();
+                var localLevelId = GetPresenceLevelId();
                 if (string.IsNullOrWhiteSpace(localLevelId))
-                    localLevelId = me._level?.map?.id?.ToString() ?? string.Empty;
+                    localLevelId = LevelIdCache.Get(me._level) ?? string.Empty;
 
-                long drawTime = net.MotionNow();
+                long drawTime = FrameTicks ?? net.MotionNow();
                 var createdSlots = 0;
                 var updatedLabels = 0;
                 var playedAnims = 0;
@@ -651,7 +853,7 @@ namespace DeadCellsMultiplayerMod
                                 remoteStart,
                                 string.Create(
                                     System.Globalization.CultureInfo.InvariantCulture,
-                                    $"remoteId={remote.Id} slot={index} disposed=1 anim={(remote.HasAnim ? 1 : 0)} headAnim={(remote.HasHeadAnim ? 1 : 0)}"));
+                                    $"remoteId={remote.Id} slot={index} disposed=1 headAnim={(remote.HasHeadAnim ? 1 : 0)}"));
                         continue;
                     }
 
@@ -673,7 +875,7 @@ namespace DeadCellsMultiplayerMod
                     var headDirty = !hadClientBefore;
                     if (_remoteDowned.TryGetValue(remote.Id, out var downed))
                     {
-                        var currentLevelId = GetCurrentLevelId();
+                        var currentLevelId = GetPresenceLevelId();
                         if (string.IsNullOrEmpty(currentLevelId) ||
                             string.IsNullOrEmpty(downed.LevelId) ||
                             string.Equals(currentLevelId, downed.LevelId, StringComparison.Ordinal))
@@ -701,8 +903,10 @@ namespace DeadCellsMultiplayerMod
                         headDirty = true;
                     }
 
-                    if (!useDownedOffset &&
-                        (wasUsingDownedOffset || IsRemoteReviveVisibilityGraceActive(remote.Id)))
+                    // The marker grace protects visibility even after motion has resumed.
+                    // PlaceMotionSprite remembers the last sprite presented for this king.
+                    var grace = !useDownedOffset && IsRemoteReviveVisibilityGraceActive(remote.Id);
+                    if (!useDownedOffset && (wasUsingDownedOffset || (grace && NeedsReviveRenderRepair(index, client))))
                     {
                         RestoreRemoteKingRenderAfterRevive(
                             index,
@@ -715,22 +919,28 @@ namespace DeadCellsMultiplayerMod
                     // Always re-apply remote Y (and X). GhostKing physics can drift between
                     // snapshots; skipping unchanged coords left peers floating/sinking.
                     client.setPosPixel(drawX, drawY);
+                    var interpolate = !useDownedOffset && !wasUsingDownedOffset &&
+                        (!grace || net.HasFreshPoseSamples(remote.Id, 2));
                     PlaceMotionSprite(net, remote.Id, client, drawTime, drawX, drawY, -0.2d,
-                        !useDownedOffset && !wasUsingDownedOffset && !IsRemoteReviveVisibilityGraceActive(remote.Id),
-                        false, useDownedOffset);
+                        interpolate, false, useDownedOffset);
+                    if (grace && interpolate && client.spr != null)
+                        _recovery.RemoteResume(remote.Id);
                     LocalView?.Invoke(net, remote.Id, downed == null && hadClientBefore && remote.HasRoom);
                     var visibleX = client.spr?.x ?? drawX;
                     var visibleY = client.spr?.y ?? drawY;
-                    var posChanged = rLastX[index] != visibleX || rLastY[index] != visibleY;
+                    // ShouldUpdateGhostHead already runs every visible frame, including reveal.
+                    // Motion alone must not bypass the dormant interval or clear urgent dirtiness.
                     rLastX[index] = visibleX;
                     rLastY[index] = visibleY;
-                    if (posChanged)
-                        headDirty = true;
 
-                    if (clientLastDirs[index] != remote.Dir)
+                    var weapons = client.kingWeaponsManager;
+                    var body = net.TakePresentedBody(remote, drawTime, interpolate,
+                        weapons?.HasQueuedPress == true, weapons?.IsMeleeSwingActive == true, out int facing);
+                    if (!hadClientBefore || clientLastDirs[index] != facing)
                     {
-                        client.dir = remote.Dir;
-                        clientLastDirs[index] = remote.Dir;
+                        client.dir = facing;
+                        if (weapons?.IsMeleeSwingActive == true) FaceSwingFx(client, facing);
+                        clientLastDirs[index] = facing;
                         headDirty = true;
                     }
 
@@ -750,28 +960,30 @@ namespace DeadCellsMultiplayerMod
                                     $"remoteId={remote.Id} slot={index} label={newLabel}"));
                     }
 
-                    if (remote.HasAnim &&
-                        !string.IsNullOrWhiteSpace(remote.Anim) &&
-                        (!string.Equals(clientLastBodyAnims[index], remote.Anim, StringComparison.Ordinal) ||
-                         clientLastBodyAnimQueues[index] != remote.AnimQueue ||
-                         clientLastBodyAnimGs[index] != remote.AnimG ||
-                         !ShouldLoopRemoteAnim(remote.Anim)))
+                    if ((body.Name != null || remote.HasHeadAnim) && client.destroyed)
+                        continue;
+                    if (!string.IsNullOrWhiteSpace(body.Name) && client.spr?._animManager != null)
                     {
-                        var animStart = RuntimeHitchWatch.Start();
-                        PlayGhostAnim(client, remote.Anim!, remote.AnimQueue, remote.AnimG);
-                        clientLastBodyAnims[index] = remote.Anim;
-                        clientLastBodyAnimQueues[index] = remote.AnimQueue;
-                        clientLastBodyAnimGs[index] = remote.AnimG;
-                        playedAnims++;
-                        headDirty = true;
-                        if (perfEnabled)
-                            LogGhostRuntimeStepIfSlow(
-                                "ModEntry.ReceiveGhostCoords.PlayGhostAnim",
-                                animStart,
-                                string.Create(
-                                    System.Globalization.CultureInfo.InvariantCulture,
-                                    $"remoteId={remote.Id} slot={index} anim={remote.Anim}"));
+                        if (weapons != null) weapons.OfferedAt = body.Time;
+                        if (ShouldPlayGhostBodyAnim(index, client.kingWeaponsManager, body.Name, body.Queue, body.G))
+                        {
+                            var animStart = RuntimeHitchWatch.Start();
+                            ApplyGhostBodyAnim(index, client, body.Name, body.Queue, body.G);
+                            net.AckAnimation(remote.Id);
+                            playedAnims++;
+                            headDirty = true;
+                            if (perfEnabled)
+                                LogGhostRuntimeStepIfSlow(
+                                    "ModEntry.ReceiveGhostCoords.PlayGhostAnim",
+                                    animStart,
+                                    string.Create(
+                                        System.Globalization.CultureInfo.InvariantCulture,
+                                        $"remoteId={remote.Id} slot={index} anim={body.Name}"));
+                        }
+                        else net.RetireAnimationOffer(remote.Id, weapons?.Defers(body.Name) == true);
                     }
+
+                    var previousHead = clientLastHeadAnims[index];
                     if (remote.HasHeadAnim &&
                         !string.IsNullOrWhiteSpace(remote.HeadAnim) &&
                         !string.Equals(clientLastHeadAnims[index], remote.HeadAnim, StringComparison.Ordinal))
@@ -791,6 +1003,14 @@ namespace DeadCellsMultiplayerMod
                                     System.Globalization.CultureInfo.InvariantCulture,
                                     $"remoteId={remote.Id} slot={index} anim={remote.HeadAnim}"));
                     }
+                    // A matching refresh refers to a successful play on this shell. Keep its
+                    // string reference so unchanged frames need neither replay nor a lock.
+                    if (remote.HasHeadAnim && remote.HeadAnim != null && !ReferenceEquals(previousHead, remote.HeadAnim) &&
+                        clientLastHeadAnims[index] == remote.HeadAnim && client.head?.customHeadSpr?._animManager != null)
+                    {
+                        clientLastHeadAnims[index] = remote.HeadAnim;
+                        net.AckHeadAnimation(remote.Id, remote.HeadAnim);
+                    }
 
                     if (perfEnabled)
                         LogGhostRuntimeStepIfSlow(
@@ -798,7 +1018,7 @@ namespace DeadCellsMultiplayerMod
                             remoteStart,
                             string.Create(
                                 System.Globalization.CultureInfo.InvariantCulture,
-                                $"remoteId={remote.Id} slot={index} created={(hadClientBefore ? 0 : 1)} downed={(useDownedOffset ? 1 : 0)} anim={(remote.HasAnim ? 1 : 0)} headAnim={(remote.HasHeadAnim ? 1 : 0)}"));
+                                    $"remoteId={remote.Id} slot={index} created={(hadClientBefore ? 0 : 1)} downed={(useDownedOffset ? 1 : 0)} anim={(body.Name != null ? 1 : 0)} headAnim={(remote.HasHeadAnim ? 1 : 0)}"));
 
                     if (headDirty)
                         MarkGhostHeadDirty(index, immediate: true);
@@ -910,11 +1130,26 @@ namespace DeadCellsMultiplayerMod
             _pendingClientDisposeTicks.Remove(slot);
         }
 
+        // #15826 walks level.entities. Veto only the fire's decision, without touching
+        // the list or interfering with level disposal. A native wrapper can be a KingSkin.
+        internal static bool LighthouseCanDestroy(dc.level.disp.Hook_Lighthouse.orig_canBeDestroy orig,
+            dc.level.disp.Lighthouse level, dc.Entity entity)
+        {
+            if (entity is KingSkin)
+                foreach (var avatar in clients)
+                    if (avatar != null && (ReferenceEquals(entity, avatar) ||
+                        (entity.HashlinkPointer != IntPtr.Zero && entity.HashlinkPointer == avatar.HashlinkPointer)))
+                        return false;
+            return orig(level, entity);
+        }
+
+        private long[]? _nextKingRepair;
+
         internal GhostKing? EnsureClientKingSlot(int slot)
         {
             var existingDuringTransition = slot >= 0 && slot < clients.Length ? clients[slot] : null;
             if (IsRemoteKingTransitionActive || IsRemoteKingCreationBlocked)
-                return existingDuringTransition;
+                return existingDuringTransition is { destroyed: false } ? existingDuringTransition : null;
 
             var hitchStart = RuntimeHitchWatch.Start();
             var perfEnabled = RuntimeHitchWatch.Enabled;
@@ -922,8 +1157,23 @@ namespace DeadCellsMultiplayerMod
                 return null;
 
             var existing = clients[slot];
-            if (existing != null)
+            if (existing is { destroyed: false })
                 return existing;
+
+            if (existing != null || _nextKingRepair?[slot] > 0)
+            {
+                var now = Stopwatch.GetTimestamp();
+                _nextKingRepair ??= new long[clients.Length];
+                if (now < _nextKingRepair[slot]) return null;
+                if (existing != null)
+                {
+                    // Its native GC owns the body already. Retire the separate head and
+                    // the animation caches, preserving the peer, label and cosmetics.
+                    clients[slot] = null!;
+                    DisposeClientSlot(slot, clearIdentity: false);
+                }
+                _nextKingRepair[slot] = now + Stopwatch.Frequency;
+            }
 
             if (_ghost == null || me == null || me._level == null)
                 return null;
@@ -948,7 +1198,7 @@ namespace DeadCellsMultiplayerMod
                 "[NetMod] Created remote GhostKing slot={Slot} remoteId={RemoteId} level={LevelId}",
                 slot,
                 clientIds[slot],
-                me._level.map?.id?.ToString() ?? "?");
+                LevelIdCache.Get(me._level) ?? "?");
 
             var knownSkin = clientSkins[slot];
             if (!string.IsNullOrWhiteSpace(knownSkin))
@@ -965,6 +1215,8 @@ namespace DeadCellsMultiplayerMod
                 _ghost.SetLabel(created, clientLabels[slot]);
 
             ApplyCachedRemoteDiveSkillInfoIfAny(clientIds[slot], created);
+            ApplyArrivalCombat(slot, created);
+            _net?.ReofferBody(clientIds[slot], newSprite: true);
 
             try
             {
@@ -1305,17 +1557,20 @@ namespace DeadCellsMultiplayerMod
                 {
                 }
 
-                log.Warning(
-                    "[ProcessTeardown][{Context}] game={Game} gameControllerNull={GameCtrlNull} hero={Hero} heroControllerNull={HeroCtrlNull} homunculus={HomCount} curCine={Cine} curCineDestroyed={Destroyed} curCineControllerNull={ControllerNull}",
-                    context,
-                    game?.GetType().Name,
-                    game?.controller == null,
-                    hero?.GetType().Name,
-                    heroControllerNull,
-                    homunculusCount,
-                    cine?.GetType().Name,
-                    TryReadProcessDestroyed(cine),
-                    TryReadProcessControllerNull(cine));
+                bool abnormalCine = cine != null && cine is not dc.cine.LevelTransition;
+                bool warn = TwinCells.Platform.SwitchTable.Partner.Probe || homunculusCount > 0 || heroControllerNull || abnormalCine;
+                if (warn)
+                    log.Warning(
+                        "[ProcessTeardown][{Context}] game={Game} gameControllerNull={GameCtrlNull} hero={Hero} heroControllerNull={HeroCtrlNull} homunculus={HomCount} curCine={Cine} curCineDestroyed={Destroyed} curCineControllerNull={ControllerNull}",
+                        context,
+                        game?.GetType().Name,
+                        game?.controller == null,
+                        hero?.GetType().Name,
+                        heroControllerNull,
+                        homunculusCount,
+                        cine?.GetType().Name,
+                        TryReadProcessDestroyed(cine),
+                        TryReadProcessControllerNull(cine));
 
                 var roots = dc.libs.Process.Class.ROOTS;
                 if (roots == null)
@@ -1329,10 +1584,11 @@ namespace DeadCellsMultiplayerMod
                         WalkProcessDiagnostics(list[i], 0, ref destroyedWithNullController);
                 }
 
-                log.Warning(
-                    "[ProcessTeardown][{Context}] process-tree scan done; destroyedWithNullController={Count}",
-                    context,
-                    destroyedWithNullController);
+                if (warn || destroyedWithNullController > 0)
+                    log.Warning(
+                        "[ProcessTeardown][{Context}] process-tree scan done; destroyedWithNullController={Count}",
+                        context,
+                        destroyedWithNullController);
             }
             catch
             {
@@ -1379,6 +1635,7 @@ namespace DeadCellsMultiplayerMod
             if (slot < 0 || slot >= clients.Length)
                 return;
 
+            arrivalCombat[slot] = default;
             _pendingClientDisposeTicks.Remove(slot);
 
             var previousRemoteId = clientIds[slot];
@@ -1509,6 +1766,7 @@ namespace DeadCellsMultiplayerMod
             if (slot < 0 || slot >= clients.Length)
                 return;
 
+            arrivalCombat[slot] = default;
             _pendingClientDisposeTicks.Remove(slot);
 
             var previousRemoteId = clientIds[slot];
@@ -1540,6 +1798,7 @@ namespace DeadCellsMultiplayerMod
             rLastX[slot] = 0;
             rLastY[slot] = 0;
 
+            if (_nextKingRepair != null) _nextKingRepair[slot] = 0;
             if (!clearIdentity)
                 return;
 
@@ -1553,6 +1812,72 @@ namespace DeadCellsMultiplayerMod
             clientLabels[slot] = null;
         }
 
+        // Hero consumers can run before the first in-room pose creates this peer's
+        // king. Keep two equipped slots in last-delivery order and one press, all
+        // on the game thread. A legacy unslotted update is a single-item barrier.
+        private struct ArrivalCombat
+        {
+            internal NetNode? Source;
+            internal (int Seat, long World, long Admission) Scope;
+            internal NetNode.RemoteWeaponSnapshot Older, Latest;
+            internal int? PressSlot;
+            internal long PressFrame, PressedAt;
+
+            internal bool Store(NetNode net, NetNode.RemoteWeaponSnapshot item)
+            {
+                if (!net.TryGetRevivePeer(item.Id, out var scope, out _))
+                    return false;
+                if (Source != net || Scope != scope || Latest.Id != item.Id)
+                    this = new ArrivalCombat { Source = net, Scope = scope };
+
+                if (item.Slot < 0 || Latest.Slot < 0)
+                    Older = default;
+                else if (Latest.Slot != item.Slot)
+                    Older = Latest;
+                Latest = item;
+                return true;
+            }
+
+            internal void Action(NetNode.RemoteAttack attack)
+            {
+                if (attack.Action != RemoteAttackAction.Interrupt)
+                {
+                    PressSlot = attack.Slot;
+                    PressFrame = BootFrame;
+                    PressedAt = attack.ReceivedAtTicks;
+                }
+                else if (attack.Slot < 0 || PressSlot < 0 || PressSlot == attack.Slot)
+                    PressSlot = null;
+            }
+        }
+
+        private static readonly ArrivalCombat[] arrivalCombat = new ArrivalCombat[NetNode.MaxClientSlots];
+
+        private void ApplyArrivalCombat(int slot, GhostKing created)
+        {
+            var pending = arrivalCombat[slot];
+            arrivalCombat[slot] = default;
+            var latest = pending.Latest;
+            if (latest.Id == 0 || _net is not { } net || pending.Source != net ||
+                !TryGetClientIndex(net.id, latest.Id, out int index) || index != slot ||
+                !net.TryGetRevivePeer(latest.Id, out var scope, out _) || pending.Scope != scope)
+                return;
+
+            var older = pending.Older;
+            bool ready = older.Id == 0 ||
+                TryApplyRemoteWeaponUpdate(older.Id, older.Kind, older.Slot, older.PermanentId, older.Ammo);
+            ready &= TryApplyRemoteWeaponUpdate(latest.Id, latest.Kind, latest.Slot, latest.PermanentId, latest.Ammo);
+
+            // Strictly less than one frame: the same Boot.update, including frame zero.
+            if (ready && pending.PressSlot is int press && pending.PressFrame == BootFrame &&
+                created.kingWeaponsManager is { } manager)
+            {
+                manager.queueAttack(press, net.MotionNow() - pending.PressedAt);
+                net.NoteQueuedAttack(latest.Id);
+                InvalidateAttackAnim(slot);
+            }
+        }
+
         internal void ReceiveGhostWeapons()
         {
             var hitchStart = RuntimeHitchWatch.Start();
@@ -1560,18 +1885,26 @@ namespace DeadCellsMultiplayerMod
             var net = _net;
             if (net == null || me == null) return;
 
-            if (IsRemoteKingTransitionActive || IsRemoteCombatGraceActive())
+            if (IsRemoteCombatGraceActive())
+            {
+                net.DeferEntryWeapons();
+                return;
+            }
+
+            if (IsRemoteKingTransitionActive)
             {
                 if (net.TryConsumeRemoteWeaponSnapshots(out var guardedUpdates))
                     NetNode.ReleaseConsumedList(guardedUpdates);
                 return;
             }
 
-            if (!net.TryConsumeRemoteWeaponSnapshots(out var updates))
+            if (!net.TryConsumeRemoteWeaponSnapshots(out var updates) && !net.HasEntryWeapons)
                 return;
 
             try
             {
+                if (net.HasEntryWeapons)
+                    net.PrependEntryWeapons(GetPresenceLevelId(), ref updates);
                 var applied = 0;
 
                 foreach (var update in updates)
@@ -1609,6 +1942,7 @@ namespace DeadCellsMultiplayerMod
 
         private void DrainRemoteCombatQueuesAfterLevelChange()
         {
+            Array.Clear(arrivalCombat);
             _ignoreRemoteCombatUntilTicks = Stopwatch.GetTimestamp()
                 + (long)(Stopwatch.Frequency * 0.65);
 
@@ -1616,6 +1950,7 @@ namespace DeadCellsMultiplayerMod
             if (net == null)
                 return;
 
+            net.ClearEntryWeapons();
             if (net.TryConsumeRemoteWeaponSnapshots(out var weaponUpdates))
                 NetNode.ReleaseConsumedList(weaponUpdates);
             if (net.TryConsumeRemoteAttacks(out var attacks))
@@ -1629,7 +1964,7 @@ namespace DeadCellsMultiplayerMod
             var net = _net;
             if (net == null || me == null) return;
 
-            if (IsRemoteKingTransitionActive || IsRemoteCombatGraceActive() || IsLocalDiveNetGuardActive())
+            if (IsRemoteKingTransitionActive || IsRemoteCombatGraceActive())
             {
                 if (net.TryConsumeRemoteAttacks(out var guardedAttacks))
                     NetNode.ReleaseConsumedList(guardedAttacks);
@@ -1642,13 +1977,31 @@ namespace DeadCellsMultiplayerMod
             try
             {
                 var localId = net.id;
+                var now = net.MotionNow();
+                var frozenEnded = 0; // peers whose frozen swing is over
+                var frozenOpen = 0;  // of those, the ones no queued row ends yet
                 var diveHandled = 0;
                 var queuedAttacks = 0;
                 foreach (var attack in attacks)
                 {
                     var attackStart = RuntimeHitchWatch.Start();
+                    // A local scene or dialog parks this queue, not the partner. Old rows still
+                    // update the weapon, unless a newer INV did, but their actions are not replayed.
+                    var age = now - attack.ReceivedAtTicks;
+                    var over = Ghost.KingWeaponsManager.IsOver(age);
+                    if (over && IsRemoteDiveAttackKind(attack.Kind))
+                    {
+                        diveHandled++;
+                        continue;
+                    }
                     if (TryHandleRemoteDiveAttack(attack, localId))
                     {
+                        // The dive bridge also consumes metadata and ignored packets.
+                        // Only the jumpDown replay supersedes the deferred movement.
+                        if (attack.PermanentId != 0 && IsRemoteDiveAttackKind(attack.Kind) &&
+                            TryGetClientIndex(localId, attack.Id, out var diveSlot) &&
+                            IsShowingDive(clients[diveSlot]))
+                            RetireAttackPose(diveSlot);
                         diveHandled++;
                         if (perfEnabled)
                             LogGhostRuntimeStepIfSlow(
@@ -1667,27 +2020,56 @@ namespace DeadCellsMultiplayerMod
                         continue;
                     }
 
-                    if (!TryApplyRemoteWeaponUpdate(attack.Id, attack.Kind, attack.Slot, attack.PermanentId, attack.Ammo))
+                    if (!(over && net.IsWeaponOutdated(attack)) &&
+                        !TryApplyRemoteWeaponUpdate(attack.Id, attack.Kind, attack.Slot, attack.PermanentId, attack.Ammo))
                         continue;
                     if (!TryGetClientIndex(localId, attack.Id, out var index))
                         continue;
 
                     var client = clients[index];
-                    if (client?.kingWeaponsManager == null) continue;
-                    if (attack.Action == RemoteAttackAction.Interrupt)
+                    if (client == null)
                     {
-                        client.kingWeaponsManager.queueInterrupt(attack.Slot);
+                        if (!over) arrivalCombat[index].Action(attack);
+                        continue;
+                    }
+                    if (client.kingWeaponsManager == null) continue;
+                    var slot = attack.Slot;
+                    var interrupt = attack.Action == RemoteAttackAction.Interrupt;
+                    if (over)
+                    {
+                        // Only the swing that the scene froze is left to end, and only once:
+                        // a second interrupt would put idle over the current loop.
+                        if ((frozenEnded & (1 << index)) == 0 &&
+                            client.kingWeaponsManager.IsEndedBy(slot, interrupt))
+                        {
+                            frozenEnded |= 1 << index;
+                            frozenOpen |= 1 << index;
+                        }
+                        continue;
+                    }
+                    if ((frozenOpen & (1 << index)) != 0)
+                    {
+                        // A fresh press of the other slot switches the weapon in the same tick. An
+                        // interrupt before it would show one idle tick and spend the waiting loop.
+                        frozenOpen &= ~(1 << index);
+                        if (!client.kingWeaponsManager.IsEndedBy(slot, interrupt)) EndFrozenSwing(index, client);
+                    }
+                    if (interrupt)
+                    {
+                        client.kingWeaponsManager.queueInterrupt(slot, age);
                     }
                     else
                     {
-                        client.kingWeaponsManager.queueAttack(attack.Slot);
+                        client.kingWeaponsManager.queueAttack(slot, age);
+                        if (!client.kingWeaponsManager.IsAttackActive)
+                            net.NoteQueuedAttack(attack.Id);
                     }
 
-                    // Remote ATK changes GhostKing.spr outside the ANIM path. Drop the body-anim
-                    // cache so a standing re-idle is not treated as a no-op.
-                    clientLastBodyAnims[index] = null;
-                    clientLastBodyAnimQueues[index] = null;
-                    clientLastBodyAnimGs[index] = null;
+                    // Hero update precedes presence. Preserve a still-visible roll/hit
+                    // through INT's forced idle. A new reaction is presented later this frame.
+                    if (!interrupt ||
+                        !client.kingWeaponsManager.IsAttackActive || VisibleAttackReaction(index, client) == null)
+                        InvalidateAttackAnim(index);
 
                     queuedAttacks++;
                     if (perfEnabled)
@@ -1698,6 +2080,8 @@ namespace DeadCellsMultiplayerMod
                                 System.Globalization.CultureInfo.InvariantCulture,
                                 $"remoteId={attack.Id} slot={attack.Slot} dive=0 action={attack.Action} kind={attack.Kind ?? string.Empty}"));
                 }
+                for (int i = 0; frozenOpen != 0; i++, frozenOpen >>= 1)
+                    if ((frozenOpen & 1) != 0 && clients[i] is { kingWeaponsManager: not null } stopped) EndFrozenSwing(i, stopped);
 
                 var hitchMs = RuntimeHitchWatch.GetElapsedMilliseconds(hitchStart);
                 if (perfEnabled && hitchMs >= RuntimeHitchWatch.GhostRuntimeSlowThresholdMs)
@@ -1717,10 +2101,82 @@ namespace DeadCellsMultiplayerMod
             }
         }
 
+        private void EndFrozenSwing(int index, GhostKing client)
+        {
+            client.kingWeaponsManager.queueInterrupt(); // whichever slot is running
+            if (VisibleAttackReaction(index, client) == null) InvalidateAttackAnim(index);
+        }
+
+        // Game thread only. Each slot writes its own deadline when accepting a pose
+        // during an attack. A disposed manager takes its pending loop with it.
+        private static readonly long[] attackPoseUntil = new long[NetNode.MaxClientSlots];
+        private static readonly bool[] loopLatchedInDive = new bool[NetNode.MaxClientSlots];
+        private long _lastGhostWeaponTick;
+        internal static long AttackPoseNow() => _net?.MotionNow() ?? Stopwatch.GetTimestamp();
+
+        private static bool IsShowingDive(GhostKing? client)
+        {
+            try { return client?.spr?.groupName?.ToString() == "jumpDown"; }
+            catch (Exception ex) { Instance?.LogVisualSyncFailureOnce("animation", ex); return false; }
+        }
+
+        internal static void RetireAttackPose(int index)
+        {
+            if (clients[index]?.kingWeaponsManager is not { } manager) return;
+            manager.PendingLoop = default;
+            manager.ReleasePose();
+            attackPoseUntil[index] = 0;
+        }
+
+        private string? VisibleAttackReaction(int index, GhostKing client)
+        {
+            // Ready can force idle even after a hit reaction has already started.
+            // Never revive an old pose, a weapon animation or a group the game left.
+            var name = clientLastBodyAnims[index];
+            if (name == null || AttackPoseNow() > attackPoseUntil[index] ||
+                IsAttackAnim(name) || ShouldLoopRemoteAnim(name)) return null;
+            try { return client.spr?.groupName?.ToString() == name ? name : null; }
+            catch (Exception ex) { LogVisualSyncFailureOnce("animation", ex); return null; }
+        }
+
+        private static void FaceChainedAttack(GhostKing client)
+        {
+            for (int i = 0; i < clients.Length; i++)
+                if (ReferenceEquals(clients[i], client))
+                {
+                    FaceWeapon(i, client, false);
+                    return;
+                }
+        }
+
+        private static void FaceWeapon(int slot, GhostKing client, bool active)
+        {
+            if (_net?.GetAttackFacing(clientIds[slot], active) is not int dir || clientLastDirs[slot] == dir) return;
+            client.dir = dir;
+            FaceSwingFx(client, dir);
+            // Presence still needs to update the head on this change.
+            InvalidatePresentedDir(slot);
+        }
+
+        // Weapon.dynOnFxFrame attaches the effect to the borrowed hero.spr.
+        // Turn its existing children before fixedUpdate, even if spriteUpdate
+        // already ran. Preserve the native scale without replaying the swing.
+        private static void FaceSwingFx(GhostKing client, int dir)
+        {
+            if (dir == 0 || client.spr is not { } sprite) return;
+            double scale = sprite.scaleX;
+            if (scale * dir >= 0) return;
+            sprite.scaleX = -scale;
+            sprite.posChanged = true;
+        }
+
         private void UpdateGhostWeapons()
         {
             var hitchStart = RuntimeHitchWatch.Start();
             var perfEnabled = RuntimeHitchWatch.Enabled;
+            var now = AttackPoseNow();
+            var gap = now - _lastGhostWeaponTick;
+            _lastGhostWeaponTick = now;
             var activeManagers = 0;
             for (int i = 0; i < clients.Length; i++)
             {
@@ -1728,7 +2184,48 @@ namespace DeadCellsMultiplayerMod
                 if (client?.kingWeaponsManager == null) continue;
                 activeManagers++;
                 var managerStart = RuntimeHitchWatch.Start();
-                client.kingWeaponsManager.update();
+                var manager = client.kingWeaponsManager;
+                // DialogPresence can latch a TCP edge while the swing is frozen.
+                // Exclude long gaps only for loops, and never credit time before the
+                // newest edge. A dive that took over during the gap wins over old edges.
+                if (manager.PendingLoop.Name != null && gap > Stopwatch.Frequency / 10)
+                {
+                    if (!loopLatchedInDive[i] && IsShowingDive(client))
+                        RetireAttackPose(i);
+                    else
+                        attackPoseUntil[i] = Math.Min(now + Stopwatch.Frequency, attackPoseUntil[i] + gap);
+                }
+                var shot = manager.IsAttackActive && manager.PendingLoop.Name == null
+                    ? VisibleAttackReaction(i, client) : null;
+                bool queued = manager.HasQueuedPress, attacking = manager.IsAttackActive;
+                manager.BeforePrepare = queued && manager.IsAttackActive ? FaceChainedAttack : null;
+                // A hold pulse is not a new press. Let the shield follow the body
+                // cursor, including while its original turn sample is still ahead.
+                if (manager.IsMeleeSwingActive || (queued && !manager.IsShieldActive))
+                    FaceWeapon(i, client, manager.IsMeleeSwingActive);
+                manager.update();
+                // Every exit (including rebuild, visual-only and quarantine) returns here.
+                // Wait through chained attacks, then apply after any vanilla idle restore.
+                var loop = manager.PendingLoop;
+                if (loop.Name != null && now > attackPoseUntil[i])
+                    manager.PendingLoop = loop = default;
+                // An interrupt can leave a press for the next tick. That action ends in idle as well,
+                // so show the loop now and keep it for that end.
+                bool keep = loop.Name != null && manager.HasQueuedPress;
+                if (!manager.IsAttackActive && !manager.IsPoseHeld && (keep ? attacking : loop.Name != null || shot != null))
+                {
+                    manager.PendingLoop = default;
+                    try
+                    {
+                        if (loop.Name != null)
+                            ApplyGhostBodyAnim(i, client, loop.Name, loop.Queue, loop.G);
+                        else if (client.spr?.groupName?.ToString() == "idle")
+                            PlayGhostAnim(client, shot!, null, clientLastBodyAnimGs[i]);
+                        MarkGhostHeadDirty(i, immediate: true);
+                    }
+                    catch (Exception ex) { LogVisualSyncFailureOnce("animation", ex); }
+                    if (keep) manager.PendingLoop = loop;
+                }
                 if (perfEnabled)
                     LogGhostRuntimeStepIfSlow(
                         "ModEntry.UpdateGhostWeapons.Manager",
@@ -1772,23 +2269,68 @@ namespace DeadCellsMultiplayerMod
             RuntimeHitchWatch.LogSlow(Logger, key, stepMs, details);
         }
 
-        private void PlayGhostAnim(GhostKing client, string anim, int? queueAnim, bool? g)
+        private static void InvalidateAttackAnim(int index)
+        {
+            // ATK and shield pulses change the sprite outside ANIM. Keep any pending loop.
+            clientLastBodyAnims[index] = null;
+            clientLastBodyAnimQueues[index] = null;
+            clientLastBodyAnimGs[index] = null;
+        }
+
+        internal static bool IsRemoteLoop(string anim) => ShouldLoopRemoteAnim(anim);
+
+        private static bool ShouldPlayGhostBodyAnim(int index, Ghost.KingWeaponsManager? manager, string anim, int? queue, bool? g)
+        {
+            // Filter before touching either the pending loop or the last displayed name.
+            if (Ghost.KingWeaponSupport.IsUnsafeRemoteGhostAnimation(anim) ||
+                anim.IndexOf("hold", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                anim.IndexOf("shield", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                anim.IndexOf("parry", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                anim.IndexOf("block", StringComparison.OrdinalIgnoreCase) >= 0)
+                return false;
+            if (!ShouldLoopRemoteAnim(anim)) return true;
+            if (manager?.Defers(anim) == true)
+            {
+                // A late Steam refresh and a real post-attack TCP edge can look identical.
+                manager.PendingLoop = (anim, queue, g);
+                manager.PendingAt = manager.OfferedAt;
+                // A loop received after jumpDown is newer than that replay, even
+                // if the next weapon tick arrives several seconds later.
+                loopLatchedInDive[index] = IsShowingDive(clients[index]);
+                attackPoseUntil[index] = AttackPoseNow() + Stopwatch.Frequency;
+                AnimCounters.GuardSkips.Add();
+                return false;
+            }
+            return clientLastBodyAnims[index] != anim || clientLastBodyAnimQueues[index] != queue ||
+                   clientLastBodyAnimGs[index] != g || clients[index]?.spr?.groupName?.ToString() != anim;
+        }
+
+        private void ApplyGhostBodyAnim(int index, GhostKing client, string anim, int? queue, bool? g)
         {
             if (client?.spr?._animManager == null) return;
-            if (string.IsNullOrWhiteSpace(anim)) return;
-            if (DeadCellsMultiplayerMod.Ghost.KingWeaponSupport.IsUnsafeRemoteGhostAnimation(anim)) return;
+            PlayGhostAnim(client, anim, queue, g);
+            // Loops are deferred by ShouldPlayGhostBodyAnim. Only a successfully
+            // displayed one-shot can supersede them while the attack is active.
+            // Between two attacks any displayed pose replaces a loop kept for the second.
+            if (client.kingWeaponsManager is { } manager)
+            {
+                manager.PendingLoop = default;
+                manager.ReleasePose();
+                if (manager.IsAttackActive) attackPoseUntil[index] = AttackPoseNow() + Stopwatch.Frequency;
+            }
+            clientLastBodyAnims[index] = anim;
+            clientLastBodyAnimQueues[index] = queue;
+            clientLastBodyAnimGs[index] = g;
+        }
+
+        private void PlayGhostAnim(GhostKing client, string anim, int? queueAnim, bool? g)
+        {
             var shieldActive = client.kingWeaponsManager != null && client.kingWeaponsManager.IsShieldActive;
             var loop = ShouldLoopRemoteAnim(anim);
             if (shieldActive && loop)
             {
                 return;
             }
-
-            if (anim.IndexOf("hold", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                anim.IndexOf("shield", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                anim.IndexOf("parry", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                anim.IndexOf("block", StringComparison.OrdinalIgnoreCase) >= 0)
-                return;
 
             var animManager = client.spr._animManager;
             if (loop)
@@ -1845,21 +2387,126 @@ namespace DeadCellsMultiplayerMod
             return true;
         }
 
+        private string? _lastHeadAnimSent;
+        private long _animRefreshDue, _headRefreshDue;
+        private bool _firstAnimRefresh, _advertiseHeroLoop;
+        private NetNode? _animNet;
+        private (IntPtr Level, int Id, int Peers, int Revisions, bool Open) _animScope;
+
+        private void ResetHeroAnim()
+        {
+            // Weapon preparation invalidates the body only. The head can stay
+            // unchanged through repeated swings, including after a lost HEADANIM.
+            _lastAnimSent = null;
+            _lastAnimQueueSent = null;
+            _lastAnimGSent = null;
+            _animRefreshDue = 0;
+            _firstAnimRefresh = _advertiseHeroLoop = false;
+        }
+
+        private void ResetHeroHeadAnim()
+        {
+            _lastHeadAnimSent = null;
+            _headRefreshDue = 0;
+        }
+
+        private void CheckAnimScope(NetNode net)
+        {
+            // A socket can exist before ID / HELLO completes. A seat can also be
+            // replaced between frames with no change in the completed peer count.
+            int revisions = 0;
+            for (int id = 1; id <= NetNode.MaxClientSlots + 1; id++)
+                revisions += net.SeatRevision(id);
+            // PAIR can admit gameplay after HELLO. Earlier sends are lobby-filtered.
+            var scope = (Level: me?._level?.HashlinkPointer ?? IntPtr.Zero, Id: net.id,
+                         Peers: NetNode.ConnectedClientCount, Revisions: revisions, Open: net.PairWorldOpen);
+            bool peersChanged = !ReferenceEquals(_animNet, net) || _animScope.Id != scope.Id ||
+                                _animScope.Peers != scope.Peers || _animScope.Revisions != scope.Revisions ||
+                                _animScope.Open != scope.Open;
+            if (!peersChanged && _animScope.Level == scope.Level) return;
+            ResetHeroAnim();
+            // A head play can observe the join before the next coordinate tick.
+            // Read the live body on that tick unless a real edge has already gone out.
+            bool steam = net.ReadTransportSnapshot().Kind == Network.NetTransportKind.Steam;
+            _advertiseHeroLoop = peersChanged && scope.Open && steam;
+            if (!steam || _animScope.Level != scope.Level)
+                ResetHeroHeadAnim();
+            else if (_lastHeadAnimSent != null)
+                _headRefreshDue = scope.Open ? net.MotionNow() : 0;
+            _animScope = scope;
+            _animNet = net;
+        }
+
+        private static bool CanReaffirmHeroAnim(string anim) =>
+            // Exact names only. For example, walkOut is a transition.
+            (anim.Equals("idle", StringComparison.OrdinalIgnoreCase) ||
+             anim.Equals("run", StringComparison.OrdinalIgnoreCase) ||
+             anim.Equals("walk", StringComparison.OrdinalIgnoreCase)) && !IsAttackAnim(anim);
+
+        private void MaybeReaffirmHeroAnim()
+        {
+            var net = _net;
+            if (net == null || _netRole == NetRole.None || _localFakeDead || Ghost.KingWeaponSupport.IsInKingContext)
+                return;
+            try
+            {
+                CheckAnimScope(net);
+                if (!_advertiseHeroLoop && _animRefreshDue == 0 && _headRefreshDue == 0) return;
+                long now = net.MotionNow();
+                if (now <= _visualOnlyWeaponAnimUntilTicks) return;
+                // Custom heads can stay unchanged through non-loop body animations.
+                if (_headRefreshDue != 0 && now >= _headRefreshDue && _lastHeadAnimSent != null)
+                {
+                    net.SendHeadAnim(_lastHeadAnimSent);
+                    _headRefreshDue = now + 300 * Stopwatch.Frequency / 1000;
+                    AnimCounters.Resends.Add();
+                }
+                if (_advertiseHeroLoop)
+                {
+                    _advertiseHeroLoop = false;
+                    if (me?.spr?.groupName?.ToString() is { } current && CanReaffirmHeroAnim(current))
+                    {
+                        SendHeroAnim(current, null, null);
+                        AnimCounters.Resends.Add();
+                    }
+                    return;
+                }
+                if (_animRefreshDue == 0 || now < _animRefreshDue || _lastAnimSent == null) return;
+                if (!string.Equals(me?.spr?.groupName?.ToString(), _lastAnimSent, StringComparison.Ordinal)) return;
+                SendHeroAnim(_lastAnimSent, _lastAnimQueueSent, _lastAnimGSent, force: true);
+                AnimCounters.Resends.Add();
+                // Anchor the second deadline to the edge. Never burst to catch up a missed slot.
+                long second = _animRefreshDue + 33 * Stopwatch.Frequency / 1000;
+                _animRefreshDue = _firstAnimRefresh && now < second ? second : now + 300 * Stopwatch.Frequency / 1000;
+                _firstAnimRefresh = false;
+            }
+            catch (Exception ex) { LogVisualSyncFailureOnce("animation", ex); }
+        }
+
         private void SendHeroAnim(string anim, int? queueAnim, bool? g, bool force = false)
         {
             if (_netRole == NetRole.None) return;
             var net = _net;
             if (net == null || string.IsNullOrWhiteSpace(anim)) return;
+            if (!force) CheckAnimScope(net);
             if (!force &&
                 string.Equals(_lastAnimSent, anim, StringComparison.Ordinal) &&
                 _lastAnimQueueSent == queueAnim &&
                 _lastAnimGSent == g)
+            {
+                AnimCounters.DedupSkips.Add();
                 return;
+            }
 
             net.SendAnim(anim, queueAnim, g);
+            if (force) return;
+            _advertiseHeroLoop = false;
             _lastAnimSent = anim;
             _lastAnimQueueSent = queueAnim;
             _lastAnimGSent = g;
+            _firstAnimRefresh = CanReaffirmHeroAnim(anim) &&
+                net.ReadTransportSnapshot().Kind == Network.NetTransportKind.Steam;
+            _animRefreshDue = _firstAnimRefresh ? net.MotionNow() + 33 * Stopwatch.Frequency / 1000 : 0;
         }
 
 
@@ -1868,7 +2515,16 @@ namespace DeadCellsMultiplayerMod
             if (_netRole == NetRole.None) return;
             var net = _net;
             if (net == null || string.IsNullOrWhiteSpace(anim)) return;
+            CheckAnimScope(net);
+            if (string.Equals(_lastHeadAnimSent, anim, StringComparison.Ordinal))
+            {
+                AnimCounters.DedupSkips.Add();
+                return;
+            }
             net.SendHeadAnim(anim);
+            _lastHeadAnimSent = anim;
+            _headRefreshDue = net.ReadTransportSnapshot().Kind == Network.NetTransportKind.Steam
+                ? net.MotionNow() + 300 * Stopwatch.Frequency / 1000 : 0;
         }
 
         private void SendEquippedWeapons(Inventory inv)
@@ -1925,8 +2581,10 @@ namespace DeadCellsMultiplayerMod
             if (inv == null || item == null) return -1;
             var id = item.permanentId;
             var w0 = inv.getEquippedWeaponOn(0);
-            if (w0 != null && w0.permanentId == id) return 0;
             var w1 = inv.getEquippedWeaponOn(1);
+            // Every weapon that a run starts with has the number -1.
+            if (w1 != null && w1.HashlinkPointer == item.HashlinkPointer) return 1;
+            if (w0 != null && w0.permanentId == id) return 0;
             if (w1 != null && w1.permanentId == id) return 1;
             return item.posID;
         }
@@ -1944,6 +2602,11 @@ namespace DeadCellsMultiplayerMod
 
             try
             {
+                if (_net is not { } net || !TryGetClientIndex(net.id, remoteId, out var index))
+                    return false;
+                if (clients[index] == null)
+                    return arrivalCombat[index].Store(net, new(remoteId, kindId, slot, permanentId, ammo));
+
                 ApplyRemoteWeaponUpdate(remoteId, kindId, slot, permanentId, ammo);
                 return true;
             }
@@ -1977,9 +2640,12 @@ namespace DeadCellsMultiplayerMod
             if (cleaned.Length == 0 || cleaned.Length > 160) return;
 
             var inv = client.inventory;
-            var existing = permanentId != 0 ? inv.getByPermanentId(permanentId) : null;
+            // An item can keep its number and change its kind (Club, ClubBroken).
+            int number = permanentId != 0 ? Ghost.KingWeaponSupport.AvatarItemNumber(permanentId) : 0;
+            var existing = number != 0 ? inv.getByPermanentId(number) : null;
+            if (!IsWeaponKindMatch(existing, cleaned)) existing = null;
             var currentSlotItem = slot >= 0 ? inv.getEquippedWeaponOn(slot) : null;
-            if (slot >= 0 && IsRemoteWeaponStateMatch(currentSlotItem, cleaned, permanentId, ammo))
+            if (slot >= 0 && IsRemoteWeaponStateMatch(currentSlotItem, cleaned, number, ammo))
                 return;
 
             if(existing == null && permanentId == 0)
@@ -2003,8 +2669,9 @@ namespace DeadCellsMultiplayerMod
             if (existing == null)
             {
                 var newItem = new InventItem(new InventItemKind.Weapon(cleaned.AsHaxeString()));
-                if (permanentId != 0)
-                    newItem.permanentId = permanentId;
+                // The constructor takes a number from this seat's own counter. The partner's counter runs level with
+                // it, so his next weapon could carry that number and this item would stand in for it.
+                newItem.permanentId = number != 0 ? number : -3 - slot;
                 if (slot >= 0)
                     newItem.posID = slot;
                 _inventorySyncGuard = true;
@@ -2109,6 +2776,13 @@ namespace DeadCellsMultiplayerMod
 
         private void ClearCoopGhostRuntimeRefs()
         {
+            _net?.ClearEntryWeapons();
+            Array.Clear(arrivalCombat);
+            _localTeleport = default;
+            s_entryTiming?.Write();
+            ResetHeroAnim();
+            ResetHeroHeadAnim();
+            _animNet = null;
             var ghost = _ghost;
             _ghost = null!;
             _ghostOwnerHero = null;
@@ -2154,13 +2828,21 @@ namespace DeadCellsMultiplayerMod
             {
                 var activeRemoteIds = new HashSet<int>();
                 try { _net?.CopyRemoteUserIdsTo(activeRemoteIds, includePrimary: true); } catch { }
+                _net?.ClearEntryWeapons(activeRemoteIds);
+                // Finish snapshots the remaining slots after the guard releases.
+                if (activeRemoteIds.Count == 0)
+                    s_entryTiming?.Write();
 
                 for (int i = 0; i < clientIds.Length; i++)
                 {
+                    // A first pose may not have populated clientIds yet.
+                    if (!activeRemoteIds.Contains(arrivalCombat[i].Latest.Id))
+                        arrivalCombat[i] = default;
                     var remoteId = clientIds[i];
                     if (remoteId <= 0 || activeRemoteIds.Contains(remoteId))
                         continue;
 
+                    s_entryTiming?.Departed(i);
                     try
                     {
                         // Phase 17: this client is gone from the network session. Purge its mob
@@ -2255,6 +2937,10 @@ namespace DeadCellsMultiplayerMod
 
         private void ResetNetworkState()
         {
+            _net?.ClearEntryWeapons();
+            Array.Clear(arrivalCombat);
+            _localTeleport = default;
+            s_entryTiming?.Write();
             SetClientLevelReadAheadHooks(false);
             GameDataSync.ResetTransientNetworkState();
             global::DeadCellsMultiplayerMod.AdvancedCoop.CoopAdvancedHardening.ResetSessionState();

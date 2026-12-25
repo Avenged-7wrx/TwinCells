@@ -41,7 +41,7 @@ internal static partial class DualSenseLiveCases
             PartnerFlow(sc, hd);
             sc.True(ModEntry.LocalView == null && ModEntry.LocalDownEdge == null &&
                 ModEntry.LocalCorpse == null && LootGateway.Observer == null &&
-                InteractionSync.LocalLiftRequested == null, "detach retires local observers");
+                InteractionSync.LocalLiftRequested == null && InteractionSync.LocalLiftCancelled == null, "detach retires local observers");
         }
     }
     private static void PartnerFlow(Sc sc,bool hd)

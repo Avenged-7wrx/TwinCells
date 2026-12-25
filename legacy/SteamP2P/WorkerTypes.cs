@@ -14,7 +14,7 @@ namespace DeadCellsMultiplayerMod
     // Local pipe only. One delta per reporting interval or ordered fence.
     internal sealed class WorkerTraffic
     {
-        public long SentLines, SentBytes, ReceivedLines, ReceivedBytes;
+        public long SentLines, SentPackets, SentBytes, ReceivedLines, ReceivedBytes;
     }
 
     internal sealed class WorkerEvent
@@ -42,6 +42,7 @@ namespace DeadCellsMultiplayerMod
         public const string SetRichPresence = "setRichPresence";
         public const string ClearRichPresence = "clearRichPresence";
         public const string Stop = "stop";
+        public const string JoinLobby = "joinLobby";
     }
 
     internal static class WorkerEventTypes
@@ -54,6 +55,7 @@ namespace DeadCellsMultiplayerMod
         public const string Packet = "packet";
         public const string PeerClosed = "peerClosed";
         public const string SessionFail = "sessionFail";
+        public const string LobbyLost = "lobbyLost";
         public const string Warning = "warn";
         public const string Error = "error";
     }

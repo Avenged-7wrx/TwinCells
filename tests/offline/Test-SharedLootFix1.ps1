@@ -49,7 +49,7 @@ if ($PickupReview) {
     $trees.Add([Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree]::ParseText([IO.File]::ReadAllText($file),$null,$file))
 }
 if ($TransactionLibrary) {
-    foreach ($name in 'SharedLootTransactions.cs','SharedLootWallet.cs','SharedLootDeparture.cs') {
+    foreach ($name in 'SharedLootTransactions.cs','SharedLootWallet.cs','SharedLootDeparture.cs','SharedLootAlone.cs','SharedLootRooms.cs','SharedLootQuit.cs','SharedLootMoney.cs','SharedLootScene.cs','PairFloorItems.cs') {
         $file=Join-Path $Repo "tests/offline/fixtures/$name"
         $trees.Add([Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree]::ParseText([IO.File]::ReadAllText($file),$null,$file))
     }

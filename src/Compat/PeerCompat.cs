@@ -32,6 +32,8 @@ namespace TwinCells.Compat
         Unknown = 4,
         /// <summary>A Steam lobby of Alpha2 or the original mod (no tc_proto; the two look the same there).</summary>
         LegacyLobby = 5,
+        /// <summary>A peer of this protocol whose co-op core (part 19) is switched off or did not start.</summary>
+        CoreUnavailable = 6,
     }
 
     public enum LobbyVerdict
@@ -52,6 +54,11 @@ namespace TwinCells.Compat
     {
         public const string Alpha2Token = "+TwinCells-Alpha2";
         public const string Alpha2CapMarker = "[dccoop-cap2]";
+
+        // A host without its wire core sends the lobby cap's reject form in place of WELCOME: protocol 0 and the reason
+        // in the build field. Plain ASCII without '|' or '+', because the validators split on both.
+        public const string CoreMarker = "[tc-core-off]";
+        public const string CoreReason = "CO-OP CORE OFF ON HOST " + CoreMarker;
 
         // Steam lobby keys. dccm_* are the legacy keys (still written, project plan section 3); tc_* are ours.
         public const string LobbyMarkerKey = "dccm_mod";
@@ -99,6 +106,9 @@ namespace TwinCells.Compat
                     : PeerKind.OtherTwinCellsBuild;
             }
 
+            if (remoteProtocol == 0 && build.StartsWith(CoreReason, StringComparison.Ordinal))
+                return PeerKind.CoreUnavailable;
+
             // The Alpha2 CoopLobby "lobby is full" reject (protocol 0, CAP marker) also comes from an Alpha2 host.
             if (HasAlpha2Token(build) || (remoteProtocol == 0 && build.IndexOf(Alpha2CapMarker, StringComparison.Ordinal) >= 0))
                 return PeerKind.Alpha2;
@@ -123,6 +133,18 @@ namespace TwinCells.Compat
             if (!int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var protocol))
                 return PeerKind.Unknown;
             return Classify(protocol, parts[2]);
+        }
+
+        /// <summary>
+        /// The reject for a guest of a host without its wire core, built from that host's own WELCOME. A capability suffix
+        /// stays, so the guest's base validator reports protocol 0 and the reason. Without part 19 there is none, and the
+        /// guest's capability check reports the same two.
+        /// </summary>
+        public static string CoreRejectLine(string welcome)
+        {
+            var build = welcome.TrimEnd('\r', '\n').Split('|') is [_, _, var field] ? field : string.Empty;
+            var suffix = build.IndexOf('+');
+            return "WELCOME|0|" + CoreReason + (suffix < 0 ? string.Empty : build.Substring(suffix)) + "\n";
         }
 
         /// <summary>Longest WELCOME line kept for the refusal backstop (<see cref="IsRecordableWelcome"/>).</summary>
@@ -285,7 +307,27 @@ namespace TwinCells.Compat
         public const string TitleRu = "Другая версия Twin Cells";
         public const string TitleEn = "Different Twin Cells version";
 
-        public static string Title(PeerKind kind, bool russian) => russian ? TitleRu : TitleEn;
+        public const string CoreTitleRu = "Совместная игра недоступна";
+        public const string CoreTitleEn = "Co-op is unavailable";
+        public const string PeerCoreRu = "У другого игрока выключено или не запустилось ядро совместной игры. Ему нужно перезапустить игру и проверить журнал.";
+        public const string PeerCoreEn = "The other player's co-op core is off or did not start. They need to restart the game and check the log.";
+
+        // A switch stays set across a restart, so the text has to ask for more than one.
+        public static string LocalCoreBody(bool russian, bool switchedOff) => switchedOff
+            ? (russian
+                ? "В этой игре выключено ядро совместной игры. Уберите этот параметр и перезапустите игру."
+                : "The co-op core of this game is switched off. Remove that setting and restart the game.")
+            : russian
+                ? "В этой игре не запустилось ядро совместной игры. Перезапустите игру."
+                : "The co-op core of this game did not start. Restart the game.";
+
+        public static string CoreNotStarted(bool russian) => russian
+            ? "часть синхронизации не запустилась, подробности в журнале"
+            : "the synchronization part did not start, see the log";
+
+        public static string Title(PeerKind kind, bool russian) => kind == PeerKind.CoreUnavailable
+            ? (russian ? CoreTitleRu : CoreTitleEn)
+            : russian ? TitleRu : TitleEn;
 
         /// <summary>The refusal body text for the menu popup, the host notice and the Steam join popup.</summary>
         public static string Body(PeerKind kind, bool russian)
@@ -298,6 +340,8 @@ namespace TwinCells.Compat
                     return russian ? LegacyPeerRu : LegacyPeerEn;
                 case PeerKind.OtherTwinCellsBuild:
                     return russian ? OtherBuildRu : OtherBuildEn;
+                case PeerKind.CoreUnavailable:
+                    return russian ? PeerCoreRu : PeerCoreEn;
 
                 default:
                     return russian ? UnknownPeerRu : UnknownPeerEn;
@@ -314,6 +358,7 @@ namespace TwinCells.Compat
                 case PeerKind.Alpha2: return "alpha2";
                 case PeerKind.OriginalMod: return "original-mod";
                 case PeerKind.LegacyLobby: return "alpha2-or-original-mod-lobby";
+                case PeerKind.CoreUnavailable: return "core-unavailable";
 
                 default: return "unknown";
             }

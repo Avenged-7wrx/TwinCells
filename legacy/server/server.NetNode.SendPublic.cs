@@ -1,5 +1,9 @@
 using DeadCellsMultiplayerMod.Interaction;
 using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Text.Json;
+using TwinCells.Modes.SharedLoot;
 using DeadCellsMultiplayerMod;
 using DeadCellsMultiplayerMod.Mobs.MobsSynchronization;
 using DeadCellsMultiplayerMod.Network;
@@ -51,19 +55,22 @@ public sealed partial class NetNode
         var line = $"{RunLaunchWireCodec.CommitTag}|{payload}";
         if (_role == NetRole.Host)
         {
+            // A renewal inside User.newGame replaces a reservation for the same live prison run.
+            var playing = descriptor.BossRush ? RunLaunchCoordinator.GetPlayingRunSequence() : 0;
             Task sent;
             lock (_hostCacheSync)
             {
                 if (!PairWorldOpen) return;
                 var sequenceChanged = !_cachedHostRunLaunchSequence.HasValue ||
                                       _cachedHostRunLaunchSequence.Value != descriptor.Sequence;
-                if (sequenceChanged)
+                if (sequenceChanged && (playing == 0 || playing != _displacedHostRun.Sequence))
                     _displacedHostRun = (_cachedHostRunLaunchSequence ?? 0, _cachedHostRunCommitPayload, _cachedHostRunExecutePayload,
                         _cachedHostRunReadyPayload, _cachedHostSeed, _cachedHostRunSeedSequence, _cachedHostLaunchKind);
                 _cachedHostRunCommitPayload = payload;
                 FenceStoryLaunch(descriptor);
                 if (sequenceChanged)
                 {
+                    _lateLevelPairs = null;
                     if (!TwinCells.Pairs.PairMode.Enabled && descriptor.LaunchKind == RunLaunchDescriptor.NewGameKind)
                         ClearHostRoomAuthorityLocked();
                     _cachedHostRunExecutePayload = null;
@@ -241,6 +248,7 @@ public sealed partial class NetNode
                 return;
             }
 
+            _lateLevelPairs = null;
             _cachedHostRunCommitPayload = null;
             _cachedHostRunExecutePayload = null;
             _cachedHostRunReadyPayload = null;
@@ -410,6 +418,9 @@ public sealed partial class NetNode
         _ = SendLineSafe(line);
     }
 
+    // What this host has told the partner of this link. Null for one who has just joined, also if the same process has told another.
+    internal int? HostBossRune { get { lock (_hostCacheSync) return _cachedHostBossRune; } }
+
     public void SendBossRune(int bossRune)
     {
         if (_role == NetRole.Host)
@@ -468,7 +479,9 @@ public sealed partial class NetNode
             ? _hostSeedInsertions ??= new(StringComparer.Ordinal)
             : _hostGraphInsertions ??= new(StringComparer.Ordinal);
         insertions.TryAdd(written, ++_nextHostLevelInsertion);
-        while (cache.Count > MaxCachedHostLevelPayloads)
+        // A new seed retires the old graph but keeps its insertion slot for the
+        // replacement. Bound the slots too, even if generation never finishes.
+        while (insertions.Count > MaxCachedHostLevelPayloads)
         {
             string? oldest = null;
             long first = long.MaxValue;
@@ -482,6 +495,7 @@ public sealed partial class NetNode
             if (oldest == null)
                 break;
             cache.Remove(oldest);
+            if (cache == _cachedHostLevelGraphsByLevelId) _hostGraphVersions?.Remove(oldest);
             insertions.Remove(oldest);
         }
     }
@@ -511,6 +525,7 @@ public sealed partial class NetNode
                     restart.ReplaySeed = payload;
                     _cachedRestartSeedIsCurrent = true;
                     restart.SeedSequence = sequence;
+                    HostRestartLevelSeed = seed;
                     restart.Seed = RestartWire.Seed(restart.Generation, sequence, seed);
                     boundary = restart;
                 }
@@ -524,9 +539,20 @@ public sealed partial class NetNode
                         _ = PublishHostWorldLocked("LSEED|" + payload + "\n", includeReplay: false);
                         return;
                     }
+                    // A retry or a reconnect between hooks must never see the new
+                    // seed alongside the previous visit's graph.
+                    _cachedHostLevelGraphsByLevelId.Remove(safeId);
                     _cachedHostLevelSeedsByLevelId[safeId] = payload;
                     TrimHostLevelPayloadCacheLocked(_cachedHostLevelSeedsByLevelId, safeId);
                     PublishHostWorldLocked("LSEED|" + payload + "\n");
+                    if (_hostGraphVersions != null && _hostGraphVersions.TryGetValue(safeId, out var version) &&
+                        version.Early != null)
+                    {
+                        _hostGraphVersions[safeId] = (version.Sequence, null);
+                        _cachedHostLevelGraphsByLevelId[safeId] = version.Early;
+                        PublishHostWorldLocked("LGRAPH|" + version.Early + "\n");
+                    }
+                    PublishRequestedPairLocked(safeId, seedArrived: true);
                     return;
                 }
             }
@@ -568,6 +594,9 @@ public sealed partial class NetNode
 
     // TickMenu owns this wait. A replaced connection never inherits the previous launch.
     internal GameDataSync.LevelPairWait? InitialLevelWait;
+
+    internal (int Run, long Admission, long Restart) LevelPairScope =>
+        (Volatile.Read(ref _framedRunSequence), Volatile.Read(ref _pairAdmissionGeneration), PairedPositionGeneration);
 
     public void RequestLevelSeed(string levelId)
     {
@@ -626,12 +655,55 @@ public sealed partial class NetNode
             }
             var cache = seed ? _cachedHostLevelSeedsByLevelId : _cachedHostLevelGraphsByLevelId;
             if (cache.TryGetValue(levelId, out var payload))
+            {
                 _ = QueuePeerWriteLocked(peer, (seed ? "LSEED|" : "LGRAPH|") + payload + "\n");
+                return;
+            }
+
+            // RestartWire has its own tagged boundary and publishes both ordinary
+            // components together after it. Never replay a pinned seed here.
+            if (restart != null && levelId == RestartWire.Level) return;
+            var requests = (_lateLevelPairs ??= new()).GetOrCreateValue(peer);
+            if (requests.Count >= MaxCachedHostLevelPayloads && !requests.ContainsKey(levelId))
+                requests.RemoveAt(0);
+            requests[levelId] = (_cachedHostRunLaunchSequence, Volatile.Read(ref _pairAdmissionGeneration),
+                _cachedHostLevelSeedsByLevelId.GetValueOrDefault(levelId));
+        }
+    }
+
+    // Under _hostCacheSync. A recycled slot has a different weak key. Never hold a
+    // disconnected peer, copy a graph or create one continuation per retry.
+    private ConditionalWeakTable<object, OrderedDictionary<string, (int? Run, long Admission, string? Seed)>>? _lateLevelPairs;
+    private Dictionary<string, (long Sequence, string? Early)>? _hostGraphVersions;
+
+    private void PublishRequestedPairLocked(string level, bool seedArrived)
+    {
+        if (_lateLevelPairs == null || !_cachedHostLevelSeedsByLevelId.TryGetValue(level, out var seed)) return;
+        var graph = _cachedHostLevelGraphsByLevelId.GetValueOrDefault(level);
+        foreach (var peer in _worldReplayed)
+        {
+            if (!_lateLevelPairs.TryGetValue(peer, out var requests) ||
+                !requests.TryGetValue(level, out var request, out var index)) continue;
+            bool current = !_replayingWorld.ContainsKey(peer) && request.Run == _cachedHostRunLaunchSequence &&
+                request.Admission == Volatile.Read(ref _pairAdmissionGeneration) &&
+                (request.Seed == null || request.Seed == seed);
+            if (current && graph == null)
+            {
+                // Bind the first seed in place. Neither a retry nor this bind renews the FIFO slot.
+                requests.SetAt(index, (request.Run, request.Admission, seed));
+                continue;
+            }
+            requests.RemoveAt(index);
+            // Prepend the exact seed to the imminent graph on this peer's FIFO.
+            // A graph-first publication already queued both halves together.
+            if (current && !seedArrived) _ = QueuePeerWriteLocked(peer, "LSEED|" + seed + "\n");
         }
     }
 
     private void ClearHostLevelPayloadsLocked()
     {
+        _lateLevelPairs = null;
+        _hostGraphVersions?.Clear();
         _cachedHostLevelSeedsByLevelId.Clear();
         _cachedHostLevelGraphsByLevelId.Clear();
         _hostSeedInsertions?.Clear();
@@ -652,12 +724,36 @@ public sealed partial class NetNode
 
     public void SendLevelGraph(string levelId, string json) => SendLevelGraph(levelId, json, 0, null);
 
+    // Only the two-argument compatibility sender lacks the graph sequence.
+    // Never parse the native generator's serialized graph a second time.
+    private static bool TryReadGraphVersion(string level, string json, out long sequence, out bool embedded)
+    {
+        sequence = 0;
+        embedded = false;
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("LevelId", out var id) ||
+                id.ValueKind != JsonValueKind.String || id.GetString() != level) return false;
+            if (root.TryGetProperty("Seq", out var seq) &&
+                (seq.ValueKind != JsonValueKind.Number || !seq.TryGetInt64(out sequence))) return false;
+            embedded = root.TryGetProperty("GenerationSeed", out var seed) && seed.ValueKind == JsonValueKind.Object;
+            return true;
+        }
+        catch (JsonException) { return false; }
+    }
+
     internal void SendLevelGraph(string levelId, string json, long sequence, double? postRand)
     {
         HostRestart? boundary = null;
         var safeId = (levelId ?? string.Empty).Replace("|", "/").Replace("\r", string.Empty).Replace("\n", string.Empty);
         if (!string.IsNullOrWhiteSpace(json) && !string.IsNullOrWhiteSpace(safeId))
         {
+            long graphSequence = sequence;
+            bool embedded = false;
+            if (_role == NetRole.Host && sequence == 0 &&
+                !TryReadGraphVersion(safeId, json, out graphSequence, out embedded)) return;
             lock (_hostCacheSync)
             {
                 if (!PairWorldOpen) return;
@@ -694,10 +790,33 @@ public sealed partial class NetNode
                         restart.NextOrdinarySeed = null;
                         _cachedRestartSeedIsCurrent = _cachedRestartGraphIsCurrent = false;
                     }
+                    else if (_role == NetRole.Host)
+                    {
+                        var versions = _hostGraphVersions ??= new(StringComparer.Ordinal);
+                        var prior = versions.GetValueOrDefault(safeId);
+                        bool cached = _cachedHostLevelGraphsByLevelId.ContainsKey(safeId);
+                        if (graphSequence < prior.Sequence ||
+                            (graphSequence == prior.Sequence && prior.Sequence > 0 && !cached)) return;
+
+                        // A same-sequence refresh keeps the current seed. A new
+                        // graph-first visit must not expose G2 beside S1, even to
+                        // a snapshot reader. Hold the orphan in its bounded slot.
+                        if (sequence == 0 && cached && graphSequence > prior.Sequence)
+                            _cachedHostLevelSeedsByLevelId.Remove(safeId);
+                        if (sequence == 0 && !embedded && !_cachedHostLevelSeedsByLevelId.ContainsKey(safeId))
+                        {
+                            versions[safeId] = (graphSequence, json);
+                            _cachedHostLevelGraphsByLevelId.Remove(safeId);
+                            TrimHostLevelPayloadCacheLocked(_cachedHostLevelGraphsByLevelId, safeId);
+                            return;
+                        }
+                        versions[safeId] = (graphSequence, null);
+                    }
                     _cachedHostLevelGraphsByLevelId[safeId] = json;
                     TrimHostLevelPayloadCacheLocked(_cachedHostLevelGraphsByLevelId, safeId);
                     if (_role == NetRole.Host)
                     {
+                        PublishRequestedPairLocked(safeId, seedArrived: false);
                         PublishHostWorldLocked("LGRAPH|" + json + "\n");
                         return;
                     }
@@ -839,6 +958,7 @@ public sealed partial class NetNode
             return;
         }
 
+        FlushMobHits();
         var safe = levelId.Replace("|", "/").Replace("\r", string.Empty).Replace("\n", string.Empty);
         long world = PairedPositionGeneration;
         if (world < 0)
@@ -885,6 +1005,8 @@ public sealed partial class NetNode
             lock (_clientsLock)
             {
                 if (_disposed || _finalControlWrite != null) return;
+                // This record goes straight to the bridge, past the lines still waiting for the frame tail.
+                if (_batchSends && _steamBridge != null) FlushFrame(NetTrafficDiagnostics.FlushReason.Bypass);
                 if (_steamBridge is { } bridge)
                     _finalControlWrite = _role == NetRole.Client && !Volatile.Read(ref _hasRemote)
                         ? Task.CompletedTask : SendFinalSteamControl(bridge, line);
@@ -912,14 +1034,16 @@ public sealed partial class NetNode
         }
         else
             receipts = new[] { SendFinal(bridge, _steamHostId.m_SteamID, SteamP2PChannelClientToHost, packet) };
+        _finalLinger = receipts.Length != 0;
         return AwaitFinalSteamWrites(receipts, _log, line);
     }
 
     private static Task<bool> SendFinal(ISteamP2PBridge bridge, ulong peer, int channel, byte[] packet)
     {
         var write = bridge.SendTrackedAsync(peer, Steamworks.EP2PSend.k_EP2PSendReliable, channel, packet);
+        // RetireTransport decides how long to wait. Closing the bridge ends a receipt that is still open.
         return bridge is SteamP2PWorkerBridge worker
-            ? ConfirmFinalWrite(write, worker.ConfirmWritesAsync(peer, FinalDrainMs)) : write;
+            ? ConfirmFinalWrite(write, worker.ConfirmWritesAsync(peer, Timeout.Infinite)) : write;
     }
 
     private static async Task AwaitFinalSteamWrites(Task<bool>[] receipts, Serilog.ILogger log, string line)
@@ -1000,6 +1124,7 @@ public sealed partial class NetNode
         var safe = (kind ?? string.Empty).Replace("|", "/").Replace("\r", string.Empty).Replace("\n", string.Empty);
         if (safe.Length == 0) return;
 
+        FlushMobHits();
         var idPart = ID > 0 ? $"{ID}|" : string.Empty;
         var actionToken = AttackActionToToken(action);
         if (ammo.HasValue)
@@ -1098,6 +1223,7 @@ public sealed partial class NetNode
 
     public void SendMobStates(IReadOnlyList<MobStateSnapshot> states)
     {
+        using var stateTimer = DeadCellsMultiplayerMod.Tools.FrameCounters.MeasureStates();
         if (_role != NetRole.Host && _role != NetRole.Client)
             return;
         if (!HasAnyConnection())
@@ -1105,25 +1231,23 @@ public sealed partial class NetNode
         if (states == null || states.Count == 0)
             return;
 
-        // Prefer binary MOBSTATE2; text MOBSTATE only when disabled via DCCM_MOB_WIRE_TEXT=1
-        // or when binary encoding fails.
-        if (MobWireBinary.UseBinaryWire &&
-            MobWireBinary.TryBuildMobStatesBinary(states, out var bin) &&
-            bin != null)
-        {
-            var line = "MOBSTATE2|" + Convert.ToBase64String(bin) + "\n";
-            MobSyncTrace.RecordWireSend("state", states.Count, line.Length);
-            _ = SendLineSafe(line);
-            return;
-        }
+        FlushMobHits();
+        // All producers share StateBatchBudget. Never silently turn a failed
+        // reliable repair into text or let HostScope commit its staged baseline.
+        for (int i = 0; i < states.Count; i++)
+            if (MobWireBinary.IsGuestAffect(states[i]) != (_role == NetRole.Client))
+                throw new InvalidOperationException("Invalid MOBSTATE2 direction.");
+        if (!MobWireBinary.TryBuildMobStatesLine(states, out var line) || line == null)
+            throw new InvalidOperationException("Invalid or oversized MOBSTATE2 batch.");
 
-        var textLine = MobWireCodec.BuildMobStatesLine(states);
-        MobSyncTrace.RecordWireSend("state", states.Count, textLine.Length);
-        _ = SendLineSafe(textLine);
+        MobCounters.RecordState(line.Length); // ASCII including LF, before envelope and fan-out
+        MobSyncTrace.RecordWireSend("state", states.Count, line.Length);
+        _ = SendLineSafe(line);
     }
 
     public void SendMobMoves(IReadOnlyList<MobMoveSnapshot> moves)
     {
+        using var moveTimer = DeadCellsMultiplayerMod.Tools.FrameCounters.MeasureMoves();
         if (_role != NetRole.Host)
             return;
         if (!HasAnyConnection())
@@ -1131,7 +1255,14 @@ public sealed partial class NetNode
         if (moves == null || moves.Count == 0)
             return;
 
-        var line = MobWireCodec.BuildMobMovesLine(moves);
+        // No ticket covers these rows before their world is published.
+        int floor = MobFloor(moves[0].Generation);
+        if (floor <= 0)
+            return;
+        if (!MobMoveBinary.TryBuildMovesLine(moves, floor, out var line) || line == null)
+            throw new InvalidOperationException("Invalid or oversized MOBMOVE2 batch.");
+
+        MobCounters.RecordMove(moves.Count, line);
         MobSyncTrace.RecordWireSend("move", moves.Count, line.Length);
         _ = SendLineSafe(line);
     }
@@ -1145,6 +1276,7 @@ public sealed partial class NetNode
         if (mobIndex < 0 || string.IsNullOrWhiteSpace(skillId))
             return;
 
+        FlushMobHits();
         var attack = new MobAttack(mobIndex, skillId, requiresTargetInArea, data, x, y, targetUserId, dir, generation: generation);
         var line = MobWireCodec.BuildMobAttackLine(attack);
         _ = SendLineSafe(line);
@@ -1160,24 +1292,16 @@ public sealed partial class NetNode
         if (updates == null || updates.Count == 0)
             return;
 
+        if (updates.Count == 1 && updates[0].Events is HitEvent)
+        {
+            SendCombatRow(updates[0]);
+            return;
+        }
+        FlushMobHits(); // A skill or other event must not overtake damage.
         var line = MobWireCodec.BuildMobEventsLine(updates);
         _ = SendLineSafe(line);
     }
 
-    public void SendMobHit(int mobIndex, int hp, double x, double y, int generation = 0)
-    {
-        if (_role != NetRole.Client)
-            return;
-        if (!HasAnyConnection())
-            return;
-        if (ID <= 0)
-            return;
-
-        var payload = string.Create(
-            CultureInfo.InvariantCulture,
-            $"MOBHIT|{ID}|{mobIndex}|{hp}|{x}|{y}|{generation}");
-        SendRaw(payload);
-    }
 
     public void SendMobDie(int mobIndex, double x, double y, int generation = 0, string type = "")
     {
@@ -1188,8 +1312,11 @@ public sealed partial class NetNode
         if (ID <= 0)
             return;
 
+        FlushMobHits();
         var line = MobWireCodec.BuildMobDieLine(new MobDie(ID, mobIndex, x, y, generation, type,
             DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization.StoryFinisher(mobIndex, generation)));
+        var kill = _role == NetRole.Host ? MobCounters.TakeDeath(mobIndex, generation) : 0;
+        MobCounters.RecordDeath(kill, System.Diagnostics.Stopwatch.GetTimestamp());
         _ = SendLineSafe(line);
     }
 
@@ -1205,6 +1332,7 @@ public sealed partial class NetNode
         if (entries == null || entries.Count == 0)
             return;
 
+        FlushMobHits();
         var line = MobWireCodec.BuildMobRegistryLine(generation, entries);
         _ = SendLineSafe(line);
     }
@@ -1316,6 +1444,7 @@ public sealed partial class NetNode
         if (sequence <= 0)
             return;
 
+        FlushMobHits();
         var commit = new ExitTransitionCommit(sequence, doorCx, doorCy, fromLevelId, destinationLevelId)
             { Branch = branch };
         _ = SendLineSafe(BuildExitCommitLine(commit));
@@ -1568,6 +1697,223 @@ public sealed partial class NetNode
             return;
 
         if (_role != NetRole.Host) SendRaw($"RUNEPROG|{safe}");
+    }
+
+    // The damage hook and the mob frame run on the game thread. Snapshot borrowed
+    // events here, before either thread-local single-entry buffer is used again.
+    private HitBatch? _mobHits;
+
+    // One strike of a guest or one verdict of the host (docs/protocol-113.md, B56).
+    internal sealed class HitEvent : IReadOnlyList<string>
+    {
+        [ThreadStatic] private static HitEvent? current;
+        private StrikeTerms terms;
+        private uint seq;
+        private int actor, life;
+        private HitOutcome outcome;
+        private ulong time;
+
+        internal static HitEvent Strike(uint seq, in StrikeTerms terms)
+        {
+            var hit = current ??= new HitEvent();
+            hit.actor = 0;
+            hit.seq = seq;
+            hit.terms = terms;
+            return hit;
+        }
+
+        internal static HitEvent Verdict(int actor, uint seq, HitOutcome outcome, int damage, byte kind, int life, ulong time)
+        {
+            var hit = current ??= new HitEvent();
+            hit.actor = actor;
+            hit.seq = seq;
+            hit.outcome = outcome;
+            hit.terms = new(damage, 0, kind, 0, 0);
+            hit.life = life;
+            hit.time = time;
+            return hit;
+        }
+
+        internal void AppendTo(StringBuilder line)
+        {
+            var t = terms;
+            if (actor == 0)
+            {
+                line.Append("hit2");
+                Field(line, seq); Field(line, t.Dmg); Field(line, t.Tags); Field(line, t.Kind); Field(line, t.Breach);
+                line.Append('|').Append(t.Source ?? "-");
+                Field(line, t.Kx); Field(line, t.Ky); Field(line, t.Stun); Field(line, t.Freeze); Field(line, t.Root); Field(line, t.Stone);
+                return;
+            }
+            line.Append("hitres");
+            Field(line, actor); Field(line, seq);
+            if (outcome == HitOutcome.Hit)
+            {
+                line.Append("|hit");
+                Field(line, t.Dmg); Field(line, t.Kind); Field(line, life);
+            }
+            else line.Append(outcome == HitOutcome.Gone ? "|gone|0|0|-" : "|none|0|0|-");
+            Field(line, (long)time);
+        }
+
+        // Write directly to avoid boxing numbers in interpolated builder appends.
+        private static void Field(StringBuilder line, long value)
+        {
+            Span<char> buffer = stackalloc char[24];
+            buffer[0] = '|';
+            value.TryFormat(buffer[1..], out int n, provider: CultureInfo.InvariantCulture);
+            line.Append(buffer[..(n + 1)]);
+        }
+
+        // Only tracing and standalone, unframed senders need the individual string.
+        public int Count => 1;
+        public string this[int index]
+        {
+            get
+            {
+                if (index != 0) throw new ArgumentOutOfRangeException(nameof(index));
+                var text = new StringBuilder(128); // the longest record has 95
+                AppendTo(text);
+                return text.ToString();
+            }
+        }
+        public IEnumerator<string> GetEnumerator() { yield return this[0]; }
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private sealed class HitBatch(NetNode owner)
+    {
+        internal readonly StringBuilder Line = new(4096);
+        // The world adapter exposes the admitted ticket even with Shared Loot off.
+        internal readonly PairLootWorld Source = new(owner, string.Empty);
+        internal LootWorld World;
+        internal long Admission;
+        // The guest's ticket. A strike keeps the number that this ticket gave it. Zero on a host.
+        internal ulong Ticket;
+        internal int Count;
+        internal int Utf8Extra;
+
+        internal bool Current(NetNode net, in LootWorld world, ulong ticket) =>
+            World == world && Ticket == ticket && Admission == Volatile.Read(ref net._pairAdmissionGeneration);
+
+        // With the address and LF. Each § and every other wide character counts as its UTF-8 bytes.
+        internal int FramedBytes => MobWireBinary.EnvelopeBytes + Line.Length + Utf8Extra + 1;
+
+        internal void Clear()
+        {
+            Line.Clear();
+            Count = Utf8Extra = 0;
+            World = default;
+            Ticket = 0;
+        }
+
+        // Write directly to avoid boxing numbers in interpolated builder appends.
+        private void Integer(int value)
+        {
+            Span<char> buffer = stackalloc char[16];
+            value.TryFormat(buffer, out int n, provider: CultureInfo.InvariantCulture);
+            Line.Append(buffer[..n]);
+        }
+
+        private void Number(double value, ReadOnlySpan<char> format = default)
+        {
+            Span<char> buffer = stackalloc char[32];
+            value.TryFormat(buffer, out int n, format, CultureInfo.InvariantCulture);
+            Line.Append(buffer[..n]);
+        }
+
+        // Match MobWireCodec.BuildMobEventsLine. Never collapse repeated victim IDs.
+        internal void Append(in MobEventUpdate row, HitEvent hit, int typeBytes)
+        {
+            Line.Append(Count == 0 ? "MOBEVENT|" : ";");
+            Integer(row.Index);
+            Line.Append(',');
+            Number(row.X);
+            Line.Append(',');
+            Number(row.Y);
+            Line.Append(',');
+            Integer(row.Dir);
+            Line.Append(',');
+            Integer(row.Generation);
+            Line.Append(',').Append(row.Type).Append('§');
+            hit.AppendTo(Line);
+            Utf8Extra += 1 + typeBytes - row.Type.Length;
+            Count++;
+        }
+    }
+
+    // One strike or verdict. False if this link cannot carry it: the peer would refuse the whole line because of it.
+    internal bool SendCombatRow(in MobEventUpdate row)
+    {
+        if (!HasAnyConnection() || row.Events is not HitEvent hit || row.Index <= 0 || row.Generation <= 0 ||
+            row.Dir is < -1 or > 1 || !IsWireCoord(row.X) || !IsWireCoord(row.Y) ||
+            !CombatRecord.ValidType(row.Type, out int typeBytes)) return false;
+        if (BufferMobHit(row, hit, typeBytes)) return true;
+        // Without the epoch module nothing addresses a line or flushes a batch. Only offline replays run so.
+        if (MobsSynchronization.ClientWireIndex != null) return false;
+        FlushMobHits();
+        _ = SendLineSafe(MobWireCodec.BuildMobEventsLine([row]));
+        return true;
+    }
+
+    private bool BufferMobHit(in MobEventUpdate row, HitEvent hit, int typeBytes)
+    {
+        // Only a published world has a matching frame flush. A stale ID would reject the whole line.
+        var batch = _mobHits ??= new HitBatch(this);
+        ulong ticket = IsHost ? 0 : MobsSynchronization.ClientWireIndex?.Invoke(this) ?? 0;
+        if (!batch.Source.TryRead(out var world) ||
+            row.Generation != world.Ticket.Generation || row.Index < world.Ticket.Floor)
+            return false;
+
+        if (batch.Count != 0 && !batch.Current(this, world, ticket)) batch.Clear();
+        int length = batch.Line.Length, extra = batch.Utf8Extra;
+        batch.Append(row, hit, typeBytes);
+        if (batch.Count > 1 && batch.FramedBytes > CombatRecord.LineBytes)
+        {
+            // This row starts the next line.
+            batch.Line.Length = length;
+            batch.Utf8Extra = extra;
+            batch.Count--;
+            WriteMobHits();
+            batch.Append(row, hit, typeBytes);
+        }
+        if (batch.Count == 1)
+        {
+            batch.World = world;
+            batch.Ticket = ticket;
+            batch.Admission = Volatile.Read(ref _pairAdmissionGeneration);
+        }
+        return true;
+    }
+
+    // The guest's strikes of the old world go with it. Their numbers stay used, because the ticket can go on.
+    internal void DiscardMobHits()
+    {
+        _mobHits?.Clear();
+        if (!IsHost) GuestStrikes.Cut(this);
+    }
+
+    internal void FlushMobHits()
+    {
+        // Every ordered line comes through here, so a strike keeps its place in front of it.
+        if (!IsHost) GuestStrikes.Drain(this);
+        WriteMobHits();
+    }
+
+    private void WriteMobHits()
+    {
+        if (_mobHits is not { Count: > 0 } batch) return;
+        // Never stamp an old frame with a replacement world's ticket, even
+        // when Continue reuses the same generation. Consume before crossing the send boundary.
+        if (!HasAnyConnection() || !batch.Source.TryRead(out var world) ||
+            !batch.Current(this, world, IsHost ? 0 : MobsSynchronization.ClientWireIndex?.Invoke(this) ?? 0))
+        {
+            batch.Clear();
+            return;
+        }
+        var line = batch.Line.Append('\n').ToString();
+        batch.Clear();
+        _ = SendLineSafe(line);
     }
 
     private void SendRaw(string payload)

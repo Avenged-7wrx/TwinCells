@@ -96,7 +96,7 @@ public static class CoopGuideChecks
         {
             "Двое безголовых в одной камере? Охрана такого не переживёт.",
             "Выходы тут с характером: пока не подойдёте оба, никого не выпустят. Лежачего друга прихватят с собой.",
-            "Друг прилёг отдохнуть? Встань над ним и держи R. Фляга отдаст один глоток. Нет глотка, нет и чуда.",
+            "Друг прилёг отдохнуть? Встань над ним и держи кнопку взаимодействия. Фляга отдаст один глоток. Нет глотка, нет и чуда.",
             "Ляжете оба, и всё по новой, с самой первой камеры. Я буду здесь. Я всегда здесь.",
             "Золото теперь общее, так что делите по-честному. Оружие достаётся тому, кто первым схватил.",
             "Добыча у каждого своя. Вынесут тебя через выход без сознания, и золото со свитками останутся тут. Я присмотрю.",
@@ -106,7 +106,7 @@ public static class CoopGuideChecks
         {
             "Two headless ones in one cell? The guards will never live this down.",
             "The exits here are picky: nobody gets out until you are both there. A friend who is down gets dragged along.",
-            "Your friend is taking a nap? Stand over them and hold R. Your flask gives up one sip. No sip, no miracle.",
+            "Your friend is taking a nap? Stand over them and hold the interact button. Your flask gives up one sip. No sip, no miracle.",
             "If you both go down, it all starts over from the very first cell. I will be here. I am always here.",
             "Gold is shared now, so split it fairly. Weapons go to whoever grabs them first.",
             "Your loot is your own. Get carried through an exit while out cold, and your gold and scrolls stay here. I will look after them.",

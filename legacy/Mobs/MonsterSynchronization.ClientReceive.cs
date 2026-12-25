@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using dc;
 using dc.en;
@@ -12,9 +13,104 @@ using ModCore.Events;
 using ModCore.Events.Interfaces.Game;
 using ModCore.Utilities;
 using Serilog;
+using TwinCells.Platform;
 
 namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 {
+    // One observer on the game thread. No per-mob history, no playout delay.
+    // The current guest admission identifies the connection and same-seed world cuts.
+    internal sealed partial class MobPredictionClock
+    {
+        internal static readonly MobPredictionClock Current = new();
+        private NetNode.MobAdmission? admission;
+        private int? generation;
+        private long cut, anchorTick, lastTick, offsetTick;
+        private double anchorFrame, lastFrame, offset;
+        private const int Buckets = 20;
+        private static readonly long BucketTicks = Stopwatch.Frequency / 10;
+        private readonly (long Period, double Minimum)[] minima = new (long, double)[Buckets];
+        private bool seeded;
+
+        internal void Cut(long ticks)
+        {
+            cut = ticks;
+            anchorTick = 0;
+            seeded = false;
+        }
+
+        internal void ObserveWorld(NetNode net, long now)
+        {
+            var current = net.GuestAdmission;
+            if (ReferenceEquals(admission, current)) return;
+            admission = current;
+            Cut(now);
+        }
+
+        internal double Age(long arrival, long tick, double frame, double host, int world, bool paused)
+        {
+            if (generation != world)
+            {
+                if (generation.HasValue) Cut(tick);
+                generation = world;
+            }
+            if (paused || !double.IsFinite(frame) || frame <= 0)
+            {
+                Cut(tick);
+                return 0;
+            }
+            if (arrival <= cut || arrival > tick) return 0;
+            double queue = (tick - arrival) * FtimeUnitsPerSecond / Stopwatch.Frequency;
+            if (!SwitchTable.MobPrediction.HostClock) return queue;
+
+            // Multiple admissions can share a simulation frame. Compare progress
+            // over several steps, not the sub-millisecond spacing of adjacent rows.
+            if (anchorTick != 0)
+            {
+                double expected = (tick - anchorTick) * FtimeUnitsPerSecond / Stopwatch.Frequency;
+                if (tick < lastTick || frame < lastFrame || expected > FtimeUnitsPerSecond ||
+                    (expected >= 3 && System.Math.Abs(frame - anchorFrame - expected) > System.Math.Max(1, expected * 0.25)))
+                {
+                    Cut(tick); // hit-stop, slow motion, stalled or rewound level
+                    return 0;
+                }
+                if (expected >= 3) anchorTick = 0;
+            }
+            if (anchorTick == 0) { anchorTick = tick; anchorFrame = frame; }
+            lastTick = tick;
+            lastFrame = frame;
+            if (!double.IsFinite(host) || host <= 0 || tick - arrival >= 2 * Stopwatch.Frequency)
+                return queue;
+
+            // Minimum of local-at-arrival minus host Time. Time spent in the
+            // local FIFO must appear exactly once, including on the seed sample.
+            double sample = frame - queue - host;
+            long period = 1 + arrival / BucketTicks; // zero denotes an empty bucket
+            long oldest = 1 + tick / BucketTicks - Buckets + 1;
+            if (period < oldest) return queue;
+            if (!seeded)
+            {
+                Array.Clear(minima);
+                offset = sample;
+                offsetTick = tick;
+                seeded = true;
+            }
+            ref var bucket = ref minima[period % Buckets];
+            if (bucket.Period != period || sample < bucket.Minimum)
+                bucket = (period, sample);
+            double minimum = sample;
+            foreach (var bin in minima)
+                if (bin.Period >= oldest && bin.Period != 0 && bin.Minimum < minimum)
+                    minimum = bin.Minimum;
+
+            // Follow improvements immediately. After a floor expires, leak at
+            // most half a simulation unit per second, independent of mob count.
+            double seconds = (tick - offsetTick) / (double)Stopwatch.Frequency;
+            offset = System.Math.Min(minimum, offset + 0.5 * seconds);
+            offsetTick = tick;
+            return System.Math.Max(0, frame - host - offset);
+        }
+    }
+
     public partial class MobsSynchronization :
     IOnAdvancedModuleInitializing,
     IOnFrameUpdate,
@@ -23,19 +119,42 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
         private static void ConsumeIncomingHostMobStates(NetNode net)
         {
-            if (!net.TryConsumeMobStates(out var states))
-                return;
-
+            // Start a new guest consume pass even when this frame has only hit events.
+            bool isClient = IsClient(net);
+            if (isClient) KillPending.Install();
+            if (isClient)
+                lock (Sync)
+                {
+                    clientStateThisPass.Clear();
+                    GuestOrder.Begin(net);
+                }
+            // States first and verdicts second: the host writes a strike's verdict before any state that contains it, so
+            // no state of this frame can miss its verdict.
+            bool any = net.TryConsumeMobStates(out var states);
             try
             {
+                if (isClient) TakeClientHits(net);
+                if (!any) return;
                 MobSyncTrace.LogRecvStates("hostStatesFromHost", states);
                 if (IsSyncQuiescedForTransition())
                     return;
+                // Manifest application (SnapshotApplyDepth > 0) and deferred binds
+                // call ApplyIncomingHostMobStates directly, outside the live drain.
+                if (isClient)
+                {
+                    consumingLiveClientStates = true;
+                    GuestOrder.LiveStates = states;
+                }
                 ApplyIncomingHostMobStates(states);
             }
             finally
             {
-                NetNode.ReleaseConsumedList(states);
+                if (isClient)
+                {
+                    consumingLiveClientStates = false;
+                    GuestOrder.LiveStates = null;
+                }
+                if (any) NetNode.ReleaseConsumedList(states);
             }
         }
 
@@ -207,12 +326,14 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             {
                 if (forceWhenUntimed || !clientLastAcceptedHostPositionFrameBySyncId.ContainsKey(syncId))
                     return true;
+                MobCounters.StaleDrops.Add();
                 return false;
             }
 
             if (clientLastAcceptedHostPositionFrameBySyncId.TryGetValue(syncId, out var lastFrame) &&
                 incomingFrame + 0.001 < lastFrame)
             {
+                MobCounters.StaleDrops.Add();
                 return false;
             }
 
@@ -232,9 +353,11 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             s_batchPayloadsScratch.Clear();
             var rejectedGeneration = 0;
             var rejectedCount = 0;
+            var isClient = IsClient(LobbySession.NetRef);
             lock (Sync)
             {
                 PruneInvalidTrackedMobsLocked();
+                var ordinals = GuestOrder.StateRows(states);
 
                 // A newest delta snapshot may omit the type while an older full snapshot in the
                 // same accumulated batch contains it. Cache current-generation type metadata first
@@ -252,8 +375,13 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                                              !string.IsNullOrEmpty(metadataState.StatePayload)))
                     {
                         s_batchPayloadsScratch.TryGetValue(metadataState.Index, out var fields);
-                        if (!string.IsNullOrEmpty(metadataState.AnimPayload)) fields.Anim = metadataState.AnimPayload;
-                        if (!string.IsNullOrEmpty(metadataState.StatePayload)) fields.State = metadataState.StatePayload;
+                        if (!string.IsNullOrEmpty(metadataState.AnimPayload))
+                            (fields.Anim, fields.AnimTime) = (metadataState.AnimPayload, metadataState.Time);
+                        if (!string.IsNullOrEmpty(metadataState.StatePayload))
+                        {
+                            fields.State = metadataState.StatePayload;
+                            if (ordinals != null) GuestOrder.ExplicitPayload[metadataState.Index] = ordinals[i];
+                        }
                         s_batchPayloadsScratch[metadataState.Index] = fields;
                     }
                 }
@@ -268,16 +396,29 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     if (!s_latestPacketSyncIdsScratch.Add(state.Index))
                         continue;
 
+                    if (isClient && ReadDepartureLocked(state)) continue;
                     if (BossPartRoster.HasPublication(state.Index) && BirthIsDead(state.Index)) continue;
+                    // An animation inherited from an earlier row of the batch is only as new as that row.
+                    var animTime = state.Time;
+                    var (hpOrdinal, metaOrdinal) = ordinals != null
+                        ? (ordinals[i], states.Count == 1 ? ordinals[i] : GuestOrder.ExplicitPayload.GetValueOrDefault(state.Index))
+                        : GuestOrder.ReplayState(state.Index);
                     if ((string.IsNullOrEmpty(state.AnimPayload) || string.IsNullOrEmpty(state.StatePayload)) &&
                         s_batchPayloadsScratch.TryGetValue(state.Index, out var fields))
                     {
+                        if (string.IsNullOrEmpty(state.AnimPayload)) animTime = fields.AnimTime;
                         state = new NetNode.MobStateSnapshot(state.Index, state.X, state.Y, state.Dir, state.Life, state.MaxLife,
                             fields.Anim ?? string.Empty, state.Type, fields.State ?? string.Empty, state.Generation,
-                            state.Time, state.Dx, state.Dy);
+                            state.Time, state.Dx, state.Dy) { ArrivalTicks = state.ArrivalTicks };
                     }
                     if (!string.IsNullOrWhiteSpace(state.Type))
                         hostMobTypeBySyncId[state.Index] = state.Type;
+
+                    // The resolver can also read bid: from the explicit payload.
+                    if (metaOrdinal != 0 && metaOrdinal <= GuestOrder.ById.GetValueOrDefault(state.Index).Meta)
+                        state = new NetNode.MobStateSnapshot(state.Index, state.X, state.Y, state.Dir, state.Life, state.MaxLife,
+                            state.AnimPayload, state.Type, string.Empty, state.Generation, state.Time, state.Dx, state.Dy)
+                            { ArrivalTicks = state.ArrivalTicks };
 
                     var effectiveState = state;
                     if (string.IsNullOrWhiteSpace(effectiveState.Type) &&
@@ -287,72 +428,102 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                         effectiveState = new NetNode.MobStateSnapshot(
                             state.Index, state.X, state.Y, state.Dir, state.Life, state.MaxLife,
                             state.AnimPayload, cachedType, state.StatePayload, state.Generation,
-                            state.Time, state.Dx, state.Dy);
+                            state.Time, state.Dx, state.Dy) { ArrivalTicks = state.ArrivalTicks };
                     }
 
                     var mob = ResolveTrackedMobForIncomingStateLocked(effectiveState, s_usedTrackedMobsScratch)
                         ?? RecoverOwnedReplicaFromStateLocked(effectiveState);
+                    if (s_deferredOwnedReplicas.Count != 0 && s_deferredOwnedReplicas.TryGetValue(state.Index, out var waiting))
+                    {
+                        // RecoverOwnedReplicaFromStateLocked remembers unresolved rows itself.
+                        if (mob != null) waiting.RememberState(effectiveState);
+                        GuestOrder.Remember(state.Index, hpOrdinal, metaOrdinal);
+                        // B19 can reconstruct this snapshot to restore a held payload.
+                        if (waiting.LatestState is { ArrivalTicks: 0 } held && held.Time == state.Time)
+                            waiting.LatestState = held with { ArrivalTicks = state.ArrivalTicks };
+                    }
                     if (mob == null)
                     {
                         s_diagMissingSyncPackets++;
                         LogFocusSyncLifecycleLocked(state.Index, "STATE_DROP", "resolve_null");
                         continue;
                     }
-                    if (s_deferredOwnedReplicas.Count != 0 && s_deferredOwnedReplicas.TryGetValue(state.Index, out var waiting))
-                    {
-                        waiting.RememberState(effectiveState);
-                    }
-                    LogFocusSyncLifecycleLocked(state.Index, "STATE_APPLY", $"life={state.Life}");
-                    if (state.Life > 0)
-                        s_clientMobLifecycle.MarkActive(state.Generation, state.Index);
+                    if (state.Index == ClientFocusDesyncSyncId)
+                        MobSyncTrace.LogFocusStateApply(state.Index, state.Life);
 
                     s_usedTrackedMobsScratch.Add(mob);
                     var incomingDir = NormalizeDir(state.Dir);
-                    clientLastReportedMobLife[mob] = state.Life;
                     clientAuthoritativeStateSeenSyncIds.Add(state.Index);
 
                     var hasPreviousTarget = clientMobTargets.TryGetValue(mob, out var previousTarget);
+                    bool acceptHp = !isClient || GuestOrder.AcceptHealth(state.Index, hpOrdinal, state.Life);
+                    if (acceptHp && isClient && SwitchTable.KillPending.Enabled)
+                        acceptHp = KillPending.Accept(mob, state.Life, hpOrdinal);
+                    int life = state.Life, maxLife = state.MaxLife;
+                    if (acceptHp)
+                    {
+                        if (life > 0) s_clientMobLifecycle.MarkActive(state.Generation, state.Index);
+                        if (isClient) clientStateThisPass.Add(mob);
+                        clientLastReportedMobLife[mob] = life;
+                        RememberBirthHealth(state.Index, life, maxLife);
+                    }
+                    else
+                    {
+                        GuestOrder.SkippedHealth.Add(state.Index);
+                        life = hasPreviousTarget ? previousTarget.Life : s_clientHitBeforeState.GetValueOrDefault(mob,
+                            SwitchTable.KillPending.Enabled ? KillPending.UnmaskedLife(mob) : mob.life);
+                        maxLife = hasPreviousTarget ? previousTarget.MaxLife : mob.maxLife;
+                    }
                     var positionFresh = ShouldAcceptHostPositionFrameLocked(
                         state.Index,
                         state.Time,
                         forceWhenUntimed: !hasPreviousTarget || state.Life <= 0);
+                    var payload = positionFresh || metaOrdinal != 0 ? state.StatePayload : string.Empty;
+                    var hasExplicitStatePayload = TryDecodeStatePayloadFromWire(payload, out var mergedStatePayload);
+                    if (hasExplicitStatePayload && metaOrdinal != 0)
+                    {
+                        GuestOrder.ById[state.Index] = (GuestOrder.ById.GetValueOrDefault(state.Index).Hp, metaOrdinal);
+                        if (!positionFresh) GuestOrder.StaleMetadata.Add(state.Index);
+                    }
+                    if (!hasExplicitStatePayload && hasPreviousTarget)
+                        mergedStatePayload = previousTarget.StatePayload;
                     s_hostStateAppliesScratch.Add(new PendingHostStateApply(
                         state.Index,
                         mob,
-                        state.Life,
-                        state.MaxLife,
+                        life,
+                        maxLife,
                         positionFresh ? incomingDir : 0,
-                        positionFresh ? state.StatePayload ?? string.Empty : string.Empty));
+                        payload ?? string.Empty));
+                    // An unreliable MOVE can overtake this state. Its newer pose stays, but the animation has its own
+                    // clock: the state can still be the only one that carries this change.
+                    var mergedAnimPayload = AcceptClientAnimLocked(state.Index, state.AnimPayload, animTime, reliable: true)
+                        ? state.AnimPayload
+                        : hasPreviousTarget ? previousTarget.AnimPayload : clientAnimEdges.GetValueOrDefault(state.Index).Payload;
+                    // A move can advance the frame before the first target exists.
+                    // Seed that target from the state so subsequent moves can update it.
                     if (!positionFresh && hasPreviousTarget)
                     {
-                        // A newer position-only packet has no HP. Keep its movement and accept the host health.
-                        clientMobTargets[mob] = previousTarget.WithHealth(state.Life, state.MaxLife);
-                        RememberBirthHealth(state.Index, state.Life, state.MaxLife);
+                        clientMobTargets[mob] = new ClientMobState(previousTarget.X, previousTarget.Y, previousTarget.Dir,
+                            life, maxLife, mergedAnimPayload, mergedStatePayload, previousTarget.Time,
+                            previousTarget.Dx, previousTarget.Dy, previousTarget.ReceivedFrame,
+                            previousTarget.ForcePositionSnap, previousTarget.ForceVerticalPositionSnap);
                         continue;
-                    }
-
-                    var mergedAnimPayload = state.AnimPayload ?? string.Empty;
-                    var hasExplicitStatePayload = TryDecodeStatePayloadFromWire(state.StatePayload, out var mergedStatePayload);
-                    if (hasPreviousTarget)
-                    {
-                        if (string.IsNullOrEmpty(mergedAnimPayload))
-                            mergedAnimPayload = previousTarget.AnimPayload;
-                        if (!hasExplicitStatePayload)
-                            mergedStatePayload = previousTarget.StatePayload;
                     }
 
                     // See ApplyIncomingHostMobMoves: the horizontal snap flag must not persist
                     // across packets or interpolation dies after the first teleport. Vertical
                     // snap stays latched only while no horizontal teleport is also in flight.
-                    var forcePositionSnap =
+                    var warped = hasPreviousTarget && HostWarped(mob, in previousTarget, state.Time, state.X, state.Y, state.Dx, state.Dy);
+                    var forcePositionSnap = warped ||
                         ShouldForceClientMobPositionSnap(
                             mob,
                             hasPreviousTarget,
                             previousTarget,
                             state.X,
                             state.Y,
+                            state.Time,
                             state.AnimPayload);
-                    var forceVerticalPositionSnap =
+                    var forceVerticalPositionSnap = warped ||
                         (hasPreviousTarget && previousTarget.ForceVerticalPositionSnap && !previousTarget.ForcePositionSnap) ||
                         ShouldForceClientMobVerticalPositionSnap(
                             mob,
@@ -360,26 +531,30 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                             previousTarget,
                             state.X,
                             state.Y,
+                            state.Time,
                             state.AnimPayload,
                             state.Dy);
 
-                    RememberBirthHealth(state.Index, state.Life, state.MaxLife);
                     clientMobTargets[mob] = new ClientMobState(
                         state.X,
                         state.Y,
                         incomingDir,
-                        state.Life,
-                        state.MaxLife,
+                        life,
+                        maxLife,
                         mergedAnimPayload,
                         mergedStatePayload,
                         state.Time,
                         state.Dx,
                         state.Dy,
-                        GetCurrentFrame(mob),
+                        PredictionFrame(mob, state.Generation, state.ArrivalTicks, state.Time,
+                            state.X, state.Y, state.Dy, life, forcePositionSnap || forceVerticalPositionSnap),
                         forcePositionSnap,
                         forceVerticalPositionSnap);
                     if (positionFresh)
-                        ClientMobDraw.Accept(mob, state.Generation, state.Index, state.Time, state.Life);
+                    {
+                        MobCounters.SampleMotion(state.Index, state.X, state.Time, state.Dx);
+                        ClientMobDraw.Accept(mob, state.Generation, state.Index, state.Time, life);
+                    }
                     else
                         ClientMobDraw.Forget(mob);
                 }
@@ -398,11 +573,17 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 {
                     try { entry.Mob.dir = entry.Dir; } catch { }
                 }
-                ApplyAuthoritativeLifeState(entry.Mob, entry.Life, entry.MaxLife);
+                if (!GuestOrder.SkippedHealth.Contains(entry.SyncId))
+                    ApplyAuthoritativeLifeState(entry.Mob, entry.Life, entry.MaxLife);
                 ApplyAuthoritativeAffectState(entry.SyncId, entry.Mob, entry.StatePayload);
+                if (isClient && entry.Life == 1 && entry.Mob is dc.en.mob.AmazonBase sister &&
+                    !GuestOrder.SkippedHealth.Contains(entry.SyncId))
+                    ReplayServantRetreat(sister, entry.StatePayload);
+                MobCounters.StatesApplied.Add(); // Includes HP applied despite a stale pose.
             }
 
             s_hostStateAppliesScratch.Clear();
+            if (s_departed.Count != 0) TakeDepartedAway();
         }
 
         internal static void ApplyIncomingHostMobMoves(IReadOnlyList<NetNode.MobMoveSnapshot> moves)
@@ -438,14 +619,18 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                         LogFocusSyncLifecycleLocked(move.Index, "MOVE_DROP", "resolve_null");
                         continue;
                     }
-                    if (!ShouldAcceptHostPositionFrameLocked(move.Index, move.Time, forceWhenUntimed: false))
-                        continue;
-
-                    var mergedAnimPayload = move.AnimPayload ?? string.Empty;
+                    bool positionFresh = ShouldAcceptHostPositionFrameLocked(move.Index, move.Time, forceWhenUntimed: false);
                     if (clientMobTargets.TryGetValue(mob, out var previousTarget))
                     {
-                        if (string.IsNullOrEmpty(mergedAnimPayload))
-                            mergedAnimPayload = previousTarget.AnimPayload;
+                        // The pose and the animation of a row have separate clocks, see AcceptClientAnimLocked.
+                        var animPayload = AcceptClientAnimLocked(move.Index, move.AnimPayload, move.AnimTime, reliable: false,
+                            move.AnimFlags, move.AnimFrame) ? move.AnimPayload : string.Empty;
+                        if (!positionFresh)
+                        {
+                            if (animPayload.Length != 0) clientMobTargets[mob] = previousTarget.WithAnim(animPayload);
+                            continue;
+                        }
+                        var mergedAnimPayload = animPayload.Length != 0 ? animPayload : previousTarget.AnimPayload;
 
                         // ForcePositionSnap must describe THIS packet's discontinuity only.
                         // Carrying the previous flag forward (|=) pinned the mob to hard-snap on
@@ -454,15 +639,17 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                         // the fight. The vertical flag is still latched (a fall-through recovery
                         // must persist until the mob is grounded), but the horizontal snap is
                         // recomputed fresh each packet.
-                        var forcePositionSnap =
+                        var warped = HostWarped(mob, in previousTarget, move.Time, move.X, move.Y, move.Dx, move.Dy);
+                        var forcePositionSnap = warped ||
                             ShouldForceClientMobPositionSnap(
                                 mob,
                                 true,
                                 previousTarget,
                                 move.X,
                                 move.Y,
-                                move.AnimPayload);
-                        var forceVerticalPositionSnap =
+                                move.Time,
+                                animPayload);
+                        var forceVerticalPositionSnap = warped ||
                             (previousTarget.ForceVerticalPositionSnap && !previousTarget.ForcePositionSnap) ||
                             ShouldForceClientMobVerticalPositionSnap(
                                 mob,
@@ -470,7 +657,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                                 previousTarget,
                                 move.X,
                                 move.Y,
-                                move.AnimPayload,
+                                move.Time,
+                                animPayload,
                                 move.Dy);
 
                         clientMobTargets[mob] = new ClientMobState(
@@ -484,9 +672,11 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                             move.Time,
                             move.Dx,
                             move.Dy,
-                            GetCurrentFrame(mob),
+                            PredictionFrame(mob, move.Generation, move.ArrivalTicks, move.Time,
+                                move.X, move.Y, move.Dy, previousTarget.Life, forcePositionSnap || forceVerticalPositionSnap),
                             forcePositionSnap,
                             forceVerticalPositionSnap);
+                        MobCounters.SampleMotion(move.Index, move.X, move.Time, move.Dx);
                         ClientMobDraw.Accept(mob, move.Generation, move.Index, move.Time, previousTarget.Life);
                     }
                 }
@@ -502,6 +692,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             ClientMobState previousTarget,
             double targetX,
             double targetY,
+            double hostTime,
             string? animPayload)
         {
             if (!TryGetClientMobSnapSource(
@@ -510,13 +701,16 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     previousTarget,
                     targetX,
                     targetY,
+                    hostTime,
                     out var sourceX,
                     out var sourceY))
             {
                 return false;
             }
 
-            return ShouldTreatMobMoveAsTeleport(sourceX, sourceY, targetX, targetY, animPayload);
+            // Forced in X alone, a replica that falls to the same ground would go there at its own height, into whatever stands beside it.
+            return ShouldTreatMobMoveAsTeleport(sourceX, sourceY, targetX, targetY, animPayload) &&
+                   (IsTeleportLikeAnimPayload(animPayload) || !FallsTo(mob, targetX, targetY));
         }
 
         private static bool ShouldForceClientMobVerticalPositionSnap(
@@ -525,6 +719,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             ClientMobState previousTarget,
             double targetX,
             double targetY,
+            double hostTime,
             string? animPayload,
             double hostDy)
         {
@@ -536,7 +731,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
             var hostVelocityYPx = ToPredictionPixelsPerFrame(hostDy);
             if (!double.IsFinite(hostVelocityYPx) ||
-                System.Math.Abs(hostVelocityYPx) > ClientTeleportVerticalSnapMaxHostVerticalSpeedPx)
+                System.Math.Abs(hostVelocityYPx) > ClientTeleportVerticalSnapMaxHostVerticalSpeedPx * MobConvergence.SpeedScale)
             {
                 return false;
             }
@@ -547,6 +742,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     previousTarget,
                     targetX,
                     targetY,
+                    hostTime,
                     out var sourceX,
                     out var sourceY))
             {
@@ -568,6 +764,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             ClientMobState previousTarget,
             double targetX,
             double targetY,
+            double hostTime,
             out double sourceX,
             out double sourceY)
         {
@@ -586,8 +783,10 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 double liveX, liveY;
                 try
                 {
-                    liveX = GetWorldX(mob);
-                    liveY = GetWorldY(mob);
+                    // Without the part of the guest's own pushes, and of his ice, that this pose does not contain yet.
+                    var own = OwnPushLead(mob, hostTime);
+                    liveX = GetWorldX(mob) - own.X;
+                    liveY = GetWorldY(mob) - own.Y;
                 }
                 catch
                 {
@@ -719,40 +918,55 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (!IsHost(LobbySession.NetRef) && IsMobCulledLocally(mob))
                 return;
 
+            if (mob is dc.en.mob.boss.giant.Eye eye && IsClient(LobbySession.NetRef))
+                GiantHands.FollowEye(eye, safePayload);
+
+            int kept;
+            bool behind, same;
             lock (Sync)
             {
+                // A keyframe from before the host's answer does not know of the guest's own stun or freeze.
+                kept = GuestStrikes.KeptControls(mob, GuestOrder.ById.GetValueOrDefault(mobSyncId).Meta, out behind);
                 var sameMob = clientLastAppliedHostAffectMobBySyncId.TryGetValue(mobSyncId, out var lastMob) &&
                               ReferenceEquals(lastMob, mob);
-                if (sameMob &&
+                same = sameMob &&
                     clientLastAppliedHostAffectPayloadBySyncId.TryGetValue(mobSyncId, out var lastApplied) &&
-                    string.Equals(lastApplied, safePayload, StringComparison.Ordinal))
-                {
-                    return;
-                }
+                    string.Equals(lastApplied, safePayload, StringComparison.Ordinal);
+            }
+            if (same)
+            {
+                RenewControl(mob, safePayload);
+                return;
             }
 
             // A cinematic can defer the phase. Leave the identical next keyframe eligible.
-            if (!TryApplyWithSuppressedClientAffectDirty(mob, safePayload))
+            if (!TryApplyWithSuppressedClientAffectDirty(mob, safePayload, kept))
                 return;
 
             lock (Sync)
             {
-                clientLastAppliedHostAffectPayloadBySyncId[mobSyncId] = safePayload;
+                if (behind) clientLastAppliedHostAffectPayloadBySyncId.Remove(mobSyncId);
+                else clientLastAppliedHostAffectPayloadBySyncId[mobSyncId] = safePayload;
                 clientLastAppliedHostAffectMobBySyncId[mobSyncId] = mob;
+                if (GuestOrder.StaleMetadata.Remove(mobSyncId)) GuestOrder.MetaApplied.Add();
             }
         }
 
-        private static bool TryApplyWithSuppressedClientAffectDirty(Mob mob, string safePayload)
+        private static bool TryApplyWithSuppressedClientAffectDirty(Mob mob, string safePayload, int keptControls)
         {
             suppressClientAffectDirtyDepth++;
             try
             {
                 var boss = BossSyncHelpers.IsBossMob(mob);
                 if (!boss)
-                    ApplyExplicitAffectPayload(mob, safePayload);
+                    ApplyExplicitAffectPayload(mob, safePayload, keptControls);
+                else
+                    ApplyBossControls(mob, safePayload);
 
                 if (!BossStateSync.ApplyBossStateFromPayload(mob, safePayload))
                     return false;
+                if (mob is dc.en.mob.Boss shielded)
+                    MirrorShield(shielded, ParseAffectStatePayload(safePayload).Contains(Shield));
                 if (boss)
                     MarkClientBossPresentationLease(mob);
                 return true;
@@ -763,19 +977,19 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             }
         }
 
-        private static void ApplyExplicitAffectPayload(Mob mob, string payload)
+        private static void ApplyExplicitAffectPayload(Mob mob, string payload, int keptControls)
         {
             if (mob == null || mob.destroyed)
                 return;
 
             var desired = ParseAffectStatePayload(payload);
-            PruneMissingSyncedAffects(mob, desired);
+            PruneMissingSyncedAffects(mob, desired, keptControls);
 
             foreach (var affectId in desired)
                 ApplySyncedAffectPresence(mob, affectId);
         }
 
-        private static void PruneMissingSyncedAffects(Mob mob, HashSet<int> desired)
+        private static void PruneMissingSyncedAffects(Mob mob, HashSet<int> desired, int keptControls)
         {
             if (mob == null || mob.destroyed)
                 return;
@@ -792,6 +1006,10 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     if (desired.Contains(i))
                         continue;
                     if (TryGetDynLength(affects.getDyn(i)) <= 0)
+                        continue;
+                    // The host does not know this player's burning or poison. It ends by its own time. So does his throw.
+                    if (ReplicaDots.IsOwn(mob, i) || i is CombatRecord.Wall or CombatRecord.Crowd ||
+                        CombatRecord.Controls.IndexOf(i) is >= 0 and var control && (keptControls & 1 << control) != 0)
                         continue;
 
                     staleAffectIds ??= new List<int>();
@@ -811,6 +1029,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 try
                 {
                     mob.removeAllAffects(staleAffectIds[i]);
+                    ReplicaDots.Removed(mob, staleAffectIds[i]);
+                    HostAffectRemoved(mob, staleAffectIds[i]);
                 }
                 catch
                 {
@@ -822,6 +1042,15 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         {
             if (mob == null || mob.destroyed || affectId < 0)
                 return;
+            // Only the host's enemy pays for a throw, and its poses bring the bounce. Here the affect would bounce the
+            // replica once more, also after the guest's own throw has already ended at the wall.
+            if (affectId is CombatRecord.Wall or CombatRecord.Crowd)
+                return;
+            if (CombatRecord.Controls.Contains(affectId))
+            {
+                InstallControl(mob, affectId);
+                return;
+            }
 
             var hadAffect = false;
 
@@ -838,6 +1067,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 try
                 {
                     mob.setAffectS(affectId, AuthoritativeAffectPresenceSeconds, HaxeProxy.Runtime.Ref<double>.Null, null);
+                    ReplicaDots.Installed(mob, affectId);
+                    HostAffectInstalled(mob, affectId);
                 }
                 catch
                 {
@@ -943,6 +1174,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
             var rejectedGeneration = 0;
             var rejectedCount = 0;
+            var places = LobbySession.NetRef?.GuestAdmission?.Find(attacks);
             for (int i = 0; i < attacks.Count; i++)
             {
                 var attack = attacks[i];
@@ -952,6 +1184,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     if (!ShouldAcceptPacketGenerationLocked(attack.Generation, ref rejectedCount, ref rejectedGeneration))
                         continue;
                     mob = ResolveTrackedMobForIncomingAttackLocked(attack);
+                    if (mob is dc.en.mob.FlyZombie) NativeChildren.Cue(attack);
                     // Dormant client tombstone: the host is pushing an attack for a sync id whose
                     // local replica was removed without a confirmed death. Recreate it so the attack
                     // has a target to apply to instead of being buffered/dropped.
@@ -964,6 +1197,17 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     // Phase 3: deterministically drop a replayed / out-of-order boss attack whose
                     // sequence was already applied for this stable identity. Pure check only — the
                     // high-water mark is advanced *after* the attack is actually queued below.
+                    if (mob != null && SwitchTable.KillPending.Enabled && KillPending.Blocks(mob))
+                    {
+                        MissTell(mob, attack.SkillId);
+                        continue;
+                    }
+                    long place = i < places?.Count ? places[i] : 0;
+                    if (mob != null && GuestStrikes.Controls(mob, place))
+                    {
+                        if (!WaitForVerdict(mob, attack, place)) DropControlledAttack(mob, attack.SkillId);
+                        continue;
+                    }
                     if (mob != null && IsReplayedBossAttackLocked(mob, attack.AttackSeq))
                         continue;
                 }
@@ -1009,6 +1253,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 // Keep its ordered cues within the shared cap until binding, death or reset.
                 var expires = waitingForOwner ? double.PositiveInfinity : GetCurrentFrame(null) + ClientPendingBossAttackRetryFrames;
                 clientPendingBossAttacks.Add(new PendingClientBossAttack(attack, expires));
+                if (MobSyncTrace.EntityDebug) MobSyncTrace.Queued(attack, GetCurrentFrame(null));
             }
         }
 
@@ -1113,10 +1358,15 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
             if (TryGetMobSyncId(mob, out var drawSyncId) && drawSyncId >= 0)
             {
+                if (!draw.IsOutOfGame && draw.UserId > 0 &&
+                    (!hostClientInterestUsersBySyncId.TryGetValue(drawSyncId, out var users) || !users.Contains(draw.UserId)) &&
+                    !HostEngagement.Scripted(mob))
+                    HostEngagement.Current.PrioritizeLocked(drawSyncId, hit: false);
+
                 SetHostClientInterestLocked(drawSyncId, draw.UserId, !draw.IsOutOfGame);
                 if (!draw.IsOutOfGame)
                 {
-                    EnqueueHostMobDirtyLocked(drawSyncId, HostMobDirtyFlags.State | HostMobDirtyFlags.ForceState);
+                    EnqueueHostMobDirtyLocked(drawSyncId, HostMobDirtyFlags.State | HostMobDirtyFlags.ForceState | HostMobDirtyFlags.Reinterest);
                     if (draw.IsOnScreen)
                         TryWakeMobForForcedSimulation(mob);
                 }
@@ -1127,6 +1377,22 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         {
             if (mob == null || string.IsNullOrWhiteSpace(skillId))
                 return;
+            if (SwitchTable.KillPending.Enabled && KillPending.Blocks(mob))
+            {
+                MissTell(mob, skillId);
+                return;
+            }
+            if (GuestStrikes.Controls(mob))
+            {
+                DropControlledAttack(mob, skillId);
+                return;
+            }
+            if (CueIsHollow(mob, skillId))
+            {
+                MobSyncTrace.Attacks.Refused.Add();
+                SkipCue(mob, skillId);
+                return;
+            }
 
             var intent = new ClientMobAttackIntent(skillId, requiresTargetInArea, data, targetUserId, attackDir);
             if (BossSyncHelpers.IsBossMob(mob))
@@ -1145,8 +1411,21 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 return;
 
             var skillId = intent.SkillId;
-            var traceRoute = ResolveClientAttackRouteForTrace(skillId);
-            _ = TryGetMobSyncId(mob, out var traceSyncId);
+            bool trace = MobSyncTrace.Enabled;
+            int traceSyncId = 0;
+            if (trace)
+                _ = TryGetMobSyncId(mob, out traceSyncId);
+
+            // Track the cue even if this replica is culled and skips it. Otherwise the run of an older
+            // attack could answer for this one.
+            if (skillId.StartsWith(OldSkillPreparePacketPrefix, StringComparison.Ordinal))
+            {
+                ForgetMissedTell(mob);
+                if (TrackClientOldSkill(mob, skillId[OldSkillPreparePacketPrefix.Length..], OldSkillRun.Step.Prepare))
+                    return;
+            }
+            else if (!skillId.StartsWith('@') && TrackClientOldSkill(mob, skillId, OldSkillRun.Step.Queue))
+                return;
 
             // Never replay remote mob attacks on mobs that are culled locally: contact/skill
             // replays run vanilla combat code on a never-initialized mob (same hazard class as
@@ -1155,7 +1434,10 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             // still sync via state snapshots.
             if (!IsHost(LobbySession.NetRef) && IsMobCulledLocally(mob))
             {
-                MobSyncTrace.LogClientAttackRoute("skipped_culled_" + traceRoute, traceSyncId, skillId);
+                MobSyncTrace.Attacks.Culled.Add();
+                MissTell(mob, skillId);
+                if (trace)
+                    MobSyncTrace.LogClientAttackRoute("skipped_culled_" + ResolveClientAttackRouteForTrace(skillId), traceSyncId, skillId);
                 return;
             }
 
@@ -1168,13 +1450,36 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             // still arrives via move snapshots; only the local wind-up VFX is dropped.
             if (skillId.IndexOf("teleport", StringComparison.OrdinalIgnoreCase) >= 0)
             {
-                MobSyncTrace.LogClientAttackRoute("skipped_teleport_" + traceRoute, traceSyncId, skillId);
+                MobSyncTrace.Attacks.Teleport.Add();
+                if (trace)
+                    MobSyncTrace.LogClientAttackRoute("skipped_teleport_" + ResolveClientAttackRouteForTrace(skillId), traceSyncId, skillId);
+                try
+                {
+                    if (!IsClient(LobbySession.NetRef) || BossPartRoster.IsPart(mob) || BossSyncHelpers.IsBossMob(mob) ||
+                        NativeDeathCompleted(mob) || mob.life <= 0 || mob._level == null ||
+                        (currentLevel != null && !ReferenceEquals(currentLevel, mob._level)) ||
+                        !mob.isOnScreen || !mob.visible || mob.spr == null ||
+                        // Another attack only blocks this cue. FirstWarning would record it
+                        // and hide the later phases of the same wind-up too.
+                        HasLocalQueuedOrChargingSkill(mob) ||
+                        !AttackPresentation.FirstWarning(mob, skillId, GetCurrentFrame(mob)))
+                        return;
+                    var group = GetTopAnimInstance(GetMobAnimManager(mob))?.group ?? mob.spr.groupName;
+                    if (!IsTeleportLikeAnimPayload(group?.ToString()))
+                        AttackPresentation.Warn(mob._level.fx, GetWorldX(mob), GetWorldY(mob));
+                }
+                catch (Exception)
+                {
+                    // A missing FX binding or retired sprite must never fall back to the skill.
+                    return;
+                }
                 return;
             }
 
             if (mob is dc.en.mob.boss.giant.HandBase hand && IsGiantGridSkill(skillId) && hand.shootGrid == null)
                 hand.shootGrid = SelectLocalGrid(hand);
-            MobSyncTrace.LogClientAttackRoute(traceRoute, traceSyncId, skillId);
+            if (trace)
+                MobSyncTrace.LogClientAttackRoute(ResolveClientAttackRouteForTrace(skillId), traceSyncId, skillId);
 
             if (string.Equals(skillId, ContactAttackPacketSkillId, StringComparison.Ordinal))
             {
@@ -1259,9 +1564,6 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (string.IsNullOrWhiteSpace(normalizedSkillId))
                 return;
 
-            if (ShouldSkipClientOldSkillExecuteFromMarker(mob, normalizedSkillId))
-                return;
-
             // Context validation: skill bodies read level state directly, and executing one against a detached or mid-transition
             // mob hard-throws inside native code. A Hashlink exception unwinding out of a
             // half-executed skill leaves VM state inconsistent - prime suspect for the stackless
@@ -1286,9 +1588,17 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 if (!mob.hasOldSkill(skillId))
                     return;
 
+                // The host sends @oldexec for a plain OldSkill only. Its @oldprep has already played it here.
                 var oldSkill = mob.getOldSkill(skillId) as OldMobSkill;
                 if (oldSkill == null)
                     return;
+
+                if (SettleClientOldSkill(mob, normalizedSkillId))
+                {
+                    // The attack is already running here. Extend its window as a replayed completion does.
+                    RegisterClientNetworkAttackExecuted(mob);
+                    return;
+                }
 
                 if (TryGetChargingOldSkillId(mob, out var chargingOldSkillId))
                 {
@@ -1300,24 +1610,36 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 TrySetClientMobAttackTarget(mob, intent.TargetUserId, intent.AttackDir, forceRetarget: true);
                 TryWakeMobForForcedSimulation(mob);
                 if (!TryResolveClientExecuteTargetEntity(mob, intent.TargetUserId, out _))
+                {
+                    ReleaseCue(mob);
                     return;
+                }
 
-                if (!TryGetChargingOldSkillId(mob, out _))
+                var outer = AttackPresentation.Silent;
+                try
                 {
-                    if (oldSkill is OldMobSkill oldMobSkill && TryExecuteClientOldSkillNativeLike(oldMobSkill, intent.Data))
-                    { }
-                    else
+                    if (!TryGetChargingOldSkillId(mob, out _))
                     {
-                        oldSkill.prepare(intent.Data);
-                    }
-                }
+                        AttackPresentation.Silent = Unannounced(mob, normalizedSkillId, oldSkill) ?? outer;
+                        ReadyForCue(mob, normalizedSkillId, oldSkill);
+                        if (oldSkill is OldMobSkill oldMobSkill && TryExecuteClientOldSkillNativeLike(oldMobSkill, intent.Data))
+                        { }
+                        else
+                        {
+                            oldSkill.prepare(intent.Data);
+                        }
 
-                TryInvokeOldSkillChargeComplete(oldSkill);
-                oldSkill.execute(null);
-                lock (Sync)
-                {
-                    clientQueuedOldSkillMarkers.Remove(mob);
+                        // A zero-charge skill has executed inside prepare.
+                        if (SettleClientOldSkill(mob, normalizedSkillId))
+                            return;
+                    }
+
+                    TryInvokeOldSkillChargeComplete(oldSkill);
+                    oldSkill.execute(null);
+                    // This run belongs to the cue in hand. It must not answer for the next one.
+                    SettleClientOldSkill(mob, normalizedSkillId);
                 }
+                finally { AttackPresentation.Silent = outer; }
             }
             catch (Exception ex)
             {
@@ -1349,15 +1671,21 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 TrySetClientMobAttackTarget(mob, intent.TargetUserId, intent.AttackDir, forceRetarget: true);
                 TryWakeMobForForcedSimulation(mob);
                 if (!TryResolveClientExecuteTargetEntity(mob, intent.TargetUserId, out _))
-                    return;
-
-                if (oldSkill is OldMobSkill oldMobSkill && TryExecuteClientOldSkillNativeLike(oldMobSkill, intent.Data))
-                    return;
-
-                if (!oldSkill.prepare(intent.Data))
                 {
+                    RefuseCue(mob, normalizedSkillId, oldSkill);
                     return;
                 }
+
+                ReadyForCue(mob, normalizedSkillId, oldSkill);
+                // A zero-charge prepare can execute synchronously under Current.
+                // Only a successful preparation may arm a later native callback.
+                if ((oldSkill is OldMobSkill oldMobSkill && TryExecuteClientOldSkillNativeLike(oldMobSkill, intent.Data)) ||
+                    oldSkill.prepare(intent.Data))
+                    AttackPresentation.Remember(mob, oldSkill);
+                else
+                    RefuseCue(mob, normalizedSkillId, oldSkill);
+                // No @oldcc follows for a zero-charge skill, so its run is settled here.
+                SettleClientOldSkill(mob, normalizedSkillId);
             }
             catch (Exception ex)
             {
@@ -1389,7 +1717,10 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     TrySetClientMobAttackTarget(mob, intent.TargetUserId, intent.AttackDir, forceRetarget: true);
                     TryWakeMobForForcedSimulation(mob);
                     if (!TryResolveClientExecuteTargetEntity(mob, intent.TargetUserId, out _))
+                    {
+                        ReleaseCue(mob);
                         return;
+                    }
                     chargingSkill.execute(null);
                     return;
                 }
@@ -1399,7 +1730,10 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 TryWakeMobForForcedSimulation(mob);
 
                 if (!TryResolveClientExecuteTargetEntity(mob, intent.TargetUserId, out _))
+                {
+                    ReleaseCue(mob);
                     return;
+                }
 
                 var skillId = normalizedSkillId.AsHaxeString();
                 var skill = mob.getSkill(skillId) as MobSkill;
@@ -1426,7 +1760,10 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 TrySetClientMobAttackTarget(mob, intent.TargetUserId, intent.AttackDir, forceRetarget: true);
                 TryWakeMobForForcedSimulation(mob);
                 if (!TryResolveClientExecuteTargetEntity(mob, intent.TargetUserId, out _))
+                {
+                    RefuseCue(mob, intent.SkillId, null);
                     return;
+                }
 
                 var haxeSkillId = intent.SkillId.AsHaxeString();
                 if (!mob.hasOldSkill(haxeSkillId))
@@ -1440,6 +1777,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 {
                     mob.queueAttack(oldSkill, intent.RequiresTargetInArea, intent.Data);
                 });
+                AttackPresentation.Remember(mob, oldSkill);
             }
             catch (Exception ex)
             {
@@ -1603,45 +1941,39 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             }
         }
 
-        private static void RegisterClientQueuedOldSkillMarker(Mob mob, string skillId)
+        // Returns true when the attack of this step has already run or started here. Do not start it again.
+        private static bool TrackClientOldSkill(Mob mob, string skillId, OldSkillRun.Step step)
         {
-            if (mob == null || string.IsNullOrWhiteSpace(skillId))
-                return;
-
-            lock (Sync)
-            {
-                clientQueuedOldSkillMarkers[mob] = skillId;
-            }
-        }
-
-        private static bool ShouldSkipClientOldSkillExecuteFromMarker(Mob mob, string incomingSkillId)
-        {
-            if (mob == null || string.IsNullOrWhiteSpace(incomingSkillId))
+            if (mob == null || string.IsNullOrWhiteSpace(skillId) || !TryGetMobSyncId(mob, out var syncId))
                 return false;
 
+            skillId = skillId.Trim();
+            var now = GetCurrentFrame(mob);
             lock (Sync)
             {
-                if (!clientQueuedOldSkillMarkers.TryGetValue(mob, out var markerSkillId))
-                    return false;
+                // The skill can name its owner through another proxy of the tracked mob.
+                if (IdToMob.TryGetValue(syncId, out var tracked) && tracked != null)
+                    mob = tracked;
 
-                if (string.Equals(markerSkillId, incomingSkillId, StringComparison.Ordinal))
+                if (!clientQueuedOldSkillMarkers.TryGetValue(mob, out var skills))
                 {
-                    clientQueuedOldSkillMarkers.Remove(mob);
-                    // Marker is only meaningful if the mob is still actively queued/charging this skill
-                    // (e.g. client-side behavior fired it and the host event would be a duplicate).
-                    // If the skill is not queued/charging, the marker is stale from our own replay
-                    // and the incoming host event is a fresh attack — do not skip.
-                    if (IsQueuedOrChargingOldSkillId(mob, incomingSkillId))
-                        return true;
-                    return false;
+                    if (step is OldSkillRun.Step.Dequeue or OldSkillRun.Step.Complete)
+                        return false;
+                    clientQueuedOldSkillMarkers[mob] = skills = new(StringComparer.Ordinal);
                 }
 
-                if (!IsQueuedOrChargingOldSkillId(mob, markerSkillId))
-                    clientQueuedOldSkillMarkers.Remove(mob);
-            }
+                if (!skills.TryGetValue(skillId, out var run) || run.SyncId != syncId || run.Generation != s_levelIdentityToken)
+                    run = new OldSkillRun { SyncId = syncId, Generation = s_levelIdentityToken, Frame = double.NaN };
 
-            return false;
+                var covered = run.Advance(step, now);
+                skills[skillId] = run;
+                return covered;
+            }
         }
+
+        // Closes the attack in hand. Returns true if the skill has already run for it.
+        private static bool SettleClientOldSkill(Mob mob, string skillId) =>
+            TrackClientOldSkill(mob, skillId, OldSkillRun.Step.Complete);
 
         private static bool TryGetCurrentClientAttackTarget(Mob mob, out Entity target)
         {
@@ -1693,6 +2025,14 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (mob == null || !IsMobHostileToPlayers(mob))
                 return false;
 
+            // #29186 moves the local hero and never aims. Its named target can have
+            // gone down in flight. Do not lose the room change to the attack guard.
+            if (mob is dc.en.mob.boss.Collector && AttackPresentation.Current.Cue.SkillId == CollectorRooms.Prepare)
+            {
+                if (TryResolveClientDirectPlayerCombatTarget(mob, targetUserId, out target)) return true;
+                target = ResolveClosestLivingHostCombatTarget(mob, double.PositiveInfinity)!;
+                return target != null;
+            }
             if (targetUserId > 0)
                 return TryResolveClientDirectPlayerCombatTarget(mob, targetUserId, out target);
             if (TryGetCurrentClientAttackTarget(mob, out target))
@@ -1955,46 +2295,26 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             }
         }
 
+        // The host's native replay of one guest strike. s_peerHit holds its sender and its terms. Part 24 patches this
+        // method by its name and signature.
         internal static void TryReplayIncomingSpecialHitReaction(Mob mob, double damageHint = 1.0)
         {
-            if (mob == null)
+            if (mob == null || !IsHost(LobbySession.NetRef))
                 return;
 
-            // Cosmetic replay only: skip it on clients for mobs culled locally. Running vanilla
-            // hit resolution on a sleeping, never-initialized mob is hazardous, and the reaction
-            // is off-screen anyway. The authoritative life still arrives via state snapshots.
-            if (!IsHost(LobbySession.NetRef) && IsMobCulledLocally(mob))
-                return;
-
+            suppressMobHitSendDepth++;
             try
             {
-                RunWithSuppressedMobHitSend(() =>
-                {
-                    var safeDamage = double.IsFinite(damageHint) && damageHint > 0.0
-                        ? System.Math.Clamp(damageHint, 1.0, System.Math.Max(1.0, GetMobLifeOrFallback(mob, 1) * 8.0))
-                        : 1.0;
-                    var replaySourceHero = PeerSourceFor(mob);
-                    var attackUtils = AttackUtils.Class;
-                    var createFromHeroAndHit = attackUtils?.createFromHeroAndHit;
-                    if (createFromHeroAndHit != null)
-                    {
-                        _ = createFromHeroAndHit(replaySourceHero, safeDamage, null, mob);
-                        return;
-                    }
-
-                    var createFromHero = attackUtils?.createFromHero;
-                    var hit = attackUtils?.hit;
-                    if (createFromHero == null || hit == null)
-                        return;
-
-                    var attack = createFromHero(replaySourceHero, safeDamage, null);
-                    if (attack != null)
-                        hit(attack, mob);
-                });
+                if (HostStrikes.Prepare(PeerSourceFor(mob), damageHint, s_peerHit.Terms) is { } attack)
+                    AttackUtils.Class.hit(attack, mob);
             }
             catch (Exception ex)
             {
                 Log.Warning(ex, "[MobsSync] Special incoming mob hit replay failed");
+            }
+            finally
+            {
+                suppressMobHitSendDepth--;
             }
         }
 
@@ -2315,7 +2635,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         /// <see cref="GhostHitMissMinSeconds"/>, queues a life=0 state echo (rate-limited per
         /// syncId). Late hits on freshly killed mobs produce only 1-2 misses and never trigger.
         /// </summary>
-        private static void RecordGhostHitMissLocked(NetNode.MobHit hit)
+        internal static void RecordGhostHitMissLocked(NetNode.MobHit hit)
         {
             // Never ghost-echo NetId 0 / negative: 0 is reserved and re-echoing it is what
             // re-seeded the courtyard syncId=0 type thrash after the real owner was gone.
@@ -2389,6 +2709,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
             try
             {
+                using var source = new MobCounters.Tag(MobCounters.Source.Tombstone);
                 var budget = new StateBatchBudget();
                 var start = 0;
                 for (int i = 0; i < toSend.Count; i++)

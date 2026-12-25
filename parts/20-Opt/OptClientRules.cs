@@ -21,7 +21,7 @@ using static OptClientRules;
 // UpdateClientMobAiAuthority(self); orig(self). In state S below every one of those calls only reads, so the body is
 // observationally orig(self) (skeptic section 1). S, evaluated in this order (skeptic F4):
 //   1 role: !IsHost(net) && IsClient(net)                       (the mod's own IsHost/IsClient, IL 132459-132482)
-//   2 EnableMobsSync (same lock(SyncRoot) and value as get_EnableMobsSync, IL 62077; the normalisation write-back is skipped)
+//   2 MobSyncActive reads the volatile settings snapshot (normalizes and saves on cold load) and the live host option
 //   3 self != null, !self.destroyed, level = self._level != null
 //   4 IsSyncMobByType(self) (the mod's method; with 2-3 it makes IsSyncMob true, IL 142564-142599)
 //   8 !(IsLocalBossIntroCineActive() && IsBossMob(self))         (the mod's methods, IsBossMob only when the cine is active)

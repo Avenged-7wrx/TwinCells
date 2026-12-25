@@ -1,6 +1,21 @@
 using System.Collections.Concurrent;
+using DeadCellsMultiplayerMod;
 using DeadCellsMultiplayerMod.Interaction;
 using DeadCellsMultiplayerMod.Mobs.MobsSynchronization;
+
+namespace TwinCells.Presence
+{
+    internal sealed partial class PositionHistory
+    {
+        // One 30 Hz position period plus one 60 Hz frame. Compare the reader ticks of the
+        // turn itself, not sender time, a later confirmation or the draw that drains them.
+        // A turn received before the bind always counts. It was only drained later, behind
+        // a blocked line or a spent budget, and a full drain would have bound the press to it.
+        private const int AttackTurnWindowMs = 50;
+        internal bool InAttackTurnWindow(long bound) =>
+            TurnArrival is long turn && turn - bound <= AttackTurnWindowMs * Hz / 1000;
+    }
+}
 
 public sealed partial class NetNode
 {
@@ -119,8 +134,27 @@ public sealed partial class NetNode
 
     public bool TryConsumeRemoteSnapshot(out List<RemoteSnapshot> snapshot)
     {
+        if (!ConsumeRemoteSnapshot(out snapshot, forPlacement: false)) return false;
+        // The cinematic presenter plays body edges outside the weapon latch.
+        // Retire only that peer's older pose, on the game thread after releasing _sync.
+        if (ReferenceEquals(this, ModEntry._net))
+            foreach (var remote in snapshot)
+                if (ModEntry.TryGetClientIndex(id, remote.Id, out var index))
+                {
+                    ModEntry.InvalidatePresentedDir(index);
+                    if (remote.HasAnim) ModEntry.RetireAttackPose(index);
+                }
+        return true;
+    }
+
+    // Cinematics consume edges only. The normal presenter also needs the last name
+    // until its current head has actually played it, including after a rebuild.
+    internal bool ConsumeRemoteSnapshot(out List<RemoteSnapshot> snapshot, bool forPlacement)
+    {
         lock (_sync)
         {
+            // The scene presenter places these bodies on the same frame stamp.
+            long now = forPlacement ? 0 : ModEntry.FrameTicks ?? MotionNow();
             snapshot = EmptyListCache<RemoteSnapshot>.Instance;
             foreach (var state in _remotes.Values)
             {
@@ -130,8 +164,10 @@ public sealed partial class NetNode
                 if (ReferenceEquals(snapshot, EmptyListCache<RemoteSnapshot>.Instance))
                     snapshot = RentConsumedList<RemoteSnapshot>(_remotes.Count);
 
-                var hasAnim = state.TryTakeAnimation(out var anim);
-                var hasHeadAnim = state.HasHeadAnim;
+                // Ordinary presence can use the actual placed pivot, including any cut
+                // during collision recovery. Cinematics need their body in this snapshot.
+                var anim = forPlacement ? default : state.TakeFolded(now);
+                var hasHeadAnim = state.HasHeadAnim || (forPlacement && state.HeadAnim.Length != 0);
                 var hasRoom = state.HasRoom;
                 var headAnim = hasHeadAnim ? state.HeadAnim : null;
                 var roomLevelId = hasRoom ? state.RoomLevelId : null;
@@ -141,7 +177,7 @@ public sealed partial class NetNode
                     state.Id,
                     state.X,
                     state.Y,
-                    state.Dir,
+                    forPlacement ? state.Dir : state.History.PreviewDir(now, state.Dir),
                     state.LevelId,
                     roomLevelId,
                     roomId,
@@ -149,17 +185,97 @@ public sealed partial class NetNode
                     anim.Name,
                     anim.Queue,
                     anim.G,
-                    hasAnim,
+                    anim.Name != null,
                     state.Username,
                     headAnim,
                     hasHeadAnim));
-
-                if (hasHeadAnim)
-                    state.HasHeadAnim = false;
             }
 
             return snapshot.Count > 0;
         }
+    }
+
+    internal void NoteQueuedAttack(int id)
+    {
+        lock (_sync)
+            if (_remotes.TryGetValue(id, out var state))
+            {
+                state.SyncAnimationScope();
+                state.BindAttack(MotionNow());
+            }
+    }
+
+    // Called before the native weapon reads king.dir. A blocked press can receive
+    // a newer turn while it waits. A successful prepare starts the fixed window.
+    internal int? GetAttackFacing(int id, bool active)
+    {
+        lock (_sync)
+        {
+            if (!_remotes.TryGetValue(id, out var state)) return null;
+            state.SyncAnimationScope();
+            if (active) state.RefreshAttackTurn();
+            // A chained prepare after a block may have no override left. Only
+            // an actual press takes this path, never a pulse on a raised shield.
+            else if (state.HasDisplayPosition) state.BindAttack(MotionNow());
+            return state.AttackDir;
+        }
+    }
+
+    internal (string? Name, int? Queue, bool? G, long Time) TakePresentedBody(
+        in RemoteSnapshot remote, long now, bool interpolate, bool queued, bool active, out int dir)
+    {
+        dir = remote.Dir;
+        lock (_sync)
+        {
+            if (!_remotes.TryGetValue(remote.Id, out var state) || !state.HasDisplayPosition)
+                return default;
+            var edge = state.TakeFolded(now, queued || state.AttackInInbox);
+            if (active) state.RefreshAttackTurn();
+            if (state.AttackDir is int attack &&
+                (queued || active || !state.History.CursorReached(now, state.AttackSample)))
+                dir = attack;
+            else
+            {
+                state.AttackDir = null;
+                if (interpolate) dir = state.History.PreviewDir(now, remote.Dir);
+            }
+            return (edge.Name, edge.Queue, edge.G, edge.Time);
+        }
+    }
+
+    internal void AckAnimation(int id) => RetireAnimationOffer(id, heldByWeapon: false);
+
+    // A live slot can already show the loop, or B09 can own it until the swing ends.
+    // Re-offering a latched loop would continually renew the weapon manager's deadline.
+    internal void RetireAnimationOffer(int id, bool heldByWeapon)
+    {
+        lock (_sync)
+            if (_remotes.TryGetValue(id, out var state))
+                state.FinishLoop(heldByWeapon);
+    }
+
+    // TCP sends a loop once. A sprite that lost its pose with a scene, a new shell or a new
+    // outfit gets the partner's current loop back from here. A matching sprite does not restart it.
+    internal void ReofferBody(int id, bool newSprite)
+    {
+        lock (_sync)
+            if (_remotes.TryGetValue(id, out var state))
+                state.ReofferLoop(newSprite);
+    }
+
+    // True when a newer INV for the same slot arrived after this attack.
+    internal bool IsWeaponOutdated(in RemoteAttack attack)
+    {
+        lock (_sync)
+            return _remotes.TryGetValue(attack.Id, out var state) &&
+                state.InventoryRevision(attack.Slot) != attack.InventoryRevision;
+    }
+
+    internal void AckHeadAnimation(int id, string name)
+    {
+        lock (_sync)
+            if (_remotes.TryGetValue(id, out var state) && ReferenceEquals(state.HeadAnim, name))
+                state.HasHeadAnim = false;
     }
 
     public bool TryConsumeRemoteWeaponSnapshots(out List<RemoteWeaponSnapshot> snapshot)
@@ -185,7 +301,15 @@ public sealed partial class NetNode
     }
 
     public bool TryConsumeRemoteAttacks(out List<RemoteAttack> attacks)
-        => TryConsumePending(_pendingAttacks, out attacks);
+    {
+        lock (_sync)
+        {
+            // The swap drains every actor, including any press evicted at the bound.
+            if (!TryConsumePending(_pendingAttacks, out attacks)) return false;
+            foreach (var state in _remotes.Values) state.AttackInInbox = false;
+            return true;
+        }
+    }
 
     public void ClearMobSyncQueues()
     {
@@ -221,6 +345,7 @@ public sealed partial class NetNode
                 // packet re-establishes both position and level identity. Part 08 also uses
                 // this explicit field write to clear the peer's pending weapon slots.
                 state.HasPosition = false;
+                state.ClearAnimations();
                 state.RoomLevelId = null;
                 state.RoomId = null;
                 state.HasRoom = false;
@@ -240,7 +365,9 @@ public sealed partial class NetNode
                 moves = EmptyListCache<MobMoveSnapshot>.Instance;
                 return false;
             }
-            return _pendingMobMoves.TryConsume(out moves);
+            if (!_pendingMobMoves.TryConsume(out moves)) return false;
+            NameMobMovesLocked(moves);
+            return true;
         }
     }
 
@@ -291,6 +418,9 @@ public sealed partial class NetNode
     public bool TryConsumeBossCineLevelIds(out List<string> levelIds)
         => TryConsumePending(_pendingBossCineLevelIds, out levelIds);
 
+    // Same lifetime as deferred entry weapons, including restarts on the same map.
+    internal long BossPlacementWorld => Volatile.Read(ref _downedWorld);
+
     public bool TryConsumeBossHeroTeleportEvents(out List<BossHeroTeleportEvent> events)
         => TryConsumePending(_pendingBossHeroTeleports, out events);
 
@@ -332,9 +462,10 @@ public sealed partial class NetNode
 
     public bool TryGetRemoteHpSnapshots(out List<RemoteHpSnapshot> snapshot)
     {
+        var outside = PairPartnerOutside; // a partner in the lobby is still connected, but this world shows no plate of him
         lock (_sync)
         {
-            if (_remotes.Count == 0)
+            if (outside || _remotes.Count == 0)
             {
                 snapshot = EmptyListCache<RemoteHpSnapshot>.Instance;
                 return false;
@@ -439,11 +570,16 @@ public sealed partial class NetNode
     {
         lock (_sync)
         {
-            if (_primaryRemoteId != 0 && _remotes.TryGetValue(_primaryRemoteId, out var state) &&
-                state.TryTakeAnimation(out var edge))
+            if (_primaryRemoteId != 0 && _remotes.TryGetValue(_primaryRemoteId, out var state) && state.HasRemote)
             {
-                (anim, queueAnim, g) = edge;
-                return state.HasRemote;
+                var edge = state.TakeFolded(MotionNow());
+                if (edge.Name != null)
+                {
+                    // This direct getter has no separate presentation step.
+                    state.FinishLoop();
+                    (anim, queueAnim, g) = (edge.Name, edge.Queue, edge.G);
+                    return true;
+                }
             }
             anim = null;
             queueAnim = null;

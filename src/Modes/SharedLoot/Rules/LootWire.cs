@@ -14,18 +14,22 @@ internal readonly record struct LootWorld(string Coop, long Restart, CsfLootEpoc
     internal string Scope => Ticket.Run + ":" + Key;
 }
 
-internal enum SliceKind { Other, Equipment, Gold, Gem, Cell }
+// Treasure: an item that is only money, from a small gem to the philosopher's stone. It lies on the floor like equipment and
+// pays like a coin.
+internal enum SliceKind { Other, Equipment, Gold, Gem, Cell, Treasure }
 
 internal readonly record struct LootSpawn(SliceKind Kind, int X, int Y, int Value, bool Flag, double Scale, int? Color, string Item)
 {
     // The occurrence is still host-assigned. This key pairs native callbacks for the same
     // chest or synchronized death, including delayed rolls whose local position may differ.
     internal string? Producer { get; init; }
-    internal bool Valid => Kind is >= SliceKind.Equipment and <= SliceKind.Cell &&
+    internal bool Valid => Kind is >= SliceKind.Equipment and <= SliceKind.Treasure &&
         X is >= -32768 and <= 32768 && Y is >= -32768 and <= 32768 && Value is >= 0 and <= LootLedger.MaxMoney &&
         double.IsFinite(Scale) && Scale is > 0 and <= 64 && (Kind == SliceKind.Cell || Color == null && Scale == 1) &&
-        (Kind == SliceKind.Equipment ? Value == 0 && LootWire.IsItem(Item) : Item == "-") &&
-        (Producer == null || ValidProducer(Producer));
+        (HasItem(Kind) ? Value == 0 && LootWire.IsItem(Item) : Item == "-") &&
+        (Producer == null || ValidProducer(Producer) || LootFixture.IsSource(Producer));
+
+    internal static bool HasItem(SliceKind kind) => kind is SliceKind.Equipment or SliceKind.Treasure;
 
     internal static bool ValidProducer(string? producer) => producer != null && producer.Length is > 1 and <= 80 &&
         producer[0] is 'C' or 'M' && producer.AsSpan(1).IndexOfAnyExcept("0123456789.-Q") < 0;
@@ -50,7 +54,7 @@ internal readonly record struct LootSpawn(SliceKind Kind, int X, int Y, int Valu
         }
         var field = body[f[7]];
         string image;
-        if (candidate && kind == (int)SliceKind.Equipment)
+        if (candidate && HasItem((SliceKind)kind))
         {
             if (!LootWire.UnpackImage(field, out image)) return false;
         }
@@ -100,7 +104,7 @@ internal static partial class LootWire
     }
 
     internal static bool Ported(SliceKind kind, bool personal, bool stock) =>
-        !personal && !stock && kind is SliceKind.Equipment or SliceKind.Gold or SliceKind.Gem or SliceKind.Cell;
+        !personal && !stock && kind is SliceKind.Equipment or SliceKind.Gold or SliceKind.Gem or SliceKind.Cell or SliceKind.Treasure;
 }
 
 // Sender reservation window for SL5. SL4 never originates a pickup request.

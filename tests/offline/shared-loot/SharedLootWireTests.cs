@@ -79,6 +79,27 @@ public static class SharedLootWireTests
         Need(applied.Count == 421 && applied[^1] == next.Scope + ":1");
     }
 
+    // GAMEFIXC: a gem item carries an item like equipment and pays like a coin. The other money of a level has a kind and a cell.
+    public static void TestGemItemsAndMoneyPlaces(TestContext ctx)
+    {
+        string image = Convert.ToBase64String("[1]"u8);
+        var gem = new LootSpawn(SliceKind.Treasure, 4, 5, 0, true, 1, null, image) { Producer = "W-3.12" };
+        Need(gem.Valid && !(gem with { Item = "-" }).Valid && !(gem with { Value = 250 }).Valid && !(Gold(5) with { Item = image }).Valid);
+        Need(LootSpawn.TryRead((gem with { Producer = null }).Encode(), out var read, candidate:true) && read == gem with { Producer = null });
+        string scope = World().Scope;
+        var offer = new LootRecord(LootOp.Offer, scope, Offer:"p:7:0", Parent:"swap:p:7", Spawn:gem with { Producer = null, Flag = false });
+        string line = offer.Encode();
+        Need(LootWire.TryRecord("LOOT_OFFER", line.AsSpan("LOOT_OFFER|".Length), scope, out var back) && back.Spawn == offer.Spawn);
+        foreach (string name in new[] { "N12.34", "N-1.5", "W0.0", "H7.8", "W0.0QB", "H7.8QB", "K3.4", "G12.34Q0", "G12.34Q3", "F5.6Q2", "J12.34QMediumGem" })
+            Need(LootFixture.TryRead(name, out var place) && place.Name == name, name);
+        foreach (string name in new[] { "", "N", "N1", "N1.", "N.5", "N1.5Q2", "N1.x", "N1.5|", "C1.5", "X1.5", "G1.5", "G1.5Q", "G1.5Q123", "G1.5Qa", "J1.5", "J1.5Qa b", "N32769.0", "N1.5QB", "K1.5QB", "W1.5Q", "W1.5Qb", "W1.5QBB", "F1.5", "F1.5QB", "J1.5Q" + new string((char)97, 65) })
+            Need(!LootFixture.TryRead(name, out _), name);
+        Need(new[] { "N12.34", "G12.34", "W1.2", "H1.2", "K1.2" }.All(LootFixture.IsSource));
+        Need(!new[] { null, "", "M", "G12.34Q3", "J12.34QMediumGem", "W1.2QB", "F1.2", "F1.2Q1" }.Any(LootFixture.IsSource));
+        // A checkpoint names the origins of equipment only. Its format stays as it was.
+        Need(!LootSpawn.ValidProducer("N12.34") && LootSpawn.ValidProducer("C4.5Q1") && LootSpawn.ValidProducer("MQ"));
+    }
+
     public static void TestOutboxOverflowTurnsBothPeersOff(TestContext ctx)
     {
         var link = new object(); var w = World();
@@ -165,7 +186,7 @@ public static class SharedLootWireTests
 
     public static void TestModeOffHotTagsAllocateZero(TestContext ctx)
     {
-        string[] hot = ["HEADANIM|2|Idle", "MOBMOVE|1|2", "MOBEPOCH|epoch|MOBMOVE|1", "LEVEL|2|X", "2|10|20", "CHAT|2|Hi"];
+        string[] hot = ["HEADANIM|2|Idle", "MOBMOVE|1|2", "MOBEPOCH|0000000000000007|MOBMOVE|1", "ECHO|7", "ECHOR|7", "CSFTICKET|0000000000000007|...", "LEVEL|2|X", "2|10|20", "CHAT|2|Hi"];
         void Probe(int loops)
         {
             for (int i = 0; i < loops; i++)

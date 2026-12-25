@@ -81,7 +81,7 @@ public static partial class BossReplicaOwnerChecks
             if (managerClass != null)
                 return HostEntry(Index(side, slot), k, Sig(k))with
                 {
-                    BossOwner = ~(((long)(side + 3) << 32) | 5U)
+                    BossOwner = ~(((long)(side + 3) << 32) | (managerClass == typeof(AmazonManager) ? 0U : 5U))
                 };
             return HostEntry(Index(side, slot), k, Sig(k))with
             {
@@ -98,7 +98,7 @@ public static partial class BossReplicaOwnerChecks
                 Entity manager = managerClass == typeof(AmazonManager) ? Actor<AmazonManager>() : Actor<DookuManager>();
                 manager.__uid = ++nextFixtureUid;
                 manager.cx = side + 3;
-                manager.cy = 5;
+                manager.cy = managerClass == typeof(AmazonManager) ? 130 + side : 5;
                 manager.initDone = ready[side];
                 bodies[side] = manager;
                 Bucket(managerClass == typeof(AmazonManager) ? LighthouseClass : DraculaClass, bodies.Where(b => b != null && ReferenceEquals(b._level, level) && !b.destroyed).ToArray());
@@ -277,9 +277,25 @@ public static partial class BossReplicaOwnerChecks
 
         bool OldEnvelopeAdmitted(NetNode.MobRegistryEntry r)
         {
-            string run = new Guid(1, 0, 0, new byte[8]).ToString("N"), conn = new Guid(2, 0, 0, new byte[8]).ToString("N");
-            object Ticket(int epoch) => Activator.CreateInstance(Fixes.GetNestedType("WireTicket", Any)!, Any, null, new object[] { run, (long)epoch, Generation, 1, conn }, null)!;
+            string run = new Guid(1, 0, 0, new byte[8]).ToString("N");
+            var peers = Field(Fixes, "ClientConnections").GetValue(null)!;
+            var context = Method(peers.GetType(), "GetOrCreateValue").Invoke(peers, new[] { net })!;
+            var conn = (string)Field(context.GetType(), "Nonce").GetValue(context)!;
+            object Ticket(int epoch)
+            {
+                var ticket = Activator.CreateInstance(Fixes.GetNestedType("WireTicket", Any)!, Any, null, new object[] { run, (long)epoch, Generation, 1, conn }, null)!;
+                WriteValue(ticket, "Index", (ulong)epoch);
+                WriteValue(ticket, "Transfer", (long)epoch);
+                return ticket;
+            }
             var state = NewJoinType("WireState");
+            var authority = NewJoinType("WireAuthority");
+            WriteValue(authority, "RunNonce", run);
+            WriteValue(authority, "Epoch", 2L);
+            WriteValue(authority, "Generation", Generation);
+            WriteValue(authority, "Floor", 1);
+            WriteValue(state, "Expected", authority);
+            WriteValue(net, "_clientBaselineReceived", 1);
             WriteValue(state, "ClientTicket", Ticket(2));
             WriteValue(state, "ClientOpen", true);
             InsertContext("WireStates", state);
@@ -296,7 +312,11 @@ public static partial class BossReplicaOwnerChecks
             };
             try
             {
-                return (bool)Method(Fixes, "ValidateWireReceive").Invoke(null, args)!;
+                // A handled frame returns false for accepted and refused input alike.
+                var counter = Field(Fixes, "WireRejected");
+                long before = (long)counter.GetValue(null)!;
+                bool passthrough = (bool)Method(Fixes, "ValidateWireReceive").Invoke(null, args)!;
+                return passthrough || (long)counter.GetValue(null)! != before + 1;
             }
             finally
             {
@@ -580,17 +600,17 @@ public static partial class BossReplicaOwnerChecks
         {
             "Beholder",
             "Giant",
-            "Servants",
+            // Two owners at a time: the Lighthouse never has two managers. BossPartFactoryOrderingChecks covers the Servants.
             "Dracula"
         }
 
         )
             foreach (string mode in modelModes)
-                for (int width = 1; width <= (encounter == "Servants" ? 3 : encounter == "Dracula" ? 2 :
+                for (int width = 1; width <= (encounter == "Dracula" ? 2 :
                     Environment.GetEnvironmentVariable("GIANT_MODEL_WIDTH") == "5" ? 5 : 4); width++)
                 {
                     bool giant = encounter == "Giant";
-                    Type? managerClass = encounter == "Servants" ? typeof(AmazonManager) : encounter == "Dracula" ? typeof(DookuManager) : null;
+                    Type? managerClass = encounter == "Dracula" ? typeof(DookuManager) : null;
                     if (Environment.GetEnvironmentVariable("GIANT_MODEL_FAMILY")is { } family && !family.Split(',').Contains(encounter))
                         continue;
                     if (Environment.GetEnvironmentVariable("GIANT_MODEL_WIDTH")is { } bound && width != int.Parse(bound))

@@ -59,11 +59,14 @@ $Excluded = [ordered]@{
   'VERSION'                    = 'D-M1-13: the VERSION row of CoopLobby.cs Parts (COOP_LOBBY_VERSION_DISABLE is accepted by SwitchTable under its full name)'
   '+TwinCells-Alpha2'          = 'D-M1-13: the VERSION token of LobbyVersion.cs and LobbyVersionRules.cs'
   '[CoopPack]'                 = 'D-M1-11: the pack prefix; [CoopPack] lines are no longer printed (ModuleHost prints [TwinCells.Modules])'
+  'CCMB1|'                     = 'NET13 B56: protocol 113 carries the damage of the guest''s own hit, so Part B of part 24 and its capability exchange are deleted'
 }
 $LeavesPart = [ordered]@{
   'COOP_CORPSE_ROTATION_DISABLE'  = @('01-CorpseRotation', 'migration design 1.6 row 1: promoted to an install-time alias, no inner read')
   'COOP_SYNC_DISABLE_DEAD_CAMERA' = @('02-DeadCamera', 'migration design 1.6 row 2: promoted to an install-time alias, no inner read')
   'COOP_QA_OPT_T3_SYMBOLIC'       = @('20-Opt', 'migration design 1.6 retired row: SwitchTable reports it "ignored (retired)"')
+  'COOP_COMBO_PARTB_DISABLE'      = @('24-Combo', 'NET13 B56: Part B is deleted; SwitchTable reports it "ignored (retired)"')
+  'CoopLobby.Cap.20261110'        = @('24-Combo', 'NET13 B56: ComboFixWire.cs, which named it in HarmonyMethod.after, is deleted')
 }
 try {
   if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'run with pwsh 7' }

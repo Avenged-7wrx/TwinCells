@@ -23,7 +23,7 @@ foreach ($mode in 'ReconnectEvict','ReconnectHandle','ReconnectPartial','WarmSec
     & $shell -NoProfile -File $scriptPath -Build $Build -RefDir $RefDir -ShaderBoundary $mode
     if ($LASTEXITCODE) {throw "Shader boundary failed for $mode"}
 }
-foreach ($mode in 'Reconnect','Priority','MenuBudget','MenuMissedSwap','MenuUnready','ColdMenuBudget','WarmVisit','CoverScene','MissedLoadingFrame','UnswappedLoadingFrame','ForcedSceneActor','FrameCost') {
+foreach ($mode in 'Reconnect','Priority','MenuBudget','MenuMissedSwap','MenuUnready','ColdMenuBudget','WarmVisit','CoverScene','MissedLoadingFrame','UnswappedLoadingFrame','ForcedSceneActor','FrameCost','LoadingScreen') {
     & $shell -NoProfile -File $scriptPath -Build $Build -RefDir $RefDir -ShaderOrder $mode
     if ($LASTEXITCODE) {throw "Shader session order failed for $mode"}
 }
@@ -39,5 +39,9 @@ try {
     foreach($unused in 'dc.Hook_Boot::add_forceRender','dc.Hook_Boot::add_endInit','dc.Hook_Main::add_hideLoading','dc.Hook_Main::add_refreshLoadingText'){
         if ($subscriptions -ccontains $unused){throw "Unexpected shader lifecycle hook $unused"}
     }
-    'IL PASS client transition factory, zero first-UI, hide or forced-render shader subscriptions'
+    # Both waits of a guest's door hand their frames to the shader preparation.
+    $tick=$dll.MainModule.GetType('CoopSyncFixes').Methods|Where-Object Name -ceq 'TickNativeTransitionGates'
+    $held=@($tick.Body.Instructions|Where-Object {$_.OpCode.Name -ceq 'stsfld' -and $_.Operand.Name -ceq 'HeldTransitionFrames'})
+    if($held.Count -ne 2 -or @($held|Where-Object {$_.Next.Operand -isnot [Mono.Cecil.MethodReference] -or $_.Next.Operand.Name -cne 'PrepareWhileWaiting'}).Count){throw 'A held door prepares no shaders'}
+    'IL PASS client transition factory, zero first-UI, hide or forced-render shader subscriptions, both held doors prepare'
 } finally {$dll.Dispose()}

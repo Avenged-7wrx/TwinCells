@@ -1,204 +1,265 @@
 using System;
 using System.Diagnostics;
+using DeadCellsMultiplayerMod.Ghost.GhostBase;
+using TwinCells.Platform;
 using dc;
 using dc.en;
 using dc.hxd;
 using dc.tool;
 using DeadCellsMultiplayerMod.UI;
 using HaxeProxy.Runtime;
-using System.Runtime.InteropServices;
 
 namespace DeadCellsMultiplayerMod
 {
     public partial class ModEntry
     {
-        private const int KeyOemComma = 188;
-        private const int KeyOemPeriod = 190;
-        private const int KeyAsciiComma = 44;
-        private const int KeyAsciiPeriod = 46;
         private const double CameraRefollowHoldSeconds = 0.75;
-        private const string PadUiPrevBindingName = "ui_prev";
-        private const string PadUiNextBindingName = "ui_next";
 
         private int _spectatedRemoteCameraId;
         private int _spectatedCameraOrderIndex;
         private long _cameraRefollowUntilTicks;
-        private bool _cameraCycleCommaTextPressed;
-        private bool _cameraCyclePeriodTextPressed;
-        private bool _cameraSpectateTextInputHookInstalled;
         private bool _automaticDownedSpectateActive;
-        private HlAction<Event>? _cameraSpectateWindowEventHandler;
 
+        private GhostHero.PosedBody?[]? _posedBodies;
+        private GhostKing? _cameraFollower;
+        private Entity? _followedShell;
+        private NetNode? _followedSession;
+        private SpectateTrace? _spectateTrace;
+
+        // Boot.update has completed all presenters, including lifts and cinematic poses.
+        // A newly allocated slot is not a pose. Walk-out starts before the slot disappears.
+        private void UpdatePosedBodies()
+        {
+            var live = _netRole != NetRole.None && _net is { IsAlive: true } &&
+                !IsRemoteKingTransitionActive && !IsRemoteKingCreationBlocked;
+            if (!live && _posedBodies == null) return;
+            var level = live ? me?._level : null;
+            for (int i = 0; i < clients.Length; ++i)
+            {
+                var shell = clients[i];
+                var previous = _posedBodies?[i];
+                if (shell == null && previous == null) continue;
+                try
+                {
+                    bool posed = level != null && !level.destroyed && shell != null && !shell.destroyed &&
+                        ReferenceEquals(shell._level, level) && clientIds[i] > 0 && !_pendingClientDisposeTicks.ContainsKey(i) &&
+                        ((shell.MotionSprite != IntPtr.Zero && shell.spr?.HashlinkPointer == shell.MotionSprite) ||
+                         IsRemotePlayerDowned(clientIds[i]));
+                    if (previous != null)
+                    {
+                        if (posed && ReferenceEquals(previous.Shell, shell)) continue;
+                        previous.Restore();
+                        _posedBodies![i] = null;
+                    }
+                    if (!posed) continue;
+                    _posedBodies ??= new GhostHero.PosedBody?[clients.Length];
+                    _posedBodies[i] = GhostHero.PosedBody.Begin(shell!);
+                }
+                catch (Exception)
+                {
+                    // A retiring proxy must not interrupt the other slots or camera input.
+                    // Keep the original snapshot until a successful restore.
+                    continue;
+                }
+            }
+        }
+
+        // A detached GhostKing is an Entity with the correct height, life and PAIR replica
+        // identity. Its parameterless constructor passes null to Entity.set_level. Never call
+        // init, set_level, set_team or CreateGhostKing here: those publish gameplay objects.
+        private static class FollowerApi
+        {
+            internal static readonly Action<Viewport>? Stop = typeof(Viewport)
+                .GetMethod("stopTracking", System.Type.EmptyTypes)?.CreateDelegate<Action<Viewport>>();
+        }
+
+        private Entity ResolveCameraFollower(Entity shell)
+        {
+            try
+            {
+                var session = _net;
+                var level = me?._level;
+                if (session != null && session.IsAlive && _netRole != NetRole.None &&
+                    !IsRemoteKingTransitionActive && !IsRemoteKingCreationBlocked &&
+                    level != null && !level.destroyed && ReferenceEquals(level, shell._level) &&
+                    level.viewport != null && level.entitiesGC != null && FollowerApi.Stop != null &&
+                    GhostHero.PosedBody.CanDisable &&
+                    shell.spr is { } sprite && double.IsFinite(sprite.x) && double.IsFinite(sprite.y))
+                {
+                    if (_cameraFollower != null && (!ReferenceEquals(_followedSession, session) ||
+                        !ReferenceEquals(_followedShell, shell) || !ReferenceEquals(_cameraFollower._level, level) ||
+                        _cameraFollower.destroyed) && !ReleaseCameraFollower())
+                        return shell;
+
+                    if (_cameraFollower == null)
+                    {
+                        var follower = new GhostKing();
+                        _cameraFollower = follower;
+                        _followedShell = shell;
+                        _followedSession = session;
+                        follower._level = level; // Raw field only. Keep it out of all level collections.
+                        follower._targetable = false;
+                        follower.visible = false;
+                        GhostHero.PosedBody.DisableMotion(follower);
+                    }
+                    _cameraFollower.setPosPixel(sprite.x, sprite.y);
+                    return _cameraFollower;
+                }
+            }
+            catch (Exception)
+            {
+                // A failed optional proxy operation falls back to the original target.
+            }
+            ReleaseCameraFollower();
+            return shell;
+        }
+
+        internal bool ReleaseCameraFollower()
+        {
+            var follower = _cameraFollower;
+            if (follower == null) return true;
+            try
+            {
+                var level = follower._level;
+                var view = level?.viewport;
+                // track(hero) can be refused during cooldown. Clear the serialized reference
+                // before destruction, even if a local hero is not available yet.
+                if (view != null && ReferenceEquals(view.tracked, follower))
+                {
+                    FollowerApi.Stop!(view);
+                    if (ReferenceEquals(view.tracked, follower)) return false;
+                }
+                if (level?.entitiesGC != null && !follower.destroyed)
+                {
+                    follower.destroy();
+                    follower.dispose(); // Removes only this entry. Do not run level-wide GC.
+                    follower._level = null!;
+                }
+                _cameraFollower = null;
+                _followedShell = null;
+                _followedSession = null;
+                return true;
+            }
+            catch (Exception)
+            {
+                // Retry from the boot tick. Never destroy a possibly tracked target.
+                return false;
+            }
+        }
+
+        private sealed class SpectateTrace
+        {
+            // realX/Y include viewport clamping and offsets. Bind neither getter in player runs.
+            private static readonly Func<Viewport, double>? X = ReadAxis("realX"), Y = ReadAxis("realY");
+            private static Func<Viewport, double>? ReadAxis(string axis) =>
+                typeof(Viewport).GetProperty(axis)?.GetMethod?.CreateDelegate<Func<Viewport, double>>();
+
+            private struct Histogram
+            {
+                private double _x, _y;
+                private int _still, _one, _two, _four, _over;
+                internal void Sample(double x, double y, bool first)
+                {
+                    double dx = x - _x, dy = y - _y;
+                    _x = x;
+                    _y = y;
+                    if (first) return;
+                    double d2 = dx * dx + dy * dy;
+                    if (d2 == 0) ++_still;
+                    else if (d2 <= 1) ++_one;
+                    else if (d2 <= 4) ++_two;
+                    else if (d2 <= 16) ++_four;
+                    else ++_over;
+                }
+
+                internal string Take()
+                {
+                    string bins = $"{_still}/{_one}/{_two}/{_four}/{_over}";
+                    _still = _one = _two = _four = _over = 0;
+                    return bins;
+                }
+            }
+
+            private Histogram _camera, _body, _sprite;
+            private Entity? _target;
+            private Viewport? _view;
+            private long _start;
+            private int _steps;
+
+            internal void Sample(ModEntry owner, Entity shell, Viewport view, Entity target)
+            {
+                if (X == null || Y == null || shell.spr is not { } spr) { _target = null; return; }
+                double x = X(view), y = Y(view), sx = spr.x, sy = spr.y;
+                int cx = target.cx, cy = target.cy;
+                double xr = target.xr, yr = target.yr;
+                if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(sx) ||
+                    !double.IsFinite(sy) || !double.IsFinite(xr) || !double.IsFinite(yr))
+                {
+                    _target = null;
+                    return;
+                }
+                long now = Stopwatch.GetTimestamp();
+                bool first = !ReferenceEquals(target, _target) || !ReferenceEquals(view, _view);
+                if (first)
+                {
+                    _target = target;
+                    _view = view;
+                    _start = now;
+                    _steps = 0;
+                    _camera = _body = _sprite = default;
+                }
+                _camera.Sample(x, y, first);
+                _body.Sample(24 * (cx + xr), 24 * (cy + yr), first);
+                _sprite.Sample(sx, sy, first);
+                if (first) return;
+                ++_steps;
+                if (now - _start < 5 * Stopwatch.Frequency) return;
+                var format = System.Globalization.CultureInfo.InvariantCulture;
+                owner.Logger.Information(SwitchTable.Partner.Steps, owner._spectatedRemoteCameraId,
+                    ReferenceEquals(target, shell) ? 0 : 1, string.Create(format, $"{x:F3},{y:F3}"),
+                    string.Create(format, $"{cx},{cy},{xr:F5},{yr:F5}"), string.Create(format, $"{sx:F3},{sy:F3}"),
+                    _steps, _camera.Take(), _body.Take(), _sprite.Take());
+                _steps = 0;
+                _start = now;
+            }
+        }
+
+        private void SampleSpectateFrame()
+        {
+            try
+            {
+                if (_spectatedRemoteCameraId > 0 && _netRole != NetRole.None &&
+                    TryGetClientIndex(_net?.id ?? 0, _spectatedRemoteCameraId, out var slot) &&
+                    clients[slot] is { } shell && me?._level?.viewport is { } view &&
+                    view.tracked is { } target && (ReferenceEquals(target, shell) || ReferenceEquals(target, _cameraFollower)))
+                {
+                    (_spectateTrace ??= new SpectateTrace()).Sample(this, shell, view, target);
+                    return;
+                }
+            }
+            catch (Exception)
+            {
+                // Drop the window on a failed read instead of synthesizing a step.
+            }
+            _spectateTrace = null;
+        }
+
+        // The camera follows the partner only while the local player is down. A manual switch on comma, period and Delete
+        // moved the view away from a living player in a fight, with nothing on the screen that named the key.
         private void ProcessCameraSpectateInput()
         {
-            EnsureCameraSpectateTextInputHook();
+            if (SwitchTable.Partner.BodyOff) UpdatePosedBodies();
+            if (_cameraFollower != null && (_spectatedRemoteCameraId <= 0 || _netRole == NetRole.None ||
+                _net == null || !_net.IsAlive || !ReferenceEquals(_net, _followedSession)))
+                ReleaseCameraFollower();
+
             MaintainAutomaticDownedSpectate();
             EnsureSpectatedRemoteCameraStillValid();
             MaintainLocalCameraRefollow();
 
             if (_spectatedRemoteCameraId > 0)
                 TrackPreferredCameraTarget(immediate: false);
-
-            if (_netRole == NetRole.None || me == null)
-                return;
-
-            var direction = 0;
-            if (ConsumeCameraCyclePress(KeyOemComma, KeyAsciiComma, ref _cameraCycleCommaTextPressed))
-                direction = -1;
-            else if (ConsumeCameraCyclePress(KeyOemPeriod, KeyAsciiPeriod, ref _cameraCyclePeriodTextPressed))
-                direction = 1;
-            else if (IsGamepadCameraCyclePressed(PadUiPrevBindingName))
-                direction = -1;
-            else if (IsGamepadCameraCyclePressed(PadUiNextBindingName))
-                direction = 1;
-
-            if (direction == 0)
-                return;
-
-            CycleSpectatedCameraTarget(direction);
-        }
-
-        private void EnsureCameraSpectateTextInputHook()
-        {
-            if (_cameraSpectateTextInputHookInstalled)
-                return;
-
-            try
-            {
-                var window = Window.Class.getInstance();
-                if (window == null)
-                    return;
-
-                _cameraSpectateWindowEventHandler ??= new HlAction<Event>(OnCameraSpectateWindowEvent);
-                window.addEventTarget(_cameraSpectateWindowEventHandler);
-                _cameraSpectateTextInputHookInstalled = true;
-            }
-            catch
-            {
-            }
-        }
-
-        private void OnCameraSpectateWindowEvent(Event e)
-        {
-            if (e == null || e.kind == null)
-                return;
-            if (e.kind.Index != EventKind.Indexes.ETextInput)
-                return;
-            if (IsCameraCycleTextInputBlocked())
-                return;
-
-            switch (e.charCode)
-            {
-                case KeyAsciiComma:
-                    _cameraCycleCommaTextPressed = true;
-                    break;
-                case KeyAsciiPeriod:
-                    _cameraCyclePeriodTextPressed = true;
-                    break;
-            }
-        }
-
-        private static bool IsCameraCycleTextInputBlocked()
-        {
-            if (DeadCellsMultiplayerMod.MultiplayerModUI.Connection.ConnectionUI.IsTextPromptOpen())
-                return true;
-            var activeTextInput = TextInputHandler.GetActiveTextInput();
-            return activeTextInput != null && TextInputHandler.IsTextInputActive(activeTextInput);
-        }
-
-        private bool ConsumeCameraCyclePress(int primaryKeyCode, int fallbackKeyCode, ref bool textPressed)
-        {
-            if (textPressed)
-            {
-                textPressed = false;
-                return true;
-            }
-
-            return Key.Class.isPressed(primaryKeyCode) || Key.Class.isPressed(fallbackKeyCode);
-        }
-
-        private bool IsGamepadCameraCyclePressed(string bindingName)
-        {
-            if (string.IsNullOrWhiteSpace(bindingName))
-                return false;
-            if (IsCameraCycleTextInputBlocked())
-                return false;
-
-            try
-            {
-                if (me?.controller is not ControllerAccess access)
-                    return false;
-                if (access.manualLock)
-                    return false;
-
-                var controller = access.parent;
-                if (controller == null || controller.isLocked)
-                    return false;
-                if (controller.exclusiveId != null && controller.exclusiveId != access.id)
-                    return false;
-                if (!(GetCurrentUnixTimeSeconds() >= controller.suspendTimer))
-                    return false;
-
-                var options = dc.Main.Class.ME?.options;
-                var gamepadBindings = options?.get_gamepad();
-                var bindingObject = TitleScreenReflection.GetMemberValue(gamepadBindings, bindingName, true);
-                return IsAnyGamepadBindingPressed(controller, bindingObject);
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
-        private static bool IsAnyGamepadBindingPressed(Controller controller, object? bindingObject)
-        {
-            if (controller == null || bindingObject == null)
-                return false;
-
-            if (bindingObject is dc.hl.types.ArrayObj arrayObj)
-            {
-                try
-                {
-                    for (var i = 0; i < arrayObj.length; i++)
-                    {
-                        var raw = arrayObj.getDyn(i);
-                        if (raw is not int code || code < 0)
-                            continue;
-                        if (controller.padIsPressed(code))
-                            return true;
-                    }
-                }
-                catch
-                {
-                }
-
-                return false;
-            }
-
-            if (bindingObject is dc.hl.types.ArrayBytes_Int bytes)
-            {
-                try
-                {
-                    for (var i = 0; i < bytes.length; i++)
-                    {
-                        var code = Marshal.ReadInt32(bytes.bytes, i << 2);
-                        if (code < 0)
-                            continue;
-                        if (controller.padIsPressed(code))
-                            return true;
-                    }
-                }
-                catch
-                {
-                }
-            }
-
-            return false;
-        }
-
-        private static double GetCurrentUnixTimeSeconds()
-        {
-            return DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0;
+            if (SwitchTable.Partner.Probe) SampleSpectateFrame();
         }
 
         internal static Entity? ResolvePreferredCameraTarget(Entity? localFallback)
@@ -217,6 +278,8 @@ namespace DeadCellsMultiplayerMod
             if (_spectatedRemoteCameraId > 0 &&
                 TryResolveRemoteCameraTarget(_spectatedRemoteCameraId, out var remoteTarget))
             {
+                if (SwitchTable.Partner.Follow && remoteTarget != null)
+                    return ResolveCameraFollower(remoteTarget);
                 return remoteTarget;
             }
 
@@ -226,6 +289,7 @@ namespace DeadCellsMultiplayerMod
                 _spectatedCameraOrderIndex = 0;
             }
 
+            if (_cameraFollower != null) ReleaseCameraFollower();
             return localFallback ?? ResolveDefaultLocalCameraTarget();
         }
 
@@ -246,88 +310,6 @@ namespace DeadCellsMultiplayerMod
             _spectatedRemoteCameraId = 0;
             _spectatedCameraOrderIndex = 0;
             RequestLocalCameraRefollow($"spectate-invalid:{previousTargetId}");
-        }
-
-        private void CycleSpectatedCameraTarget(int direction)
-        {
-            Span<int> orderedTargets = stackalloc int[clients.Length + 1];
-            var count = 0;
-
-            // While downed, the local hidden/frozen hero is never a useful camera target. Keep
-            // manual cycling available for sessions with multiple living teammates, but do not let
-            // the player accidentally cycle back to their own corpse. Revive restores local view.
-            if (!_localFakeDead)
-                orderedTargets[count++] = 0;
-
-            for (var i = 0; i < clientIds.Length; i++)
-            {
-                var remoteId = clientIds[i];
-                if (remoteId <= 0)
-                    continue;
-                if (!TryResolveRemoteCameraTarget(remoteId, out _))
-                    continue;
-
-                orderedTargets[count++] = remoteId;
-            }
-
-            if (count == 0)
-            {
-                _spectatedRemoteCameraId = 0;
-                _spectatedCameraOrderIndex = 0;
-                RequestLocalCameraRefollow("spectate-no-valid-target");
-                return;
-            }
-
-            if (count == 1)
-            {
-                var onlyTargetId = orderedTargets[0];
-                _spectatedRemoteCameraId = onlyTargetId;
-                _spectatedCameraOrderIndex = 0;
-                if (onlyTargetId == 0)
-                {
-                    RequestLocalCameraRefollow("spectate-local-only");
-                }
-                else
-                {
-                    _cameraRefollowUntilTicks = 0;
-                    TrackPreferredCameraTarget(immediate: true, forceTrack: true);
-                }
-                return;
-            }
-
-            var currentIndex = _spectatedCameraOrderIndex;
-            if (currentIndex < 0 || currentIndex >= count || orderedTargets[currentIndex] != _spectatedRemoteCameraId)
-                currentIndex = 0;
-            for (var i = 0; i < count; i++)
-            {
-                if (orderedTargets[i] != _spectatedRemoteCameraId)
-                    continue;
-
-                currentIndex = i;
-                break;
-            }
-
-            var nextIndex = currentIndex + direction;
-            if (nextIndex < 0)
-                nextIndex = count - 1;
-            else if (nextIndex >= count)
-                nextIndex = 0;
-
-            var nextTargetId = orderedTargets[nextIndex];
-            if (nextTargetId == _spectatedRemoteCameraId)
-                return;
-
-            var previousTargetId = _spectatedRemoteCameraId;
-            _spectatedRemoteCameraId = nextTargetId;
-            _spectatedCameraOrderIndex = nextIndex;
-            if (nextTargetId == 0)
-            {
-                RequestLocalCameraRefollow($"cycle-local:{previousTargetId}");
-                return;
-            }
-
-            _cameraRefollowUntilTicks = 0;
-            TrackPreferredCameraTarget(immediate: true, forceTrack: true);
         }
 
         private void MaintainAutomaticDownedSpectate()
@@ -353,8 +335,7 @@ namespace DeadCellsMultiplayerMod
                 _cameraRefollowUntilTicks = 0;
             }
 
-            // Preserve a valid manually selected living teammate. This keeps camera cycling useful
-            // in sessions with more than two players without the automatic selector fighting it.
+            // Keep a target that is still valid.
             if (_spectatedRemoteCameraId > 0 &&
                 TryResolveRemoteCameraTarget(_spectatedRemoteCameraId, out _))
             {
@@ -420,6 +401,7 @@ namespace DeadCellsMultiplayerMod
 
         private void RequestLocalCameraRefollow(string _)
         {
+            if (_cameraFollower != null) ReleaseCameraFollower();
             _cameraRefollowUntilTicks = Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * CameraRefollowHoldSeconds);
             TrackLocalCameraTarget(immediate: true, forceTrack: true);
         }
@@ -447,7 +429,8 @@ namespace DeadCellsMultiplayerMod
 
             try
             {
-                if (forceTrack || immediate || !ReferenceEquals(viewport.tracked, target))
+                if ((forceTrack || immediate || !ReferenceEquals(viewport.tracked, target)) &&
+                    (immediate || !SceneAimsCamera()))
                     viewport.track(target, immediate);
             }
             catch

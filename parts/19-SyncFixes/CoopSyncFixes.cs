@@ -76,6 +76,7 @@ public sealed partial class CoopSyncFixes : IRollbackAware// M1 ENTRY (migration
         InitializeBranches(harmony);
         InitializeManifests(harmony);
         InitializeWireEpoch(harmony);
+        InitializeRooms();
         InitializePlayerColors();
         InitializePlayerSafety(harmony);
         InitializeExitMembership(harmony);
@@ -128,6 +129,8 @@ public sealed partial class CoopSyncFixes : IRollbackAware// M1 ENTRY (migration
             {
                 var state = states[i];
                 if (!Current(state.Generation) || !SeenStates.Add(state.Index) || !forward.TryGetValue(state.Index, out var mob)) continue;
+                // A rejected state can match an earlier report even after a more recent hit.
+                if (MS.GuestOrder.SkippedHealth.Contains(state.Index)) continue;
                 // The accepted target (clientMobTargets) is a private struct of the base mod: it is read and rebuilt by the
                 // two emitted accessors, through the same constructor and with the same field values as before.
                 if (mob == null || !Bound(reverse, mob, state.Index) ||

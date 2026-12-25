@@ -28,7 +28,7 @@ public static partial class PairNativeFixture
     {
         var item=FactoryItem(Text(kind),null);
         item._itemLevel=level;item.ammo=ammo;item.posID=slot;
-        ArrayObj List(int n,char c){var a=Blank<ArrayObj>();int k=0;for(int i=0;i<n;i++)Push(a,Text(c+new string('a',affixLength-2)+(i%10)),ref k);return a;}
+        ArrayObj List(int n,char c){var a=VmList();int k=0;for(int i=0;i<n;i++)Push(a,Text(c+new string('a',affixLength-2)+(i%10)),ref k);return a;}
         Set(item,List(active,'A'),"affixes");Set(item,List(inactive,'I'),"inactiveAffixes");
         return item;
     }
@@ -57,7 +57,7 @@ public static partial class PairNativeFixture
         // C3: PAIR restore order of fresh permanent ids for ordered roots with cross-root paired/alternate links.
         var a=Node("A",1,-1,0);var b=Node("B",2,-1,1);var c=Node("C",3,5,2);var d=Node("D",4,-1,-1);var e=Node("E",5,-1,-1);
         a.pairedItem=b;b.altItem=d;c.altItem=a;d.pairedItem=e;e.altItem=c;
-        var inventory=Blank<Inventory>();inventory.items=new ArrayObj();inventory.nbWeapons=2;inventory.nbActives=1;
+        var inventory=Blank<Inventory>();inventory.items=VmList();inventory.nbWeapons=2;inventory.nbActives=1;
         foreach(var r in new[]{a,c,b})inventory.items.push(r);
         var saved=NativeHero.Pack(inventory);
         Line("C3 PACK roots="+saved.Roots+" bytes="+Convert.ToHexString(saved.Hxbit));
@@ -88,7 +88,7 @@ public static partial class PairNativeFixture
             catch(TargetInvocationException ex){Line($"C4 PACK {name} throws {ex.InnerException.GetType().Name} {ex.InnerException.Message}");continue;}
             int bytes=Convert.FromBase64String(image).Length;
             Line($"C4 PACK {name} decoded={bytes} image={image}");
-            var copy=(InventItem)unpack.Invoke(null,new object[]{image,game});
+            var copy=(InventItem)unpack.Invoke(null,new object[]{image,game,false});
             var src=Reach(root);var dst=Reach(copy);
             bool same=src.Count==dst.Count&&src.Zip(dst).All(p=>Describe(p.First)==Describe(p.Second)&&
                 Enumerable.Range(0,Get<ArrayObj>(p.First,"affixes").length).All(i=>Get<ArrayObj>(p.First,"affixes").getDyn(i).ToString()==Get<ArrayObj>(p.Second,"affixes").getDyn(i).ToString())&&
@@ -99,7 +99,7 @@ public static partial class PairNativeFixture
             Line($"C4 ROUND {name} nodes={dst.Count} fields={same} fresh={fresh} ids={string.Join(",",ids)} "+string.Join(" ",dst.Select(Describe)));
             Need(same&&fresh,$"C4 {name} kind/level/ammo/slot/affixes/links round trip with fresh unique ids");
             // Equip, PAIR save and restore: the PAIR codec keeps slots, level, ammo and the alias graph.
-            var held=Blank<Inventory>();held.items=new ArrayObj();held.items.push(copy);
+            var held=Blank<Inventory>();held.items=VmList();held.items.push(copy);
             var back=(Inventory)restore.Invoke(null,new object[]{NativeHero.Pack(held),data});
             var after=Reach((InventItem)back.items.getDyn(0));
             Need(after.Count==dst.Count&&after.Zip(dst).All(p=>p.First.posID==p.Second.posID&&p.First._itemLevel==p.Second._itemLevel&&p.First.ammo==p.Second.ammo),

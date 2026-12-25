@@ -211,40 +211,14 @@ try {
         Assert-Value ($fresh -like '*LSEED|PrisonStart|*|19') 'valid seed retry for the same peer failed'
         Report 'host-replay' ($cached -eq 0 -and $seedSeq -eq 0 -and $writes -eq 0) "cached=$cached seedSeq=$seedSeq staleReplayWrites=$writes freshReplay=1"
 
-        $callbacks = [PairAdmissionCallbacks.Doors]::new([PairAdmissionCallbacks.NetNode]::new($node))
-        $old = [PairAdmissionCallbacks.Level]::new()
-        $next = [PairAdmissionCallbacks.Level]::new()
-        $callbacks.Commit(1, $old)
-        $callbacks.DisposeLevel($old)
-        Assert-Value ($boundary.GetValue($link) -ceq 'door-1') 'same-link door failed to open'
-        $callbacks.Update($next)
-        Assert-Value ($null -eq $boundary.GetValue($link)) 'same-link door failed to close'
-        $callbacks.Commit(2, $old)
+        # A restart hold belongs to the connection that opened it. A replacement starts at its own boundary.
         $nodeType.GetMethod('PairBoundary', $instance).Invoke($node, @('restart-test'))
-        $callbacks.DisposeLevel($old)
-        $callbacks.Update($next)
-        Assert-Value ($boundary.GetValue($link) -ceq 'restart-test') 'door displaced restart hold'
-        $nodeType.GetMethod('PairBoundary', $instance).Invoke($node, (,[object]$null))
-
-        $callbacks.Commit(3, $old)
+        Assert-Value ($boundary.GetValue($link) -ceq 'restart-test') 'restart hold failed to open'
         $null = (PeerTable $node).Remove(2)
         $retire.Invoke($node, @($peer, $false))
         $newPeer = Add-Peer $node 102
         $replacement = Set-Pair $node $newPeer $true
-        $callbacks.DisposeLevel($old)
-        $staleOpen = $boundary.GetValue($replacement) -cne 'lobby'
-        $callbacks.Update($next)
-
-        $callbacks.Commit(4, $old)
-        $callbacks.DisposeLevel($old)
-        $null = (PeerTable $node).Remove(2)
-        $retire.Invoke($node, @($newPeer, $false))
-        $thirdPeer = Add-Peer $node 103
-        $thirdLink = Set-Pair $node $thirdPeer $true
-        $nodeType.GetMethod('PairBoundary', $instance).Invoke($node, @('door-4'))
-        $callbacks.Update($next)
-        $staleClose = $boundary.GetValue($thirdLink) -cne 'door-4'
-        Report 'door-ownership' (!$staleOpen -and !$staleClose) "staleOpen=$staleOpen staleClose=$staleClose sameLink=1 restartHold=1"
+        Report 'restart-ownership' ($null -eq $boundary.GetValue($link) -and $boundary.GetValue($replacement) -ceq 'lobby') "old=$($boundary.GetValue($link)) new=$($boundary.GetValue($replacement))"
 
         $mode.GetMethod('Leave', $static).Invoke($null, $null)
         $hostMenu = [PairAdmissionCallbacks.Menus]::Replay($true, $steam)

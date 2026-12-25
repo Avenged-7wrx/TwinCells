@@ -67,6 +67,17 @@ public static class PairPinnedGraph
             foreach(var field in declared.Where(f=>Names(type.Name).Contains(f.Name))) yield return (owner,field.Name);
         }
     }
+    // Every class whose pinned writer passes an InventItem to the serializer, also inside an enum value, a list or a record.
+    public static string[] ItemWriters()
+    {
+        bool Item(HlFunction f,int register)=>f.LocalVariables[register].Value is HlTypeWithObj t && t.Name=="tool.InventItem";
+        bool Writes(HlFunction f,HashSet<int> seen)=>seen.Add(f.FunctionIndex) && f.Opcodes.Any(o=>
+            o.Kind==HlOpcodeKind.ToVirtual && Item(f,o.Parameters[1]) ||
+            o.Kind==HlOpcodeKind.Call2 && code.GetFunctionById(o.Parameters[1]) is { } inner && inner.LocalVariables.Length>1 &&
+                inner.LocalVariables[1].Value.ToString()=="Enum" && Writes(inner,seen));
+        return types.Values.Where(t=>!t.Name.Contains('$') && t.Obj.Protos.Any(p=>p.Name=="serialize") && Writes(Method(t.Name),new()))
+            .Select(t=>t.Name).Order(StringComparer.Ordinal).ToArray();
+    }
     public static string NativeScalar(string owner,string name,object value)
     {
         var field=Layout(owner).Single(f=>f.name==name);
@@ -88,12 +99,21 @@ public static class PairPinnedGraph
             if(v is bool bv){w.Write((byte)3);w.Write(bv);return;}
             if(v is dc.String txt){w.Write((byte)4);w.Write(txt.ToString());return;}
             if(v is ArrayObj arr){w.Write((byte)5);w.Write(arr.length);for(int i=0;i<arr.length;i++)Value(arr.getDyn(i));return;}
+            // hxbit writes an enum value and an anonymous record wherever they stand. Only the objects in them have an identity.
+            if(v is HaxeEnum or HaxeVirtual or dc.haxe.ds.StringMap)
+            {
+                var slots=PairNativeFixture.Slots(v);
+                w.Write((byte)11);w.Write(v.GetType().FullName);w.Write(slots.Length);
+                foreach(var slot in slots){w.Write(slot.Key);Value(slot.Value);}
+                return;
+            }
             if(!(v is HaxeObject obj))throw new Exception("Unsupported heap type "+v.GetType());
 #if !BASELINE
-            if(NativeProjection.Writing)
+            // Hero.serialize starts a personal body itself. Every other object of both images goes through addKnownRef.
+            if(NativeProjection.Writing || privateBody && !root)
             {
                 var serial=obj.ToVirtual<Hashlink.Virtuals.virtual___uid_getCLID_getSerializeSchema_serialize_unserialize_unserializeInit_>();
-                NativeHeroBody.Known((_,arg)=>ObjectBody(arg.AsObject<HaxeObject>(),root),codec,serial);
+                NativeHeroBody.Known((_,arg)=>{if(arg==null)w.Write((byte)0);else ObjectBody(arg.AsObject<HaxeObject>(),root);},codec,serial);
                 return;
             }
 #endif
@@ -179,12 +199,16 @@ public static class PairPinnedGraph
                 case 2:return r.ReadDouble();
                 case 3:return r.ReadBoolean();
                 case 4:return PairNativeFixture.Text(r.ReadString());
-                case 5:var arr=new ArrayObj();int size=r.ReadInt32();for(int i=0;i<size;i++)arr.push(Value());return arr;
+                case 5:var arr=PairNativeFixture.VmList();int size=r.ReadInt32();for(int i=0;i<size;i++)arr.push(Value());return arr;
                 case 6:return seen[r.ReadInt32()];
                 case 8:return PairNativeFixture.Anchor(codec,r.ReadInt32());
                 case 10:
                     if(r.ReadByte()!=128)throw new InvalidDataException("Invalid large hxbit reference");
                     return PairNativeFixture.Anchor(codec,r.ReadInt32());
+                case 11:
+                    var inline=RuntimeHelpers.GetUninitializedObject(typeof(Hero).Assembly.GetType(r.ReadString(),true));
+                    for(int left=r.ReadInt32();left>0;left--){var slot=r.ReadString();PairNativeFixture.Set(inline,Value(),slot);}
+                    return inline;
                 case 7:case 9:break;
                 default:throw new Exception("Invalid fixture graph tag");
             }

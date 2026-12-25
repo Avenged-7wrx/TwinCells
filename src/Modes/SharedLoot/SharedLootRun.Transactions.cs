@@ -4,7 +4,9 @@ using dc.en.inter;
 using dc.en.loot;
 using dc.tool;
 using dc.ui;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using TwinCells.Diagnostics;
 using TwinCells.Pairs;
 using Game = dc.pr.Game;
 
@@ -14,16 +16,122 @@ internal sealed partial class SharedLootRun : ILootEffects
 {
     private LootChannel.Transactions? candidate;
     private Dictionary<string,PickupIntent>? pickups;
-    private readonly record struct PickupIntent(Entity Actor,int Uid,Hero Hero,GateEntry Entry,object Floor,bool LongPress,
-        IntPtr Item,int ItemUid,dc.h2d.Object? Sprite = null,double Original = 0)
+    private readonly Func<long> pickupTimestamp = Stopwatch.GetTimestamp;
+    private static class PickupLog
     {
-        internal void ClearPending()
+        internal static readonly PerfCounters.Histogram Grant = new("claimGrant");
+        internal static readonly PerfCounters.Counter Refused = new("refused16");
+        // Rolls of the guest that made way for the host's, and those among them that nobody can name.
+        internal static readonly PerfCounters.Counter MadeWay = new("madeWay"), Nameless = new("madeWayUnknown");
+        static PickupLog() => PerfCounters.Register("LOOT",MadeWay,Nameless,Grant,Refused);
+    }
+    private static void CountRoll(bool known)
+    {
+        PickupLog.MadeWay.Add();
+        if (!known) PickupLog.Nameless.Add();
+    }
+
+    void ILootEffects.ClaimRefusedAtLimit() => PickupLog.Refused.Add();
+
+    // Bind the field accessors once by their exact type. Entity also has a different,
+    // double-returning set_sprAlpha method that invokes native code.
+    private static class PickupAlpha
+    {
+        internal static readonly Func<Entity,double> Read;
+        internal static readonly Action<Entity,double> Write;
+        static PickupAlpha()
         {
-            if (Sprite != null && !Actor.destroyed && Actor.__uid == Uid &&
-                Actor.spr?.HashlinkPointer == Sprite.HashlinkPointer && Sprite.alpha == Original * 0.65)
-                Sprite.alpha = Original;
+            var target = typeof(Entity).GetProperty(nameof(Entity.sprAlpha),typeof(double))
+                ?? throw new MissingMemberException(typeof(Entity).FullName,nameof(Entity.sprAlpha));
+            Read = target.GetMethod!.CreateDelegate<Func<Entity,double>>();
+            Write = target.SetMethod!.CreateDelegate<Action<Entity,double>>();
         }
     }
+
+    private readonly record struct PickupIntent(Entity Actor,int Uid,Hero Hero,GateEntry Entry,object Floor,bool LongPress,
+        IntPtr Item,int ItemUid,long Requested,long Started,dc.h2d.Object? Sprite = null,double Original = 0,
+        double X = 0,double Y = 0,bool Magnet = false,bool HideUntilDespawn = false,bool Released = false)
+    {
+        internal double? EasingTarget { get; init; }
+        private ((double X,double Y) Native,(double X,double Y) Drawn)? LastTween { get; init; }
+        internal bool Numeric => Entry is GateEntry.Gold or GateEntry.Gem or GateEntry.Cell;
+        internal bool Treasure { get; init; }
+        private bool SameSprite => !Actor.destroyed && Actor.__uid == Uid &&
+            Actor.spr?.HashlinkPointer == Sprite!.HashlinkPointer;
+
+        // Move only the render object. Native pickup, magnet ownership and world coordinates
+        // stay untouched. Start visibly on contact even if this frame's clock hasn't ticked.
+        internal PickupIntent? Animate(double elapsed)
+        {
+            if (Sprite == null || !SameSprite) return null;
+            if (elapsed >= 100 || !Magnet || Hero.destroyed || Hero.spr is not { } target)
+            {
+                if (Sprite.alpha != 0) Sprite.alpha = 0;
+                return null;
+            }
+            // Remember the latest projection, even across consecutive cues without a native frame.
+            var pose = (Sprite.x,Sprite.y);
+            var projected = LastTween is { } last && last.Drawn == pose ? last.Native : pose;
+            double t = 0.1 + 0.9 * elapsed / 100;
+            double x = X + (target.x-X)*t, y = Y + (target.y-Y)*t;
+            double alpha = Original * 0.65 * (1 - elapsed / 100.0);
+            if (pose.x != x) Sprite.x = x;
+            if (pose.y != y) Sprite.y = y;
+            if (Sprite.alpha != alpha) Sprite.alpha = alpha;
+            return this with { LastTween = (projected,(x,y)) };
+        }
+
+        internal void ClearPending()
+        {
+            if (Sprite == null || !SameSprite) return;
+            // LOOT_DENY can follow this frame's tween. Never undo a newer native projection.
+            if (LastTween is { } last && last.Drawn == (Sprite.x,Sprite.y))
+                (Sprite.x,Sprite.y) = last.Native;
+            if (EasingTarget is > 0 && Actor.HashlinkObj is not null && PickupAlpha.Read(Actor) == 0)
+                PickupAlpha.Write(Actor,EasingTarget.Value);
+            if (Numeric || Sprite.alpha == Original * 0.65) Sprite.alpha = Original;
+        }
+
+        internal void HideMoney()
+        {
+            // Even after the visual lease expires, a valid Grant owns the current binding.
+            // OFF and End stop cue frames before bounded disposal reaches every replica.
+            if (Actor.HashlinkObj is not null && PickupAlpha.Read(Actor) != 0) PickupAlpha.Write(Actor,0);
+            if (Actor.spr is { } visual && visual.alpha != 0) visual.alpha = 0;
+        }
+    }
+
+    private void AdvancePickupCues()
+    {
+        long now = candidate!.Now;
+        long stamp = pickupTimestamp();
+        foreach (var (id,intent) in pickups!)
+        {
+            // Native postUpdate also eases alpha back toward sprAlpha. A disconnected
+            // guest can still have this replica until the next authoritative snapshot.
+            if (intent.Sprite == null && intent.HideUntilDespawn)
+            {
+                if (ReferenceEquals(intent.Floor,native.FloorToken) && native.ActorFor(id) is { destroyed:false } actor &&
+                    actor.__uid == intent.Uid && actor.HashlinkPointer == intent.Actor.HashlinkPointer)
+                    intent.HideMoney();
+                else if (intent.Released) pickups.Remove(id);
+                continue;
+            }
+            if (intent.Sprite == null || !intent.Numeric || !ReferenceEquals(intent.Floor,native.FloorToken)) continue;
+            if (now - intent.Requested < LootLedger.LeaseDurationMs)
+            {
+                if (intent.Animate(Stopwatch.GetElapsedTime(intent.Started,stamp).TotalMilliseconds) is { } next)
+                    pickups[id] = next;
+            }
+            else
+            {
+                // Expire only the visual. A late host decision still owns the claim and cell fence.
+                intent.ClearPending();
+                pickups[id] = intent with { Sprite = null };
+            }
+        }
+    }
+
     private PickupIntent? permission;
     private bool permissionUsed;
 
@@ -59,6 +167,7 @@ internal sealed partial class SharedLootRun : ILootEffects
         if (connection != null) orderedInbox = net.LootInbox(connection);
         channel.WriteWallet = WriteWallet;
         pickups = new(StringComparer.Ordinal);
+        channel.OnFault += DropReleasedCues;
         native.TransactionActors = new(StringComparer.Ordinal);
         ChoiceHooks = new(
             (() => Hook_ReplaceItem.onValidate += ValidateChoice, () => Hook_ReplaceItem.onValidate -= ValidateChoice),
@@ -69,10 +178,26 @@ internal sealed partial class SharedLootRun : ILootEffects
             (() => Hook_GoldNugget.onDie += NuggetMoney, () => Hook_GoldNugget.onDie -= NuggetMoney),
             (() => Hook_PileOfGold.drop += PileMoney, () => Hook_PileOfGold.drop -= PileMoney),
             (() => Hook_PiggyBank.drop += PiggyMoney, () => Hook_PiggyBank.drop -= PiggyMoney),
-            (() => Hook_VaniaTorch.onDamage += TorchMoney, () => Hook_VaniaTorch.onDamage -= TorchMoney),
+            (() => Hook_VaniaTorch.onDamage += TorchLoot, () => Hook_VaniaTorch.onDamage -= TorchLoot),
+            (() => Hook_ItemAltar.onActivate += AltarSale, () => Hook_ItemAltar.onActivate -= AltarSale),
+            (() => Hook_LegendaryAltar.onActivate += LegendarySale, () => Hook_LegendaryAltar.onActivate -= LegendarySale),
+            (() => Hook_TimedItem.onActivate += TimedSale, () => Hook_TimedItem.onActivate -= TimedSale),
+            (() => Hook_CursedChest.onCooldownEnd += CursedReward, () => Hook_CursedChest.onCooldownEnd -= CursedReward),
+            (() => Hook_BossRushChest.onCooldownEnd += BossRushReward, () => Hook_BossRushChest.onCooldownEnd -= BossRushReward),
+            (() => Hook_HiddenBlock.onDie += WallReward, () => Hook_HiddenBlock.onDie -= WallReward),
+            (() => Hook_HiddenGroundBlock.onDie += GroundReward, () => Hook_HiddenGroundBlock.onDie -= GroundReward),
+            (() => Hook_CellShrine.fixedUpdate += ShrineReward, () => Hook_CellShrine.fixedUpdate -= ShrineReward),
             (() => Hook_Hero.addMoney += AddMoney, () => Hook_Hero.addMoney -= AddMoney),
             (() => Hook_Hero.substractMoney += SubtractMoney, () => Hook_Hero.substractMoney -= SubtractMoney));
         ChoiceHooks.Install(deferRollback:true);
+    }
+
+    // OFF detaches the floor and stops cue frames after Cut. Do not retain the old
+    // replica table, or remove an in-flight Request that still owes its own Release.
+    private void DropReleasedCues()
+    {
+        foreach (var (id,intent) in pickups!)
+            if (intent.Released) pickups.Remove(id);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
@@ -83,7 +208,12 @@ internal sealed partial class SharedLootRun : ILootEffects
         if (permission is { } p && !permissionUsed && entry == p.Entry && (ReferenceEquals(hero,p.Hero) || hero?.HashlinkPointer == p.Hero.HashlinkPointer) &&
             (ReferenceEquals(actor,p.Actor) || actor.HashlinkPointer == p.Actor.HashlinkPointer) && actor.__uid == p.Uid && ReferenceEquals(native.FloorToken,p.Floor))
         {
-            if (entry == GateEntry.Item)
+            if (entry == GateEntry.Item && p.Treasure)
+            {
+                if (((ItemDrop)actor).item?.HashlinkPointer != p.Item || longPress != p.LongPress)
+                { ticket = new(GateRoute.Denied,entry,GateAction.None,null,0,0,0,0); return true; }
+            }
+            else if (entry == GateEntry.Item)
             {
                 var drop = (ItemDrop)actor;
                 var source = drop.item;
@@ -110,6 +240,7 @@ internal sealed partial class SharedLootRun : ILootEffects
         { ticket = new(GateRoute.Denied,entry,GateAction.PickUp,null,0,0,0,0); return true; }
         var actorKey = (actor.HashlinkPointer,actor.__uid);
         if (!native.Enabled || PairNativeDrops.OwnsActor(actor) || native.IsPersonal(actorKey)) return false;
+        if (channel.Alone) native.AuthorNow(actor);
         if (native.IsStaged(actorKey))
         {
             if (entry != GateEntry.Item)
@@ -152,16 +283,31 @@ internal sealed partial class SharedLootRun : ILootEffects
         }
         ticket = new(GateRoute.Denied,entry,GateAction.PickUp,null,0,0,0,0);
         if (entry != GateEntry.Item) native.HoldContact(actor);
-        if (id == null || !channel.Settled || hero == null || !TryLocal(hero,out _) || entry == GateEntry.Item && actor.destroyed) return true;
+        if (id == null || !channel.Operable || hero == null || !TryLocal(hero,out _) || entry == GateEntry.Item && actor.destroyed) return true;
         if (!pickups!.TryAdd(id,new(actor,actorKey.__uid,hero,entry,native.FloorToken,longPress,
-            sourceItem?.HashlinkPointer ?? IntPtr.Zero,sourceItem?.__uid ?? 0))) return true;
+            sourceItem?.HashlinkPointer ?? IntPtr.Zero,sourceItem?.__uid ?? 0,candidate!.Now,pickupTimestamp())
+            { Treasure = LootEquipment.IsTreasure(sourceItem) })) return true;
         if (entry == GateEntry.Cell) pendingCells++;
         if (!candidate!.Request(id,claimAction)) ((ILootEffects)this).Release(id);
         else if (!net.IsHost && actor.spr is { } visual)
         {
-            double alpha = visual.alpha;
-            pickups[id] = pickups[id] with { Sprite = visual, Original = alpha };
-            visual.alpha = alpha * 0.65;
+            var intent = pickups[id] with
+            {
+                Sprite = visual, Original = visual.alpha,
+                EasingTarget = entry is GateEntry.Gold or GateEntry.Gem && actor.HashlinkObj is not null
+                    ? PickupAlpha.Read(actor) : null
+            };
+            if (intent.Numeric && hero.spr != null)
+            {
+                intent = intent with { X = visual.x, Y = visual.y, Magnet = true };
+                pickups[id] = intent.Animate(0) ?? intent;
+            }
+            else
+            {
+                // Equipment stays dim. Without a hero sprite, dim now and hide on the next Frame.
+                pickups[id] = intent;
+                visual.alpha = intent.Original * 0.65;
+            }
         }
         return true;
     }
@@ -172,7 +318,7 @@ internal sealed partial class SharedLootRun : ILootEffects
         if (native.ActorFor(id) is not { destroyed:false } actor || !SameLevel(actor._level,level) ||
             !native.TryOccurrence(actor,out var bound) || bound != id) return false;
         if (actor is ItemDrop drop)
-            return !native.StockAtActivation(drop) && (action == ClaimAction.PickUp ||
+            return !native.StockAtActivation(drop) && (action == ClaimAction.PickUp || !LootEquipment.IsTreasure(drop.item) &&
                 action == ClaimAction.Recycle && !NativeLoot.NoItemEffect(drop,level!.game.hero,GateAction.Recycle));
         return action == ClaimAction.PickUp && actor is GoldOre or Gem or GenericCell;
     }
@@ -187,7 +333,15 @@ internal sealed partial class SharedLootRun : ILootEffects
             !SameLevel(intent.Hero._level,level) || !TryLocal(intent.Hero,out var game) ||
             !native.TryBoundOccurrence((intent.Actor.HashlinkPointer,intent.Uid),out var id) || id != grant.Id)
             return LootChannel.Transactions.Witness(grant,"unknown");
-        intent.ClearPending();
+        bool hideMoney = !net.IsHost && intent.Entry is GateEntry.Gold or GateEntry.Gem;
+        if (hideMoney) intent.HideMoney();
+        else intent.ClearPending();
+        if (!net.IsHost)
+        {
+            // The grant may precede Frame. Never animate or restore over the granted native call.
+            if (intent.Numeric) pickups[grant.Id] = intent with { Sprite = null, HideUntilDespawn = hideMoney };
+            PickupLog.Grant.Observe(Stopwatch.GetElapsedTime(intent.Started,pickupTimestamp()).TotalMilliseconds);
+        }
         var hero = intent.Hero;
         permission = intent;
         permissionUsed = false;
@@ -195,6 +349,7 @@ internal sealed partial class SharedLootRun : ILootEffects
         try
         {
             if (grant.Action == ClaimAction.PickUp) LootGateway.Observer?.Granted(intent.Actor,hero,in grant);
+            if (spawn.Kind == SliceKind.Treasure) return TakeTreasure(grant,intent,(ItemDrop)intent.Actor,game!);
             if (intent.Actor is ItemDrop item) return ActivateChoice(grant,intent,item);
             if (intent.Actor is GenericCell cell)
             {
@@ -217,11 +372,29 @@ internal sealed partial class SharedLootRun : ILootEffects
         finally { permission = null; }
     }
 
+    // Hero.pickItem #2008 pays a gem item, destroys its drop and reports onAfterPickItem in one call. No menu, no inventory.
+    private LootRecord TakeTreasure(LootRecord grant,PickupIntent intent,ItemDrop gem,dc.pr.Game game)
+    {
+        // It can have been locked since the request. Then it stays on the floor for both.
+        if (NativeLoot.NoItemEffect(gem,intent.Hero,GateAction.PickUp)) return LootChannel.Transactions.Witness(grant,"none");
+        int money = game.data.money;
+        gem.onActivate(intent.Hero,intent.LongPress);
+        int credit = game.data.money-money;
+        if (!permissionUsed || !gem.destroyed || credit <= 0) return LootChannel.Transactions.Witness(grant,"unknown");
+        if (net.IsHost) native.TookTreasure(gem);
+        return LootChannel.Transactions.Witness(grant,"applied",credit);
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     string? ILootEffects.GiveCells(int amount,bool disableStats)
     {
         var hero = Game.Class.ME?.hero;
         if (hero == null || hero.destroyed || !SameLevel(hero._level,level)) return null;
+        return AddCells(hero,amount,disableStats);
+    }
+
+    private static string AddCells(Hero hero,int amount,bool disableStats)
+    {
         int before = hero.cells;
         hero.addCells(amount,ref disableStats);
         return hero.cells-before == amount ? "applied" : "unknown";
@@ -231,7 +404,11 @@ internal sealed partial class SharedLootRun : ILootEffects
 
     void ILootEffects.Release(string id)
     {
-        if (!pickups!.Remove(id,out var intent)) return;
+        if (!pickups!.TryGetValue(id,out var intent)) return;
+        // Release ends the claim. The disarmed visual survives a cut only while its
+        // replica is still bound. AdvancePickupCues drops it as soon as the actor is gone.
+        if (intent.HideUntilDespawn) pickups[id] = intent with { Released = true };
+        else pickups.Remove(id);
         LootGateway.Observer?.Released(id);
         intent.ClearPending();
         if (intent.Entry == GateEntry.Cell) pendingCells--;
@@ -247,6 +424,7 @@ internal sealed partial class SharedLootRun : ILootEffects
     private LootSubscriptions? ChoiceHooks;
     private readonly Dictionary<(IntPtr,int),Choice> choices = new();
     private Choice? choiceContext;
+    // The open replacement menus of the local player, on either seat. A checkpoint waits for them.
     private List<Choice>? guestMenus;
 
     private sealed class Choice(LootRecord grant,PickupIntent intent,InventItem item)
@@ -308,20 +486,12 @@ internal sealed partial class SharedLootRun : ILootEffects
         // A registered, live native replacement process owns the source even
         // if the player leaves it open past lease expiry. Once assigned, later
         // ejections take the independent swap path, never a second parent claim.
-        var active = dc.ui.Process.Class.ALL;
-        for (int i=0; active != null && i<active.length; i++)
+        if (OpenMenu(drop,intent.Uid) is { } menu)
         {
-            if (active.getDyn(i) is not dc.ui.Process menu || menu.destroyed) continue;
-            var bound = menu switch { ReplaceSingleItem single => single.source,
-                ReplaceItemWithDual dual => dual.source, ReplaceItem replace => replace.source, _ => null };
-            if (bound?.HashlinkPointer != drop.HashlinkPointer || bound.__uid != intent.Uid) continue;
             native.AssignMenuDrop(grant.Id,drop);
             choice.Finished = true;
-            if (!net.IsHost)
-            {
-                choice.Menu = menu;
-                (guestMenus ??= new()).Add(choice);
-            }
+            choice.Menu = menu;
+            (guestMenus ??= new()).Add(choice);
             // This process is personal now. Do not intercept validation while DONE is in flight.
             choices.Remove((intent.Item,intent.ItemUid));
             return LootChannel.Transactions.Witness(grant,"applied");
@@ -331,8 +501,8 @@ internal sealed partial class SharedLootRun : ILootEffects
         var menus = Main.Class.ME.children;
         for (int i=menus.length-1;i>=0;i--)
         {
-            object? menu = menus.getDyn(i);
-            var (source,offered) = menu switch
+            object? open = menus.getDyn(i);
+            var (source,offered) = open switch
             {
                 ReplaceItem m => (m.source,m.item),
                 ReplaceSingleItem m => (m.source,m.item),
@@ -341,13 +511,26 @@ internal sealed partial class SharedLootRun : ILootEffects
             };
             if (source?.HashlinkPointer == drop.HashlinkPointer && source.__uid == intent.Uid &&
                 offered?.HashlinkPointer == intent.Item && offered.__uid == intent.ItemUid)
-            { choice.Menu = (dc.libs.Process)menu; return null; }
+            { choice.Menu = (dc.libs.Process)open; return null; }
         }
         return LootChannel.Transactions.Witness(grant,"unknown");
     }
 
-    // A validated choice destroys the source. A closed menu with the exact source
-    // still on the guest floor must return it to the host before the next save.
+    private static dc.ui.Process? OpenMenu(ItemDrop drop,int uid)
+    {
+        var active = dc.ui.Process.Class.ALL;
+        for (int i=0; active != null && i<active.length; i++)
+        {
+            if (active.getDyn(i) is not dc.ui.Process menu || menu.destroyed) continue;
+            var bound = menu switch { ReplaceSingleItem single => single.source,
+                ReplaceItemWithDual dual => dual.source, ReplaceItem replace => replace.source, _ => null };
+            if (bound?.HashlinkPointer == drop.HashlinkPointer && bound.__uid == uid) return menu;
+        }
+        return null;
+    }
+
+    // A validated choice destroys the source. A closed menu with the exact source still on
+    // the local floor means that the player declined: share the item again before the next save.
     private void ReturnDeclinedDrops()
     {
         for (int i=guestMenus!.Count-1;i>=0;i--)
@@ -355,17 +538,19 @@ internal sealed partial class SharedLootRun : ILootEffects
             var choice = guestMenus[i];
             var intent = choice.Intent;
             var drop = (ItemDrop)intent.Actor;
-            if (ReferenceEquals(intent.Floor,native.FloorToken))
+            // The room may have opened a new scope since. The item is personal, so no scan has touched it.
+            if (!drop.destroyed && drop.__uid == intent.Uid)
             {
-                if (!native.Enabled || !channel.Settled) continue;
-                if (!drop.destroyed && drop.__uid == intent.Uid && SameLevel(drop._level,level))
+                if (SameLevel(drop._level,level))
                 {
-                    if (!choice.Menu!.destroyed) continue;
+                    // He can have opened a new menu for the same item while he was alone.
+                    if (!native.Enabled || !channel.Operable || !choice.Menu!.destroyed || OpenMenu(drop,intent.Uid) != null) continue;
                     var item = drop.item;
                     if (item?.HashlinkPointer == intent.Item && item.__uid == intent.ItemUid &&
                         native.IsPersonal((drop.HashlinkPointer,intent.Uid)) && !native.StockAtActivation(drop) &&
                         !candidate!.Offer(null,0,native.ChildImage(drop),drop)) channel.Fault("child-stage");
                 }
+                else native.ShareLater(drop);
             }
             guestMenus.RemoveAt(i);
         }
@@ -405,16 +590,7 @@ internal sealed partial class SharedLootRun : ILootEffects
         if (choice.Menu is not { destroyed:false } menu) return;
         choice.Finished = true;
         choice.Menu = null;
-        var callback = menu switch
-        {
-            ReplaceItem m => m.endCb,
-            ReplaceSingleItem m => m.endCb,
-            ReplaceItemWithDual m => m.endCb,
-            _ => null
-        };
-        menu.destroy();
-        Game.Class.ME?.resume();
-        callback?.Invoke(false);
+        UI.WorldWindows.Decline(menu);
     }
 
     private Choice? MatchingChoice(Entity source,InventItem item)
@@ -467,9 +643,14 @@ internal sealed partial class SharedLootRun : ILootEffects
         return true;
     }
 
-    bool ILootEffects.BindChild(string id,int sequence,LootRecord offer,bool origin) => native.BindChild(id,sequence,offer,origin);
+    bool ILootEffects.BindChild(string id,int sequence,LootRecord offer,bool origin)
+    {
+        if (!origin && saveRetry != null) saveRetry = 0; // his choice may be over: AdvanceSave looks at once
+        return native.BindChild(id,sequence,offer,origin);
+    }
     bool ILootEffects.StageChild(string key,object actor,LootSpawn spawn) => native.Stage(key,(Entity)actor,spawn);
     void ILootEffects.DiscardChild(string key) => native.Discard(key);
+    void ILootEffects.ReturnChild(string key) => native.Unstage(key);
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     void ILootEffects.Consume(string id)

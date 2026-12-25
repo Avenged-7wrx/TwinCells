@@ -1,5 +1,20 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Build, [string]$RefDir)
+# The mod reads both presentation switches once per process. A plain run covers every playout
+# variant with both clocks: the five other combinations in their own processes, then the default
+# here. With either variable set, only that combination runs.
+$otherModes = @()
+if ($null -eq $env:TC_PLAYOUT_VARIANT -and $null -eq $env:TC_PRESENCE_FRAME_CLOCK) {
+    foreach ($mode in @('A','1'),@('B','0'),@('B','1'),@('C','0'),@('C','1')) {
+        Write-Host "MODE variant=$($mode[0]) frameClock=$($mode[1])"
+        $env:TC_PLAYOUT_VARIANT, $env:TC_PRESENCE_FRAME_CLOCK = $mode
+        try {
+            & "$PSHOME/pwsh.exe" -NoProfile -NonInteractive -File $PSCommandPath -Build $Build -RefDir $RefDir
+            if ($LASTEXITCODE) { $otherModes += "$($mode[0])/$($mode[1])" }
+        } finally { $env:TC_PLAYOUT_VARIANT = $env:TC_PRESENCE_FRAME_CLOCK = $null }
+    }
+    Write-Host 'MODE variant=A frameClock=0 (default)'
+}
 . (Join-Path $PSScriptRoot 'fixtures/RestartFixture.ps1')
 $helpers = & "$repo/build/gates/Compile-InMemory.ps1" -Sources @("$PSScriptRoot/fixtures/PositionClock.cs","$PSScriptRoot/fixtures/TcpFixtureStream.cs")
 $clock = [Activator]::CreateInstance($helpers.GetType('PositionClock'))
@@ -98,7 +113,9 @@ function Read-MotionX([long]$time) {
     $history=$t.GetField('History',$instance).GetValue($peerState)
     $sample=[object].GetMethod('MemberwiseClone',$instance).Invoke($history,$null)
     $read = [object[]]@($time,0.0,0.0,$null)
-    if ($sample.GetType().GetMethod('Read',$instance).Invoke($sample,$read)) {return $read[1]}
+    $byRef=[double].MakeByRefType()
+    $sig=[type[]]@([long],$byRef,$byRef,[Func[int,int,bool]])
+    if ($sample.GetType().GetMethod('Read',$instance,$null,$sig,$null).Invoke($sample,$read)) {return $read[1]}
 }
 function Read-Sprite([long]$time, [double]$rawX, [bool]$interpolate=$true, [bool]$pin=$false,
     [double]$rawY=0, [bool]$downedView=$false, [bool]$fresh=$false, [Func[int,int,bool]]$solid=$null,
@@ -132,6 +149,1025 @@ function Calls($method) {
 function Raw {
     [double]$x=0; [double]$y=0; [string]$level=''
     if ($node.TryGetRemotePosition(2,[ref]$x,[ref]$y,[ref]$level)) { return $x }
+}
+function Test-CursorPose {
+    # Use the real decoder, motion clock, folded snapshots and weapon FIFO. Stub the
+    # native display leaves in this fresh process only, after the other placement tests.
+    $tmp = [IO.Directory]::CreateTempSubdirectory('tc-cursor-').FullName
+    $refs = foreach ($name in 'Serilog','Steamworks.NET','HaxeProxy','HashlinkSharp','ModCore.Common','ModCore',
+            '0Harmony','Newtonsoft.Json','HashlinkNET.Bytecode','MonoMod.Core','MonoMod.RuntimeDetour','MonoMod.Utils','Mono.Cecil') {
+        $path = "$RefDir/$name.dll"
+        $null = [Reflection.Assembly]::LoadFrom($path)
+        $path
+    }
+    & "$repo/build/retarget-gameproxy.ps1" -In "$RefDir/GameProxy.dll" -Out "$tmp/GameProxy.dll"
+    $source = "$tmp/CursorPose.cs"
+    @'
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using HarmonyLib;
+using TwinCells.Presence;
+using DeadCellsMultiplayerMod;
+using DeadCellsMultiplayerMod.Ghost;
+using DeadCellsMultiplayerMod.Ghost.GhostBase;
+
+public static class CursorPose
+{
+    static readonly List<(bool Ok, string Name)> rows = new();
+    static void Check(bool ok, string name) => rows.Add((ok,name));
+    static long Ms(int n) => n * Stopwatch.Frequency / 1000;
+    static long now, start = Stopwatch.Frequency;
+    static NetNode node = null!;
+    static IDictionary peers = null!;
+    static object Peer => peers[1]!;
+    static object Field(object obj,string name) => AccessTools.Field(obj.GetType(),name).GetValue(obj)!;
+    static PositionHistory History => (PositionHistory)Field(Peer,"History");
+    static void Feed(string line) => node.HandleLine(line,1,out _);
+    static void Pose(int seq, int ms, int x, int dir = -1)
+    {
+        Span<char> stamp = stackalloc char[12];
+        int n = PositionHistory.WriteClock(ms,stamp);
+        Feed($"1|{x}|0|{dir}|A|{seq}|0|0|0|{stamp[..n]}");
+    }
+    static void Reset(int jitter = 40, int end = 12, int dir = -1)
+    {
+        peers.Clear();
+        now=start;
+        Pose(1,0,0,1);
+        now+=Ms(32+jitter);
+        Pose(2,32,end,dir);
+    }
+    // TrackClock slews the floor by 2.5 ms/s. Pin its outputs for exact tick boundaries.
+    // Other scenarios, including the negative floor case, use the actual estimator.
+    static void SetClock(int jitter)
+    {
+        AccessTools.Field(typeof(PositionHistory),"_floor").SetValue(History,0d);
+        AccessTools.Field(typeof(PositionHistory),"_jitter").SetValue(History,(double)Ms(jitter));
+    }
+    static NetNode.RemoteSnapshot Take(bool ack=true)
+    {
+        node.TryConsumeRemoteSnapshot(out var frames);
+        try {
+            var f=frames[0];
+            if (ack && f.HasAnim) node.AckAnimation(f.Id);
+            return f;
+        } finally { NetNode.ReleaseConsumedList(frames); }
+    }
+    static readonly bool delayed = PositionHistory.Variant=='C';
+    // A press waits 50 ms for its turn, measured from the turn's own receipt. The reader
+    // folds later confirmations into the same inbox item during a long frame.
+    static void TurnWindow()
+    {
+        var dispatch=AccessTools.Method(typeof(NetNode),"DispatchReceivedLine");
+        void Receive(string line)
+        {
+            var admitted=(System.Threading.Tasks.ValueTask)dispatch.Invoke(node,[line,now,1,null])!;
+            admitted.GetAwaiter().GetResult();
+        }
+        void Arrive(int seq,int ms,int x,int dir)
+        {
+            Span<char> stamp = stackalloc char[12];
+            int n = PositionHistory.WriteClock(ms,stamp);
+            Receive($"1|{x}|0|{dir}|A|{seq}|0|0|0|{stamp[..n]}");
+        }
+        int seq=3; // The inbox keeps its own sequence floor across these resets.
+        foreach (int turn in new[]{45,50,51,60}) {
+            Reset(20,12,1);
+            long bind=now;
+            node.NoteQueuedAttack(1);
+            now=bind+Ms(turn); Arrive(seq++,32+turn,24,-1);
+            now=bind+Ms(78); Arrive(seq++,110,36,-1);
+            now=bind+Ms(83);
+            bool folded=node.RunOneReceive(false)!=null && node.RunOneReceive(false)==null && History.Count==4;
+            int? facing=node.GetAttackFacing(1,true);
+            Check(folded && facing==(turn<=50?-1:1),$"folded turn +{turn}ms confirmed +78ms facing={facing} samples={History.Count}");
+        }
+        // One drain can apply the press and stop at the LOOT_ line of a mob that is still dying.
+        // The turn behind that line reached the reader before the press was bound.
+        var inbox=(TwinCells.Network.ReceiveInbox)Field(node,"_clientReceive");
+        foreach (int early in new[]{20,65,120}) {
+            Reset(20,12,1);
+            long press=now, bind=press+Ms(10+early);
+            Receive("ATK|1|Sword|0|1|ATK");
+            // A stale admission epoch keeps the loot line free of gameplay.
+            bool queued=inbox.AdmitLoot("LOOT_READY|probe",17,10,-1,out _,out _)==TwinCells.Network.ReceiveInbox.Result.Accepted;
+            now=press+Ms(10); Arrive(seq++,42,24,-1);
+            if (early>33) { now=press+Ms(43); Arrive(seq++,75,36,-1); }
+            now=bind;
+            node.LootEffectsPending=static ()=>true;
+            queued&=node.RunOneReceive(false)!=null && node.RunOneReceive(false)==null && inbox.Count==2;
+            node.LootEffectsPending=null;
+            queued&=node.TryConsumeRemoteAttacks(out var attacks) && attacks.Count==1;
+            NetNode.ReleaseConsumedList(attacks);
+            node.NoteQueuedAttack(1);
+            queued&=node.GetAttackFacing(1,true)==1;
+            now=bind+Ms(17);
+            while (node.RunOneReceive(false)!=null) { }
+            int? facing=node.GetAttackFacing(1,true);
+            Check(queued && inbox.Count==0 && facing==-1,$"turn received {early}ms before the press is bound facing={facing} fenced={queued}");
+        }
+        foreach (string kind in new[]{"cut","jump","teleport","clock restart"}) {
+            Reset(20,12,-1);
+            long turned=now;
+            bool open=History.InAttackTurnWindow(turned);
+            now+=Ms(10);
+            switch(kind) {
+                case "cut": node.CutPositionHistory(); Pose(3,48,16); break;
+                case "jump": Pose(3,48,210); break;
+                case "teleport": Feed("1|16|0|-1|A|3|1|0"); break;
+                default: Feed("1|16|0|-1|A|3"); break; // untimed after timed samples
+            }
+            Check(open && !History.InAttackTurnWindow(turned),$"turn receipt cleared on {kind}");
+        }
+        Reset(20,12,1);
+        now+=Ms(10); Feed("1|16|0|-1|A|3");
+        Check(History.InAttackTurnWindow(now) && (int)Field(Peer,"Dir")==-1,"a turn that restarts the clock keeps its own receipt");
+    }
+    static void Producer()
+    {
+        var gate=new PositionProducer();
+        long step=PositionProducer.Period;
+        bool Offer(long t,int dir,int x=0,int y=0,bool admit=true)
+        {
+            if (!gate.Offer(new(x,y,dir,"A"),t,true,false)) return false;
+            gate.Finish(admit,t);
+            return true;
+        }
+        Check(Offer(0,1) && Offer(1,-1),"stationary turn borrows one slot");
+        Check(!Offer(2,-1) && !Offer(3,1) && !Offer(step,-1) && !Offer(2*step-1,1),
+            "no duplicate or alternating second turn on borrowed credit");
+        Check(Offer(2*step,1) && Offer(2*step+1,-1),"next ordinary slot restores turn credit");
+        gate=new PositionProducer();
+        Check(Offer(0,1) && Offer(step,-1) && !Offer(step+1,-1) && Offer(step+2,1),
+            "due POS covers turn without spending edge credit");
+        gate=new PositionProducer();
+        Offer(0,1); Offer(1,1); Offer(2,1);
+        Check(Offer(2+PositionProducer.Idle,1) && Offer(3+PositionProducer.Idle,-1),
+            "idle heartbeat does not suppress a new turn");
+        foreach (int slack in new[]{20,30})
+        foreach (bool jump in new[]{false,true}) {
+            gate=new PositionProducer();
+            Offer(0,1); Offer(1,1); Offer(2,1);
+            long idle=4*step-Ms(slack);
+            bool turn=Offer(idle,1) && Offer(idle+Ms(5),-1);
+            bool move=Offer(idle+Ms(22),-1,jump?0:-1,jump?-1:0);
+            Check(turn && move,$"turn before {(jump?"jump":"start")} with {slack}ms to deadline");
+        }
+        gate=new PositionProducer();
+        Check(Offer(0,1) && Offer(step,1,1) && Offer(step+1,-1,1) &&
+            Offer(step+2,-1,0,0,false) && !Offer(step+3,-1,-1) && Offer(3*step,-1,-2),
+            "reversal after turn gets one immediate attempt, refusal still paces replacement");
+        gate=new PositionProducer();
+        int writes=0,sign=1,feet=0;
+        for (int ms=0;ms<6000;ms++) {
+            if ((ms&1)==1) sign=-sign;
+            else feet+=sign;
+            if (Offer(Ms(ms),sign,feet)) writes++;
+        }
+        Check(writes<=182,$"alternating turns and starts stay within cadence plus two advances ({writes})");
+    }
+    static void Cursor()
+    {
+        Reset();
+        SetClock(40);
+        var h=History;
+        var dir=AccessTools.Property(typeof(PositionHistory),"Dir");
+        bool At(int value) => (int?)dir?.GetValue(h)==value;
+        bool left=h.Read(now,out double x,out _) && x>0 && x<12 && At(1);
+        Check(left && (int)Field(Peer,"Dir")==-1 && Take().Dir==1,"left facing, latest logical direction");
+        h.Present(now,true,12,0,0,null,out _,out _,out _);
+        Check(At(1),"Present returns the same left direction as Read");
+        now=start+Ms(100)+Ms(8)/10;
+        Check(h.Read(now,out _,out _) && At(-1) && Take().Dir==-1,"exact cursor equality uses the new direction");
+        Pose(3,32,12,0);
+        Check(h.Read(now,out _,out _) && At(0),"equal-stamp replacement keeps explicit zero direction");
+        Reset(end:0);
+        Check(Take().Dir==-1,"stationary pair overrides delayed direction");
+        now+=Ms(16); Pose(3,48,-6);
+        SetClock(40);
+        h=History;
+        int preview=Take().Dir;
+        h.Present(now,true,-6,0,0,null,out var still,out _,out _);
+        Check(still==0 && preview==-1 && At(-1) && Take().Dir==-1,
+            "stationary facing survives first moving sample while cursor is still at rest");
+        Reset(end:4,dir:1);
+        now+=Ms(16); Pose(3,48,4);
+        SetClock(40);
+        h=History;
+        preview=Take().Dir;
+        h.Present(now,true,4,0,0,null,out var moving,out _,out _);
+        Check(moving>0 && moving<4 && preview==1 && At(1) && Take().Dir==1,
+            "finish moving toward the stop before adopting the stationary turn");
+        now=start+Ms(101);
+        h.Present(now,true,4,0,0,null,out var stopped,out _,out _);
+        Check(stopped==4 && At(-1) && Take().Dir==-1,"face the stationary turn as the cursor reaches the stop");
+
+        peers.Clear();
+        now=start; Pose(1,0,23,1);
+        h=History;
+        h.Present(now,true,23,0,0,null,out _,out _,out _);
+        now+=Ms(72); Pose(2,32,60);
+        now+=Ms(16); Pose(3,48,60);
+        SetClock(40);
+        Feed("ANIM|1|land||"); Feed("ANIM|1|roll||"); Feed("ANIM|1|idle||");
+        bool held=!Take().HasAnim;
+        long cut=h.CutRevision, turned=start+Ms(72);
+        h.Present(now,true,60,0,0,static (cx,cy)=>cx==1,out var landed,out _,out var opacity);
+        Check(held && landed==60 && opacity==0 && h.Count==1,"solid blocks repayment and forces a display snap");
+        Check(h.InAttackTurnWindow(turned-Ms(50)) && !h.InAttackTurnWindow(turned-Ms(51)),
+            "display snap keeps the receipt of the turn");
+        Check(Take().Anim=="roll" && Take().Anim=="idle" && !Take().HasAnim && h.CutRevision==cut &&
+            (int)Field(Peer,"_animationNameBytes")==0,"display snap releases held shot and loop once without a cut");
+        Reset();
+        now=start+Ms(110);
+        Check(Take().Dir==-1,"underrun uses newest direction");
+    }
+    static void Animations()
+    {
+        Reset();
+        Feed("ANIM|1|hurt||"); Feed("ANIM|1|roll|5|1"); Feed("ANIM|1|walk|6|0");
+        Feed("HEADANIM|1|neutral");
+        var first=Take();
+        Check(!first.HasAnim && first.HasHeadAnim && (int)Field(Peer,"_animationNameBytes")==24,
+            "body waits, head bypasses, held names stay charged");
+        now=start+Ms(104); Pose(3,64,24);
+        now=start+Ms(136); Pose(4,96,36);
+        SetClock(40);
+        Feed("ANIM|1|idle||");
+        now=start+Ms(140)+Ms(8)/10-1;
+        Check(!Take().HasAnim,"one tick before the body cursor");
+        now++;
+        var shot=Take();
+        Check((shot.Anim,shot.AnimQueue,shot.AnimG)==("roll",5,true) && (int)Field(Peer,"_animationNameBytes")==8,
+            "cursor equality folds the entire due prefix, leaving only the future loop");
+        Check(Take(false).Anim=="walk" && Take().Anim=="walk" && !Take().HasAnim,
+            "live ack retires only the pending loop after a shot");
+        now=start+Ms(205); Pose(5,165,48);
+        Check(Take().Anim=="idle" && !Take().HasAnim && (int)Field(Peer,"_animationNameBytes")==0,
+            "later body released once, queue charge restored");
+        foreach (int jitter in new[]{4,5}) {
+            Reset(jitter);
+            SetClock(jitter);
+            Feed("ANIM|1|land||");
+            // C delays the position cursor on a clean link as well. Its edges wait for it.
+            Check(Take().HasAnim==(jitter<5 && !delayed),$"jitter {jitter}ms strict bypass");
+        }
+        Reset(0);
+        Feed("ANIM|1|land||");
+        bool atOnce=Take().Anim=="land";
+        // The clean C cursor trails the reader by 40 - 39.5 ms plus one send period.
+        now=start+Ms(65);
+        History.Read(now,out double before,out _);
+        bool early=Take().HasAnim;
+        now=start+Ms(66);
+        History.Read(now,out double feet,out _);
+        bool landed=Take().Anim=="land";
+        Check(delayed ? !atOnce && !early && landed && before<12 && feet>=12 : atOnce && !early && !landed && before>=12,
+            $"clean link pose and feet atOnce={atOnce} early={early} landed={landed} x={before:F2}/{feet:F2}");
+        peers.Clear(); now=start; Pose(1,0,0,1);
+        Feed("ANIM|1|land||");
+        bool lone=Take().Anim=="land";
+        peers.Clear(); Feed("1|0|0|1|A|1"); now+=Ms(33); Feed("1|12|0|1|A|2");
+        Feed("ANIM|1|roll||");
+        Check(lone && Take().Anim=="roll","no added delay without a timed interval to play");
+        Reset();
+        Feed("ANIM|1|land||");
+        now+=Ms(150);
+        Check(!Take().HasAnim,"150ms still held on a starved cursor");
+        now++;
+        Check(Take().Anim=="land" && !Take().HasAnim,"older than 150ms bypasses starvation");
+        Reset();
+        Feed("ANIM|1|idle||");
+        Check(!node.TryGetRemoteAnim(out _,out _,out _),"primary getter also respects cursor");
+        now+=Ms(151);
+        Check(node.TryGetRemoteAnim(out var a,out _,out _) && a=="idle","primary getter age bypass");
+        Reset();
+        Take();
+        now+=Ms(251);
+        Feed("ANIM|1|walk||"); Feed("ANIM|1|roll||");
+        bool parked=!Take().HasAnim;
+        now+=Ms(151);
+        Check(parked && Take().Anim=="walk" && !Take().HasAnim,"parked fold keeps only the last loop across hold");
+        // Compressed first interval gives floor = -16ms, then +24ms offset gives J = 40ms.
+        Reset(-16);
+        now=start+Ms(88); Pose(3,64,24);
+        Feed("ANIM|1|walk||");
+        now=start+Ms(120); Pose(4,96,36);
+        now=start+Ms(152); Pose(5,128,48);
+        bool waiting=!Take().HasAnim;
+        now=start+Ms(157);
+        Check(waiting && Take().Anim=="walk","arrival minus the negative history floor gates body release");
+        Reset();
+        Feed("ANIM|1|run||");
+        now+=Ms(151);
+        bool once=Take().Anim=="run";
+        Feed("ANIM|1|run||");
+        bool repeat=!Take().HasAnim;
+        now+=Ms(151);
+        Check(once && repeat && Take().Anim=="run" && !Take().HasAnim,"same-loop refresh waits at its own stamp");
+        Reset();
+        Take();
+        now+=Ms(300);
+        Feed("ANIM|1|walk||");
+        Pose(3,332,13);
+        Check(Take().Anim=="walk","nearby clock reanchor preserves the fresh parked TCP loop");
+        Reset();
+        var dispatch=AccessTools.Method(typeof(NetNode),"DispatchReceivedLine");
+        var admission=(System.Threading.Tasks.ValueTask)dispatch.Invoke(node,["ANIM|1|land||",now,1,null])!;
+        admission.GetAwaiter().GetResult();
+        now=start+Ms(104); Pose(3,64,24);
+        now=start+Ms(136); Pose(4,96,36);
+        SetClock(40);
+        now=start+Ms(140)+Ms(8)/10;
+        node.RunOneReceive(false);
+        Check(Take().Anim=="land" && !Take().HasAnim,"framed arrival releases at cursor equality despite deferred decode");
+        Reset();
+        Feed("ANIM|1|roll||"); Feed("ANIM|1|run||");
+        bool heldAtTurn=!Take().HasAnim;
+        now+=Ms(16);
+        Feed("1|160|0|-1|A|3|1|0");
+        Check(heldAtTurn && Take().Anim=="roll" && Take().Anim=="run" && !Take().HasAnim,
+            "teleport POS after a held draw retains pre-POS shot and loop");
+        Reset();
+        Feed("ANIM|1|walk||");
+        bool oldHeld=!Take().HasAnim;
+        now+=Ms(8); Pose(3,48,16);
+        now+=Ms(8); Feed("ANIM|1|walk||");
+        Feed("1|160|0|-1|A|4|1|0");
+        Check(oldHeld && Take().Anim=="walk" && !Take().HasAnim,
+            "held duplicate gets its own fresh teleport scope");
+        foreach(string kind in new[]{"cut","jump","teleport","segment","level","announcement"}) {
+            Reset();
+            Feed("ANIM|1|walk||");
+            bool held=!Take().HasAnim;
+            switch(kind) {
+                case "cut": node.CutPositionHistory(); Pose(3,64,16); break;
+                case "jump": Pose(3,64,210); break;
+                case "segment": Feed("LEVELEPOCH|1|0|1|A"); Feed("1|16|0|-1|A|3|1|0"); break;
+                case "teleport":
+                    now+=Ms(8); Pose(3,48,16); // proves the held edge predates the last old-segment POS
+                    Feed("1|160|0|-1|A|4|1|0"); break;
+                case "level": Feed("1|16|0|-1|B|3"); break;
+                default: Feed("LEVEL|1|B"); Feed("ANIM|1|idle||"); Feed("1|16|0|-1|B|3"); break;
+            }
+            now+=Ms(151);
+            if(kind=="teleport") {
+                Check(held && Take(false).Anim=="walk" && Take().Anim=="walk" && !Take().HasAnim,
+                    "POS-only teleport carries the newest unplayed loop until ack");
+                continue;
+            }
+            Check(held && Take().Anim==(kind=="announcement"?"idle":null) && !Take().HasAnim,
+                $"held edge cleared on {kind}, fresh scope survives");
+        }
+    }
+    delegate (string? Name,int? Queue,bool? G,long Time) Body(NetNode net,in NetNode.RemoteSnapshot remote,
+        long ticks,bool interpolate,bool queued,bool active,out int dir);
+    static readonly Body? body=AccessTools.Method(typeof(NetNode),"TakePresentedBody")?.CreateDelegate<Body>();
+    static void Ordinary()
+    {
+        Reset();
+        var remote=Take();
+        string? Draw()
+        {
+            History.Present(now,true,12,0,0,null,out _,out _,out _);
+            return body==null ? null : body(node,remote,now,true,false,false,out _).Name;
+        }
+        Feed("ANIM|1|walk||");
+        bool held=Draw()==null;
+        now=start+Ms(104); Pose(3,64,24);
+        Feed("ATK|1|Sword|0|11|7|ATK"); Feed("ANIM|1|run||");
+        now=start+Ms(136); Pose(4,96,36);
+        now=start+Ms(142);
+        bool first=Draw()=="walk";
+        node.AckAnimation(1);
+        now=start+Ms(174); Pose(5,134,48);
+        bool second=Draw()=="run";
+        node.AckAnimation(1);
+        node.TryConsumeRemoteAttacks(out var attacks);
+        NetNode.ReleaseConsumedList(attacks);
+        Check(held && first && second,"ordinary placement releases each due prefix at the current draw");
+        bool repair=Draw()=="run";
+        node.AckAnimation(1);
+        Check(repair && Draw()==null,"early loop ack preserves later held post-attack loop repair once");
+    }
+    static void Allocation()
+    {
+        Reset();
+        Feed("ANIM|1|run||");
+        var queue=(Queue<(string,int?,bool?,long,bool)>)Field(Peer,"_animations");
+        var loop=queue.Dequeue();
+        var history=History;
+        var gate=new PositionProducer();
+        long send=0;
+        int dir=1;
+        var remote=Take();
+        bool Exercise()
+        {
+            now=start+Ms(72);
+            queue.Enqueue(loop);
+            history.Present(now,true,12,0,0,null,out _,out _,out _);
+            bool held=body!=null && body(node,remote,now,true,false,false,out int facing).Name==null && facing==1;
+            now+=Ms(151);
+            bool released=Take().Anim=="run";
+            send+=PositionProducer.Period/2;
+            if (gate.Offer(new(0,0,dir=-dir,"A"),send,true,false)) gate.Finish(true,send);
+            return held && released;
+        }
+        for(int i=0;i<1000;i++) Exercise();
+        bool ok=true;
+        long before=GC.GetAllocatedBytesForCurrentThread();
+        for(int i=0;i<20000;i++) ok &= Exercise();
+        long bytes=GC.GetAllocatedBytesForCurrentThread()-before;
+        Check(ok && bytes==0,$"20000 warm poses, held and released snapshots with ack, bytes={bytes}");
+    }
+    static T Blank<T>() where T:class
+    {
+        var obj=(T)RuntimeHelpers.GetUninitializedObject(typeof(T));
+        GC.SuppressFinalize(obj);
+        return obj;
+    }
+    static int facing;
+    static bool Skip() => false;
+    static bool Yes(ref bool __result) { __result=true; return false; }
+    static bool Ensure(ref GhostKing __result) { __result=ModEntry.clients[0]!; return false; }
+    static bool Turn(int __0) { facing=__0; return false; }
+    static bool Place(NetNode net,int id,long now,double rawX,double rawY,double yOffset,bool interpolate)
+    {
+        placedAt=now;
+        net.PresentPosition(id,now,interpolate,rawX,rawY,yOffset,null,false,false,out _,out _,out _,false,false,out _);
+        return false;
+    }
+    static void Presenter()
+    {
+        Reset();
+        var mod=Blank<ModEntry>();
+        var ghost=Blank<GhostKing>();
+        var actions=new Queue<(int,bool)>(8);
+        ghost.kingWeaponsManager=Blank<KingWeaponsManager>();
+        AccessTools.Field(typeof(KingWeaponsManager),"queuedActions").SetValue(ghost.kingWeaponsManager,actions);
+        foreach (var name in new[]{"_remoteDowned","_pendingClientDisposeTicks"}) {
+            var f=AccessTools.Field(typeof(ModEntry),name);
+            f.SetValue(mod,Activator.CreateInstance(f.FieldType));
+        }
+        var hooks=new Harmony("TwinCells.Offline.Cursor");
+        void Patch(Type t,string name,string prefix) =>
+            hooks.Patch(AccessTools.Method(t,name),new HarmonyMethod(typeof(CursorPose),prefix));
+        var entry=typeof(ModEntry);
+        Patch(entry,"GetCurrentLevelId",nameof(Skip));
+        Patch(entry,"ShouldKeepRemoteKingVisibleInRoom",nameof(Yes));
+        Patch(entry,"EnsureClientKingSlot",nameof(Ensure));
+        Patch(entry,"IsRemoteReviveVisibilityGraceActive",nameof(Skip));
+        Patch(entry,"TryApplyRemoteWeaponUpdate",nameof(Yes));
+        Patch(entry,"PlaceMotionSprite",nameof(Place));
+        Patch(typeof(GhostHero),"SetLabel",nameof(Skip));
+        foreach(var name in new[]{"get__level","get_spr","setPosPixel","get_destroyed"})
+            Patch(typeof(dc.Entity),name,nameof(Skip));
+        Patch(typeof(dc.Entity),"set_dir",nameof(Turn));
+        ModEntry._net=node;
+        ModEntry.me=Blank<dc.en.Hero>();
+        ModEntry._ghost=Blank<GhostHero>();
+        ModEntry.clients[0]=ghost;
+        var other=Blank<GhostKing>();
+        var otherActions=new Queue<(int,bool)>(8);
+        other.kingWeaponsManager=Blank<KingWeaponsManager>();
+        AccessTools.Field(typeof(KingWeaponsManager),"queuedActions").SetValue(other.kingWeaponsManager,otherActions);
+        ModEntry.clients[1]=other;
+        void Attack(int id,string action)
+        {
+            Feed($"ATK|{id}|Sword|0|11|7|{action}");
+            mod.ReceiveGhostAttacks();
+            mod.ReceiveGhostCoords();
+        }
+        mod.ReceiveGhostCoords();
+        Check(facing==1,"ordinary ghost faces left endpoint, while raw pose has reversed");
+        Attack(1,"INT");
+        Check(facing==1 && actions.Count==1,"interrupt is not a new press");
+        Attack(3,"ATK");
+        Check(facing==1 && otherActions.Count==1,"other slot cannot force facing");
+        Attack(1,"ATK");
+        Check(facing==-1 && actions.Count==2,"queued press turns the live slot now");
+        AccessTools.Field(entry,"_presenceFrameStamp").SetValue(null,ModEntry.BootFrame+1);
+        mod.ReceiveGhostCoords();
+        Check(facing==-1,"press keeps facing across Boot frames");
+        actions.Clear(); // swing has already ended, but the cursor still trails the turn
+        now+=Ms(8);
+        mod.ReceiveGhostCoords();
+        Check(facing==-1,"short attack cannot flip back to the pre-turn sample");
+        now=start+Ms(112); Pose(3,64,24,1);
+        mod.ReceiveGhostCoords();
+        Check(facing==-1,"ending the override follows the turn sample at the cursor");
+        now+=Ms(80);
+        mod.ReceiveGhostCoords();
+        Check(facing==1,"later reversal reaches the cursor after the attack");
+        Reset(end:0);
+        facing=Take().Dir; // The cinematic presenter writes the sprite outside the ordinary cache.
+        bool turned=facing==-1;
+        Reset();
+        mod.ReceiveGhostCoords();
+        Check(turned && facing==1,"ordinary draw restores its direction after cinematic ownership");
+        Reset(end:0);
+        mod.ReceiveGhostCoords();
+        Check(facing==-1,"stationary ghost turns immediately");
+        FrameClock(mod);
+        ModEntry._net=null;
+    }
+    static double J(PositionHistory h) => (double)Field(h,"_jitter")*1000/Stopwatch.Frequency;
+    static void Policy(char variant)
+    {
+        var mode=AccessTools.Field(typeof(PositionHistory),"Variant");
+        Check(mode?.GetValue(null) is char v && v==variant, $"B36 policy {variant} selected");
+        var saved=Environment.GetEnvironmentVariable("TC_PLAYOUT_VARIANT");
+        try {
+            Environment.SetEnvironmentVariable("TC_PLAYOUT_VARIANT",variant=='A'?"B":"A");
+            Check(mode?.GetValue(null) is char cached && cached==variant,"B36 policy fixed after initialization");
+        } finally { Environment.SetEnvironmentVariable("TC_PLAYOUT_VARIANT",saved); }
+        var h=new PositionHistory();
+        long period=PositionProducer.Period;
+        h.Add(start,0,0,0,1);
+        h.Add(start+Ms(33),8,0,33,2);
+        h.Read(start+Ms(33),out _,out _);
+        h.Read(start+Ms(49),out _,out _);
+        double cursor=(double)Field(h,"_cursor")-start;
+        double expected=Ms(49)-Ms(1)*.5-(variant=='C'?period:0);
+        Check(Math.Abs(cursor-expected)<1 && PositionProducer.Rate==30 &&
+              (variant=='C' ? h.Left==1 && h.Right==2 && h.Weight>0 && h.Weight<1 : h.Left==2 && h.Right==0),
+              $"B36 {variant} clean cursor ticks={cursor} expected={expected}");
+        if (variant=='C')
+        {
+            bool inside=true;
+            for(int f=4;f<=240;f++)
+            {
+                long t=f*Stopwatch.Frequency/60;
+                if((f&1)==0) h.Add(start+t,f*4,0,PositionHistory.Stamp(t),1+f/2);
+                h.Read(start+t,out _,out _);
+                inside &= h.Right!=0 && h.Weight is >=0 and <=1;
+            }
+            Check(inside,"B36 C interpolates the 30 Hz clean stream throughout 60 Hz draws");
+        }
+
+        h.Clear();
+        h.Add(start,0,0,0,1);
+        h.Add(start+Ms(250),96,96,250,2);
+        long revision=h.CutRevision;
+        Check(h.Count==2,"B36 inclusive 96px and 250ms boundaries");
+        h.Add(start+Ms(251),96,-1,251,3);
+        Check(h.Count==1 && h.CutRevision==revision+1,"B36 >96px cuts");
+        h.Add(start+Ms(502),95,0,502,4);
+        Check(h.Count==1 && h.CutRevision==revision+1,"B36 >250ms nearby reanchor");
+        // Compare equal forecast ages, independent of the selected reserve.
+        double Forecast(double first,double second,double third,bool vertical,int age,bool wall=false)
+        {
+            h.Clear();
+            for(int i=0;i<3;i++) {
+                double d=i==0?first:i==1?second:third;
+                h.Add(start+Ms(32*i),vertical?0:d,vertical?d:0,32*i,i+1);
+            }
+            long t=start+Ms(64)+(variant=='C'?period:0)+Ms(1)/2;
+            h.Read(t,out _,out _);
+            h.Read(t+Ms(age),out double x,out double y,wall?static (cx,cy)=>cx==1:null);
+            return vertical?y:x;
+        }
+        Check(Forecast(7,15,23,false,24)>24 && Forecast(7,15,23,false,24,true)<24,"B36 solid wall clips forecast");
+        Check(Math.Abs(Forecast(0,1,3,true,16)-4.125)<.00001,"B36 vertical acceleration contributes gravity");
+        double tail=Forecast(0,40,80,true,120);
+        Check(tail>80 && tail<104 && Math.Abs((double)Field(h,"_cursor")-h.LatestSampleTime-Ms(32))<1,
+            "B36 late batch keeps 32ms cursor and one-cell forecast");
+        h.Add(start+Ms(200),81,0,96,4);
+        h.Add(start+Ms(200),82,0,128,5);
+        Check(h.Count==5 && h.LatestSampleTime==start+Ms(128),"B36 compressed batch keeps sender time");
+
+        h.Clear();
+        void Sample(int i)
+        {
+            long tick=start+i*period;
+            h.Add(tick,i,0,PositionHistory.Stamp(tick-start),i+1);
+            h.Present(tick,true,i,0,0,null,out _,out _,out _);
+        }
+        for(int i=0;i<1000;i++) Sample(i);
+        long bytes=GC.GetAllocatedBytesForCurrentThread();
+        for(int i=1000;i<21000;i++) Sample(i);
+        bytes=GC.GetAllocatedBytesForCurrentThread()-bytes;
+        Check(bytes==0,$"B36 20000 warmed clock updates and draws bytes={bytes}");
+
+        // The Boot stamp precedes a pose received during the native update of the same frame.
+        // Its first draw spends the preview of a new sample. The next draw already repays it.
+        double SecondStep(int walk)
+        {
+            var path=new PositionHistory();
+            long boot=start+6*period-Ms(4), frame=Stopwatch.Frequency/60;
+            int sent=0;
+            for(int f=11;f>0;f--) {
+                long at=boot-f*frame;
+                for(;start+sent*period<=at;sent++) path.Add(start+sent*period,walk*sent,0,PositionHistory.Stamp(sent*period),sent+1);
+                path.Present(at,true,0,0,0,null,out _,out _,out _);
+            }
+            path.Add(start+6*period,walk*5+30,0,PositionHistory.Stamp(6*period),7);
+            path.Present(boot,true,0,0,0,null,out double shown,out _,out _);
+            path.Present(boot+frame,true,0,0,0,null,out double next,out _,out _);
+            return next-shown;
+        }
+        double burst=SecondStep(0),lunge=SecondStep(8);
+        Check(burst>6.5 && lunge>12.5,FormattableString.Invariant(
+            $"B36 pose received after the Boot stamp is new for one draw, burst={burst:F3} lunge={lunge:F3}"));
+
+        // A 1 s history with two high offsets among 30 arrivals. No reader yet, hence no underflow.
+        h.Clear();
+        for(int i=0;i<=30;i++) {
+            int offset=i==0?0:i%12==0?21:i%3==0?7:2;
+            h.Add(start+Ms(i*33+offset),i,0,i*33,i+1);
+        }
+        double floor=(double)Field(h,"_floor")*1000/Stopwatch.Frequency;
+        Check(variant=='B' ? Math.Abs(J(h)+floor-7)<.01 : Math.Abs(J(h)-11.6075)<.001,
+              $"B36 rolling p90 vs peak J={J(h):F3}ms");
+        if (variant!='B') return;
+        h.Clear();
+        for(int i=0;i<=30;i++) h.Add(start+Ms(i*33),i,0,i*33,i+1);
+        h.Read(start+Ms(990),out _,out _);
+        h.Read(start+Ms(1020),out _,out _);
+        // A 16 ms interval arrives after its own sender instant is already behind the cursor.
+        h.Add(start+Ms(1046),31,0,1006,32);
+        Check(J(h)>=39.8,"B36 late sample immediately raises reserve above p90");
+        for(int i=1;i<=9;i++) {
+            int t=1006+i*33;
+            h.Add(start+Ms(Math.Max(1046,t)),31+i,0,t,32+i);
+            if(i==5) Check(J(h)>10 && J(h)<32,$"B36 gradual release J={J(h):F3}ms");
+        }
+        h.Add(start+Ms(1339),41,0,1339,42);
+        h.Add(start+Ms(1372),42,0,1372,43);
+        Check(J(h)<.1,$"B36 reserve reaches percentile after ~300ms J={J(h):F3}ms");
+        h.Clear();
+        for(int i=0;i<=45;i++) {
+            int offset=i is >0 and <=6?20:0;
+            h.Add(start+Ms(i*33+offset),i,0,i*33,i+1);
+            if(i==29) Check(J(h)==20,"B36 burst remains in p90 within one second");
+        }
+        Check(J(h)==0,"B36 burst expires by age before ring capacity");
+        h.Read(start+Ms(1485),out _,out _);
+        h.Read(start+Ms(1540),out _,out _);
+        h.Add(start+Ms(1558),46,0,1518,47);
+        Check(J(h)>39,"B36 underflow detected even when 32ms cap masks late 33ms POS");
+
+        bool Fast(int jitter)
+        {
+            SetClock(jitter);
+            History.Present(now,true,12,0,0,null,out _,out _,out _);
+            return (bool)Field(History,"_followingEdge");
+        }
+        bool StartFast()
+        {
+            Reset(0,12,1);
+            return History.ChangeHorizontalVelocity(32,600,12);
+        }
+        Check(StartFast() && !Fast(10) && Fast(9) && Fast(14) && Fast(12) && !Fast(15) && !Fast(12),
+              "B36 fast-X enter <10ms, leave >14ms, stable in between");
+        // The stop is the end of the same run. Dropping the cue here would let the
+        // ordinary cursor run on past the last moving feet.
+        bool Stop() => StartFast() && Fast(9) && History.ChangeHorizontalVelocity(48,0);
+        bool pinned=Stop() && Fast(11);
+        now+=Ms(20);
+        History.Present(now,true,12,0,0,null,out _,out _,out _);
+        double stopX=(double)Field(History,"_targetX");
+        Check(pinned && stopX==12 && Fast(14) && !Fast(15),$"B36 fast-X holds the stop at 10-14ms x={stopX}");
+        Check(Stop() && History.ChangeHorizontalVelocity(60,600,14) && Fast(12),"B36 fast-X survives a stop and restart");
+        Check(Stop() && History.ChangeHorizontalVelocity(60,-600,10) && !Fast(12) && Fast(9),"B36 fast-X reset by a turn across a stop");
+        foreach(string kind in new[]{"cut","pin","down","turn","reverse","reveal"}) {
+            bool entered=StartFast() && Fast(9);
+            switch(kind) {
+                case "cut": Pose(3,48,120,1); break;
+                case "pin": History.SetPin(true); History.SetPin(false); break;
+                case "down": Feed("PDOWN|1|1|12|0|A"); Feed("PDOWN|1|0|12|0|A"); break;
+                case "turn": Pose(3,48,20,-1); break;
+                case "reverse": History.ChangeHorizontalVelocity(48,-600,10); break;
+                case "reveal": History.Reveal(); break;
+            }
+            if(History.Count==0) Pose(3,48,12,1);
+            bool armed=History.ChangeHorizontalVelocity(49,600,kind=="cut"?120:kind=="turn"?20:12);
+            Check(entered && armed && !Fast(12) && Fast(9),$"B36 fast-X reset on {kind}");
+        }
+    }
+    // One visible minute following 2 s of pre-roll. 30 Hz stamped POS, 60 Hz
+    // display. Score the final sprite, using the same endpoints as score_net_motion.py.
+    static void Trace(char variant,string trace,int loss)
+    {
+        static double Path(double frame)
+        {
+            double at=frame%300;
+            if(at>150) at=300-at;
+            return 4*Math.Clamp(at-30,0,60)+12*Math.Clamp(at-90,0,20)+2*Math.Clamp(at-110,0,20);
+        }
+        long At(int f) => start+f*Stopwatch.Frequency/60;
+        int[] delays={20,20,20,55,20,80,20,20};
+        var h=new PositionHistory();
+        var error=new double[3600];
+        double sum=0,raw=0,last=0,priorStep=0,saw=0;
+        // The two loss rows share a seeded permutation of the scored POS slots.
+        // Do not repeatedly hit the same phase of the five-second movement cycle.
+        var order=new int[1800];
+        for(int i=0;i<order.Length;i++) order[i]=i;
+        new Random(36).Shuffle(order);
+        var edges=new HorizontalMotionEdges();
+        int sendFrame=0,held=0,six=0,large=0,drops=0;
+        bool over6=false,over24=false;
+        long due=0;
+        for(int f=0;f<=3720;f++) {
+            while(sendFrame<=f) {
+                int slot=sendFrame/2;
+                int delay=trace=="jitter"?delays[slot%delays.Length]:0;
+                long sent=At(sendFrame);
+                due=Math.Max(due,sent+Ms(delay));
+                if(due>At(f)) break;
+                bool sentPos=(sendFrame&1)==0;
+                var pose=new PositionPose(Path(sendFrame),0,sendFrame%300<150?1:-1,"A");
+                sendFrame++;
+                if(sentPos) {
+                    if(slot>=60 && slot<1860 && order[slot-60]<18*loss) drops++;
+                    else {
+                        raw=pose.X;
+                        h.Add(due,raw,0,PositionHistory.Stamp(sent-start),slot+1,pose.Dir);
+                    }
+                }
+                if(edges.Observe(sent,pose,0,0,out long onset,out int speed,sentPos)) {
+                    if(edges.LegacyOnset>=0)
+                        h.ChangeHorizontalVelocity(PositionHistory.Stamp(edges.LegacyOnset-start),speed);
+                    h.ChangeHorizontalVelocity(PositionHistory.Stamp(onset-start),speed,speed==0?null:pose.X);
+                }
+            }
+            if(h.Count==0) continue;
+            h.Present(At(f),true,raw,0,0,null,out double x,out _,out double alpha);
+            if(f>=120 && f<3720) {
+                if(h.Left<=0 || alpha!=1) throw new Exception("incomplete visible trace");
+                double source=h.Left-1;
+                if(h.Right!=0) source+=h.Weight*(h.Right-h.Left);
+                double e=Math.Abs(x-Path(2*source));
+                sum+=e*e;
+                error[f-120]=e;
+            }
+            double step=x-last,travel=Path(f)-Path(f-1);
+            if(f>120) {
+                double residual=Math.Abs(step-travel);
+                if(!over6 && residual>=6) six++;
+                if(!over24 && residual>=24) large++;
+                over6=residual>=6;
+                over24=residual>=24;
+                if(travel!=0 && Math.Abs(step)<.00001) held++;
+                if(travel!=0 && travel==Path(f-1)-Path(f-2)) saw=Math.Max(saw,Math.Abs(step-priorStep));
+            }
+            last=x;
+            priorStep=step;
+        }
+        Array.Sort(error);
+        Check(drops==18*loss && double.IsFinite(sum),FormattableString.Invariant(
+            $"B36 TRACE {variant} {trace} rms={Math.Sqrt(sum/error.Length):F3} p95={error[3419]:F3} snap6={six} snap24={large} held={held} saw={saw:F3} dropped={drops}"));
+    }
+    static long placedAt;
+    sealed class NativeBoundary : Exception { }
+    static void FrameClock(ModEntry mod)
+    {
+        bool enabled=Environment.GetEnvironmentVariable("TC_PRESENCE_FRAME_CLOCK")=="1";
+        var type=typeof(ModEntry);
+        var stamp=AccessTools.Property(type,"FrameTicks");
+        var update=AccessTools.Method(type,"hook_boot_update")
+            .CreateDelegate<Action<dc.Hook_Boot.orig_update,dc.Boot,double>>(mod);
+        long? Boot()
+        {
+            // Stop before any native update, clipboard, controller or camera operation.
+            try { update((self,dt)=>throw new NativeBoundary(),null!,0.016); }
+            catch(NativeBoundary) { return (long?)stamp?.GetValue(null); }
+            throw new Exception("native boundary skipped");
+        }
+        long begin=Stopwatch.GetTimestamp();
+        long? first=Boot();
+        now+=Ms(5);
+        mod.ReceiveGhostCoords();
+        bool correct=placedAt==(enabled?first:now);
+        now+=Ms(8);
+        mod.ReceiveGhostCoords();
+        long again=placedAt;
+        long? next=Boot();
+        Check(stamp!=null && correct && again==(enabled?first:now) &&
+              (enabled?first>=begin && next>first && next<=Stopwatch.GetTimestamp():first==null && next==null),
+              $"B36 Boot and repeated ordinary draws frameClock={enabled}");
+
+        var record=AccessTools.Method(type,"RecordPresentation")?.CreateDelegate<Action<long>>(mod);
+        var dt=AccessTools.Field(type,"_presentDt");
+        var frame=AccessTools.Field(type,"_presenceFrameStamp");
+        if(record==null || dt==null) { Check(false,"B36 signed callback histogram"); return; }
+        var lines=new List<string>();
+        long tick=start,flush=Stopwatch.GetTimestamp()+10*start;
+        TwinCells.Diagnostics.PerfCounters.TryFlush(lines.Add,"Host",flush);
+        dt.SetValue(mod,.016);
+        void Draw(int ms,int frames=1)
+        {
+            tick+=Ms(ms);
+            frame.SetValue(null,ModEntry.BootFrame+frames);
+            record(tick);
+        }
+        foreach(string role in new[]{"Host","Client"}) {
+            lines.Clear();
+            Draw(100,2); // a gap reanchors instead of adding a hitch
+            for(int i=0;i<11;i++) Draw(15);
+            for(int i=0;i<7;i++) Draw(16);
+            Draw(18); Draw(20);
+            TwinCells.Diagnostics.PerfCounters.TryFlush(lines.Add,role,flush+5*start-1);
+            bool quiet=lines.Count==0;
+            TwinCells.Diagnostics.PerfCounters.TryFlush(lines.Add,role,flush+=5*start);
+            string? row=lines.Find(s=>s.Contains("g=PLAYOUT "));
+            Check(quiet && row!=null && row.Contains($"role={role} ") && row.Contains("samples=20 ") &&
+                  row.Contains("deltaUsP50=-1000 ") && row.EndsWith("deltaUsP95=2000"),
+                  $"B36 signed 5s PERF {row}");
+        }
+    }
+    public static List<(bool,string)> Run(NetNode client)
+    {
+        node=client;
+        peers=(IDictionary)Field(node,"_remotes");
+        node.MotionClock=()=>now;
+        Producer();
+        TurnWindow();
+        Cursor();
+        Animations();
+        Ordinary();
+        Allocation();
+        char variant=Environment.GetEnvironmentVariable("TC_PLAYOUT_VARIANT") switch { "B"=>'B',"C"=>'C',_=>'A' };
+        Policy(variant);
+        Trace(variant,"clean",0);
+        Trace(variant,"jitter",0);
+        Trace(variant,"loss1",1);
+        Trace(variant,"loss3",3);
+        Presenter();
+        return rows;
+    }
+}
+'@ | Set-Content -LiteralPath $source -Encoding utf8NoBOM
+    $fixture = & "$repo/build/gates/Compile-InMemory.ps1" -Sources $source -References ($refs + $assembly.Location + "$tmp/GameProxy.dll") -AsPartsFixture
+    $view = New-Client $false
+    $nodeType.GetField('ID',$instance).SetValue($view,2)
+    Receive-Wire $view $false 'RESTART|baseline|0|0|0'
+    foreach ($row in $fixture.GetType('CursorPose',$true)::Run($view)) {
+        Check $row.Item1 $(if ($row.Item2.StartsWith('B36 ')) { $row.Item2 } else { "B35 $($row.Item2)" })
+    }
+}
+function Test-RevivePlayout {
+    # Exercise DOWN/UP and segment cuts in the actual reader. A pose from before
+    # either cut cannot complete the pair needed for smooth post-revive motion.
+    $fresh = $nodeType.GetMethod('HasFreshPoseSamples',$instance)
+    $count = $assembly.GetType('TwinCells.Presence.PositionHistory').GetProperty('Count',$instance)
+    Check ($count -and !$count.CanWrite) 'revive sample count is read only'
+    foreach ($hostView in $true,$false) {
+        if ($hostView) { $view=Make-Host; $actor=2 }
+        else { $view=New-Client $true; $nodeType.GetField('ID',$instance).SetValue($view,2); $actor=1 }
+        function Has-Pair { $fresh -and $fresh.Invoke($view,@($actor,2)) }
+        $null=Handle $view "$actor|10|40|1|A|1" $actor
+        $clock.Ticks+=$period
+        $null=Handle $view "$actor|11|40|1|A|2" $actor
+        Check (Has-Pair) "hostView=$hostView two admitted poses"
+        $null=Handle $view "PDOWN|$actor|1|10|40|A" $actor
+        Check ($fresh -and !(Has-Pair)) "hostView=$hostView DOWN blocks prior poses"
+        $null=Handle $view "PDOWN|$actor|0|10|40|A" $actor
+        $null=Handle $view "$actor|12|40|1|A|3" $actor
+        Check ($fresh -and !(Has-Pair) -and $fresh.Invoke($view,@($actor,1))) "hostView=$hostView one post-UP sample"
+        $clock.Ticks+=$period
+        $null=Handle $view "$actor|13|40|1|A|4" $actor
+        Check (Has-Pair) "hostView=$hostView second post-UP sample resumes playout"
+        $nodeType.GetMethod('CutPositionHistory',$instance).Invoke($view,$null)
+        Check ($fresh -and !(Has-Pair)) "hostView=$hostView world cut discards the pair"
+    }
+
+    # Compile the PDB-matched UP entry and snapshot decision with CLR properties.
+    $source=Get-BuiltPoseSource 'legacy/ModEntry/ModEntry.GhostSync.cs'
+    $start=$source.IndexOf('var wasUsingDownedOffset =')
+    $end=$source.IndexOf('LocalView?.Invoke',$start)
+    $block=$source.Substring($start,$end-$start)
+    $repair=([Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree]::ParseText($source).GetRoot().DescendantNodes() |
+        Where-Object { $_ -is [Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax] -and
+            $_.Identifier.Text -ceq 'NeedsReviveRenderRepair' } | ForEach-Object { $_.ToString() })
+    $cine=Get-BuiltPoseSource 'legacy/FakeDeath/FakeDeath.Cine.cs'
+    $begin=([Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree]::ParseText($cine).GetRoot().DescendantNodes() |
+        Where-Object { $_ -is [Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax] -and
+            $_.Identifier.Text -ceq 'BeginRemoteReviveVisibilityRecovery' } | ForEach-Object { $_.ToString() })
+    Add-Type -CompilerOptions '/nowarn:0219,0649,8632' -TypeDefinition @"
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+public class ReviveView {
+    static long? FrameTicks => null;
+    class Sprite { public bool visible=true; public nint HashlinkPointer=1; }
+    class GhostKing {
+        public Sprite spr=new();
+        public bool visible=true, isOutOfGame, _targetable, destroyed;
+        public object _level;
+        public nint MotionSprite=1;
+        public object head=new();
+        public void setPosPixel(double x,double y) {}
+    }
+    class Net {
+        public bool Fresh;
+        public long MotionNow() => 0;
+        public bool HasFreshPoseSamples(int id,int n) => id==2 && n==2 && Fresh;
+    }
+    static readonly object[] clientHeads = {new object()};
+    readonly bool[] clientLastDownedOffsets = {true};
+    readonly Net net=new();
+    readonly GhostKing[] clients={new GhostKing()};
+    GhostKing client => clients[0];
+    readonly GhostKing me=new();
+    Net _net => net;
+    const double RemoteReviveVisibilityGraceSeconds=3;
+    readonly Dictionary<int,long> _remoteReviveVisibilityGraceUntilTicks=new();
+    readonly HashSet<int> _remoteLastDoorMarkers=new();
+    void CancelPendingClientDispose(int slot) {}
+    void DisposeClientSlot(int slot,bool clearIdentity) => throw new InvalidOperationException("unexpected dispose");
+    readonly (int Id, int Dir) remote=(2,1);
+    readonly int index=0, drawTime=0, drawX=1, drawY=2;
+    public bool Grace=true, Smooth;
+    ReviveView _recovery => this;
+    void RemoteResume(int id) { Resumed=true; }
+    public bool Resumed;
+    public int Repairs;
+    bool pendingHead;
+    bool IsRemoteReviveVisibilityGraceActive(int id) => Grace;
+    void RestoreRemoteKingRenderAfterRevive(int i,GhostKing k,double x,double y,string why) {
+        Repairs++; k.visible=k._targetable=true; k.isOutOfGame=false;
+        if (k.spr!=null) k.spr.visible=true;
+        if (k.head==null || clientHeads[i]==null) pendingHead=true;
+    }
+    void PlaceMotionSprite(Net n,int id,GhostKing k,long t,double x,double y,double off,bool interpolate,bool pin,bool down) {
+        if (k.spr==null) return;
+        Smooth=interpolate; k.MotionSprite=k.spr.HashlinkPointer;
+    }
+    void PlaceRemoteSprite(Net n,int id,GhostKing k,long t,double x,double y,double off,bool interpolate) {
+        PlaceMotionSprite(n,id,k,t,x,y,off,interpolate,false,false);
+    }
+    $begin
+    $repair
+    public void Draw(bool useDownedOffset,bool fresh) {
+        Smooth=Resumed=false; // Observe actual placement and resume on this draw only.
+        net.Fresh=fresh;
+        bool headDirty=false;
+        $block
+    }
+    public bool RecoverUp() {
+        // A stale pointer makes the initial non-interpolated placement observable.
+        client.spr=new Sprite { HashlinkPointer=2, visible=false };
+        client.visible=false;
+        var head=client.head;
+        BeginRemoteReviveVisibilityRecovery(remote.Id,index,client,drawX,drawY);
+        bool ready=!clientLastDownedOffsets[index] && Repairs==1 && !Smooth &&
+            client.MotionSprite==2 && client.visible && client.spr.visible && client.head==head;
+        Draw(false,true);
+        return ready && Repairs==1 && Smooth && Resumed;
+    }
+    public bool Damage(int i) {
+        switch (i) {
+            case 0: client.spr=null; break;
+            case 1: client.visible=false; break;
+            case 2: client.spr.visible=false; break;
+            case 3: client.isOutOfGame=true; break;
+            case 4: client.head=null; break;
+            case 5: clientHeads[0]=null; break;
+            case 6: client.spr=new Sprite { HashlinkPointer=2 }; break;
+        }
+        int before=Repairs;
+        var previous=client.MotionSprite;
+        Draw(false,true);
+        if (i==0)
+            return Repairs==before+1 && client.spr==null && client.MotionSprite==previous && !Smooth && !Resumed;
+        if (i==4 || i==5) {
+            bool deferred=pendingHead && (i==4 ? client.head==null : clientHeads[index]==null);
+            // A later UpdateGhostHeads completes the scheduled recreation.
+            client.head=clientHeads[index]=new object();
+            pendingHead=false;
+            if (!deferred) return false;
+        }
+        Draw(false,true);
+        return Repairs==before+1 && Smooth;
+    }
+}
+"@
+    $shell=[ReviveView]::new()
+    $shell.Draw($true,$true)
+    Check (!$shell.Smooth -and $shell.Repairs -eq 0) 'downed body never interpolates'
+    $shell.Draw($false,$true)
+    Check (!$shell.Smooth -and $shell.Repairs -eq 1) 'snapshot offset transition restores once without smoothing'
+    $shell.Draw($false,$false)
+    Check (!$shell.Smooth -and $shell.Repairs -eq 1) 'grace waits for two poses without repeated repair'
+    1..180 | ForEach-Object { $shell.Draw($false,$true) }
+    Check ($shell.Smooth -and $shell.Resumed -and $shell.Repairs -eq 1) '180 healthy grace draws resume smoothing with no further repair'
+    $i=1
+    foreach ($reason in 'hidden king','hidden sprite','out of game','missing head','empty head slot','sprite changed') {
+        Check ($shell.Damage($i++)) "grace repairs $reason once and re-arms"
+    }
+    $shell.Grace=$false
+    $shell.Draw($false,$false)
+    Check $shell.Smooth 'after grace ordinary interpolation needs no sample gate'
+    $up=[ReviveView]::new()
+    Check ($up.RecoverUp()) 'UP clears offset, restores and places once, then two fresh poses smooth with zero extra repairs'
+    Check ($up.Damage(0)) 'grace requests repair for a missing sprite without fabricating, placing, smoothing or resuming'
+    Check ($mod.GetField('RemoteReviveVisibilityGraceSeconds',$static).GetRawConstantValue() -eq 3.0 -and
+        (Calls $mod.GetMethod('ShouldKeepRemoteKingVisibleInRoom',$instance)) -contains 'IsRemoteReviveVisibilityGraceActive') 'full three-second visibility grace retained'
 }
 function Test-DoorPose($interaction) {
     function MethodSource([string]$path, [string]$name) {
@@ -635,7 +1671,8 @@ try {
         $digits = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_'
         foreach ($n in 0..13) {
             $seq = 17 + $n
-            Queue-Line "2|$seq|0|1|A|$seq|2|10|7|0$($digits[$n])|1" 1
+            $facing = if ($seq % 2) { -1 } else { 1 }
+            Queue-Line "2|$seq|0|$facing|A|$seq|2|10|7|0$($digits[$n])|1" 1
         }
         Check ((Read-Property $inbox 'Count') -eq 1) "$transport timed burst uses one bounded inbox item"
         Drain
@@ -643,6 +1680,8 @@ try {
         $history = $actor.GetType().GetField('History',$instance).GetValue($actor)
         $samples = $history.GetType().GetField('_samples',$instance).GetValue($history)
         $ordered = @($samples | Sort-Object Item4)
+        $dirs = @($ordered | ForEach-Object { if ($_.PSObject.Properties['Item5']) { $_.Item5 } })
+        Check (($dirs -join ',') -ceq ((@(-1,1)*6) -join ',') -and $actor.Dir -eq 1) "$transport folded facing stays with each source sample"
         $times = @($ordered | ForEach-Object Item1)
         $oneMs = [long]([Diagnostics.Stopwatch]::Frequency / 1000)
         $spaced = @(1..11 | Where-Object { $times[$_] - $times[$_ - 1] -ne $oneMs }).Count -eq 0
@@ -701,6 +1740,7 @@ try {
     # so execution of these adapters and final sprite placement is reserved for game rows.
     . "$PSScriptRoot/fixtures/Test-KingWeaponPose.ps1"
     . "$PSScriptRoot/fixtures/Test-PartnerSprite.ps1"
+    Test-RevivePlayout
     Test-PartnerSprite
     . "$PSScriptRoot/fixtures/Test-PartnerVelocity.ps1"
     Test-PartnerVelocity
@@ -712,6 +1752,20 @@ try {
     $heroUpdate=$mod.GetMethods($instance) | Where-Object Name -like '*.IOnHeroUpdate.OnHeroUpdate'
     $heroCalls=Calls $heroUpdate
     $bootCalls=Calls $mod.GetMethod('hook_boot_update',$instance)
+    Check (@($bootCalls | Where-Object { $_ -eq 'GetTimestamp' }).Count -eq 1 -and
+        $bootCalls -contains 'set_FrameTicks') 'B36 single frame timestamp in Boot'
+    foreach($method in @($mod.GetMethod('ReceiveGhostCoords',$instance),
+                         $mod.GetMethod('BeginRemoteReviveVisibilityRecovery',$instance),
+                         $assembly.GetType('CoopSyncFixes',$true).GetMethod('PinElevatorRider',$static))) {
+        $calls=Calls $method
+        $target=if ($method.Name -eq 'BeginRemoteReviveVisibilityRecovery') { 'PlaceRemoteSprite' } else { 'PlaceMotionSprite' }
+        $clockCalls=($calls -join ' ')
+        Check ($clockCalls -match "get_FrameTicks get_HasValue MotionNow GetValueOrDefault .*$target" -and
+            ($method.Name -ne 'PinElevatorRider' -or $clockCalls -match 'get_FrameTicks .*Sample .*PlaceMotionSprite')) "B36 $($method.Name) uses Boot stamp with live fallback"
+    }
+    $callback=Calls $mod.GetMethod('RunFramePresence',$instance)
+    Check ($callback -contains 'RecordPresentation' -and
+        [array]::IndexOf($callback,'RecordPresentation') -lt [array]::IndexOf($callback,'PresentRemotePresence')) 'B36 histogram samples after pump, before presentation'
     $titleCalls=Calls $sessionType.GetMethod('AddMenuHook',$static)
     $mainMenuCalls=Calls $sessionType.GetMethod('MainMenuHook',$static)
     $bootstrapCalls=Calls $mod.GetMethod('EnsureCoopRuntimeBootstrap',$instance)
@@ -746,7 +1800,10 @@ try {
     Check ($ready -ge 0 -and [array]::IndexOf($heroCalls,'ReceiveGhostWeapons') -gt $ready -and
         [array]::IndexOf($heroCalls,'ReceiveGhostAttacks') -gt $ready -and $presentCalls -notcontains 'ReceiveGhostWeapons' -and
         $presentCalls -notcontains 'ReceiveGhostAttacks') 'compiled KingWeapon replay stays in the guarded hero path'
-    if ($failures.Count) { throw "$($failures.Count) motion checks failed, $cases passed" }
+    Test-CursorPose
+    if ($failures.Count -or $otherModes) {
+        throw "$($failures.Count) motion checks failed, $cases passed. Other failing modes: $(if ($otherModes) { $otherModes -join ', ' } else { 'none' })"
+    }
     Write-Host "Position transport and frame checks: $cases passed"
 } finally {
     $cancel.Cancel(); $cancel.Dispose()

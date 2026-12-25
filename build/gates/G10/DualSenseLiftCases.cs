@@ -16,6 +16,7 @@ using DeadCellsMultiplayerMod;
 using DeadCellsMultiplayerMod.Ghost;
 using DeadCellsMultiplayerMod.Interaction;
 using HarmonyLib;
+using TwinCells.Network;
 using TwinCells.Platform;
 using TwinCells.Platform.Haptics;
 using Ev = dc.level._LevelAudio.Event;
@@ -235,6 +236,37 @@ internal static partial class DualSenseLiveCases
                 Advance();End();Expect(CatalogueCue.LiftStop,"client stop");
                 Reset();InteractionSync.LocalLiftRequested!(simple,hero);
                 Advance(501);goal(48);tick(idle,simple);Silent("expired ACT");
+                // NET13 B59, LIFTA. A refused start glides back, and its last tick stands exactly on the floor it left. The product's
+                // own way back moves the lift here. Part 19 tells the pad inside the lift's tick, before the native part of it.
+                foreach(var told in new bool?[]{true,false,null})
+                {
+                    const int row=20;const double push=.022;
+                    Reset();cell(row);cy(row);goal(row*24);
+                    activate((_,_,_)=>goal(row*24+240),simple,hero,false);tick(idle,simple);Expect(CatalogueCue.LiftStart,"own start");
+                    var back=new LiftPrediction("",1,default,default,0,null){Refused=true};
+                    double frac=5/24.0,dy=.1;old(row*24);tick(_=>{position(frac);y(frac);},simple);
+                    bool landed=false;
+                    for(int n=1;!landed;n++)
+                    {
+                        var motion=new LiftMotion{Foot=(row+frac)*24,Target=simple.ty,Dy=dy,Push=push,Dir=n==1?1:0};
+                        var verdict=back.Tick(0,true,ref motion,null,new LiftMotion{Foot=row*24,Target=row*24},6);
+                        sc.True(n<=5 && verdict==LiftPrediction.Verdict.Native,"way back step "+n);
+                        landed=back.Landing;
+                        // null is the order before LIFTA: the pad hears of it with the exact tuple, one tick after the lift is back.
+                        old((row+frac)*24);
+                        tick(_=>
+                        {
+                            if(landed && told==true)InteractionSync.LocalLiftCancelled!(simple);
+                            goal(motion.Target);dy=motion.Dy+(motion.Foot<motion.Target?push:-push);
+                            frac+=dy;dy*=.98;position(frac);y(frac);
+                        },simple);
+                    }
+                    sc.True((simple.cy+simple.yr)*24==simple.ty,"the last tick of the way back arrives exactly on the floor");
+                    if(told==null)tick(_=>InteractionSync.LocalLiftCancelled!(simple),simple);
+                    Expect(told==true?CatalogueCue.None:CatalogueCue.LiftStop,told==true?"start taken back":told==false?"the same way back untold":"told one tick late");
+                }
+                Reset();InteractionSync.LocalLiftCancelled!(simple);Begin();InteractionSync.LocalLiftCancelled!(multi);
+                Expect(CatalogueCue.LiftStart,"nothing to cancel, or another lift");Advance();End();Expect(CatalogueCue.LiftStop,"its ride goes on");
             }
             if(!capture) continue;
             rig.Feedback.UpdateSoundView();

@@ -104,15 +104,23 @@ public static partial class CastleGraphFixture
     static bool Show(object __instance, ref string __result) { __result = Get<string>(__instance, "text"); return false; }
     static bool Pointer(object __instance, ref IntPtr __result)
     { if (__instance is dc.libs.heaps.slib.AnimManager) animationReads++; __result = (IntPtr)RuntimeHelpers.GetHashCode(__instance); return false; }
+    static ArrayObj VmList()
+    {
+        var list = Blank<ArrayObj>();
+        Items.Add(list, new());
+        return list;
+    }
+    static List<object> Backing(ArrayObj array) => Items.TryGetValue(array, out var items) ? items :
+        throw new InvalidOperationException("ArrayObj has no VM backing (#52:2)");
     static bool DynamicArray(ref ArrayDyn __result)
-    { dynamicArrays++; __result = Blank<ArrayDyn>(); __result.array = Blank<ArrayObj>(); return false; }
+    { dynamicArrays++; __result = Blank<ArrayDyn>(); __result.array = VmList(); return false; }
     static bool Push(ArrayObj __instance, object __0, ref int __result)
     {
-        var list = Items.GetOrCreateValue(__instance);
+        var list = Backing(__instance);
         list.Add(__0); __result = __instance.length = list.Count; return false;
     }
     static bool At(ArrayObj __instance, int __0, ref object __result)
-    { __result = Items.GetOrCreateValue(__instance)[__0]; return false; }
+    { __result = Backing(__instance)[__0]; return false; }
     static bool Put(StringMap __instance, dc.String __0, object __1)
     { Maps.GetOrCreateValue(__instance)[__0.ToString()] = __1; return false; }
     static bool Lookup(StringMap __instance, dc.String __0, ref object __result)
@@ -120,7 +128,7 @@ public static partial class CastleGraphFixture
     static bool RoomCtor(RoomNode __instance, LevelStruct __2)
     {
         Set(__instance, "struct", __2);
-        foreach (var name in new[] { "children", "zChildren", "zLinks", "npcs" }) Set(__instance, name, Blank<ArrayObj>());
+        foreach (var name in new[] { "children", "zChildren", "zLinks", "npcs" }) Set(__instance, name, VmList());
         return false;
     }
     static bool Parent(RoomNode __instance, RoomNode __0, ref RoomNode __result)
@@ -161,6 +169,7 @@ public static partial class CastleGraphFixture
     static bool Queue(string __0, Action __1)
     { if (__0 == "game:abort-world-desync") queuedExit = __1; return false; }
     static bool Exit() { exits++; return false; }
+    static bool Localize(string __0, ref string __result) { __result = __0; return false; }
     static void Install()
     {
         logger = new LoggerConfiguration().WriteTo.Sink(new Sink()).CreateLogger();
@@ -194,6 +203,7 @@ public static partial class CastleGraphFixture
         Stub(typeof(LobbySession), "get_CurrentRole", nameof(Client));
         Stub(typeof(MainThreadPump), "EnqueueCriticalMainThreadCoalesced", nameof(Queue));
         Stub(typeof(LobbySession), "HandleWorldExit", nameof(Exit));
+        Stub(typeof(LobbySession), "Localize", nameof(Localize));
         Stub(typeof(DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI), "PushSystemMessage", nameof(Skip));
         Hooks.Patch(typeof(GameDataSync).GetMethod("ApplyLevelGraph", All), postfix: new HarmonyMethod(Postfix));
     }
@@ -248,7 +258,7 @@ public static partial class CastleGraphFixture
     static LevelStruct Local(out RoomNode root)
     {
         var level = Blank<LevelStruct>();
-        level.nodes = new StringMap(); level.all = Blank<ArrayObj>(); level.zLinkId = 91;
+        level.nodes = new StringMap(); level.all = VmList(); level.zLinkId = 91;
         root = Blank<RoomNode>(); root.uid = "local".AsHaxeString(); Set(root, "struct", level);
         level.nodes.set(root.uid, root); level.all.pushDyn(root);
         return level;
@@ -487,6 +497,8 @@ public static partial class CastleGraphFixture
             Hook_LevelGen.orig_generateGraph generate = (_, _, _, _) => local;
             var returned = nativeInfo.Invoke(mod, new object[] { generate, null, null, biome, rng });
             Check(ReferenceEquals(returned, local) && queuedExit != null, "cached mismatch bypassed ordinary exit");
+            // The guest walks into this level from a live one.
+            LobbySession._inActualRun = true;
             queuedExit();
             Check(exits == 1, "ordinary session did not retire");
         }

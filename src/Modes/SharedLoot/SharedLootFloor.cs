@@ -21,7 +21,7 @@ internal sealed partial class SharedLootRun
             var (kind,value) = e switch
             {
                 GoldOre g => ("Gold",g.value), Gem g => ("Gem",run.native.GemAmount(g)),
-                GenericCell c => ("Cell",c.value), ItemDrop => ("Equipment",0), _ => ("",0)
+                GenericCell c => ("Cell",c.value), ItemDrop d => (LootEquipment.IsTreasure(d.item) ? "Treasure" : "Equipment",0), _ => ("",0)
             };
             if (kind.Length == 0) continue;
             run.native.TryOccurrence(e,out var id);

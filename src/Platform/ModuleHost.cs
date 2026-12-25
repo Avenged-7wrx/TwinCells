@@ -6,7 +6,8 @@
 // src/Platform/Dccm/ (Install(ModBase), the Serilog sink, the IOnGameInit receiver).
 //
 // Install (once per process, game thread, never throws into DCCM):
-//   1. "start: modules=<n> dll=<sha256> build=<build>", the switch notes of SwitchTable (B2 texts), then the QA arming
+//   1. "start: modules=<n> dll=<sha256> build=<build>", the switch notes of SwitchTable (B2 texts), "experiments: ..." when
+//      an inner setting is set, then the QA arming
 //      (FaultGate gate fault by part AND gate owner, gap G2-B3-2; LastStep stall), the counter layout and the transpiler
 //      rows (HookHub.Configure).
 //   2. TC_MODULES_DISABLE / COOP_PACK_DISABLE = 1: "all modules switched off by <VAR>[ (alias of TC_MODULES_DISABLE)]"
@@ -254,6 +255,8 @@ namespace TwinCells.Platform
 
                 foreach (var note in snapshot.Notes)
                     Say(log, false, note);
+                if (snapshot.Experiments != null)
+                    Say(log, false, snapshot.Experiments);
                 LastStep.Log = line => Say(log, false, line);
                 LastStep.Arm(snapshot);
                 FaultGate.QaNote = line => Say(log, false, line);

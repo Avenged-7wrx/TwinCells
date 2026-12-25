@@ -71,6 +71,20 @@ namespace DeadCellsMultiplayerMod
             }
         }
 
+        // Highest pair numbers of this session. The watermarks per level are trimmed.
+        private static long _newestSeed = -1, _newestGraph = -1;
+        private static (long Seed, long Graph) _bossRushFloor = (-1, -1);
+
+        // Receive thread, in the order of the host's lines: every pair before this launch belongs to an earlier world.
+        internal static void MarkBossRushLaunch(NetNode sender)
+        {
+            lock (_levelGraphLock)
+                if (!sender.IsSupersededNetworkSession()) _bossRushFloor = (_newestSeed, _newestGraph);
+        }
+
+        // Not at the mark: the host can still take his launch back, and the old world goes on.
+        internal static void FenceBossRush(NetNode net) => FenceRestartCache(net, _bossRushFloor.Seed, _bossRushFloor.Graph);
+
         private static bool BelowRestartFloor(LevelGraphSync graph) =>
             graph.Seq <= _restartGraphFloor || graph.GenerationSeed?.Seq <= _restartSeedFloor;
 

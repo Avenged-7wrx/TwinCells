@@ -47,6 +47,21 @@ namespace DeadCellsMultiplayerMod
             }
         }
 
+        // A boss, throne or door scene aims the camera itself. The body of a downed player runs beside it and
+        // must leave the shot alone. The first frame after the scene follows the usual target again.
+        internal static bool SceneAimsCamera()
+        {
+            try
+            {
+                return dc.pr.Game.Class.ME?.curCine is { destroyed: false } scene &&
+                       scene is not (RemoteDownedCorpse or DeadBase);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         private bool ShouldSuppressVanillaHeroDeathCinematic(Hero? lostBody)
         {
             return _netRole != NetRole.None &&
@@ -243,6 +258,7 @@ namespace DeadCellsMultiplayerMod
                 return true;
 
             _remoteReviveVisibilityGraceUntilTicks.Remove(userId);
+            _recovery.RemoteResume(userId);
             return false;
         }
 
@@ -299,7 +315,7 @@ namespace DeadCellsMultiplayerMod
 
             RestoreRemoteKingRenderAfterRevive(slot, client, x, y, "down-state-up");
             if (_net is { } net)
-                PlaceRemoteSprite(net, userId, client, net.MotionNow(), x, y, 0, false);
+                PlaceRemoteSprite(net, userId, client, FrameTicks ?? net.MotionNow(), x, y, 0, false);
         }
 
         private void RestoreRemoteKingRenderAfterRevive(
@@ -351,6 +367,8 @@ namespace DeadCellsMultiplayerMod
             MarkGhostHeadDirty(slot, immediate: true);
         }
 
+        internal bool HasDownedBody(int userId) => _remoteDownedCines.ContainsKey(userId);
+
         private RemoteDownedCorpse? EnsureRemoteDownedCine(RemoteDownedState state, GhostKing client)
         {
             if (state == null || client == null || me == null)
@@ -364,9 +382,15 @@ namespace DeadCellsMultiplayerMod
                 _remoteDownedCines.Remove(state.UserId);
             }
 
+            // The body is a scene of its own, and a new scene ends the running one (GameCinematic.hx:36). The ending of the run
+            // or the intro of a boss would break off. The body appears after it.
+            if (SceneAimsCamera())
+                return null;
+
             try
             {
                 var previousCine = dc.pr.Game.Class.ME?.curCine;
+                using var cineTime = _recovery.CineStart(state.UserId);
                 var created = new RemoteDownedCorpse(me, client, state.X, state.Y, client.dir, previousCine);
                 _remoteDownedCines[state.UserId] = created;
                 return created;
@@ -401,8 +425,10 @@ namespace DeadCellsMultiplayerMod
                 DisposeRemoteDownedCine(_scratchStaleCorpseIds[i]);
         }
 
+        // Runs every frame beside a body that this player can raise. Without a flask charge part 29 answers instead.
         internal void ShowReviveHintFor(int userId)
         {
+            ReviveInput.KeepInteractHoldForRevive(me);
             if (_remoteDownedCines.Count == 0)
                 return;
 
@@ -448,6 +474,7 @@ namespace DeadCellsMultiplayerMod
 
             try
             {
+                using var cineTime = _recovery.CineStart(0);
                 _localDeadCine = new DeadBase(hero, ModEntry.GetPrimaryClient());
             }
             catch
@@ -458,6 +485,7 @@ namespace DeadCellsMultiplayerMod
 
         private void StopLocalDeadCine()
         {
+            using var stage = RecoveryCounters.StopTime();
             var cine = _localDeadCine;
             _localDeadCine = null;
             if (cine == null)

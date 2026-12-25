@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Threading;
 using Entity=dc.Entity;
@@ -43,7 +44,8 @@ public sealed class CoopReviveFix
             try
             {
                 // M1 PIN/PROXYV: the VerifyPinnedFiles() call is deleted with the method (base, proxy and hlboot pins).
-                if(FakeDead==null || FakeDead.FieldType!=typeof(bool) || Role==null || !Role.FieldType.IsEnum)throw new InvalidOperationException("Pinned fake-death fields changed");
+                if(FakeDead==null || FakeDead.IsStatic || FakeDead.FieldType!=typeof(bool) ||
+                   Role==null || Role.IsStatic || Role.FieldType!=typeof(NetRole))throw new InvalidOperationException("Pinned fake-death fields changed");
                 Hook=HookHub.Event(typeof(dc.Hook_Entity),nameof(dc.Hook_Entity.applyAttackResult));
                 var abi=ReviveNativeAbi.Validate(Hook);
                 var boundary=new ReviveDamageBoundary(IsCurrentLocalFakeDead,ReviveNativeAbi.MakeForwarder(abi.Original),Observe,ObservePredicateError);
@@ -71,21 +73,28 @@ public sealed class CoopReviveFix
     //
     // M1 PIN: the Hash helper (CoopPackRuntime.PackPins.Sha256) is deleted with the pins it served.
     static long Ptr(object value)=>value is Entity entity?entity.HashlinkPointer.ToInt64():0;
+    // Both checks must read the same captured owner. Validate the field shapes once in Initialize.
+    [UnsafeAccessor(UnsafeAccessorKind.Field,Name="_localFakeDead")]
+    static extern ref readonly bool LocalFakeDeadField(ModEntry owner);
+    [UnsafeAccessor(UnsafeAccessorKind.Field,Name="_netRole")]
+    static extern ref readonly NetRole NetRoleField(ModEntry owner);
+    static bool IsDownedInSession(ModEntry owner)=>LocalFakeDeadField(owner) && NetRoleField(owner)!=NetRole.None;
     static bool IsCurrentLocalFakeDead(Entity target)
     {
-        if(!Ready || Environment.GetEnvironmentVariable("COOP_REVIVE_BOUNDARY_DISABLE")=="1" || target==null)return false;
-        var owner=ModEntry.Instance;if(owner==null || !(FakeDead.GetValue(owner) is true) || Convert.ToInt32(Role.GetValue(owner))==0)return false;
-        var net=ModEntry._net;var hero=ModEntry.me;
-        if(net==null || !net.IsAlive || hero==null || hero.destroyed)return false;
+        if(!Ready || Disabled || target==null)return false;
+        var hero=ModEntry.me;if(hero==null)return false;
         long targetPointer=Ptr(target),heroPointer=Ptr(hero);
         if(targetPointer==0 || targetPointer!=heroPointer)return false;
+        var owner=ModEntry.Instance;if(owner==null || !IsDownedInSession(owner))return false;
+        var net=ModEntry._net;
+        if(net==null || !net.IsAlive || hero.destroyed)return false;
         var game=dc.pr.Game.Class.ME;var level=hero._level;var targetLevel=target._level;var current=game?.curLevel;
         var snapshot=new ReviveIdentity {
             Downed=true,ActiveNet=true,ActiveRole=true,HeroValid=!hero.destroyed,
             Target=targetPointer,Hero=heroPointer,GameHero=Ptr(game?.hero),
             TargetLevel=targetLevel?.HashlinkPointer.ToInt64()??0,HeroLevel=level?.HashlinkPointer.ToInt64()??0,CurrentLevel=current?.HashlinkPointer.ToInt64()??0,
             HeroGame=level?.game?.HashlinkPointer.ToInt64()??0,CurrentGame=game?.HashlinkPointer.ToInt64()??0,
-            StableOwner=ReferenceEquals(ModEntry.Instance,owner) && ReferenceEquals(ModEntry._net,net) && net.IsAlive && FakeDead.GetValue(owner) is true && Convert.ToInt32(Role.GetValue(owner))!=0
+            StableOwner=ReferenceEquals(ModEntry.Instance,owner) && ReferenceEquals(ModEntry._net,net) && net.IsAlive && IsDownedInSession(owner)
         };
         return ReviveIdentity.ShouldSuppress(snapshot);
     }

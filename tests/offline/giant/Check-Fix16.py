@@ -16,6 +16,8 @@ def check(case, prefix, count, dimensions, predicate, expected_failure=lambda ro
     log = root / f"{case}.log"
     rows = []
     for line_number, line in enumerate(log.read_text(encoding="utf-8-sig").splitlines(), 1):
+        if line.startswith("WIRE-ERROR [MobSync] frame exception contained"):
+            raise ValueError(f"{log}:{line_number}: {line}")
         if line.startswith(prefix + " "):
             rows.append((line_number, dict(token.split("=", 1) for token in line.split()[1:])))
     keys = {tuple(row[key] for key in dimensions.split()) for _, row in rows}

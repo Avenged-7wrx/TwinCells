@@ -23,6 +23,255 @@ using Serilog;
 
 namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 {
+    // The part-21 queue prefix must still see every replay. Keep the extra protocol-112
+    // coordinates only for the synchronous call, including nested callbacks.
+    internal static class AttackPresentation
+    {
+        [ThreadStatic] internal static (Mob? Owner, NetNode.MobAttack Cue, bool Fired) Current;
+
+        // Only skills with known projectile callbacks. In particular, "attack", jumps,
+        // generic throws and boss patterns must keep their native motion.
+        private static bool Ranged(ReadOnlySpan<char> name) =>
+            name is "shoot" or "bowShoot" or "airShoot" or "axe" or "ThrowBone";
+
+        private static ReadOnlySpan<char> Name(string skill) =>
+            skill.AsSpan(skill.IndexOf(':') + 1).Trim();
+
+        // A callback can wrap the same actor or skill again. Key by the rooted
+        // object, never by a raw address that a later birth might reuse.
+        private static object Identity(HaxeProxy.Runtime.HaxeProxyBase proxy) =>
+            (object?)proxy.HashlinkObj ?? proxy;
+
+        // The skill whose prepareOnOwnerTarget is running now. A callback in there can prepare another skill.
+        [ThreadStatic] internal static OldMobSkill? Preparing;
+
+        // The enemy whose blow runs now without the wind-up that belongs to it. The blow must not hurt the local hero.
+        [ThreadStatic] internal static Mob? Silent;
+        internal static bool IsSilent(Mob mob) => Silent != null && (ReferenceEquals(Silent, mob) || Silent.HashlinkPointer == mob.HashlinkPointer);
+
+        internal static bool IsPreparing(OldMobSkill? skill) => Preparing != null && skill != null &&
+            ReferenceEquals(Identity(Preparing), Identity(skill));
+
+        // OldMobSkill.update can fire between the prepare and charge-complete packets.
+        // Match that callback once by skill instance, owner, level and guest admission.
+        private sealed class Prepared
+        {
+            internal NetNode? Session;
+            internal NetNode.MobAdmission? Admission;
+            internal NetNode.MobAttack Cue;
+            internal double Frame;
+        }
+        private static readonly ConditionalWeakTable<object, Prepared> Shots = new();
+
+        internal static void Remember(Mob mob, OldSkill skill)
+        {
+            var (owner, cue, fired) = Current;
+            if (fired || !ReferenceEquals(owner, mob) || !Ranged(Name(cue.SkillId)) ||
+                MobsSynchronization.BossPartRoster.IsPart(mob) || BossSyncHelpers.IsBossMob(mob))
+                return;
+            if (mob._level == null) return;
+            var shot = Shots.GetOrCreateValue(Identity(skill));
+            shot.Session = LobbySession.NetRef;
+            shot.Admission = shot.Session?.GuestAdmission;
+            shot.Frame = mob._level.ftime;
+            shot.Cue = cue;
+        }
+
+        internal static Origin Begin(Mob? mob, object? skill, NetNode? net, int generation)
+        {
+            if (mob == null || net == null || net.IsHost) return default;
+            var (owner, cue, _) = Current;
+            if (skill is OldSkill old && Shots.TryGetValue(Identity(old), out var saved) && saved.Session != null)
+            {
+                var session = saved.Session;
+                saved.Session = null;
+                if (owner == null && ReferenceEquals(session, net) &&
+                    ReferenceEquals(net.GuestAdmission, saved.Admission) && saved.Cue.Generation == generation &&
+                    mob._level != null && mob._level.ftime - saved.Frame is >= 0 and <= 60 &&
+                    MobsSynchronization.TryGetMobSyncId(mob, out int id) && saved.Cue.Index == id)
+                {
+                    owner = mob;
+                    cue = saved.Cue;
+                }
+            }
+            if (owner == null || !Ranged(Name(cue.SkillId)) ||
+                (!ReferenceEquals(owner, mob) && !ReferenceEquals(Identity(owner), Identity(mob))) ||
+                MobsSynchronization.BossPartRoster.IsPart(mob) || BossSyncHelpers.IsBossMob(mob) ||
+                mob.destroyed || mob.life <= 0 || mob._level == null || !net.IsAlive)
+                return default;
+            string? idText = skill switch
+            {
+                OldSkill legacy => legacy.id?.ToString(),
+                MobSkill modern => modern.id?.ToString(),
+                _ => null
+            };
+            if (!Name(cue.SkillId).SequenceEqual(idText)) return default;
+            if (Current.Owner != null) Current.Fired = true;
+            return Origin.Align(mob, cue.X, cue.Y);
+        }
+
+        // Bullet.initOrigin reads shootX/Y from these four fields. setPosPixel would
+        // also write lastSprPos and the visible sprite. Leave both and the pose queue
+        // alone, and restore the exact native representation even when execute throws.
+        internal readonly struct Origin(Mob? mob, int cx, int cy, double xr, double yr) : IDisposable
+        {
+            internal static Origin Align(Mob mob, double x, double y)
+            {
+                const double cell = MobsSynchronization.PixelsPerCase;
+                int cx = mob.cx, cy = mob.cy;
+                double xr = mob.xr, yr = mob.yr;
+                double dx = x - (cx + xr) * cell, dy = y - (cy + yr) * cell;
+                // Ignore subpixel noise and discontinuities larger than three cells.
+                const double max = 3 * cell;
+                double gapSquared = dx * dx + dy * dy;
+                if (x < 0 || y < 0 || !(gapSquared > 9 && gapSquared <= max * max)) return default;
+                var restore = new Origin(mob, cx, cy, xr, yr);
+                try
+                {
+                    int tx = (int)(x / cell), ty = (int)(y / cell);
+                    mob.cx = tx;
+                    mob.cy = ty;
+                    mob.xr = x / cell - tx;
+                    mob.yr = y / cell - ty;
+                    return restore;
+                }
+                catch
+                {
+                    restore.Dispose();
+                    return default;
+                }
+            }
+
+            public void Dispose()
+            {
+                if (mob == null) return;
+                mob.cx = cx;
+                mob.cy = cy;
+                mob.xr = xr;
+                mob.yr = yr;
+            }
+        }
+
+        // A queue, prepare and completion are separate reliable events for one
+        // wind-up. Ordinary actors have no attack sequence on protocol 112.
+        private sealed class Warning
+        {
+            internal NetNode? Session;
+            internal NetNode.MobAdmission? Admission;
+            internal int Generation, Index, Phase;
+            internal string Skill = "";
+            internal double Frame;
+        }
+        private static readonly ConditionalWeakTable<object, Warning> Warnings = new();
+
+        private static class Effect
+        {
+            // Same scalar-only particle effect as aggrTeleport. Never invoke
+            // aggressiveTeleport or the delayed skill closure that follows btTarget.
+            internal static readonly Action<dc.Fx, double, double, double, int>? Arrival = typeof(dc.Fx)
+                .GetMethod("teleportArrival", new[] { typeof(double), typeof(double), typeof(double), typeof(int) })
+                ?.CreateDelegate<Action<dc.Fx, double, double, double, int>>();
+        }
+
+        internal static bool FirstWarning(Mob mob, string skill, double frame)
+        {
+            var net = LobbySession.NetRef;
+            var cue = Current.Cue;
+            int phase = skill.StartsWith("@oldprep:", StringComparison.Ordinal) ? 1 :
+                skill.StartsWith('@') ? 2 : 0;
+            var last = Warnings.GetOrCreateValue(Identity(mob));
+            double age = frame - last.Frame;
+            bool same = ReferenceEquals(last.Session, net) && ReferenceEquals(last.Admission, net?.GuestAdmission) &&
+                last.Generation == cue.Generation && last.Index == cue.Index &&
+                Name(last.Skill).Equals(Name(skill), StringComparison.OrdinalIgnoreCase) && age >= 0;
+            // A late completion is still part of the same wind-up. An equal
+            // or earlier phase after the short duplicate window can start anew.
+            if (same && (age < 12 || phase > last.Phase))
+            {
+                if (phase > last.Phase) { last.Phase = phase; last.Frame = frame; }
+                return false;
+            }
+            last.Session = net;
+            last.Admission = net?.GuestAdmission;
+            last.Generation = cue.Generation;
+            last.Index = cue.Index;
+            last.Phase = phase;
+            last.Skill = skill;
+            last.Frame = frame;
+            return true;
+        }
+
+        internal static void Warn(dc.Fx? fx, double x, double y)
+        {
+            if (fx == null || Effect.Arrival == null || !double.IsFinite(x) || !double.IsFinite(y)) return;
+            Effect.Arrival(fx, x, y, .2, 0xE94116);
+            MobSyncTrace.Attacks.Tells.Add();
+        }
+    }
+
+    /// <summary>
+    /// Pairs one host attack with one run of the skill on a replica. The host sends the cues of an attack in order: a
+    /// queue cue if it was queued, @oldprep unless another skill started it directly, and @oldcc if it has a charge.
+    /// The replica runs the same native wind-up and can finish it before any of them.
+    /// </summary>
+    internal struct OldSkillRun
+    {
+        internal enum Step { Queue, Prepare, Dequeue, Execute, Complete }
+
+        // Waiting: a queue cue came, its @oldprep did not. Spent: @oldprep has started that attack, but the native
+        // queue can still hold the entry for up to 1 s. Early: the replica took the entry and finished the attack
+        // before its @oldprep.
+        internal enum QueueCue { None, Waiting, Spent, Early }
+
+        // How long a run can answer for the cues of the host. Without the limit, a run whose attack the host broke
+        // off could hide a much later attack.
+        private const double AnswerFrames = 60.0;
+
+        internal int SyncId, Generation;
+        internal double Frame; // the last run that no @oldcc has answered, or NaN
+        internal bool Taken;   // the wind-up of this attack began out of the replica's queue, before @oldprep
+        private QueueCue Queue;
+
+        // Returns true when the attack of this step has already run or started.
+        internal bool Advance(Step step, double now)
+        {
+            bool ran = now - Frame is >= 0 and <= AnswerFrames, covered = false;
+            switch (step)
+            {
+                case Step.Queue:
+                    // Keep the run. A skill can queue itself again from inside execute, and that cue arrives
+                    // before the @oldcc of the run.
+                    covered = ran && Queue == QueueCue.Early;
+                    if (!covered) (Queue, Taken) = (QueueCue.Waiting, false);
+                    break;
+                case Step.Prepare:
+                    // Any other run is older than this wind-up, so the host broke its attack off.
+                    covered = ran && Queue == QueueCue.Early;
+                    // A matched run still has to answer for its own @oldcc, however late @oldprep came.
+                    Frame = covered ? now : double.NaN;
+                    Taken &= Queue == QueueCue.Waiting;
+                    Queue = Queue is QueueCue.Waiting or QueueCue.Spent ? QueueCue.Spent : QueueCue.None;
+                    break;
+                case Step.Dequeue:
+                    covered = Queue == QueueCue.Spent;
+                    if (covered) Queue = QueueCue.None;
+                    Taken = Queue == QueueCue.Waiting;
+                    break;
+                case Step.Execute:
+                    Frame = now;
+                    if (Queue == QueueCue.Waiting) Queue = QueueCue.Early;
+                    break;
+                case Step.Complete:
+                    covered = ran;
+                    Frame = double.NaN;
+                    // @oldprep always precedes @oldcc, so an unanswered queue cue is for the next attack.
+                    if (Queue == QueueCue.Early) Queue = QueueCue.Waiting;
+                    break;
+            }
+            return covered;
+        }
+    }
+
     public partial class MobsSynchronization :
     IOnAdvancedModuleInitializing,
     IOnFrameUpdate,
@@ -54,7 +303,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             var dir = NormalizeDir(mob.dir);
             var encodedSkill = Uri.EscapeDataString(skillId);
             var reqTarget = requiresTargetInArea ? 1 : 0;
-            var dataVal = data ?? 0;
+            var dataVal = mob is dc.en.mob.boss.Collector collector && skillId == CollectorRooms.Prepare
+                ? CollectorRooms.Encode(collector) : data ?? 0;
             // Phase 3: per-boss monotonic attack sequence (0 for non-bosses) so the client can drop
             // replayed / out-of-order boss attacks deterministically via a high-water mark.
             var attackSeq = NextHostBossAttackSeq(mob);
@@ -63,6 +313,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 attackEvent += "|" + EncodeGiantGrid(grid);
             var mobType = BuildMobStateTypeSignature(mob);
             var update = new NetNode.MobEventUpdate(mobSyncId, x, y, dir, SingleEvent(attackEvent), mobType, identityToken);
+            if (MobSyncTrace.EntityDebug)
+                MobSyncTrace.Cue("host", mobSyncId, identityToken, mobType, skillId, attackSeq, GetCurrentFrame(mob), x, y);
             MobSyncTrace.LogSendMobEvents(MobSyncNetRoleForTrace(net), SingleUpdate(update));
             net.SendMobEvents(SingleUpdate(update));
             
@@ -272,6 +524,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             {
                 clientActiveNetworkAttackMobs.Add(mob);
                 clientNetworkAttackStartFrame[mob] = GetCurrentFrame(mob);
+                // The attack plays animations of its own. Afterwards the host's one counts again, even if it is the one from before.
+                // The animation of a boss follows its lease (BossCombatReplay).
+                if (!BossSyncHelpers.IsBossMob(mob)) clientLastAppliedAnimPayloadByMob.Remove(mob);
             }
 
             TryUnlockClientMobAiAuthority(mob);
@@ -282,12 +537,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (mob == null || !BossSyncHelpers.IsBossMob(mob))
                 return;
 
-            lock (Sync)
-            {
-                clientBossSkillCallbackLeaseMobs.Add(mob);
-            }
-
-            MarkClientNetworkAttackActive(mob);
+            BossCallbacks.Grant(mob, BossCallbacks.Attack);
         }
 
         private static bool IsClientBossSkillCallbackLeaseActive(Mob? mob)
@@ -328,7 +578,12 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             lock (Sync)
             {
                 if (clientNetworkAttackStartFrame.TryGetValue(mob, out var startFrame))
-                    elapsed = GetCurrentFrame(mob) - startFrame;
+                {
+                    var now = GetCurrentFrame(mob);
+                    elapsed = now - startFrame;
+                    if (isBoss && !queuedOrCharging && BossCallbacks.MaintainLocked(mob, now, startFrame, preserveMotion))
+                        return;
+                }
             }
 
             if (queuedOrCharging && (!isBoss || elapsed < ClientBossVisualAttackMaxActiveFrames))
@@ -361,7 +616,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 bool aliveForInterrupt;
                 try { aliveForInterrupt = !mob.destroyed && mob.life > 0; }
                 catch { aliveForInterrupt = false; }
-                if (aliveForInterrupt)
+                // A guarded native outro can still be waiting at 1 HP.
+                if (aliveForInterrupt && ShouldProcessClientVisualState(mob))
                     Bosses.BossReflection.TryInterruptMobSkills(mob);
             }
         }
@@ -369,12 +625,18 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         private static void UpdateClientMobAiAuthority(Mob mob)
         {
             // Let the cine script drive the boss during a locally active boss-intro cinematic;
-            // locking resumes automatically on the first update after the cine ends.
+            // locking resumes on the first update after the cine ends (BossEntrance has forgotten the old lock).
             if (ModEntry.IsLocalBossIntroCineActive() && BossSyncHelpers.IsBossMob(mob))
                 return;
 
             if (mob == null)
                 return;
+            mob = KnownReplica(mob);
+            if (GuestOwns(mob) || BornInGuestFight(mob))
+            {
+                FreeOwnedMob(mob);
+                return;
+            }
 
             RefreshClientNetworkAttackState(mob);
             var queuedOrCharging = HasLocalQueuedOrChargingSkill(mob);
@@ -406,6 +668,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (mob == null || !BossSyncHelpers.IsBossMob(mob))
                 return;
 
+            if (IsClientBossSkillCallbackLeaseActive(mob))
+                BossCallbacks.Presentation.Add();
             MarkClientNetworkAttackActive(mob);
         }
 
@@ -444,6 +708,12 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 var at = mob.aTarget;
                 if (at != null && IsKnownPlayerEntity(at) && !IsPreservablePlayerCombatTargetForMob(mob, at))
                 {
+                    // Mob.fixedUpdate can put a downed nemesis back mid-charge. Leave the living
+                    // object for native aim until TryRepair finds a replacement. It still fails
+                    // every acquisition and damage check. OldMobSkill enemies keep their interrupt.
+                    if (BossSyncHelpers.IsBossMob(mob) && !at.destroyed && at.life > 0 &&
+                        HasLocalQueuedOrChargingSkill(mob))
+                        return false;
                     mob.setAttackTarget(null);
                     cleared = true;
                 }
@@ -509,8 +779,15 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (mob == null || !IsMobHostileToPlayers(mob))
                 return;
 
-            RefreshHostContactAttackState(mob);
-            if (TryGetCurrentHostAttackTarget(mob, out var existingTarget))
+            bool hasTarget = TryGetCurrentHostAttackTarget(mob, out var existingTarget);
+            var engagement = HostEngagement.Current;
+            var contact = existingTarget;
+            if (!hasTarget) TryGetCurrentHostNemesisTarget(mob, out contact);
+            int currentUser = ResolveHostTargetUserId(contact, LobbySession.NetRef?.id ?? 0);
+            RefreshHostContactAttackState(mob, currentUser);
+            engagement.Observe(mob, existingTarget, currentUser);
+            var challenge = engagement.Challenger(mob, contact);
+            if (challenge == null && hasTarget)
             {
                 // Retention is deliberately MUCH more permissive than acquisition. Testing the
                 // current target against the acquire gate re-selected every single frame the target
@@ -524,8 +801,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 }
             }
 
-            // Let vanilla finish elite teleports, charges, stuns and scripted locks. Co-op only fills
-            // an actually missing immediate attack target; it never unlocks AI or rewrites nemesis.
+            // Both proximity and a damage challenge must wait for vanilla to finish
+            // elite teleports, charges, stuns and scripted locks.
             if (HasLocalQueuedOrChargingSkill(mob))
                 return;
             try
@@ -538,7 +815,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 return;
             }
 
-            if (!TryResolveDetectedHostCombatTarget(mob, out var selected) || selected == null)
+            Entity? selected = challenge;
+            if (selected == null && (!TryResolveDetectedHostCombatTarget(mob, out selected) || selected == null))
                 return;
 
             try
@@ -553,7 +831,12 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 if (!TryBeginHostTargetSwitch(mob))
                     return;
 
-                mob.setAttackTarget(selected);
+                if (challenge != null)
+                    TrySetHostCombatTargetExact(mob, selected, allowUnlockStaleAi: false);
+                else
+                    mob.setAttackTarget(selected);
+                if (ReferenceEquals(mob.aTarget, selected))
+                    engagement.Observe(mob, selected, ResolveHostTargetUserId(selected, LobbySession.NetRef?.id ?? 0));
             }
             catch
             {
@@ -563,7 +846,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         /// <summary>Minimum frames a mob must keep a player target before it may switch again.</summary>
         private const double HostTargetSwitchCooldownFrames = 45.0;
 
-        private static readonly ConditionalWeakTable<Mob, StrongBox<double>> s_hostLastTargetSwitchFrame = new();
+        private static readonly ConditionalWeakTable<Mob, TargetWindow> s_hostLastTargetSwitchFrame = new();
 
         private static bool TryBeginHostTargetSwitch(Mob mob)
         {
@@ -573,21 +856,23 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 if (!double.IsFinite(now))
                     return true;
 
-                if (s_hostLastTargetSwitchFrame.TryGetValue(mob, out var last) &&
-                    last != null &&
-                    now - last.Value < HostTargetSwitchCooldownFrames &&
-                    now >= last.Value)
+                var window = s_hostLastTargetSwitchFrame.GetOrCreateValue(mob);
+                bool cooling = now >= window.Last && now - window.Last < HostTargetSwitchCooldownFrames;
+                if (cooling)
                 {
-                    return false;
+                    // The filtered helper has already discarded this reference. Null,
+                    // range loss and a missed facing cone are not hard invalidations.
+                    if (window.UsedBypass || !IsHardInvalidPlayerTargetEntity(mob.aTarget) ||
+                        HostEngagement.Scripted(mob))
+                        return false;
                 }
-
-                s_hostLastTargetSwitchFrame.Remove(mob);
-                s_hostLastTargetSwitchFrame.Add(mob, new StrongBox<double>(now));
+                window.UsedBypass = cooling;
+                window.Last = now;
                 return true;
             }
             catch
             {
-                return true;
+                return false;
             }
         }
 
@@ -770,12 +1055,11 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 hostDetectedTargets.Add(candidate);
         }
 
-        private static void RefreshHostContactAttackState(Mob mob)
+        private static void RefreshHostContactAttackState(Mob mob, int currentTargetUserId)
         {
             if (mob == null)
                 return;
 
-            var currentTargetUserId = ResolveHostTargetUserId(ResolveCurrentHostPlayerCombatTarget(mob), LobbySession.NetRef?.id ?? 0);
             lock (Sync)
             {
                 if (currentTargetUserId <= 0)
@@ -874,15 +1158,16 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             return client != null && IsPreservablePlayerCombatTargetEntity(client) ? client : null;
         }
 
-        private static void TryApplyHostMobHitCombatRefresh(Mob mob, int attackerUserId, int previousLife, int currentLife, bool replaySpecialHit)
+        private static void TryApplyHostMobHitCombatRefresh(Mob mob, int attackerUserId, int previousLife,
+            int currentLife, bool replaySpecialHit, Entity? before)
         {
-            if (mob == null || attackerUserId <= 0 || currentLife <= 0)
+            if (mob == null || attackerUserId <= 0)
                 return;
-
-            // Threat refresh can interruptSkills mid-charge when aTarget is invalid, stranding the
-            // host mob with no attack/move until a full reset. Skip while a skill is in flight.
-            if (HasLocalQueuedOrChargingSkill(mob))
+            if (currentLife <= 0)
+            {
+                HostEngagement.Current.Forget(mob);
                 return;
+            }
 
             var attacker = ResolveHostPlayerCombatEntity(attackerUserId);
             if (attacker == null || !IsPreservablePlayerCombatTargetForMob(mob, attacker))
@@ -892,10 +1177,20 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             // vanilla threat/elite state containers. More importantly, no hit callback may rewrite
             // targets while either player is downed: that exact transition made mobs stop after the
             // survivor's first hit. The normal host update repairs a missing aTarget afterward.
-            if (attacker is KingSkin || ModEntry.HasAnyPlayerDownedForCombat())
+            if (ModEntry.HasAnyPlayerDownedForCombat())
                 return;
 
             var threatDelta = System.Math.Max(0, previousLife - currentLife);
+            if (attacker is KingSkin)
+            {
+                // Only book the applied damage here. Selection runs after the entire
+                // hit batch, outside damage callbacks and the registry lock.
+                HostEngagement.Current.Hit(mob, attackerUserId, attacker, threatDelta, before);
+                return;
+            }
+            if (HasLocalQueuedOrChargingSkill(mob))
+                return;
+
             try
             {
                 if (threatDelta > 0)

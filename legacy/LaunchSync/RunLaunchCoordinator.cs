@@ -58,14 +58,14 @@ internal static class RunLaunchCoordinator
     // A Boss Rush door commits its launch from inside a live run (Playing/LoadingLevel -> TransitionCommitted)
     // and replaces the run's descriptor until the native load starts. When that commit is cancelled instead
     // (the follow is abandoned, the gate times out, a restart releases it), both peers are still in the live
-    // run, so it is resumed exactly as the commit found it.
+    // run. Its hero can finish loading or be replaced by a restart while the door is reserved.
     private sealed class DisplacedRun(RunLaunchDescriptor descriptor, CoopSessionPhase phase, int executedSequence,
         int localReadySequence, int remoteReadySequence, int localQueuedSequence)
     {
-        internal readonly RunLaunchDescriptor Descriptor = descriptor;
-        internal readonly CoopSessionPhase Phase = phase;
+        internal RunLaunchDescriptor Descriptor = descriptor;
+        internal CoopSessionPhase Phase = phase;
         internal readonly int ExecutedSequence = executedSequence;
-        internal readonly int LocalReadySequence = localReadySequence;
+        internal int LocalReadySequence = localReadySequence;
         internal readonly int RemoteReadySequence = remoteReadySequence;
         internal readonly int LocalQueuedSequence = localQueuedSequence;
     }
@@ -719,6 +719,59 @@ internal static class RunLaunchCoordinator
     }
 
 
+    /// <summary>
+    /// The run after a finished one keeps the committed launch identity and gets its own seed. Host and client
+    /// adopt it with the restart boundary, so later restarts, joins and cancels do not name the finished run.
+    /// </summary>
+    internal static RunLaunchDescriptor? AdoptRunSeed(int seed)
+    {
+        lock (Sync)
+        {
+            var run = _role == NetRole.Host ? _hostDescriptor : _remoteDescriptor;
+            if (run == null || run.RunSeed == seed) return run;
+            run = run with { RunSeed = seed };
+            if (_role == NetRole.Host) _hostDescriptor = run;
+            else _remoteDescriptor = run;
+            return run;
+        }
+    }
+
+    // The restart keeps the sequence. Both seats leave the rush with the new PrisonStart hero,
+    // before the host admits a replay of that sequence. A solo LoadSave has no generator seed.
+    internal static RunLaunchDescriptor? EndBossRush(double? levelSeed, bool solo = false, int guestSequence = 0)
+    {
+        lock (Sync)
+        {
+            var run = _role == NetRole.Host ? _hostDescriptor : _remoteDescriptor;
+            if (run is not { BossRush: true }) return null;
+            // A later reservation belongs to the new prison, even if it has the same seed.
+            // Rearm the claimed run in its saved slot so a cancel resumes this generation.
+            if (_role == NetRole.Client && run.Sequence != guestSequence)
+            {
+                if (_displacedRun is { } old && old.Descriptor.Sequence == guestSequence)
+                {
+                    if (old.Descriptor.BossRush) old.Descriptor = PrisonRun(old.Descriptor, levelSeed, false);
+                    old.Phase = CoopSessionPhase.LoadingLevel;
+                    old.LocalReadySequence = 0;
+                }
+                return null;
+            }
+            run = PrisonRun(run, levelSeed, solo);
+            if (_role == NetRole.Host) _hostDescriptor = run;
+            else _remoteDescriptor = run;
+            return run;
+        }
+    }
+
+    private static RunLaunchDescriptor PrisonRun(RunLaunchDescriptor run, double? levelSeed, bool solo) =>
+        run with
+        {
+            LaunchKind = solo && _pendingLaunchIntent.Action == PendingLaunchAction.LoadSave
+                ? RunLaunchDescriptor.ContinueKind : RunLaunchDescriptor.NewGameKind,
+            BossRush = false, BossRushSeed = 0, Route = string.Empty,
+            InitialLevelId = TwinCells.Restart.RestartWire.Level, InitialLevelSeed = levelSeed, TargetArena = TwinCells.Restart.RestartWire.Level
+        };
+
     internal static RunLaunchDescriptor? TryEnrichHostInitialLevel(
         string levelId,
         double levelSeed)
@@ -806,15 +859,26 @@ internal static class RunLaunchCoordinator
             if (current == null)
                 return null;
 
-            if (_state.Phase == CoopSessionPhase.LoadingLevel)
-                TryTransitionLocked(CoopSessionPhase.Playing, "hero_initialized");
-            else if (_state.Phase != CoopSessionPhase.Playing)
-                return null;
+            if (_role == NetRole.Client && current.BossRush && _state.Phase == CoopSessionPhase.TransitionCommitted &&
+                _displacedRun is { Phase: CoopSessionPhase.LoadingLevel, LocalReadySequence: 0 } live)
+            {
+                // Report the prison once. On cancel its LoadingLevel -> Playing transition
+                // still releases the save guard, with this ready already accounted for.
+                current = live.Descriptor;
+                live.LocalReadySequence = current.Sequence;
+            }
+            else
+            {
+                if (_state.Phase == CoopSessionPhase.LoadingLevel)
+                    TryTransitionLocked(CoopSessionPhase.Playing, "hero_initialized");
+                else if (_state.Phase != CoopSessionPhase.Playing)
+                    return null;
 
-            if (_localReadySequence == current.Sequence)
-                return null;
+                if (_localReadySequence == current.Sequence)
+                    return null;
 
-            _localReadySequence = current.Sequence;
+                _localReadySequence = current.Sequence;
+            }
             var ready = new RunLevelReady(
                 current.SessionId,
                 current.RunId,

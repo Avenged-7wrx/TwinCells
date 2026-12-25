@@ -11,6 +11,7 @@ using dc.en.mob.boss;
 using dc.pr;
 using dc.tool;
 using dc.tool.atk;
+using DeadCellsMultiplayerMod.Mobs.MobsSynchronization;
 using Entity = dc.Entity;
 
 public static partial class BossReplicaOwnerChecks
@@ -40,20 +41,24 @@ public static partial class BossReplicaOwnerChecks
         __result = itemKind; return false;
     }
     public static bool Coordinate(ref double __result) { __result = 96; return false; }
-    public static bool Sent(IReadOnlyList<NetNode.MobEventUpdate> __0)
-    { sentHits += __0.Count; sentHit = __0[0].Events[0]; return false; }
+    static bool Sent(ref NetNode.MobEventUpdate __0, ref bool __result)
+    { sentHits++; sentHit = System.Text.RegularExpressions.Regex.Replace(__0.Events[0], @"^hit2\|\d+\|", "hit2|"); return !(__result = true); }
+    // The terms of a strike have their own rows in Test-HitVerdict. Only the story source matters here. The giant suites
+    // compile this file without access to internals.
+    static Type Combat(string name) => Sync.Assembly.GetType("DeadCellsMultiplayerMod.Mobs.MobsSynchronization." + name, true)!;
+    static bool Terms<T>(string? __2, ref T __result)
+    { __result = (T)Activator.CreateInstance(typeof(T), 40, 0u, (byte)0, (short)0, (sbyte)0, __2)!; return false; }
+    static bool Prepare(Entity __0, ref AttackData __result)
+    { __result = Blank<AttackData>(); __result.source = __0; return false; }
     public static bool Api(ref _AttackUtils __result) { __result = AttackApi; return false; }
-    public static bool HitApi(ref HaxeProxy.Runtime.HlFunc<AttackData,Entity,object,int?,Entity> __result)
+    public static bool HitApi(ref HaxeProxy.Runtime.HlAction<AttackData,Entity> __result)
     { __result = NativeFinishingHit; return false; }
-    private static AttackData NativeFinishingHit(Entity attacker, object damage, int? tier, Entity target)
+    private static void NativeFinishingHit(AttackData attack, Entity target)
     {
-        replaySource = attacker;
-        var attack = Blank<AttackData>();
-        attack.source = attacker;
+        replaySource = attack.source;
         Hook_KingsHand.orig_tryToPreventDeath throne = (_,_,_) => { acceptedHits++; return true; };
         if (target is KingsHand king) Call("ThronePreventDeath", throne, king, attack, 30d);
         else Call("RecordWeaponFinish", target, attack, (Func<bool>)(() => { acceptedHits++; return true; }));
-        return attack;
     }
 
     private static void State(int id, string type = Tentacle, int hp = 739) =>
@@ -158,6 +163,7 @@ public static partial class BossReplicaOwnerChecks
         Live(45, "Beholder|Beholder", 50); Live(56, Tentacle, 50);
         var join = New("WorldJoin"); Write(join, "Manifest", manifest);
         var header = New("WorldHeader"); Write(header, "Generation", Generation); Write(join, "Header", header);
+        Write(header, "TransferId", 5L); Write(net, "_clientBaselineReceived", 1);
         // The review starts after handshake and map selection. Keep the real manifest, wire
         // ticket adoption/open and actor factory; detach only external map/activation predicates.
         foreach (var filter in new[]{"AtWorldTarget","ValidWireHeader","LocalActivationCurrent"})
@@ -172,6 +178,10 @@ public static partial class BossReplicaOwnerChecks
         }
         Method(Fixes,"ApplyJoinManifest").Invoke(null,new[]{join});
         bool applied = (bool)Field(join.GetType(),"ManifestApplied").GetValue(join)!;
+        var states = Field(Fixes,"WireStates").GetValue(null)!;
+        var state = Method(states.GetType(),"GetOrCreateValue").Invoke(states,new[]{net})!;
+        var ticket = Field(state.GetType(),"ClientTicket").GetValue(state)!;
+        Write(ticket,"Transfer",5L); Write(ticket,"Index",7UL);
         bool open = (bool)Method(Fixes,"OpenClientWire").Invoke(null,new[]{net,join})!;
         Check(applied && open && net.IsAlive && body.life == 50 && Pending.Contains(56) && !Map("IdToMob").Contains(56),
             "full join applies and opens its wire with uninitialized Beholder 45 and live tentacle 56 pending");
@@ -196,7 +206,7 @@ public static partial class BossReplicaOwnerChecks
     private static void FinisherChecks()
     {
         Reset();
-        Fields(typeof(AttackData),"source","sourceItem","sourceWeapon","carrier","baseDmg");
+        Fields(typeof(AttackData),"source","sourceItem","sourceWeapon","carrier","finalDmg");
         Fields(typeof(Mob),"elite");
         Fields(typeof(Entity),"parent","_targetable");
         Fields(typeof(Level),"entities");
@@ -204,7 +214,9 @@ public static partial class BossReplicaOwnerChecks
         Patch(typeof(InventItem),"getItemKind",nameof(ItemKind));
         Patch(typeof(HaxeProxy.Runtime.HaxeProxyBase),"ToString",nameof(StringValue));
         Patch(Sync,"GetSyncX",nameof(Coordinate)); Patch(Sync,"GetSyncY",nameof(Coordinate));
-        Patch(typeof(NetNode),"SendMobEvents",nameof(Sent));
+        Patch(typeof(NetNode),"SendCombatRow",nameof(Sent)); Patch(Combat("HostStrikes"),"Prepare",nameof(Prepare));
+        Hooks.Patch(Method(Combat("GuestStrikes"),"Terms"),
+            new HarmonyLib.HarmonyMethod(Method(typeof(BossReplicaOwnerChecks),nameof(Terms)).MakeGenericMethod(Combat("StrikeTerms"))));
         var death = Actor<dc.en.mob.boss.death.Death>(); Track(death,71);
         Hero.__uid = 2;
         // The boss-only setup treats every mob as a replica. Exercise the real
@@ -214,7 +226,7 @@ public static partial class BossReplicaOwnerChecks
         Fields(typeof(Level),"teamHero","teamMob");
         level.teamHero = Blank<dc.tool.Team>(); level.teamMob = Blank<dc.tool.Team>();
         var cat = Actor<S_Cat>(); cat.__uid = 78; cat.parent = Hero; cat._team = level.teamHero;
-        var attack = Blank<AttackData>(); attack.source = cat; attack.sourceItem = Blank<InventItem>(); attack.baseDmg = 40;
+        var attack = Blank<AttackData>(); attack.source = cat; attack.sourceItem = Blank<InventItem>(); attack.finalDmg = 40;
         var instance = System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(Sync);
         var before = Method(Sync,"Hook_Mob_beforeTryToPreventDeath").CreateDelegate<Action<Hook_Mob.orig_beforeTryToPreventDeath,Mob,AttackData,double>>(instance);
         var damage = Method(Sync,"Hook_Mob_onDamage").CreateDelegate<Action<Hook_Mob.orig_onDamage,Mob,AttackData>>(instance);
@@ -222,12 +234,13 @@ public static partial class BossReplicaOwnerChecks
         {
             sentHit = ""; sentHits = 0; death.life = -5;
             before((_,_,_)=>{},death,attack,30); damage((_,_)=>{},death,attack);
+            Method(typeof(NetNode),"FlushMobHits").Invoke(net,null);
         }
         foreach (var kind in new[]{"CatAttack","SpawnCat"})
         {
             itemKind = kind; CatHit();
-            Check(death.life == 30 && sentHits == 1 && sentHit == "hit|0|40|C",
-                "local S_Cat/"+kind+" restores Death to 30 and sends exactly one hit|0|40|C");
+            Check(death.life == 30 && sentHits == 1 && sentHit == "hit2|40|0|0|0|C|0|0|0|0|0|0",
+                "local S_Cat/"+kind+" restores Death to 30 and sends exactly one strike with its story source");
         }
         var ghost = Actor<DeadCellsMultiplayerMod.Ghost.GhostBase.GhostKing>(); ghost.__uid = 3;
         cat.parent = ghost; CatHit();
@@ -238,7 +251,7 @@ public static partial class BossReplicaOwnerChecks
         items.Add(attack.sourceItem,ghost); CatHit(); items.Remove(attack.sourceItem);
         Check(sentHits == 0, "the remote cat item binding takes precedence over its local presentation parent");
         attack.source = Hero; CatHit();
-        Check(sentHits == 1 && sentHit == "hit|0|40|C", "Hero source control retains the original hit");
+        Check(sentHits == 1 && sentHit == "hit2|40|0|0|0|C|0|0|0|0|0|0", "Hero source control retains the original hit");
         Patch(Sync, "IsSyncMob", nameof(SyncMob));
 
         Reset();
@@ -246,7 +259,7 @@ public static partial class BossReplicaOwnerChecks
         ghost._level = level;
         ((Array)Field(Mod,"clients").GetValue(null)!).SetValue(ghost,0);
         ((int[])Field(Mod,"clientIds").GetValue(null)!)[0] = 2;
-        Patch(typeof(AttackUtils),"get_Class",nameof(Api)); Patch(typeof(_AttackUtils),"get_createFromHeroAndHit",nameof(HitApi));
+        Patch(typeof(AttackUtils),"get_Class",nameof(Api)); Patch(typeof(_AttackUtils),"get_hit",nameof(HitApi));
         var turret = Actor<Turret>(); turret.parent = ghost; turret.item = Blank<InventItem>(); turret.item.permanentId = 731;
         Bucket(88,turret); level.entities = Buckets[88];
         var king = Actor<KingsHand>(); Track(king,72);

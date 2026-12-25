@@ -328,6 +328,9 @@ public static class EagerChallengeJoin
         FieldOf(Lobby, "<NetRef>k__BackingField").SetValue(null, net);
         FieldOf(Entry, "_net").SetValue(null, net);
         FieldOf(Coordinator, "_role").SetValue(null, Enum.Parse(Role, "Client"));
+        // The route loads from a live hero.
+        FieldOf(Lobby, "_inActualRun").SetValue(null, true);
+        FieldOf(Lobby, "_pendingRefusal").SetValue(null, null);
         var context = Activator.CreateInstance(Csf.GetNestedType("JoinContext", Any)!, true)!;
         SetField(context, "Nonce", "q1-" + which); SetField(context, "LateJoin", true);
         SetField(context, "SessionId", Guid.NewGuid()); SetField(context, "RunId", 1L); SetField(context, "Sequence", 1);
@@ -407,7 +410,10 @@ public static class EagerChallengeJoin
         var exit = (Action)queue[AbortKey]!;
         queue.Remove(AbortKey);
         exit(); // the main-thread pump runs it on the next frame
-        Check(worldExits == 1 && HudMessages.Contains("Level failed to synchronize with the host. Return to the menu and rejoin.") &&
+        // The HUD closes with the world, so the message waits for the title as a menu notice.
+        var notice = StaticField(Lobby, "_pendingRefusal");
+        Check(worldExits == 1 && HudMessages.Count == 0 && notice != null &&
+              (string)GetField(notice, "Title")! == "Level failed to synchronize with the host. Return to the menu and rejoin." &&
               Lines.Has("Aborting client session instead of continuing a divergent world"),
             tag + "the queued exit leaves the world once with the existing message (exits=" + worldExits + ")");
     }

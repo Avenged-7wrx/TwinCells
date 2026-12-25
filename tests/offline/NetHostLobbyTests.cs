@@ -47,9 +47,9 @@ public static class NetHostLobbyTests
     public static void TestPairLobbyControlBoundaries(TestContext context)
     {
         using var route = new Routing(context);
-        foreach (var tag in new[] { "CPCOL10", "CCMB10", "HP", "MOBREG", "LOOT_READY", "CGDATA", "LSEED" })
+        foreach (var tag in new[] { "CPCOL10", "CCMB1", "HP", "MOBREG", "LOOT_READY", "CGDATA", "LSEED" })
             TestContext.Equal("False", route.Read("PairLobbyControl", tag + "|x\n"), "world closed " + tag);
-        foreach (var tag in new[] { "READY", "COPTS", "COPTACK", "CPCOL1", "CCMB1" })
+        foreach (var tag in new[] { "READY", "COPTS", "COPTACK", "CPCOL1" })
             TestContext.Equal("True", route.Read("PairLobbyControl", tag + "|x\n"), "NET-05 lobby " + tag);
     }
 }

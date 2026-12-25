@@ -12,6 +12,9 @@ using HarmonyLib;
 using Hashlink.Proxy.Clousre;
 using Hashlink.Reflection.Types;
 using TwinCells.Platform;
+using TwinCells.Diagnostics;
+using DeadCellsMultiplayerMod.Tools;
+using System.Diagnostics;
 // Builds the handler chain of a hooked game function once instead of on every call.
 //
 // The mod framework (DCCM 35.13.5) enters ModCore.Hooks.HashlinkHookManager.HookEntry for every call of a hooked
@@ -201,6 +204,21 @@ public static class ChainCache
         try{Serilog.Log.Warning("[CoopLoadFix] Hook chain cache switched off, the framework's original dispatch is in effect: {Reason}",reason);}catch{}
     }
 
+    // Reuse the per-chain call count. A prime stride rotates through stable 64/96/128-mob
+    // orders independently of shadow checks. One timed dispatch includes the game callback.
+    internal static bool SampleEnemy(long call)=>call%61==0&&CoopDiagTimers.Enabled&&CoopDiagSnapshot.Role is "host" or "client";
+
+    static PerfCounters.Histogram? EnemyTimer(Delegate[] handlers)
+    {
+        foreach(var handler in handlers)
+        {
+            if(handler is dc.en.Hook_Mob.hook_preUpdate)return FrameCounters.Pre;
+            if(handler is dc.en.Hook_Mob.hook_fixedUpdate)return FrameCounters.Fixed;
+            if(handler is dc.en.Hook_Mob.hook_postUpdate)return FrameCounters.Post;
+        }
+        return null;
+    }
+
     // Replaces the body of HookEntry when a chain for the current handler list is available.
     // Returning true = the framework's own code serves this call.
     static bool BeforeHookEntry(object __instance,List<Delegate> ___hooks,HashlinkClosure ___origClosure,HashlinkFuncType ___funcType,object[] args,ref object __result,bool __runOriginal)
@@ -208,6 +226,7 @@ public static class ChainCache
         if(!__runOriginal)return false;                  // another prefix already replaced this call: do not dispatch a second time
         if(Off)return true;
         Chain chain;
+        long call;
         try
         {
             var hooks=___hooks;
@@ -221,7 +240,7 @@ public static class ChainCache
                 Cache.AddOrUpdate(__instance,chain);
             }
             if(chain.Last==null){UncachedCount++;return true;}
-            long call=++chain.Calls;
+            call=++chain.Calls;
             if(ChainRules.ShouldSample(call,ShadowAll)&&!MatchesFreshChain(__instance,chain,hooks,___origClosure,___funcType,out string difference))
             {
                 if(difference==null){UncachedCount++;return true;}   // the inputs moved under the comparison: this call is the framework's, the next one builds again
@@ -238,9 +257,12 @@ public static class ChainCache
             return true;
         }
         HitCount++;
+        var sample=SampleEnemy(call)?EnemyTimer(chain.Handlers):null;
+        long start=sample!=null?Stopwatch.GetTimestamp():0;
         // The last line of the pinned method, with its exception handling.
         try{__result=chain.Last.DynamicInvoke(args);}
         catch(TargetInvocationException wrapped){ExceptionDispatchInfo.Capture(wrapped.InnerException!).Throw();throw;}
+        sample?.Observe(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
         return false;
     }
 

@@ -79,7 +79,7 @@ namespace DeadCellsMultiplayerMod
         // The retiring client's world can still autosave during the countdown or native title transition.
         internal static bool ClosingClientWorld;
         internal static bool _hostDisconnectCountdownActive;
-        internal static WeakReference<dc.pr.Game>? _hostDisconnectCountdownGameRef;
+        internal static dc.pr.Game? _hostDisconnectCountdownGame;
         internal static DateTime _hostDisconnectCountdownUntil = DateTime.MinValue;
         internal static int _lastHostDisconnectCountdown = -1;
         internal const int HostDisconnectCountdownSeconds = 5;

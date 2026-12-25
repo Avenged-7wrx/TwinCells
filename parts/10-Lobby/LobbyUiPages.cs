@@ -34,9 +34,9 @@ sealed class UiPageSnap
 // visible already (we never hid it). The text prompt is no menu commit (OpenTextPrompt -> RebuildTextPromptUi only,
 // IL 99897-99986): its _promptRoot is added to ConnectionUI.root after our layer (IL 101607-101615) with a full-window
 // Interactive (IL 101725-101733), so the original prompt is drawn on top and takes every click, as over the original
-// page. Escape stays the original: RebuildMenuScreen (still run, hidden) sets _menuEscapeAction from the captured
-// buttons (IL 93901-93934) and TickMenuEscape runs from ConnectionUI.update without looking at _panelRoot
-// (IL 96600-96645).
+// page. Gamepad and keyboard: RebuildMenuScreen (still run, hidden) gives the captured buttons to TwinCells.UI.MenuFocus,
+// and our view shows its own rectangles for the same buttons above them. Cancel presses the Back that RebuildMenuScreen
+// found.
 // Faults: own FaultGate. A fault puts the original page back at once and leaves that exact capture original; 8 in a
 // row (or 64) switch the pages off for the session. The lobby screens are not affected by a pages fault.
 static class LobbyUiPages
@@ -170,9 +170,10 @@ static class LobbyUiPages
             var b=list[i];if(b==null){why="null button";return null;}
             s.Refs[i]=b;
             var m=new LobbyUiButton{Label=(string)LobbyUiNative.BLabel.GetValue(b)??"",Help=(string)LobbyUiNative.BHelp.GetValue(b)??"",
-                Enabled=(bool)LobbyUiNative.BEnabled.GetValue(b),Color=(int)LobbyUiNative.BColor.GetValue(b),OnClick=LobbyUiNative.BOnClick.GetValue(b) as Action};
+                Enabled=(bool)LobbyUiNative.BEnabled.GetValue(b),Color=(int)LobbyUiNative.BColor.GetValue(b),OnClick=LobbyUiNative.BOnClick.GetValue(b) as Action,
+                Key=(b as ConnectionUI.PendingButton)?.Key};
             s.Buttons[i]=m;s.Fields[i]=(bool)_fieldStyle.GetValue(b);labels[i]=m.Label;
-            sig.Append('\u0001').Append(m.Label).Append('\u0002').Append(m.Help).Append('\u0002').Append(m.Enabled).Append(m.Color).Append(s.Fields[i]);
+            sig.Append('\u0001').Append(m.Label).Append('\u0002').Append(m.Help).Append('\u0002').Append(m.Enabled).Append(m.Color).Append(s.Fields[i]).Append(m.Key);
         }
         for(int i=0;i<infos.Count;i++)
         {

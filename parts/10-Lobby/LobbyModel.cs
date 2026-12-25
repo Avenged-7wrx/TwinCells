@@ -84,13 +84,14 @@ public static class LobbyModel
     }
     // Nicknames come from the network: drop control characters and the game's markup braces so a nick
     // cannot turn into a colour tag or an image (ui.Text.set_text REG_TAG), and keep it short.
-    public static string Clean(string s)
+    public static string Clean(string s)=>Clean(s,32);
+    internal static string Clean(string s,int most)
     {
         if(string.IsNullOrWhiteSpace(s))return "Guest";
         var b=new System.Text.StringBuilder(s.Length);
         foreach(char c in s){if(char.IsControl(c)||c=='{'||c=='}'||char.IsSurrogate(c))continue;b.Append(c);}
         var t=b.ToString().Trim();
         if(t.Length==0)return "Guest";
-        return t.Length>32?t.Substring(0,32):t;
+        return t.Length>most?t.Substring(0,most):t;
     }
 }

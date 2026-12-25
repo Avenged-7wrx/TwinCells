@@ -127,9 +127,11 @@ internal static partial class LobbySession
     // then publish the same identity for the client loader and future same-run restarts.
     internal static bool CommitHostContinuedRun(NetNode net, int seed, string levelId, int bossCells, int saveSlot)
     {
+        // A guest that connected during this load cannot enter a manual slot save, so its Ready is not awaited.
+        // The commit tells it to leave (HostContinuesAloneLocked).
         var options = DifficultySession.Options;
         if (DifficultySession.Run != options.ContinueLevel || DifficultySession.RunMode != options.ContinueMode ||
-            !CanLaunchHostDifficulty(net, PendingLaunchAction.LoadSave))
+            !CanLaunchHostDifficulty(net, PendingLaunchAction.LoadSave, needsConsent: TwinCells.Pairs.PairMode.Enabled))
             return false;
 
         const string kind = RunLaunchDescriptor.ContinueKind;
@@ -229,6 +231,12 @@ internal static partial class LobbySession
         if (localNet != null && localNet.IsAlive && !localNet.IsHost)
             RunLaunchCoordinator.EnsureClientRoleForIncomingLaunch();
 
+        // A continued launch learns its first level from the next one the host generates. When that is the start of the
+        // run after a finished one, this commit has the seed of BEGIN and gets here before the restart installs it.
+        if (localNet is { IsHost: false, RestartPending: true } && localNet.Restart.RunSeed == descriptor.RunSeed &&
+            descriptor.HasSameIdentity(RunLaunchCoordinator.GetCurrentRemoteDescriptor()))
+            RunLaunchCoordinator.AdoptRunSeed(descriptor.RunSeed);
+
         var pair = localNet?.CurrentPairLink;
         var accepted = RunLaunchCoordinator.TryAcceptRemoteDescriptor(
             descriptor,
@@ -274,6 +282,9 @@ internal static partial class LobbySession
             _structuredLaunchCommitArrived = true;
             if (isNewCommit)
             {
+                // User.newGame can renew the same exit without a route after a long choice.
+                if (BossRushExitRun != 0)
+                    BossRushExitRun = descriptor.BossRush && string.IsNullOrEmpty(descriptor.Route) ? descriptor.Sequence : 0;
                 _structuredLaunchExecuteSequence = 0;
                 _pendingAutoStart = false;
                 _autoStartTriggered = false;
@@ -579,12 +590,26 @@ internal static partial class LobbySession
 
         if (!IsInActualRun())
             CoopDifficultyHooks.EndRun("cancelled-launch");
-        if (cancel.Reason is not (AllDownRestartReason or HostPauseRestartReason or GuestPauseRestartReason))
-            MultiplayerUI.PushSystemMessage(Localize("Host cancelled the co-op run launch."));
+        else if (resumed != null && RunLaunchCoordinator.GetSessionSnapshot().Phase == CoopSessionPhase.LoadingLevel)
+            SendRunReadyFromHero(); // MarkInRun queued the door while this hero was appearing.
+        // A new reservation can arrive in the same drain. It does not own the cancelled door's continuation.
+        if (_rushEntrance is { } held && cancel.Sequence >= held.Wait.Sequence) held.Cancelled = true;
+        UnusedBossRushWorld = IntPtr.Zero;
+        BossRushExitRun = 0;
+        if (cancel.Reason == "boss_selector_closed")
+        {
+            _bossListClosed = true;
+            if (!GuestChoosingBosses) FinishBossSelector();
+        }
+        else if (cancel.Reason is not (AllDownRestartReason or HostPauseRestartReason or GuestPauseRestartReason or
+                 "bossrush_door_left" or "downed_follow_abandoned" or "bossrush_precommit_expired"))
+            TellLobby(PairText("Host cancelled the co-op run launch.", "Хост отменил запуск совместного забега.",
+                "El anfitrión canceló el inicio de la partida cooperativa."));
     }
 
     internal static void CancelHostStructuredLaunch(int sequence, string reason)
     {
+        if (ReservedBossRushDoor?.Sequence == sequence) ReservedBossRushDoor = null;
         StopHostRunLaunchBeacon("host_launch_cancelled");
         var cancel = RunLaunchCoordinator.CancelHostLaunch(sequence, reason);
         if (cancel != null)

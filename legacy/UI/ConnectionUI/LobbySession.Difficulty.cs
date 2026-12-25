@@ -126,7 +126,7 @@ internal static partial class LobbySession
         return CanLaunchHostDifficulty(net, action);
     }
 
-    private static bool CanLaunchHostDifficulty(NetNode net, PendingLaunchAction action)
+    private static bool CanLaunchHostDifficulty(NetNode net, PendingLaunchAction action, bool needsConsent = true)
     {
         var options = HostDifficultyOptions();
         bool resume = action == PendingLaunchAction.LoadSave;
@@ -138,7 +138,8 @@ internal static partial class LobbySession
             ? IsInActualRun() || net.CurrentPairLink?.Worker?.Current?.MatchesPlay(resume, options.Revision) == true
             : RunLaunchCoordinator.GetPendingLaunchIntent().Action == action;
         return net.PairWorldOpen && matchesAction &&
-            matchesProfile && LobbySession.CanStartLootMode(options.ModeFor(resume)) && net.HasDifficultyConsent(options.Revision);
+            matchesProfile && LobbySession.CanStartLootMode(options.ModeFor(resume)) &&
+            (!needsConsent || net.HasDifficultyConsent(options.Revision));
     }
 
     private static bool CanCommitHostDifficulty(NetNode net, int seed, int sequence, string launchKind)
@@ -198,22 +199,24 @@ internal static partial class LobbySession
         var active = DifficultySession.Run;
         var level = !pair && CoopDifficultyRules.IsLevel(active) ? active : options.Level;
         bool enabled = CanChangeDifficulty();
-        string help = (enabled
-            ? CoopDifficultyRules.Text("diffHelp", ru, CoopDifficultyRules.Hp(level), CoopDifficultyRules.Damage(level))
-            : CoopDifficultyRules.Text("diffLocked", ru)) + " " + CoopDifficultyRules.Text("diffScope", ru);
+        // The hint is one line, so the button says one more thing: the one that matters most now.
+        string more = LobbyText.DifficultyText("diffScope", ru);
         if (pair ? head?.HasRun == true : options.ContinueLevel != CoopDifficulty.Unset)
         {
             string saved = pair
-                ? CoopDifficultyRules.SavedName((CoopDifficulty)head!.Summary.CoopDifficulty, ru)
-                : CoopDifficultyRules.Name(options.ContinueLevel, ru);
-            var savedHelp = CoopDifficultyRules.Text("diffContinue", ru, saved);
-            help += " " + savedHelp;
+                ? LobbyText.DifficultyName((CoopDifficulty)head!.Summary.CoopDifficulty, ru)
+                : LobbyText.DifficultyName(options.ContinueLevel, ru);
+            var savedHelp = LobbyText.DifficultyText("diffContinue", ru, saved);
             if (pair)
                 PairInfo(savedHelp, 0xE0E0E0);
+            else more = savedHelp;
         }
         if (!MultiplayerSettingsStorage.EnableMobsSync)
-            help += " " + CoopDifficultyRules.Text("diffSyncOff", ru);
-        UiButton(CoopDifficultyRules.Text(pair ? "diffNew" : "difficulty", ru, CoopDifficultyRules.Name(level, ru)),
+            more = LobbyText.DifficultyText("diffSyncOff", ru);
+        string help = (enabled
+            ? LobbyText.DifficultyText("diffHelp", ru, CoopDifficultyRules.Hp(level), CoopDifficultyRules.Damage(level))
+            : LobbyText.DifficultyText("diffLocked", ru) + ".") + " " + more;
+        UiButton(LobbyText.DifficultyText(pair ? "diffNew" : "difficulty", ru, LobbyText.DifficultyName(level, ru)),
             () => CycleLobbyDifficulty(screen), help, enabled);
     }
 
@@ -230,19 +233,22 @@ internal static partial class LobbySession
         {
             if (pair)
             {
-                PairInfo(PairText("New run: ", "Новый забег: ") + PairProfile(offer.Mode, level, ru), 0xE0E0E0);
-                PairInfo(PairText("Continue offer: ", "Предложено для продолжения: ") +
+                PairInfo(PairText("New run: ", "Новый забег: ", "Nueva partida: ") + PairProfile(offer.Mode, level, ru), 0xE0E0E0);
+                PairInfo(PairText("Continue offer: ", "Предложено для продолжения: ", "Al continuar: ") +
                     (CoopDifficultyRules.IsLevel(offer.ContinueLevel)
                         ? PairProfile(offer.ContinueMode, offer.ContinueLevel, ru)
-                        : PairText("Unavailable", "Недоступно")), 0xE0E0E0);
+                        : PairText("Unavailable", "Недоступно", "No disponible")), 0xE0E0E0);
             }
-            else UiInfo(CoopDifficultyRules.Text("difficulty", ru, CoopDifficultyRules.Name(level, ru)), 0xE0E0E0);
-            if (net!.DifficultyNoticeRevision == offer.Revision && (!pair || _storageNotice == null))
+            else UiInfo(LobbyText.DifficultyText("difficulty", ru, LobbyText.DifficultyName(level, ru)), 0xE0E0E0);
+            // After a refused load Ready is off for good, and the storage notice says to reconnect. Any other save notice has its
+            // own line and leaves room for this one.
+            if (net!.DifficultyNoticeRevision == offer.Revision && (!pair || TwinCells.Pairs.PairMode.Bound?.NativeLoadFailed != true))
             {
                 if (pair)
                     PairInfo(PairText("The host changed the run options. Press Ready again.",
-                        "Хост изменил параметры забега. Нажмите «Готов» ещё раз."), 0xFFD080);
-                else UiInfo(CoopDifficultyRules.Text("diffChanged", ru, CoopDifficultyRules.Name(level, ru)), 0xFFD080);
+                        "Хост изменил параметры забега. Нажмите «Готов» ещё раз.",
+                        "El anfitrión cambió las opciones. Pulsa Listo otra vez."), 0xFFD080);
+                else UiInfo(LobbyText.DifficultyText("diffChanged", ru, LobbyText.DifficultyName(level, ru)), 0xFFD080);
             }
         }
         else if (pair && net?.RefusedSharedLootOffer is { } refused)
@@ -250,19 +256,19 @@ internal static partial class LobbySession
             // M2 BETA1 B4: Shared Loot is off on this PC. The host's offer cannot be acknowledged (Ready stays disabled and
             // its hint names the switch); show what the host offered and which part is refused. Short: the longest line
             // ("Предложено для продолжения: Общая добыча · выключена", 52 chars) stays within the shipped pair lines.
-            string off = SharedLootLobby.Name((int)LootMode.SharedLoot, ru) + " · " + PairText("off", "выключена");
-            PairInfo(PairText("New run: ", "Новый забег: ") + (refused.Mode != CoopDifficultyRules.Ordinary
+            string off = LobbyText.LootName((int)LootMode.SharedLoot, ru) + " · " + PairText("off", "выключена", "desactivado");
+            PairInfo(PairText("New run: ", "Новый забег: ", "Nueva partida: ") + (refused.Mode != CoopDifficultyRules.Ordinary
                 ? off : PairProfile(refused.Mode, refused.Level, ru)), 0xFFD080);
-            PairInfo(PairText("Continue offer: ", "Предложено для продолжения: ") +
-                (!CoopDifficultyRules.IsLevel(refused.ContinueLevel) ? PairText("Unavailable", "Недоступно")
+            PairInfo(PairText("Continue offer: ", "Предложено для продолжения: ", "Al continuar: ") +
+                (!CoopDifficultyRules.IsLevel(refused.ContinueLevel) ? PairText("Unavailable", "Недоступно", "No disponible")
                     : refused.ContinueMode != CoopDifficultyRules.Ordinary ? off
                     : PairProfile(refused.ContinueMode, refused.ContinueLevel, ru)), 0xFFD080);
         }
         else
-            UiInfo(CoopDifficultyRules.Text("diffClient", ru), 0xE0E0E0);
+            UiInfo(LobbyText.DifficultyText("diffClient", ru), 0xE0E0E0);
         return options?.Revision ?? 0;
     }
 
     private static string PairProfile(int mode, CoopDifficulty level, bool ru) =>
-        SharedLootLobby.Name(mode, ru) + " · " + CoopDifficultyRules.Name(level, ru);
+        LobbyText.LootName(mode, ru) + " · " + LobbyText.DifficultyName(level, ru);
 }

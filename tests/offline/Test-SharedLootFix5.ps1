@@ -36,12 +36,23 @@ function Update-ReviewFixture([string]$name,[string]$old,[string]$new) {
     if ([regex]::Matches($source,[regex]::Escape($old)).Count -ne 1){throw "Missing fixture callback in $name"}
     [IO.File]::WriteAllText($path,$source.Replace($old,$new))
 }
+# NET13 B54. Adapt only the two retired wire producers in the private copy.
+# Keep the death, registry and intervening state in their original FIFO order.
+Update-ReviewFixture ReviewControls.cs 'string prefix=$"MOBEPOCH|{ticket.Run},{ticket.Epoch},{ticket.Generation},{ticket.Floor},{ConnectionNonce()}|";' 'string prefix=IndexedPrefix;'
+Update-ReviewFixture ReviewControls.cs 'string state=MobWireCodec.BuildMobStatesLine(new[]{new NetNode.MobStateSnapshot(77,8,7,1,100,100,"","Zombie",generation:23)}).TrimEnd();' 'Want(MobWireBinary.TryBuildMobStatesLine(new[]{new NetNode.MobStateSnapshot(77,8,7,1,100,100,"","Zombie",generation:23)},out var packet),"v4 state"); string state=packet.TrimEnd();'
 Update-ReviewFixture ReviewEdges.cs 'NativeProjection.WriteUser((_,_)=>{},u,null);' 'PairNativeFixture.WriteModded(); NativeProjection.WriteUser((_,_)=>{},u,null);'
 # GIANT also inspects the owner's native part list and the completed death bit.
 Update-ReviewFixture ReviewControls.cs 'Props(typeof(Mob),"type");' 'Props(typeof(Mob),"type"); Props(typeof(Level),"entitiesByClass"); Props(typeof(dc.Entity),"onDieDone");'
 # The review sends EXITCOMMIT for "next" and expects a usable native exit.
 Update-ReviewFixture ReviewControls.cs 'nativeExit=Blank<Exit>();' 'Props(typeof(Exit),"destLevel"); Props(typeof(dc.String),"length"); nativeExit=Blank<Exit>(); PairNativeFixture.Set(nativeExit,PairNativeFixture.Text("next"),"destLevel");'
 Update-ReviewFixture ReviewSaveExchange.cs 'PairNativeFixture.Set(data,9,"curRunId");' 'PairNativeFixture.Set(data,9,"curRunId"); PairNativeFixture.Set(data,PairNativeFixture.Text(q.Summary.Level),"mainLevel");'
+# NET13 PAIRB removed the door transfer window. The confirmed save now crosses inside a restart hold.
+Update-ReviewFixture ReviewControls.cs 'Set(exit,"_pairDoor",new PairDoorWindow());' ''
+Update-ReviewFixture ReviewSaveExchange.cs 'var door=new PairDoorWindow();door.Commit(3,level);' ''
+Update-ReviewFixture ReviewSaveExchange.cs 'var window=door.Disposed(level,level);' ''
+Update-ReviewFixture ReviewSaveExchange.cs 'var link=seat.Net.CapturePairDoorLink();' ''
+Update-ReviewFixture ReviewSaveExchange.cs 'Want(window=="door-3" && link!=null,"no PAIR door owner");' ''
+Update-ReviewFixture ReviewSaveExchange.cs 'seat.Net.PairOpenDoor(link,window);' 'seat.Net.PairBoundary("restart-3");'
 Update-ReviewFixture ReviewPass.cs 'crossed=Blank<Hero>();' 'Props(typeof(Hero),"cells"); crossed=RoleHero(peer);'
 Update-ReviewFixture ReviewDoorControls.cs 'crossed = Blank<Hero>();' 'Props(typeof(Hero),"cells"); crossed=RoleHero(peer);'
 Update-ReviewFixture ReviewPass.cs 'actualCells+=v.value;KillAt(peer,v);' 'h.cells+=v.value; actualCells+=v.value;KillAt(peer,v);'

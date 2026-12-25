@@ -85,9 +85,7 @@
 //   ApplyRemoteDownedGhostPositions and FindNearestReviveTarget (build/transpilers.tsv slots 13, 14).
 //   row 24 Combo (B7a): parts/24-Combo/CoopComboFix.cs; no events (its frame tick is its own Harmony postfix on
 //   ModEntry.OnFrameUpdate, as in Alpha2): Initialize (unless COOP_COMBO_DISABLE=1) installs Part A (the replay and boss-finish
-//   prefixes and finalizers, the frame postfix, the native Hook_Mob.onDirectHitFromHero handler) and, unless
-//   COOP_COMBO_PARTB_DISABLE=1, Part B (the intent postfix, the HandleLine prefix and RejectIncompatiblePeer postfix of the
-//   wire, the native ComboCount.setValue and HeroAttackSource.computePerksBonusMul handlers).
+//   prefixes and finalizers, the frame postfix, the native Hook_Mob.onDirectHitFromHero handler). NET13 B56 deleted Part B.
 //   row 25 DeathSound (B9b): parts/25-DeathSound/CoopDeathSoundFix.cs; no events: Initialize (unless COOP_DEATH_SOUND_DISABLE=1)
 //   installs the prefix and finalizer on MobsSynchronization.RunWithAuthoritativeClientMobDie, the prefix (Priority.Last) on
 //   Hook_Mob_onDie and the native Hook_Mob.playDamageSounds and Hook_AxeStatue.playDamageSounds handlers through HookHub.AddEvent.

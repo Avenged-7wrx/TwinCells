@@ -906,5 +906,28 @@ namespace K
                 TestContext.True(api.TryGetValue(n, out var role) && (role == "install" || role == "install-native" || role == "uninstall" || role == "uninstall-native" || role == "reverse"), n + " has an install, uninstall or reverse row");
             TestContext.True(pub.All(m => m.Name != "Begin" && m.Name != "Commit" && m.Name != "Rollback" && m.Name != "Configure"), "the transaction members are not public (ModuleHost only)");
         }
+
+        // NET13 AUD4: ModuleHost prints the experiments line right after the switch notes, and only when one is set.
+        public static void TestExperimentsLineAtInstall(TestContext ctx)
+        {
+            string[] Lines(params (string Name, string Value)[] env)
+            {
+                var sink = new ListModuleLogSink();
+                try
+                {
+                    ModuleHost.InstallForTest(ModuleTable.Rows, Array.Empty<ModuleId>(), sink, new TestOverrides
+                    {
+                        Environment = name => env.FirstOrDefault(x => x.Name == name).Value
+                    });
+                }
+                finally { ModuleHost.ResetForTest(); }
+                return sink.Lines.ToArray();
+            }
+
+            var set = Lines(("TC_PLAYOUT_VARIANT", "b"), ("TC_SEND_COALESCE", "1"), ("COOP_QA_OPT_T3_SYMBOLIC", "1"));
+            TestContext.Equal("[TwinCells.Modules] COOP_QA_OPT_T3_SYMBOLIC=1 ignored (retired)", set[1], "notes first");
+            TestContext.Equal("[TwinCells.Modules] experiments: TC_PLAYOUT_VARIANT=A (b ignored) TC_SEND_COALESCE=1", set[2], "then one experiments line");
+            TestContext.True(!Lines().Any(l => l.Contains("experiments:", StringComparison.Ordinal)), "a player start prints none");
+        }
     }
 }

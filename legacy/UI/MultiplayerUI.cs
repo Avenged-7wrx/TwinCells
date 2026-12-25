@@ -38,6 +38,9 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
             internal string? RawLabel;
             internal dc.ui.Text? LabelTarget, StatusTarget;
             internal int LastPercent = -1;
+            internal double Scale;
+            internal long ScaleCheckAt;
+            internal int BossDrop;
             public int LastLife { get; set; } = int.MinValue;
             public int LastMaxLife { get; set; } = int.MinValue;
             public int LastLif { get; set; } = int.MinValue;
@@ -88,7 +91,6 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
         private const double PartyBarH = BarPlateH - 14.0;
         private const int PartyBarSegments = 6;
 
-
         public MultiplayerUI(ModEntry Entry, int slotIndex = 0)
         {
             mod = Entry;
@@ -102,6 +104,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
 
             entry.Logger.Information("\x1b[32m[[ModEntry.MultiplayerUI] Initializing MultiplayerUI...]\x1b[0m ");
             Hook_HUD.initHero += Hook_HUD_initking;
+            Hook_Loading.sync += SyncLoading;
             Hook_Hero.updateLifeBar += Hook_Hero_kinglifupdate;
         }
 
@@ -152,6 +155,13 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
         {
             bool? titleLib = null;
             return new TitleScreen(titleLib);
+        }
+
+        // The partner drops the health of a world that he has left. The next one reports its first value, even if it is the same.
+        internal static void ForgetSentLife()
+        {
+            if (_instance is { } ui)
+                ui.lastLife = ui.lastMaxLife = int.MinValue;
         }
 
         public void KingLifeUpdate(Hero self)
@@ -254,6 +264,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
                         displayName = "Guest";
                     UpdateSlotLabel(slot, displayName);
                     UpdateLifeBar(slot, remote.Life, remote.MaxLife, remote.Lif, remote.BonusLife, remote.Recover);
+                    KeepOffBossBar(slot, _hud);
                     _slotActive[slotIndex] = true;
                 }
             }
@@ -296,22 +307,16 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
                 dc.ui.Text.Class.COLORS.get("WO".AsHaxeString()),
                 false,
                 panel);
-            nameText.y = 11;
             nameText.textColor = 0xF2D98C;
             nameText.customScale = 0.8;
-            nameText.onResize();
-            CenterText(nameText, displayName, 0.0, NamePlateW);
 
             dc.ui.Text statusText = Assets.Class.makeText(
                 "0%".AsHaxeString(),
                 dc.ui.Text.Class.COLORS.get("WO".AsHaxeString()),
                 false,
                 panel);
-            statusText.y = BarPlateY + 5.0;
             statusText.textColor = 0xF4F8FF;
             statusText.customScale = 0.6;
-            statusText.onResize();
-            CenterText(statusText, "0%", PartyBarX, PartyBarW);
 
             try { kinglifeui.visible = false; } catch { }
 
@@ -332,7 +337,49 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
                 LastPercent = 0
             };
             DrawPartyChip(slot, 0, 1, 0);
+            PlacePlate(slot, TwinCells.UI.HudScale.Current());
             return slot;
+        }
+
+        /// <summary>
+        /// The boss bar is three quarters of the window wide, so its right end is under the plate. While it is shown the plate
+        /// stands below it.
+        /// </summary>
+        internal static void KeepOffBossBar(LifeSlot slot, HUD? hud)
+        {
+            int drop = 0;
+            if (hud is { currentBoss: not null, bossLifebar: { visible: true, curState: { } state } bar, topRightFlow: { } corner })
+                drop = System.Math.Max(0, (int)(bar.y + state.outerHei * 1.25 - corner.y));
+            if (drop == slot.BossDrop)
+                return;
+            slot.BossDrop = drop;
+            slot.Container.getProperties(slot.LabelBox).offsetY = drop;
+            slot.Container.set_needReflow(true);
+        }
+
+        /// <summary>The plate grows with the text. The text picks its own size in onResize.</summary>
+        private static void PlacePlate(LifeSlot slot, double scale)
+        {
+            slot.Scale = scale;
+            if (slot.ChipGraphics is { } chip)
+            {
+                chip.scaleX = scale;
+                chip.scaleY = scale;
+                chip.posChanged = true;
+            }
+            if (slot.LabelText is { } label)
+            {
+                label.y = 11 * scale;
+                label.onResize();
+                CenterText(label, slot.LastLabel ?? string.Empty, 0.0, NamePlateW * scale);
+            }
+            if (slot.StatusText is { } status)
+            {
+                status.y = (BarPlateY + 5.0) * scale;
+                status.onResize();
+                CenterText(status, $"{slot.LastPercent}%", PartyBarX * scale, PartyBarW * scale);
+            }
+            slot.Container?.set_needReflow(true);
         }
 
         /// <summary>Centers a dc.ui.Text horizontally inside [regionX, regionX + regionW].</summary>
@@ -364,11 +411,21 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
             if (string.IsNullOrWhiteSpace(displayName))
                 return "Guest";
             displayName = displayName.Trim();
-            return displayName.Length <= maxChars ? displayName : displayName[..(maxChars - 1)] + "…";
+            return displayName.Length <= maxChars ? displayName : displayName[..(maxChars - 3)] + "...";
         }
 
         internal static void UpdateSlotLabel(LifeSlot slot, string displayName)
         {
+            // The window can change size during a run.
+            var now = Environment.TickCount64;
+            if (now >= slot.ScaleCheckAt)
+            {
+                slot.ScaleCheckAt = now + 1000;
+                var scale = TwinCells.UI.HudScale.Current();
+                if (scale != slot.Scale)
+                    PlacePlate(slot, scale);
+            }
+
             if (string.IsNullOrWhiteSpace(displayName))
                 displayName = "Guest";
             var label = slot.LabelText;
@@ -380,7 +437,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
             {
                 label.set_text(fitted.AsHaxeString());
                 label.onResize();
-                CenterText(label, fitted, 0.0, NamePlateW);
+                CenterText(label, fitted, 0.0, NamePlateW * slot.Scale);
                 slot.LastLabel = fitted;
             }
             slot.LabelTarget = label;
@@ -413,7 +470,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
                 slot.StatusText.set_text(status.AsHaxeString());
                 slot.StatusText.textColor = percent <= 25 ? 0xFF9B8A : percent <= 50 ? 0xFFE0A6 : 0xF4F8FF;
                 slot.StatusText.onResize();
-                CenterText(slot.StatusText, status, PartyBarX, PartyBarW);
+                CenterText(slot.StatusText, status, PartyBarX * slot.Scale, PartyBarW * slot.Scale);
                 slot.LastPercent = percent;
                 slot.StatusTarget = slot.StatusText;
             }
@@ -640,6 +697,16 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
             PushSystemMessage(@string, 5.0, 1.5);
         }
 
+        // The messages hang on the root of the HUD. The pause menu, the map, a shop and every scene call HUD.hide, which makes it transparent.
+        internal static bool SystemMessagesVisible
+        {
+            get
+            {
+                try { return HUD.Class.ME is { isHidden: false }; }
+                catch { return true; } // the way out of a lost session goes on without this answer
+            }
+        }
+
         private static bool EnsureSystemMessageFlow()
         {
             var hud = HUD.Class.ME;
@@ -690,16 +757,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
             if (flowContainer == null || pending == null)
                 return;
 
-            var text = Assets.Class.makeText(
-                pending.Text.AsHaxeString(),
-                dc.ui.Text.Class.COLORS.get("WO".AsHaxeString()),
-                false,
-                flowContainer);
-            text.customScale = SystemMsgScale;
-            text.onResize();
-            text.textColor = 0xFFFFFF;
-            text.alpha = 1;
-
+            var text = MakeStatusText(pending.Text, flowContainer);
             ActiveSystemMessages.Add(new SystemMessageEntry
             {
                 Text = text,
@@ -712,11 +770,74 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
                 RemoveSystemMessageAt(0);
         }
 
+        private static dc.ui.Text MakeStatusText(string message, dc.h2d.Object parent)
+        {
+            var text = Assets.Class.makeText(
+                LobbyUiPageRules.Plain(message).AsHaxeString(),
+                dc.ui.Text.Class.COLORS.get("WO".AsHaxeString()),
+                false,
+                parent);
+            text.customScale = SystemMsgScale;
+            text.onResize();
+            text.textColor = 0xFFFFFF;
+            text.alpha = 1;
+            return text;
+        }
+
+        private static dc.ui.Text? _statusText;
+        private static string? _status;
+        private static dc.ui.Text? _loadingWait;
+        private static string WaitingText() =>
+            LobbySession.PairText("Waiting for the connection...", "Ждём восстановления связи...");
+
+        // #5666 also runs in a loading render without a hero update. Keep the native
+        // bottom-right loading flow intact. No HUD or retained toast on this surface.
+        private static void SyncLoading(Hook_Loading.orig_sync orig, Loading loading, dc.h2d.RenderContext context)
+        {
+            try
+            {
+                bool show = LobbySession.NetRef is { RestartPending: true } net &&
+                    Main.Class.ME is { isLoading: true, loading: { } active } &&
+                    active.HashlinkPointer == loading.HashlinkPointer && loading.loadingFlow?.visible == true &&
+                    net.WaitingForLine();
+                if (_loadingWait != null && (!show || _loadingWait.parent?.HashlinkPointer != loading.HashlinkPointer))
+                {
+                    _loadingWait.remove();
+                    _loadingWait = null;
+                }
+                if (show)
+                {
+                    _loadingWait ??= MakeStatusText(WaitingText(), loading);
+                    _loadingWait.x = loading.w * .05;
+                    _loadingWait.y = loading.h * .88;
+                }
+            }
+            catch (Exception ex) { Log.Warning(ex, "[NetMod] Loading status unavailable"); }
+            orig(loading, context);
+        }
+
+        private static void UpdatePartnerStatus()
+        {
+            var net = LobbySession.NetRef;
+            if (net?.HiddenDisconnect is { } notice && SystemMessagesVisible)
+            {
+                net.HiddenDisconnect = null;
+                PushSystemMessage(notice);
+            }
+            // A single, removable line. A resumed link must not leave ten seconds of stale toasts.
+            string? message = net?.WaitingForLine() == true ? WaitingText() : null;
+            if (message == _status && (message == null || ReferenceEquals(_statusText?.parent, flowContainer))) return;
+            _statusText?.remove();
+            _statusText = message == null ? null : MakeStatusText(message, flowContainer);
+            _status = message;
+        }
+
         private void UpdateSystemMessages(double dt)
         {
             if (!EnsureSystemMessageFlow())
                 return;
 
+            UpdatePartnerStatus();
             lock (SystemMsgSync)
             {
                 while (PendingSystemMessages.TryDequeue(out var pending))

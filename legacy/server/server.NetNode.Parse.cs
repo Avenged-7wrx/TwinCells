@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using DeadCellsMultiplayerMod;
 using DeadCellsMultiplayerMod.Interaction;
 using DeadCellsMultiplayerMod.Mobs.MobsSynchronization;
 
@@ -311,9 +312,75 @@ public sealed partial class NetNode
         return true;
     }
 
+    // The epoch prefix sees the sender but not the transport object. Use the same
+    // physical inbox on both sides of the ordered handoff, even after slot reuse.
+    internal TwinCells.Network.ReceiveInbox? OrderedMobInbox(string line, int? sender, out long generation)
+    {
+        generation = Volatile.Read(ref _pairAdmissionGeneration);
+        if (!line.StartsWith("MOBEPOCH|", StringComparison.Ordinal)) return null;
+        var body = InnerMobLine(line);
+        if (IsMoveBody(body) || body.StartsWith("MOBREG|", StringComparison.OrdinalIgnoreCase)) return null;
+        if (!IsHost) return sender is 1 ? _clientReceive : null;
+        if (sender is not int id || _clientsLock == null) return null;
+        lock (_clientsLock)
+        {
+            if (_clients != null && _clients.TryGetValue(id, out var tcp)) return tcp.Receive;
+            if (_steamClients != null && _steamClients.TryGetValue(id, out var steam)) return steam.Receive;
+            return null;
+        }
+    }
+
+
+    // Keep both original Harmony entry points. Short rows and malformed integer
+    // fields are skipped. Invalid coordinates or present motion fields abort all
+    // rows. The last range absorbs extensions after the three optional values.
+    private static void ParseMobRows(ReadOnlySpan<char> payload, List<MobStateSnapshot>? states, List<MobMoveSnapshot>? moves)
+    {
+        var integer = NumberStyles.Integer;
+        var inv = CultureInfo.InvariantCulture;
+        int tail = states != null ? 10 : 6;
+        Span<Range> fields = stackalloc Range[14];
+        foreach (var range in payload.Split(';'))
+        {
+            var row = payload[range];
+            int count = row.Split(fields, ',');
+            if (count < tail || !int.TryParse(row[fields[0]], integer, inv, out var index)) continue;
+            if (!TryParseCoord(row[fields[1]], out var x) || !TryParseCoord(row[fields[2]], out var y))
+            {
+                states?.Clear();
+                moves?.Clear();
+                return;
+            }
+            if (!int.TryParse(row[fields[3]], integer, inv, out var dir)) continue;
+            int life = 0, maxLife = 0;
+            if (states != null && (!int.TryParse(row[fields[4]], integer, inv, out life) ||
+                !int.TryParse(row[fields[5]], integer, inv, out maxLife))) continue;
+            if (!int.TryParse(row[fields[states != null ? 6 : 4]], integer, inv, out var generation)) continue;
+            double time = 0, dx = 0, dy = 0;
+            if ((count > tail && !TryParseCoord(row[fields[tail]], out time)) ||
+                (count > tail + 1 && !TryParseCoord(row[fields[tail + 1]], out dx)) ||
+                (count > tail + 2 && !TryParseCoord(row[fields[tail + 2]], out dy)))
+            {
+                states?.Clear();
+                moves?.Clear();
+                return;
+            }
+            if (states != null)
+                states.Add(new(index, x, y, dir, life, maxLife, row[fields[7]].ToString(), row[fields[8]].ToString(),
+                    row[fields[9]].ToString(), generation, time, dx, dy));
+            else
+                moves!.Add(new(index, x, y, dir, row[fields[5]].ToString(), generation, time, dx, dy));
+        }
+    }
+
     private static List<MobStateSnapshot> ParseMobStatesPayload(string payload)
     {
         var states = new List<MobStateSnapshot>();
+        if (TwinCells.Platform.SwitchTable.Receive.DecodeOutsideLock)
+        {
+            ParseMobRows(payload, states, null);
+            return states;
+        }
         if (string.IsNullOrWhiteSpace(payload))
             return states;
 
@@ -358,6 +425,11 @@ public sealed partial class NetNode
     private static List<MobMoveSnapshot> ParseMobMovesPayload(string payload)
     {
         var moves = new List<MobMoveSnapshot>();
+        if (TwinCells.Platform.SwitchTable.Receive.DecodeOutsideLock)
+        {
+            ParseMobRows(payload, null, moves);
+            return moves;
+        }
         if (string.IsNullOrWhiteSpace(payload))
             return moves;
 
@@ -585,7 +657,100 @@ public sealed partial class NetNode
         return true;
     }
 
-    /// <summary>Parse hit event: hit|life or hit|life|damageHint.</summary>
+    /// <summary>
+    /// The MOBEVENT payload of a live link (docs/protocol-113.md, B56). Each row holds one event, and one bad row refuses
+    /// the line. A host reads the strikes of one seat. A guest reads verdicts and attack cues.
+    /// </summary>
+    internal static bool TryParseCombatEvents(ReadOnlySpan<char> payload, bool host, int seat,
+        out List<MobHit>? hits, out List<MobAttack>? attacks)
+    {
+        hits = null;
+        attacks = null;
+        if (payload.IsEmpty || payload.IndexOfAny('\r', '\n', '\0') >= 0 || Encoding.UTF8.GetByteCount(payload) +
+            MobWireBinary.EnvelopeBytes + "MOBEVENT|\n".Length > CombatRecord.LineBytes) return false;
+        string type = string.Empty;
+        while (true)
+        {
+            int cut = payload.IndexOf(';');
+            if (!TryParseCombatEvent(cut < 0 ? payload : payload[..cut], host, seat, ref type, ref hits, ref attacks)) return false;
+            if (cut < 0) return true;
+            payload = payload[(cut + 1)..];
+        }
+    }
+
+    private static bool TryParseCombatEvent(ReadOnlySpan<char> row, bool host, int seat, ref string type,
+        ref List<MobHit>? hits, ref List<MobAttack>? attacks)
+    {
+        int mark = row.IndexOf('\u00A7');
+        if (mark < 0) return false;
+        ReadOnlySpan<char> head = row[..mark], text = row[(mark + 1)..];
+        // The last range keeps the whole signature, with any comma of its own.
+        Span<Range> h = stackalloc Range[6];
+        if (text.IndexOf('\u00A7') >= 0 || head.Split(h, ',') != 6 ||
+            !CombatRecord.Number(head[h[0]], 1, int.MaxValue, out long id) ||
+            !CombatRecord.Coordinate(head[h[1]], out double x) || !CombatRecord.Coordinate(head[h[2]], out double y) ||
+            !CombatRecord.Number(head[h[3]], -1, 1, out long dir) ||
+            !CombatRecord.Number(head[h[4]], 1, int.MaxValue, out long generation) ||
+            !CombatRecord.ValidType(head[h[5]], out _)) return false;
+        // The rows of a fight against one enemy repeat its signature.
+        if (!head[h[5]].SequenceEqual(type)) type = head[h[5]].ToString();
+
+        if (!host && text.StartsWith("attack|"))
+        {
+            if (!TryParseMobAttackEvent(text.ToString(), (int)id, x, y, (int)dir, type, (int)generation, out var attack)) return false;
+            (attacks ??= new()).Add(attack);
+            return true;
+        }
+
+        Span<Range> f = stackalloc Range[14];
+        int count = text.Split(f, '|');
+        if (Encoding.UTF8.GetByteCount(row) > CombatRecord.EntryBytes) return false;
+        if (host)
+        {
+            if (count != 13 || text[f[0]] is not "hit2" ||
+                !CombatRecord.Number(text[f[1]], 1, uint.MaxValue, out long strike) ||
+                !CombatRecord.Number(text[f[2]], 0, CombatRecord.MaxDamage, out long dmg) ||
+                !CombatRecord.Number(text[f[3]], 0, uint.MaxValue, out long tags) || !CombatRecord.ValidTags((uint)tags, dmg) ||
+                !CombatRecord.Number(text[f[4]], 0, 11, out long kind) ||
+                !CombatRecord.Number(text[f[5]], short.MinValue, short.MaxValue, out long breach) ||
+                !CombatRecord.Source(text[f[6]], out var source) ||
+                !CombatRecord.Number(text[f[7]], -4096, 4096, out long kx) ||
+                !CombatRecord.Number(text[f[8]], -4096, 4096, out long ky) ||
+                !CombatRecord.Number(text[f[9]], 0, 10000, out long stun) ||
+                !CombatRecord.Number(text[f[10]], 0, 10000, out long freeze) ||
+                !CombatRecord.Number(text[f[11]], 0, 10000, out long root) ||
+                !CombatRecord.Number(text[f[12]], 0, 10000, out long stone)) return false;
+            var terms = new StrikeTerms((int)dmg, (uint)tags, (byte)kind, (short)breach, (sbyte)dir, source)
+            {
+                Kx = (short)kx, Ky = (short)ky, Stun = (ushort)stun, Freeze = (ushort)freeze, Root = (ushort)root, Stone = (ushort)stone
+            };
+            if (dmg == 0 && !terms.HasEffect) return false;
+            (hits ??= new()).Add(new MobHit(seat, (int)id, 0, x, y, type, (int)generation, dmg, source)
+                { Seq = (uint)strike, Terms = terms });
+            return true;
+        }
+
+        if (count != 8 || text[f[0]] is not "hitres" || !CombatRecord.Number(text[f[1]], 1, 4, out long actor) ||
+            !CombatRecord.Number(text[f[2]], 0, uint.MaxValue, out long seq) || seq == 0 != (actor == 1) ||
+            !CombatRecord.Number(text[f[4]], 0, int.MaxValue, out long taken) ||
+            !CombatRecord.Number(text[f[5]], 0, 11, out long type5) ||
+            !CombatRecord.Number(text[f[7]], 0, CombatRecord.MaxTime, out long time)) return false;
+        var outcome = text[f[3]] switch
+        {
+            "hit" => HitOutcome.Hit, "none" => HitOutcome.None, "gone" => HitOutcome.Gone, _ => HitOutcome.Legacy
+        };
+        long life = -1;
+        if (outcome == HitOutcome.Legacy || (outcome == HitOutcome.Hit
+                ? !CombatRecord.Number(text[f[6]], 0, int.MaxValue, out life)
+                : taken != 0 || type5 != 0 || text[f[6]] is not "-")) return false;
+        (hits ??= new()).Add(new MobHit((int)actor, (int)id, (int)life, x, y, type, (int)generation, taken)
+        {
+            Seq = (uint)seq, Outcome = outcome, Time = (ulong)time, Terms = new((int)taken, 0, (byte)type5, 0, 0)
+        });
+        return true;
+    }
+
+    /// <summary>The 112 record hit|life or hit|life|damageHint. Only offline replays without an epoch gate still read it.</summary>
     private static bool TryParseMobHitEvent(string ev, int index, double x, double y, int userId, string? mobType, int generation, out MobHit hit)
     {
         hit = default;
@@ -659,6 +824,19 @@ public sealed partial class NetNode
         }
 
         return result;
+    }
+
+    // The 112 rows that recorded replays hold. A live line has passed TryParseCombatEvents instead.
+    private static void ReplayMobEvents(string payload, bool host, int seat, out List<MobHit>? hits, out List<MobAttack>? attacks)
+    {
+        hits = null;
+        attacks = null;
+        foreach (var row in ParseMobEventsPayload(payload))
+            foreach (var ev in row.Events)
+                if (TryParseMobHitEvent(ev, row.Index, row.X, row.Y, seat, row.Type, row.Generation, out var hit))
+                    (hits ??= new()).Add(hit);
+                else if (!host && TryParseMobAttackEvent(ev, row.Index, row.X, row.Y, row.Dir, row.Type, row.Generation, out var attack))
+                    (attacks ??= new()).Add(attack);
     }
 
     private static bool TryParseMobDrawPayload(string payload, int? senderId, bool forceSenderId, out List<MobDraw> draws)
@@ -1234,5 +1412,29 @@ public sealed partial class NetNode
         }
         value = false;
         return false;
+    }
+}
+
+namespace TwinCells.Network
+{
+    internal sealed partial class ReceiveInbox
+    {
+        // Only queried on a mismatch. A boss prerequisite can park a whole
+        // prefix, and an exit can then take the next row from the live FIFO.
+        // No decoder, callback or NetNode lock runs under the inbox gate.
+        internal bool PendingMobLine(string line, long beforeAdmission, out bool parked)
+        {
+            lock (_gate)
+            {
+                parked = false;
+                if (_barrier == beforeAdmission) return true; // reader has not yet published this row
+                if (_heldForBoss != null)
+                    foreach (var item in _heldForBoss)
+                        if (ReferenceEquals(item.Line, line)) { parked = true; return true; }
+                foreach (var item in _mustKeep)
+                    if (ReferenceEquals(item.Line, line)) return true;
+                return false;
+            }
+        }
     }
 }

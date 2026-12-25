@@ -11,7 +11,7 @@ internal sealed class CounterAllocationFixture
 {
     private const string RunId = "00000000000000000000000000000001";
     private const string PeerId = "00000000000000000000000000000002";
-    private const string WireLine = "MOBEPOCH|" + RunId + ",1,1,1,-|MOBMOVE|fixture\n";
+    private const string WireLine = "MOBEPOCH|0000000000000007|MOBMOVE|1,4,5,1,1,,0,0,0\n";
     private const BindingFlags Fields = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
     private readonly ParameterInfo[] _parameters;
     private readonly object?[] _args;
@@ -99,6 +99,9 @@ internal sealed class CounterAllocationFixture
             SetField(state.GetType(), state, "Host", host);
             object peer = New("WirePeer");
             var ticket = host.GetType().GetMethod("Ticket")!.Invoke(host, new[] { PeerId });
+            SetField(ticket!.GetType(), ticket, "Index", 7UL);
+            SetField(ticket.GetType(), ticket, "Transfer", 5L);
+            SetField(peer.GetType(), peer, "Connection", connection);
             SetField(peer.GetType(), peer, "Ticket", ticket);
             SetField(peer.GetType(), peer, "Open", true);
             ((IDictionary)state.GetType().GetField("Peers", Fields)!.GetValue(state)!).Add(2, peer);

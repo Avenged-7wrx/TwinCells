@@ -10,7 +10,14 @@ using dc.cine.coll;
 using dc.cine.dlcp;
 using dc.cine.kf;
 using dc.cine.queen;
+using dc.en.mob;
 using dc.en.mob.boss;
+using DeadCellsMultiplayerMod.AdvancedCoop;
+using DeadCellsMultiplayerMod.Interaction;
+using DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI;
+using Hashlink.Virtuals;
+using Servants = DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization;
+using CutSceneIndex = DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization.CutSceneIndex;
 
 namespace DeadCellsMultiplayerMod
 {
@@ -228,6 +235,7 @@ namespace DeadCellsMultiplayerMod
                 return;
             }
 
+            if (_netRole == NetRole.Host && levelId == "Lighthouse") Servants.ServantProgress(net);
             if (net.TryConsumeBossCineLevelIds(out var levelIds) && levelIds.Count > 0)
             {
                 try
@@ -240,6 +248,11 @@ namespace DeadCellsMultiplayerMod
                             out var receivedSnapX, out var receivedSnapY, out var receivedDir,
                             out var receivedFinalX, out var receivedFinalY, out var receivedFinalDir))
                             continue;
+                        if (receivedGenericEventId?.StartsWith('@') == true)
+                        {
+                            ReceiveHostScene(net, receivedLevelId, receivedGenericEventId);
+                            continue;
+                        }
 
                         ClearBossCineCompleted(receivedLevelId);
                         if (!string.IsNullOrWhiteSpace(receivedGenericEventId) && receivedSnapX.HasValue && receivedSnapY.HasValue)
@@ -263,6 +276,7 @@ namespace DeadCellsMultiplayerMod
                 }
             }
 
+            FollowHostToClockTower(net);
             if (_pendingBossCineApplyByLevel.Count == 0)
                 return;
 
@@ -305,44 +319,79 @@ namespace DeadCellsMultiplayerMod
                 _pendingBossCineApplyByLevel.Remove(remove[i]);
         }
 
+        private (NetNode Source, long World, string Arena, BossHeroTeleportEvent Placement)? _heldBossHeroTeleport;
+
         private void ApplyReceivedBossHeroTeleport()
         {
             var net = _net;
-            if (net == null || !net.IsAlive)
-                return;
-
-            if (!net.TryConsumeBossHeroTeleportEvents(out var teleports) || teleports.Count == 0)
-                return;
-
-            try
+            if (net == null || !net.IsAlive || net.IsHost)
             {
-                var localHero = me ?? ModCore.Modules.Game.Instance?.HeroInstance;
-                if (localHero == null)
-                    return;
+                _heldBossHeroTeleport = null;
+                return;
+            }
 
-                var localId = net.id;
-                var currentLevelId = GetCurrentLevelId();
-                foreach (var teleport in teleports)
+            // Both the receive queue and an unreleased batch block a Shared Loot save.
+            // Hold only the newest non-self placement on the game thread while downed.
+            var world = net.BossPlacementWorld;
+            if (net.TryConsumeBossHeroTeleportEvents(out var teleports))
+            {
+                try
                 {
-                    if (teleport.UserId > 0 && teleport.UserId == localId)
-                        continue;
-                    if (HasAppliedBossHeroTeleport(currentLevelId))
-                        continue;
-
-                    SuppressBossCineSend(currentLevelId);
-                    _suppressBossTriggerNetSendUntilTick =
-                        Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * BossHeroTeleportEchoSuppressSeconds);
-                    localHero.cancelVelocities();
-                    localHero.setPosPixel(teleport.X, teleport.Y - BossHeroTeleportYOffsetPx);
-                    MarkBossHeroTeleportApplied(currentLevelId);
-                    net.MarkPositionTeleport();
-                    localHero.dir = teleport.Dir;
+                    for (int i = teleports.Count - 1; i >= 0; --i)
+                    {
+                        var placement = teleports[i];
+                        if (placement.UserId > 0 && placement.UserId == net.id)
+                            continue;
+                        _heldBossHeroTeleport = (net, world, levelId?.Trim() ?? string.Empty, placement);
+                        break;
+                    }
                 }
+                finally { NetNode.ReleaseConsumedList(teleports); }
             }
-            finally
+            if (_heldBossHeroTeleport is not { } held)
+                return;
+
+            if (held.Source != net || held.World != net.BossPlacementWorld || net.RestartPending)
             {
-                NetNode.ReleaseConsumedList(teleports);
+                _heldBossHeroTeleport = null;
+                return;
             }
+            if (string.IsNullOrWhiteSpace(levelId))
+                return;
+            var arena = levelId.Trim();
+            if (!BossLevelIds.Contains(arena) ||
+                (held.Arena.Length != 0 && !string.Equals(held.Arena, arena, StringComparison.OrdinalIgnoreCase)))
+            {
+                _heldBossHeroTeleport = null;
+                return;
+            }
+            if (held.Arena.Length == 0)
+                _heldBossHeroTeleport = (net, world, arena, held.Placement);
+
+            // A boss intro can already own the hero, so do not require free control.
+            var localHero = me;
+            if (localHero == null || localHero.destroyed || localHero.life <= 0 ||
+                IsLocalPlayerDowned() || localHero._level is not { destroyed: false, map: not null })
+                return;
+            var currentLevelId = GetCurrentLevelId();
+            if (!string.Equals(currentLevelId, arena, StringComparison.OrdinalIgnoreCase))
+                return;
+            if (HasAppliedBossHeroTeleport(currentLevelId))
+            {
+                _heldBossHeroTeleport = null;
+                return;
+            }
+
+            var teleport = held.Placement;
+            SuppressBossCineSend(currentLevelId);
+            _suppressBossTriggerNetSendUntilTick =
+                Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * BossHeroTeleportEchoSuppressSeconds);
+            localHero.cancelVelocities();
+            localHero.setPosPixel(teleport.X, teleport.Y - BossHeroTeleportYOffsetPx);
+            _heldBossHeroTeleport = null;
+            MarkBossHeroTeleportApplied(currentLevelId);
+            net.MarkPositionTeleport();
+            localHero.dir = teleport.Dir;
         }
 
         private bool TrySyncBossCinematicFromLocalTrigger(
@@ -604,6 +653,9 @@ namespace DeadCellsMultiplayerMod
 
             try
             {
+                // EnterDookuBossRoom only starts Dracula's scene. The scene itself is one of the EDBR_* classes.
+                if (cine is EnterDookuBRCineBase)
+                    return true;
                 var typeName = cine.GetType().Name ?? string.Empty;
                 return BossIntroCineTypeNames.Contains(typeName);
             }
@@ -663,22 +715,14 @@ namespace DeadCellsMultiplayerMod
                         return true;
 
                     case "roomCollectorBoss":
-                        RunWithSuppressedBossCineSend(() =>
+                        RunWithSuppressedBossCineSend(() => RunWithHostCounter(level.game?.user, "collectorMet", StoryOf(level).CollectorMet, () =>
                         {
-                            var story = level.game?.user?.story;
-                            var counters = story?.counters;
-                            var key = "collectorMet".AsHaxeString();
-                            var collectorMet = 0;
-                            if (counters != null && counters.exists(key))
-                            {
-                                var rawValue = counters.get(key)?.ToString();
-                                int.TryParse(rawValue, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out collectorMet);
-                            }
-                            if (collectorMet == 1)
+                            if (level.game?.user?.story?.counters is { } counters &&
+                                CoopAdvancedHardening.ReadStoryCounter(counters, "collectorMet") == 1)
                                 _ = new StartCollectorFightAlt(hero);
                             else
                                 _ = new MeetCollectorEnd(null);
-                        });
+                        }));
                         TrySnapHeroToBossCinePosition(hero, finalX, finalY, finalDir);
                         return true;
 
@@ -736,7 +780,7 @@ namespace DeadCellsMultiplayerMod
                         return true;
 
                     case "roomMamaTick":
-                        RunWithSuppressedBossCineSend(() =>
+                        RunWithSuppressedBossCineSend(() => RunWithHostTickPriest(level.game?.user, StoryOf(level).TickPriestMet, () =>
                         {
                             var storyProgress = 0;
                             try
@@ -757,7 +801,7 @@ namespace DeadCellsMultiplayerMod
                             }
 
                             _ = new EnterRoomBoss(hero);
-                        });
+                        }));
                         TrySnapHeroToBossCinePosition(hero, finalX, finalY, finalDir);
                         return true;
 
@@ -980,13 +1024,18 @@ namespace DeadCellsMultiplayerMod
         private dc.GameCinematic? _watchedBossIntroCine;
         private long _watchedBossIntroCineStartTick;
         private double _watchedBossIntroActiveSeconds;
-        private const double BossIntroCineHardCapSeconds = 30.0;
+        private double _nextBossIntroSampleSeconds;
+        private (int Steps, double Clock) _watchedBossIntroQueue;
+        private dc.en.mob.Boss? _watchedBossIntroBoss;
+        private const double BossIntroCineStallSeconds = 30.0;
+        private const double BossIntroCineSampleSeconds = 0.5;
+        private const double BossIntroCineMaxFrameSeconds = 1.0;
 
         /// <summary>
         /// Control-unlock guarantee: no boss-intro cinematic may hold the letterbox and the
-        /// hero's controls past a hard cap. If one stalls (any reason — desynced boss state,
-        /// broken script condition), it is force-released with the same routine used for
-        /// suppressed remote death cines, so the player is never permanently frozen.
+        /// hero's controls for good. A scene that makes no progress for 30 s (desynced boss
+        /// state, broken script condition) is ended. How long it lasts in all does not matter:
+        /// the Giant's speech waits for the player's button seven times.
         /// </summary>
         private void EnforceBossIntroCineControlUnlock()
         {
@@ -995,8 +1044,10 @@ namespace DeadCellsMultiplayerMod
                 var game = _netRole != NetRole.None && _net is { IsAlive: true } ? dc.pr.Game.Class.ME : null;
                 var cine = game?.curCine;
                 var isIntro = cine != null && !cine.destroyed && IsBossOwnedCinematic(cine);
+                TrackHostBossIntro(isIntro && IsBossIntroCinematic(cine));
                 if (!isIntro)
                 {
+                    _watchedBossIntroBoss = null;
                     _watchedBossIntroCine = null;
                     _watchedBossIntroCineStartTick = 0;
                     return;
@@ -1008,6 +1059,10 @@ namespace DeadCellsMultiplayerMod
                     _watchedBossIntroCine = cine;
                     _watchedBossIntroActiveSeconds = 0;
                     _watchedBossIntroCineStartTick = 0;
+                    _nextBossIntroSampleSeconds = 0;
+                    _watchedBossIntroQueue = default;
+                    // A phase change (FakeKillDooku) replaces its boss itself.
+                    _watchedBossIntroBoss = (IsBossIntroCinematic(cine) || cine is FakeHeroDeath) && me?._level?.boss is { destroyed: false, life: > 0 } boss ? boss : null;
                 }
                 if (game!.paused)
                 {
@@ -1016,23 +1071,647 @@ namespace DeadCellsMultiplayerMod
                 }
 
                 var now = Stopwatch.GetTimestamp();
+                // The scene stood still during a long frame as well, so such a frame proves no stall.
                 if (_watchedBossIntroCineStartTick != 0)
-                    _watchedBossIntroActiveSeconds += Stopwatch.GetElapsedTime(_watchedBossIntroCineStartTick, now).TotalSeconds;
+                    _watchedBossIntroActiveSeconds += System.Math.Min(BossIntroCineMaxFrameSeconds,
+                        Stopwatch.GetElapsedTime(_watchedBossIntroCineStartTick, now).TotalSeconds);
                 _watchedBossIntroCineStartTick = now;
-                if (_watchedBossIntroActiveSeconds < BossIntroCineHardCapSeconds)
+                if (_watchedBossIntroActiveSeconds < _nextBossIntroSampleSeconds)
                     return;
+                // The partner may win while this player still reads. The next steps would then act on a dead boss. The
+                // Giant dies only at the end of the host's GiantDeath, so his intro can run on until then.
+                var bossDied = _watchedBossIntroBoss is { } watched && (watched.destroyed || watched.life <= 0);
+                if (!bossDied)
+                {
+                    if (BossIntroAdvanced(cine!))
+                        _watchedBossIntroActiveSeconds = 0;
+                    _nextBossIntroSampleSeconds = _watchedBossIntroActiveSeconds + BossIntroCineSampleSeconds;
+                    if (_watchedBossIntroActiveSeconds < BossIntroCineStallSeconds)
+                        return;
+                }
 
+                _watchedBossIntroBoss = null;
                 _watchedBossIntroCine = null;
                 _watchedBossIntroCineStartTick = 0;
-                SuppressRemoteBossDeathCineState(cine);
-                RestoreViewportToLocalHero();
-                DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI.PushSystemMessage(
-                    "Boss intro stalled — skipping cinematic.",
-                    4.0,
-                    1.0);
+                if (bossDied || !FinishBossIntroNatively(cine!))
+                {
+                    SuppressRemoteBossDeathCineState(cine);
+                    RestoreViewportToLocalHero();
+                    if (!bossDied)
+                        ReadyBossWithoutIntro();
+                }
+                if (bossDied)
+                    return;
+                MultiplayerUI.PushSystemMessage(LobbySession.PairText(
+                    "Boss intro stalled. Skipping it.",
+                    "Вступление босса зависло. Пропускаем его."), 4.0, 1.0);
             }
             catch
             {
+            }
+        }
+
+        /// <summary>
+        /// A scene plays on while a step leaves its queue, the timer of a step runs, or a spoken line waits for the
+        /// player: the game waits for his button as long as he reads (GameCinematic.update sends "next", which also
+        /// ends a wait for ""). Any other signal that never comes is a stall.
+        /// </summary>
+        private bool BossIntroAdvanced(dc.GameCinematic cine)
+        {
+            try
+            {
+                var queues = cine.cm.queues;
+                var steps = 0;
+                var clock = 0.0;
+                var reading = false;
+                for (var i = 0; i < queues.length; i++)
+                {
+                    if (queues.getDyn(i) is not dc.hl.types.ArrayObj queue || queue.length == 0)
+                        continue;
+                    steps += queue.length;
+                    if (queue.getDyn(0) is not virtual_f_s_t_ step)
+                        continue;
+                    var signal = step.s?.ToString();
+                    if (signal == null)
+                        clock += step.t;
+                    else if (signal is "" or "next")
+                        reading = true;
+                }
+
+                // Without a controller GameCinematic.update reads no button.
+                var advanced = _watchedBossIntroQueue != (steps, clock) ||
+                    (reading && dc.pr.Game.Class.ME?.controller != null);
+                _watchedBossIntroQueue = (steps, clock);
+                return advanced;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Ends a stalled intro the way the game ends it: boss ready, arena shut, boss bar, music and camera. A scene
+        /// that is only destroyed leaves a boss nobody can damage in an arena nobody can leave.
+        /// </summary>
+        private static bool FinishBossIntroNatively(dc.GameCinematic cine)
+        {
+            try
+            {
+                if (cine.onExit()) // runs onSkip and marks the scene destroyed; false without a skip
+                    return true;
+                // Most intros have no skip. Their remaining steps lead to the same end, but they need the boss.
+                if (me?._level?.boss is not { destroyed: false })
+                    return false;
+                cine.cm.skip();
+                return cine.destroyed;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static void ReadyBossWithoutIntro()
+        {
+            try
+            {
+                if (me?._level?.boss is { destroyed: false, life: > 0 } boss && !boss.isReady())
+                {
+                    boss.unlockAi();
+                    boss.setReady();
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        // BOSSCINE events of the host's own scenes. No native trigger has such an id.
+        private const string RunEndingCineEventId = "@run-ending"; // ends the run, both players go on to the next one
+        private const string StoryEndingCineEventId = "@story-ending"; // ends the run on the host's title screen
+        private const string ClockTowerCineEventId = "@clock-tower"; // GotoClockTower moves the host to the Clock Room
+        private const string HostBossIntroEventId = "@boss-intro", HostBossIntroEndEventId = "@boss-intro-end";
+        private const string HostSaveHeldEventId = "@save-held"; // answers the guest's Save & Quit while the host is in a scene
+        private static readonly HashSet<string> RunEndingCineTypeNames = new(StringComparer.Ordinal)
+        {
+            "KillKingCinem", "KillQueenCinem", "KillDookuBeastCinem", "EndCollectorPreSmash",
+            "EnterTimeKeeperRoomFirst", "HomunculusFountainExit", "LighthousePipeExit"
+        };
+        private const double RunEndingNoticeSeconds = 12.0;
+        private long _hostRunEndingNoticeTick;
+
+        private dc.pr.Game? _endingWorld; // an ending has begun in this world
+        private string? _endingCineEventId;
+
+        /// <summary>
+        /// The ending of this run still plays. It saves the finished run and launches the next one (or opens the title) by
+        /// itself. Its scenes follow one another at once, but for popups that take the controls (the Collector's reward, the
+        /// speedrun table) and the way of the head to the fountain after the King. The title fades in after the run has been
+        /// ended (User.endMainGame). An ending can also break off. Then none of this is left, and nobody may wait for it.
+        /// </summary>
+        internal static bool RunIsEnding(dc.pr.Game? game)
+        {
+            if (game == null)
+                return false;
+            try
+            {
+                if (game.curCine is Credits)
+                    return true;
+                if (Instance?._endingWorld is not { } ending || ending.HashlinkPointer != game.HashlinkPointer)
+                    return false;
+                return GameHasAnyCinematic(game) || game.controller?.parent?.exclusiveId != null ||
+                    game.user is { mainGame: null } || !IsLocalPlayerDowned() && HeadIsOut(game.curLevel);
+            }
+            catch { return false; }
+        }
+
+        private static bool HeadIsOut(Level? level)
+        {
+            if (level?.entitiesByClass?.get(HomunculusEntityClassId) is not dc.hl.types.ArrayObj heads)
+                return false;
+            for (var i = 0; i < heads.length; i++)
+                if (heads.getDyn(i) is dc.en.Homunculus { destroyed: false })
+                    return true;
+            return false;
+        }
+
+        internal static void EndingIsOver()
+        {
+            if (Instance is { } mod) mod._endingWorld = null;
+        }
+
+        /// <summary>The guest asked for a Restart while the ending plays. He reads again why nothing happens.</summary>
+        internal static void TellGuestRunIsEnding()
+        {
+            if (Instance is { } mod) mod.SendHostScene(mod._endingCineEventId ?? RunEndingCineEventId);
+        }
+
+        /// <summary>The host is in a scene, so the guest's Save and Quit cannot save now.</summary>
+        internal static void TellGuestSaveIsHeld() => Instance?.SendHostScene(HostSaveHeldEventId);
+
+        private void SendHostScene(string eventId)
+        {
+            if (_netRole != NetRole.Host || _net is not { IsAlive: true } net)
+                return;
+            // Can run inside a native scene constructor: a send error must not end the host's scene.
+            try { net.SendBossCine($"{(string.IsNullOrWhiteSpace(levelId) ? "-" : levelId.Trim())}|{eventId}"); } catch { }
+        }
+
+        /// <summary>The guest sees none of these scenes. Without a word his partner just stops moving for minutes.</summary>
+        private void AnnounceHostScene(dc.GameCinematic? cine)
+        {
+            if (_netRole != NetRole.Host || cine == null)
+                return;
+            if (cine is GotoClockTower)
+                SendHostScene(ClockTowerCineEventId);
+            else if (RunEndingCineTypeNames.Contains(cine.GetType().Name))
+            {
+                // Boss Rush, Training and Daily have no main game. No next run follows there.
+                _endingWorld = dc.pr.Game.Class.ME is { user.mainGame: not null } game ? game : null;
+                _endingCineEventId = cine is EndCollectorPreSmash && HostWearsKingOutfit() ? StoryEndingCineEventId : RunEndingCineEventId;
+                SendHostScene(_endingCineEventId);
+            }
+        }
+
+        // Collector.hx:1601: in this outfit the last scene is DoubleHero, whose credits end on the title screen.
+        private static bool HostWearsKingOutfit()
+        {
+            try { return (dc.pr.Game.Class.ME?.hero ?? me)?.hasSkin("king".AsHaxeString(), null) == true; }
+            catch { return false; }
+        }
+
+        private void ReceiveHostScene(NetNode net, string hostLevelId, string eventId)
+        {
+            if (eventId.StartsWith("@servants-", StringComparison.Ordinal))
+            {
+                Servants.ServantProgress(net, hostLevelId, eventId);
+                return;
+            }
+            switch (eventId)
+            {
+                case RunEndingCineEventId:
+                case StoryEndingCineEventId:
+                    net.PauseRequestDeadline = 0;
+                    _hostRunEndingNoticeTick = Stopwatch.GetTimestamp();
+                    MultiplayerUI.PushSystemMessage(eventId == StoryEndingCineEventId
+                        ? LobbySession.PairText(
+                            "The host is watching the last scene of the story. After it you both return to the menu.",
+                            "Хост смотрит последнюю сцену истории. После неё вы оба вернётесь в меню.")
+                        : LobbySession.PairText(
+                            "The host is watching a story scene that ends this run. You will go on together.",
+                            "Хост смотрит сюжетную сцену, которая завершает этот забег. Дальше вы пойдёте вместе."),
+                        RunEndingNoticeSeconds, 1.0);
+                    break;
+                case ClockTowerCineEventId:
+                    _followToClockTower = net;
+                    break;
+                case HostBossIntroEventId:
+                    _hostBossIntroLevel = hostLevelId;
+                    _hostBossIntroNoticeDue = Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * HostBossIntroGraceSeconds);
+                    break;
+                case HostBossIntroEndEventId:
+                    _hostBossIntroLevel = null;
+                    break;
+                case HostSaveHeldEventId:
+                    TwinCells.Modes.SharedLoot.SharedLootRun.DepartureHeld();
+                    break;
+            }
+        }
+
+        /// <summary>
+        /// Everything heard or announced about the scenes of a world that has ended. The next one can start on the same level,
+        /// and there it would hold back the boss scene, repeat a notice for ever or send the guest to the Clock Room.
+        /// </summary>
+        private void ForgetBossScenes()
+        {
+            _pendingBossCineApplyByLevel.Clear();
+            _suppressBossCineEchoByLevel.Clear();
+            _completedBossCineLevels.Clear();
+            _appliedBossHeroTeleportLevels.Clear();
+            _heldBossHeroTeleport = null;
+            _lastBossCineSentLevelId = null;
+            _lastBossCineSentTick = 0;
+            _hostBossIntroLevel = null;
+            _bossIntroAnnounced = false;
+            _followToClockTower = null;
+            _hostRunEndingNoticeTick = 0;
+        }
+
+        private bool _cutIntroDue;
+
+        private const int Untouchable = 5; // Entity.canBeHit is false while it lasts. A boss has it from his first moment on
+
+        /// <summary>
+        /// An older build could save the world in the middle of a boss scene of the host (SharedLootRun.HoldForScene). The trigger
+        /// of that scene is used up and its boss never gets ready, so nobody can hurt him and the arena stays shut. Both PCs have
+        /// loaded this world, and each plays its scene again.
+        /// </summary>
+        private void ReplayCutBossIntro(dc.pr.Game game, Hero hero)
+        {
+            HiddenTrigger? trigger = null;
+            try
+            {
+                if (hero._level is not { } level || TwinCells.Pairs.PairNativeIO.RestoredCheckpoint(level) == null)
+                {
+                    _cutIntroDue = false;
+                    return;
+                }
+                if (GameHasAnyCinematic(game))
+                    return;
+                _cutIntroDue = false;
+                if (FindCutBossScene(level) is not { } cut)
+                    return;
+
+                var eventId = cut.genericEventId.ToString();
+                if (_netRole == NetRole.Client && _net != null &&
+                    Servants.HoldServantIntro(_net, cut, eventId, out bool waiting))
+                {
+                    _cutIntroDue = waiting;
+                    return;
+                }
+                if (eventId == "roomDooku" && level.boss is not Dooku)
+                {
+                    // Dracula has already turned into the beast. The first scene would act on the wrong boss, and the second one
+                    // has no trigger and leaves the heroes in the wrong hall.
+                    Logger.Warning("[NetMod] This save was made while Dracula turned into the beast. The fight cannot go on");
+                    MultiplayerUI.PushSystemMessage(LobbySession.PairText(
+                        "This save was made inside a boss scene, and that fight cannot go on. Please start a new run.",
+                        "Сохранение сделано внутри сцены с боссом, и этот бой не продолжить. Начните новый забег."), 12.0, 1.5);
+                    return;
+                }
+
+                Logger.Warning("[NetMod] This save was made inside a boss scene. The scene can start again event={Event}", eventId);
+                trigger = cut;
+                trigger.used = false;
+                // A player outside the room of these fights walks into the zone, as on the first visit. The other scenes bring him in.
+                if (!BossRoomGenericEventIds.Contains(eventId) && !InSameRoom(level, trigger, hero))
+                    return;
+                if (eventId == "roomCollectorBoss")
+                    // The counter changes at the beginning of the first meeting, and the Collector's NPC goes at its end. While he
+                    // still stands there, it is that scene which was cut.
+                    RunWithHostCounter(game.user, "collectorMet",
+                        FindEntity<dc.en.inter.npc.Collector>(level, CutSceneIndex.CollectorNpc) == null, () => cut.trigger(hero));
+                else
+                    trigger.trigger(hero);
+            }
+            catch (Exception ex)
+            {
+                _cutIntroDue = false;
+                if (trigger != null) trigger.used = true; // or the zone would try the same in every frame
+                Logger.Warning(ex, "[NetMod] The boss scene of this save could not start again");
+            }
+        }
+
+        // The used trigger of a boss scene whose end this world has not seen.
+        private static HiddenTrigger? FindCutBossScene(Level level)
+        {
+            if (level.entitiesByClass?.get(CutSceneIndex.HiddenTrigger) is not dc.hl.types.ArrayObj triggers)
+                return null;
+            for (var i = 0; i < triggers.length; i++)
+                if (triggers.getDyn(i) is HiddenTrigger { used: true } trigger && BossStillWaits(level, trigger))
+                    return trigger;
+            return null;
+        }
+
+        private static bool BossStillWaits(Level level, HiddenTrigger trigger)
+        {
+            var eventId = trigger.genericEventId?.ToString();
+            switch (eventId)
+            {
+                case null:
+                    return false;
+                case "roomMedusa": // her room is part of a larger level, and native code looks her up in the same way
+                    return FindEntity<Medusa>(level, CutSceneIndex.Medusa, trigger) is { life: > 0 } medusa && !medusa.isReady();
+                // The Servants are no bosses of their own. Each scene brings in one more of them. She lets go of the arena when she
+                // has lost her first fight, and until then she is only out of reach before the end of that scene.
+                case "startAmazonSurvivalBossFight":
+                    return ServantStillWaits(FindEntity<AmazonSurvival>(level, CutSceneIndex.AmazonSurvival));
+                case "startAmazonTacticBossFight":
+                    return ServantStillWaits(FindEntity<AmazonTactic>(level, CutSceneIndex.AmazonTactic));
+                case "startAmazonBrutalBossFight":
+                    return ServantStillWaits(FindEntity<AmazonBrutal>(level, CutSceneIndex.AmazonBrutal));
+                default:
+                    // To a hero who knows the Tick Priest, Mama Tick only shows herself, without a scene. Such a world is saved
+                    // natively, and she gets ready at the first hit.
+                    return BossRoomGenericEventIds.Contains(eventId) && level.boss is { destroyed: false, life: > 0 } boss &&
+                        !boss.isReady() && (boss is not MamaTick || boss.hasAffect(Untouchable));
+            }
+        }
+
+        private static bool ServantStillWaits(AmazonBase? servant) =>
+            servant is { life: > 0, didTriggerDoor: false } && !servant.get_inBossFight() && servant.hasAffect(Untouchable);
+
+        private static T? FindEntity<T>(Level level, int clid, Entity? roomOf = null) where T : Entity
+        {
+            if (level.entitiesByClass?.get(clid) is not dc.hl.types.ArrayObj entities)
+                return null;
+            for (var i = 0; i < entities.length; i++)
+                if (entities.getDyn(i) is T { destroyed: false } entity && (roomOf == null || InSameRoom(level, roomOf, entity)))
+                    return entity;
+            return null;
+        }
+
+        private static bool InSameRoom(Level level, Entity one, Entity other) =>
+            level.map?.getRoomAt(one.cx, one.cy) is { } room &&
+            level.map.getRoomAt(other.cx, other.cy)?.HashlinkPointer == room.HashlinkPointer;
+
+        private bool _bossIntroAnnounced;
+        private string? _hostBossIntroLevel;
+        private long _hostBossIntroNoticeDue;
+        private const double HostBossIntroGraceSeconds = 4.0;
+        private const double HostBossIntroNoticeSeconds = 15.0;
+
+        /// <summary>
+        /// The host's boss does nothing and takes no damage until the host's own scene ends, and he may read as long as he
+        /// likes. A guest who has skipped the scene is told why he stands before a motionless boss.
+        /// </summary>
+        private void TrackHostBossIntro(bool localIntro)
+        {
+            if (_netRole == NetRole.Host)
+            {
+                if (localIntro == _bossIntroAnnounced)
+                    return;
+                _bossIntroAnnounced = localIntro;
+                SendHostScene(localIntro ? HostBossIntroEventId : HostBossIntroEndEventId);
+                return;
+            }
+
+            _bossIntroAnnounced = false;
+            if (_hostBossIntroLevel == null)
+                return;
+            if (_net is not { IsAlive: true })
+            {
+                _hostBossIntroLevel = null;
+                return;
+            }
+
+            var now = Stopwatch.GetTimestamp();
+            if (localIntro)
+                _hostBossIntroNoticeDue = now + (long)(Stopwatch.Frequency * HostBossIntroGraceSeconds);
+            if (now < _hostBossIntroNoticeDue || !string.Equals(levelId?.Trim(), _hostBossIntroLevel, StringComparison.OrdinalIgnoreCase))
+                return;
+            _hostBossIntroNoticeDue = now + (long)(Stopwatch.Frequency * HostBossIntroNoticeSeconds);
+            MultiplayerUI.PushSystemMessage(LobbySession.PairText(
+                "The host is still in the boss scene. The fight starts when it ends.",
+                "Хост ещё смотрит сцену с боссом. Бой начнётся, когда она закончится."), 6.0, 1.0);
+        }
+
+        private NetNode? _followToClockTower;
+
+        /// <summary>
+        /// In the run after the first Collector kill a glitch in the Prisoners' Quarters takes the host to the Clock Room.
+        /// It is no door, so no exit commit follows, and a guest leaves a level only by one. He takes the same way here: the
+        /// level load waits for the host's seed and graph as at every door.
+        /// </summary>
+        private void FollowHostToClockTower(NetNode net)
+        {
+            if (_followToClockTower == null)
+                return;
+            if (_followToClockTower != net || net.RestartPending ||
+                string.Equals(levelId?.Trim(), "TopClockTower", StringComparison.OrdinalIgnoreCase))
+            {
+                _followToClockTower = null;
+                return;
+            }
+
+            var game = dc.pr.Game.Class.ME;
+            var hero = me;
+            if (game == null || hero == null || hero.destroyed || hero._level is not { destroyed: false })
+                return;
+            var downed = IsLocalPlayerDowned();
+            // His own downed scene lasts until somebody revives him, and the host has left.
+            if (downed ? game.curCine is LevelTransition : hero.life <= 0 || GameHasAnyCinematic(game))
+                return;
+
+            _followToClockTower = null;
+            Logger.Information("[NetMod] Following the host's glitch to the Clock Room downed={Downed}", downed);
+            try
+            {
+                if (!downed)
+                {
+                    _ = new GotoClockTower(hero);
+                    return;
+                }
+                if (TwinCells.Difficulty.CoopDifficultyHooks.Session.RunMode == TwinCells.Difficulty.CoopDifficultyRules.Ordinary)
+                    ApplyLocalDownedExitPenaltyIfNeeded();
+            }
+            catch (Exception ex)
+            {
+                Logger.Warning(ex, "[NetMod] The glitch scene failed. Leaving without it");
+            }
+            // As at a door the downed player goes through: no scene of his own, only the level change.
+            DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization.QuiesceForLevelTransition();
+            PrepareRemoteKingsForLevelTransition("clock-tower");
+            _ = LevelTransition.Class.gotoNoLoading("TopClockTower".AsHaxeString());
+        }
+
+        /// <summary>
+        /// Only the host's world can end the run. The same step on a guest ends his copy alone, and he drops out of the session.
+        /// </summary>
+        internal bool RefuseGuestRunEnd()
+        {
+            if (!ShouldSuppressRemoteBossDeathCineConstruction())
+                return false;
+            if (_hostRunEndingNoticeTick == 0 ||
+                Stopwatch.GetElapsedTime(_hostRunEndingNoticeTick).TotalSeconds >= RunEndingNoticeSeconds)
+                MultiplayerUI.PushSystemMessage(LobbySession.PairText(
+                    "Only the host can end this run. Wait for the host.",
+                    "Завершить этот забег может только хост. Дождитесь его."), 6.0, 1.0);
+            return true;
+        }
+
+        private void Hook_Throne_onActivate(Hook_Throne.orig_onActivate orig, Throne self, Hero hero, bool longPress)
+        {
+            // Native code disables the throne first. The guest's ending never plays, so it would stay dead.
+            if (!RefuseGuestRunEnd())
+                orig(self, hero, longPress);
+        }
+
+        // Refused here and not at the drain: with five Boss Cells native code only says there that the drain is blocked.
+        // Nothing else uses the scene object. The hero's controls stay as they are, because his head is still out.
+        private void Hook__HomunculusFountainExit__constructor__(Hook__HomunculusFountainExit.orig___constructor__ orig, HomunculusFountainExit e)
+        {
+            if (RefuseGuestRunEnd())
+                return;
+            orig(e);
+            AnnounceHostScene(e);
+        }
+
+        private void Hook__LighthousePipeExit__constructor__(Hook__LighthousePipeExit.orig___constructor__ orig, LighthousePipeExit e)
+        {
+            if (RefuseGuestRunEnd())
+                return;
+            orig(e);
+            AnnounceHostScene(e);
+        }
+
+        /// <summary>
+        /// HiddenTrigger.trigger picks four scenes from the local save: the Time Keeper's kick-back (roomBerserk), the glitch that
+        /// takes the hero to her first (checkGlitchNeeded), the first or a later meeting with the Collector, and Mama Tick's
+        /// entrance. On a guest the host's story decides. Returns false when this PC starts nothing.
+        /// </summary>
+        private bool TriggerStoryScene(Hook_HiddenTrigger.orig_trigger orig, HiddenTrigger? self, Entity? dh, string? eventId)
+        {
+            if (dh is Hero && _netRole == NetRole.Client && _net != null && self != null &&
+                Servants.HoldServantIntro(_net, self, eventId, out _)) return false;
+            if (eventId is not ("roomBerserk" or "checkGlitchNeeded" or "roomCollectorBoss" or "roomMamaTick") ||
+                _netRole == NetRole.None || _net is not { IsAlive: true } || self is not { used: false })
+            {
+                orig(self!, dh!);
+                return true;
+            }
+
+            // The partner's avatar is in the hero team, so it fires the zone as well. Native code casts it to Hero for the
+            // glitch without asking (HiddenTrigger.hx:107). The other scenes ignore it.
+            if (dh is not Hero && eventId == "checkGlitchNeeded")
+                return false;
+            if (dh is not Hero || _netRole != NetRole.Client)
+            {
+                orig(self, dh!);
+                return true;
+            }
+            return TriggerWithHostStory(orig, self, dh, eventId);
+        }
+
+        // Apart from the check above, which runs every tick inside a zone: the closures below allocate.
+        private bool TriggerWithHostStory(Hook_HiddenTrigger.orig_trigger orig, HiddenTrigger self, Entity dh, string eventId)
+        {
+            var user = self._level?.game?.user;
+            switch (eventId)
+            {
+                case "checkGlitchNeeded": // FollowHostToClockTower goes when the host goes
+                    self.used = true;
+                    return false;
+                case "roomBerserk" when CoopAdvancedHardening.ReadHostStory().KickBackDue:
+                    self.used = true;
+                    RefuseGuestRunEnd();
+                    return false;
+                case "roomBerserk":
+                    RunWithHostCounter(user, "kickedBackByBerserk", true, () => orig(self, dh));
+                    return true;
+                case "roomCollectorBoss":
+                    RunWithHostCounter(user, "collectorMet", StoryOf(self._level).CollectorMet, () => orig(self, dh));
+                    return true;
+                default:
+                    RunWithHostTickPriest(user, StoryOf(self._level).TickPriestMet, () => orig(self, dh));
+                    return true;
+            }
+        }
+
+        // The Collector's room and his scene read the same counter: his NPC stands there only for the first meeting. The host's
+        // counter changes as soon as he meets him, so the guest keeps the value that his own room was built with.
+        private nint _storyLevel;
+        private CoopAdvancedHardening.HostStory _storyAtBuild;
+
+        private CoopAdvancedHardening.HostStory StoryOf(Level? level) =>
+            level != null && level.HashlinkPointer == _storyLevel ? _storyAtBuild : default;
+
+        // Runs in the constructor of the level. finalizeCreation places the boss.
+        private void Hook_Level_spawnEntitiesInAllRooms(Hook_Level.orig_spawnEntitiesInAllRooms orig, Level self,
+            dc.libs.Rand rng, dc.hl.types.ArrayObj rooms, LevelTransition transition)
+        {
+            if (ShouldSuppressRemoteBossDeathCineConstruction() && self.map?.id?.ToString() is "Observatory" or "SwampHeart")
+            {
+                _storyLevel = self.HashlinkPointer;
+                _storyAtBuild = CoopAdvancedHardening.ReadHostStory();
+            }
+            else if (self.HashlinkPointer == _storyLevel)
+                _storyLevel = 0; // a new level at an old address
+            RunWithHostCounter(self.game?.user, "collectorMet", StoryOf(self).CollectorMet, () => orig(self, rng, rooms, transition));
+        }
+
+        private void Hook_Level_finalizeCreation(Hook_Level.orig_finalizeCreation orig, Level self) =>
+            RunWithHostCounter(self.game?.user, "collectorMet", StoryOf(self).CollectorMet, () => orig(self));
+
+        /// <summary>Runs native code with the host's value of a story counter. The guest's own progress is his: it is put back.</summary>
+        private static void RunWithHostCounter(dc.User? user, string name, bool? host, Action native)
+        {
+            if (host is not { } value || user?.story?.counters is not { } counters ||
+                (CoopAdvancedHardening.ReadStoryCounter(counters, name) == 1) == value)
+            {
+                native();
+                return;
+            }
+
+            var key = name.AsHaxeString();
+            var own = counters.exists(key) ? (object?)counters.get(key) : null;
+            counters.set(key, value ? 1 : 0);
+            try
+            {
+                native();
+            }
+            finally
+            {
+                if (own != null) counters.set(key, own);
+                else counters.remove(key);
+            }
+        }
+
+        private static void RunWithHostTickPriest(dc.User? user, bool? host, Action native)
+        {
+            if (host is not { } value || user?.story is not { } story)
+            {
+                native();
+                return;
+            }
+
+            var priest = new NpcId.TickPriest();
+            var own = story.getNpcProgress(priest) ?? 0;
+            if ((own > 0) == value)
+            {
+                native();
+                return;
+            }
+
+            story.setNpcProgress(priest, value ? 1 : 0);
+            try
+            {
+                native();
+            }
+            finally
+            {
+                story.setNpcProgress(priest, own);
             }
         }
 
@@ -1129,6 +1808,7 @@ namespace DeadCellsMultiplayerMod
             }
 
             orig(e, tween);
+            AnnounceHostScene(e);
         }
 
         private void Hook__KillQueenCinem__constructor__(Hook__KillQueenCinem.orig___constructor__ orig, KillQueenCinem e)
@@ -1140,6 +1820,7 @@ namespace DeadCellsMultiplayerMod
             }
 
             orig(e);
+            AnnounceHostScene(e);
         }
 
         private void Hook__QueenDefeated__constructor__(Hook__QueenDefeated.orig___constructor__ orig, QueenDefeated e, Queen queen, HlAction dialogEnd)
@@ -1162,6 +1843,7 @@ namespace DeadCellsMultiplayerMod
             }
 
             orig(e);
+            AnnounceHostScene(e);
         }
 
         private void Hook__FakeKillDooku__constructor__(Hook__FakeKillDooku.orig___constructor__ orig, FakeKillDooku e, Hero manager, DookuManager instant, Ref<bool> instantRef)
@@ -1170,7 +1852,7 @@ namespace DeadCellsMultiplayerMod
             // on clients left them locked in phase 1 while the host moved on to DookuBeast — the
             // reported phase split — and the cross-form state that followed hard-crashed the game.
             // Every peer must run it natively; it is classified as an intro-type cine so the boss
-            // is quarantined from sync while it plays and the 30s watchdog guarantees release.
+            // is quarantined from sync while it plays and the stall watchdog guarantees release.
             orig(e, manager, instant, instantRef);
         }
 
@@ -1198,6 +1880,7 @@ namespace DeadCellsMultiplayerMod
             }
 
             orig(e, boss, lt);
+            AnnounceHostScene(e);
         }
 
         private void Hook__SmashCinem__constructor__(Hook__SmashCinem.orig___constructor__ orig, SmashCinem e, bool hasKingSkin, HlAction endCb)

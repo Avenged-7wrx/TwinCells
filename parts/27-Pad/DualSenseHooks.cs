@@ -223,6 +223,7 @@ internal static partial class DualSenseHooks
             case 50 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
                 HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.inter.Hook_Elevator), nameof(dc.en.inter.Hook_Elevator.fixedUpdate)), (dc.en.inter.Hook_Elevator.hook_fixedUpdate)AroundLiftTick);
                 DeadCellsMultiplayerMod.Interaction.InteractionSync.LocalLiftRequested = ClientLiftRequest;
+                DeadCellsMultiplayerMod.Interaction.InteractionSync.LocalLiftCancelled = ClientLiftCancel;
                 break;
             case 51 when (features & (PadFeedback.Triggers | PadFeedback.Motors)) == (PadFeedback.Triggers | PadFeedback.Motors):
                 HookHub.AddEvent(ModuleId.Pad, HookHub.Event(typeof(dc.en.inter.Hook_Elevator), nameof(dc.en.inter.Hook_Elevator.onArrival)), (dc.en.inter.Hook_Elevator.hook_onArrival)AroundLiftArrival);
@@ -600,6 +601,7 @@ internal static partial class DualSenseHooks
     internal static void ClearObservers()
     {
         DeadCellsMultiplayerMod.Interaction.InteractionSync.LocalLiftRequested = null;
+        DeadCellsMultiplayerMod.Interaction.InteractionSync.LocalLiftCancelled = null;
         TwinCells.Modes.SharedLoot.LootGateway.Observer = null;
         if (Interlocked.Exchange(ref s_partyObserved, 0) != 0) ForgetParty();
     }

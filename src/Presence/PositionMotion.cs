@@ -15,7 +15,7 @@ internal sealed class PositionProducer
     private bool _offered, _hasSent, _dirty, _force;
     private int _repeats;
     private long _due, _lastSent, _lastChange, _edgeAvailable, _lastIdleSlot;
-    private long _origin, _retryAt, _retryCreditAt;
+    private long _origin, _retryAt, _retryCreditAt, _turnUntil;
     internal long TimeSinceStart(long now) => now - _origin;
     private int _xSign, _ySign;
     private bool _moving, _pacedRepeats, _idleConfirmed, _retried;
@@ -30,7 +30,9 @@ internal sealed class PositionProducer
         bool immediate = !_offered || _force || pose.Level != _latest.Level;
         int dx = pose.X.CompareTo(_latest.X), dy = pose.Y.CompareTo(_latest.Y);
         bool changed = _offered && !immediate && (dx != 0 || dy != 0);
-        bool edge = false;
+        // A pure turn paces confirmations without changing the last translation or its signs.
+        bool edge = !immediate && dx == 0 && dy == 0 && pose.Dir != _latest.Dir;
+        if (edge) _pacedRepeats = true;
         if (changed)
         {
             // Quantized coordinates can repeat between video frames. One stationary frame
@@ -44,6 +46,7 @@ internal sealed class PositionProducer
         }
         if (immediate)
         {
+            _turnUntil = 0;
             _xSign = _ySign = 0;
             _moving = _pacedRepeats = _idleConfirmed = false;
             _lastChange = now;
@@ -55,6 +58,13 @@ internal sealed class PositionProducer
         _force = false;
         if (limited && !immediate)
         {
+            // Quantized feet can move a frame after facing changes. Preserve that first
+            // displacement even if the turn advanced the deadline across a cadence slot.
+            if (changed && now < _turnUntil)
+            {
+                _turnUntil = 0;
+                return true;
+            }
             // Spend one unused send slot on a newer pose during an outage. An
             // unchanged rejected pose needs no second format or writer probe here.
             if (_retryAt != 0 && !_retried && now >= _retryAt && now < _due &&
@@ -64,10 +74,14 @@ internal sealed class PositionProducer
                 _due = now + Period;
                 return true;
             }
-            if (now < _due && _dirty && edge && now >= _edgeAvailable)
+            // Finish charges every attempt. While ahead of cadence, leave further speculative
+            // turns to the ordinary slot so alternating turns and starts cannot outrun 30 Hz.
+            if (now < _due && _dirty && edge && now >= _edgeAvailable &&
+                (changed || _retryCreditAt <= _due))
             {
                 _edgeAvailable = _due + Period;
                 _due += Period;
+                if (!changed) _turnUntil = _due;
                 return true;
             }
             if (_dirty || (_pacedRepeats && _repeats > 0))
@@ -194,12 +208,17 @@ internal struct HorizontalMotionEdges
     }
 }
 
-internal sealed class PositionHistory
+internal sealed partial class PositionHistory
 {
     // Field ten stays readable by tune 1. Field eleven supplies the remaining bits.
     // -1 is absent. Values below -1 preserve a narrow stamp through an upgraded relay.
     internal const string Digits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_";
     private static readonly long Hz = Stopwatch.Frequency;
+    // Presence also compiles on its own. SwitchTable.Describe registers this inner name.
+    internal static readonly char Variant = Environment.GetEnvironmentVariable("TC_PLAYOUT_VARIANT") switch
+    {
+        "B" => 'B', "C" => 'C', _ => 'A'
+    };
     private static readonly double PredictionHorizon = .080 * Hz;
     private static readonly double ShortPrediction = .032 * Hz;
     private const double PredictionLimit = 2.76, PredictionKnee = 2.4;
@@ -244,14 +263,18 @@ internal sealed class PositionHistory
         return true;
     }
 
-    private readonly (long Time, double X, double Y, long Seq)[] _samples = new (long, double, double, long)[12];
+    private readonly (long Time, double X, double Y, long Seq, int Dir)[] _samples = new (long, double, double, long, int)[12];
     private int _head, _count;
+    internal int Count => _count;
     private long _stamp = -1, _arrival, _lastRead, _bucketStart, _motionInterval, _previousInterval;
     private double _floor, _jitter, _min, _max, _previousMin, _previousMax;
+    private readonly DelayWindow? _window = Variant == 'B' ? new() : null;
     private double _cursor, _drawX, _drawY;
     private bool _reading, _recovering, _lost;
     private bool _displayed, _cut, _pinChanged, _repayingGap;
     private long _displayTime, _revealStart, _transition;
+    // Newest receipt already on the sprite. A frame clock can stamp a draw before it.
+    private long _drawnArrival;
     private double _displayX, _displayY, _targetX, _targetY, _frameSeconds;
     private double _pinOffsetX, _pinOffsetY;
     private long _edgeStamp = -1;
@@ -260,11 +283,16 @@ internal sealed class PositionHistory
     private bool _edgeActive, _followingEdge, _rapidCorrection;
     internal long SoftTransition { get; private set; }
     internal bool Pinned { get; private set; }
-    internal void Reveal() => _cut = true;
+    internal void Reveal()
+    {
+        _cut = true;
+        if (_window != null) _window.Fast = false;
+    }
     internal void SetPin(bool pinned)
     {
         if (pinned == Pinned) return;
         Pinned = pinned;
+        if (_window != null) _window.Fast = false;
         if (pinned) _edgeActive = false;
         _pinChanged = true;
     }
@@ -272,17 +300,43 @@ internal sealed class PositionHistory
     internal long Left { get; private set; }
     internal long Right { get; private set; }
     internal double Weight { get; private set; }
+    // The existing placement adapter reads the result alongside Left/Right without
+    // changing the NetNode.Position signatures or evaluating the motion a second time.
+    private int _dir;
+    internal int Dir => _dir;
+    internal long CutRevision { get; private set; }
+    internal long? ArrivalBeforeClear { get; private set; }
+    // Receipt of the last sample that faced another way than its predecessor on this path.
+    // Later confirmations can drain in the same frame and must not date the turn.
+    internal long? TurnArrival { get; private set; }
+    internal long LatestSampleTime => _count == 0 ? 0 : _samples[_head].Time;
+    internal bool CursorReached(long now, long sample) =>
+        _count < 2 || Pinned || PreviewCursor(now) >= sample;
+    internal bool Stationary
+    {
+        get
+        {
+            if (_count < 2) return false;
+            var previous = _samples[(_head - 1 + _samples.Length) % _samples.Length];
+            return _samples[_head].X == previous.X && _samples[_head].Y == previous.Y;
+        }
+    }
 
     internal void Clear()
     {
+        ArrivalBeforeClear = _count == 0 ? null : _arrival;
+        TurnArrival = null;
+        ObserveSequence(0, 0, 0);
         Pinned = false;
         _pinChanged = false;
         _cut = true;
-        ResetSamples();
+        ResetSamples(cut: true);
     }
 
-    private void ResetSamples()
+    private void ResetSamples(bool cut)
     {
+        // LEVEL can already have cut the old history before the first POS of the new level.
+        if (cut && _count != 0) CutRevision++;
         _count = 0;
         _repayingGap = false;
         _edgeStamp = -1;
@@ -291,9 +345,11 @@ internal sealed class PositionHistory
         _stamp = -1;
         _reading = _recovering = _lost = false;
         _floor = _jitter = _min = _max = 0;
+        _window?.Reset();
         _previousMin = double.PositiveInfinity;
         _previousMax = double.NegativeInfinity;
         Left = Right = 0;
+        _dir = 0;
         Weight = 0;
     }
 
@@ -317,6 +373,7 @@ internal sealed class PositionHistory
         // explicitly witnessed X can advance the endpoint, including when a stop is lost.
         _edgeX = observedX ?? end.X;
         _edgeTime = onset;
+        _window?.Steer(speed);
         _edgeSpeed = speed;
         _edgeStamp = stamp;
         _edgeActive = !Pinned && (observedX.HasValue || speed == 0);
@@ -337,8 +394,16 @@ internal sealed class PositionHistory
         return Math.Abs(travel - expected) <= 3 + .25 * Math.Abs(expected);
     }
 
-    internal void Add(long arrival, double x, double y, long stamp, long seq)
+    // Full builds observe every retained endpoint, even equal-time replacements.
+    // Only Clear cuts the sequence stream. A clock reanchor can itself follow loss.
+    partial void ObserveSequence(long sequence, long arrival, long stamp);
+
+    internal void Add(long arrival, double x, double y, long stamp, long seq) =>
+        Add(arrival, x, y, stamp, seq, 1);
+
+    internal void Add(long arrival, double x, double y, long stamp, long seq, int dir)
     {
+        ObserveSequence(seq, arrival, stamp);
         long time = arrival;
         if (_count != 0)
         {
@@ -348,6 +413,7 @@ internal sealed class PositionHistory
             bool newerEdge = _edgeStamp > _stamp;
             long sinceEdge = stamp - Math.Max(_stamp, _edgeStamp);
             double edgeTravel = x - (newerEdge ? _edgeX : last.X);
+            if (_window != null && (dir != last.Dir || (x - last.X) * _edgeSpeed < 0)) _window.Fast = false;
             // When the stop and last POS share a stamp, the next POS can still
             // contain the final fraction of horizontal travel. A change in Y
             // already identifies a new trajectory on that first sample.
@@ -364,14 +430,19 @@ internal sealed class PositionHistory
                 _edgeX = x;
             }
             bool jump = Math.Abs(x - last.X) > SegmentJump || Math.Abs(y - last.Y) > SegmentJump;
-            if (jump || (_stamp < 0) != (stamp < 0) || elapsed > Hz / 4 || ms is < 0 or > 250)
+            bool restart = jump || (_stamp < 0) != (stamp < 0) || elapsed > Hz / 4 || ms is < 0 or > 250;
+            // A cut starts another path, so its first direction is not a turn. A clock
+            // restart keeps the path: only the older turns are gone.
+            if (dir != last.Dir && (!jump || Pinned)) TurnArrival = arrival;
+            else if (restart) TurnArrival = null;
+            if (restart)
             {
                 // A missing interval gives us no path across a large spatial discontinuity.
                 // A nearby clock reanchor still repays its residual on the visible sprite.
                 // While pinned the platform supplies the visible position. Its own
                 // displacement is checked at placement, even if the POS stream stalls.
                 _cut |= jump && !Pinned;
-                ResetSamples();
+                ResetSamples(cut: jump && !Pinned);
                 _repayingGap = _displayed && !_cut && !Pinned;
             }
             else
@@ -399,7 +470,7 @@ internal sealed class PositionHistory
                 }
                 if (time <= last.Time)
                 {
-                    _samples[_head] = (last.Time, x, y, seq);
+                    _samples[_head] = (last.Time, x, y, seq, dir);
                     _arrival = Math.Max(arrival, _arrival);
                     _stamp = stamp;
                     return;
@@ -408,15 +479,84 @@ internal sealed class PositionHistory
         }
         if (_count == 0)
         {
+            _window?.Start(arrival);
             _bucketStart = arrival;
             _previousMin = double.PositiveInfinity;
             _previousMax = double.NegativeInfinity;
         }
         _head = (_head + 1) % _samples.Length;
-        _samples[_head] = (time, x, y, seq);
+        _samples[_head] = (time, x, y, seq, dir);
         _count = Math.Min(_count + 1, stamp < 0 ? 4 : _samples.Length);
         _arrival = arrival;
         _stamp = stamp;
+    }
+
+    // Only B needs this storage. Keep the original offsets so that a changing path
+    // floor applies equally to old and new arrivals. Include zero excess delay in
+    // the population, otherwise an isolated spike on a quiet link is the whole p90.
+    private sealed class DelayWindow
+    {
+        private readonly (long Arrival, double Offset)[] _ring = new (long, double)[64];
+        private int _next, _count;
+        private double _releaseRate;
+        private int _heading;
+        internal bool Fast;
+
+        internal void Reset()
+        {
+            _count = _next = _heading = 0;
+            _releaseRate = 0;
+            Fast = false;
+        }
+
+        // A stop ends the run it belongs to and keeps the entry it earned. Only the
+        // opposite heading starts a new run, also when a stop came in between.
+        internal void Steer(int speed)
+        {
+            if (speed == 0) return;
+            if (Math.Sign(speed) == -_heading) Fast = false;
+            _heading = Math.Sign(speed);
+        }
+
+        internal void Start(long arrival)
+        {
+            _ring[0] = (arrival, 0);
+            _count = _next = 1;
+        }
+
+        internal double Track(long arrival, double offset, double floor, long elapsed, double jitter, bool late)
+        {
+            _ring[_next] = (arrival, offset);
+            _next = (_next + 1) % _ring.Length;
+            _count = Math.Min(_count + 1, _ring.Length);
+            // Nearest rank p90 is at most seventh from the top in 64 samples.
+            Span<double> top = stackalloc double[7];
+            int n = 0;
+            for (int i = 0; i < _count; i++)
+            {
+                var sample = _ring[i];
+                if (arrival - sample.Arrival >= Hz) continue;
+                int j = Math.Min(n++, top.Length);
+                while (j > 0 && top[j - 1] < sample.Offset)
+                {
+                    if (j < top.Length) top[j] = top[j - 1];
+                    j--;
+                }
+                if (j < top.Length) top[j] = sample.Offset;
+            }
+            double target = Math.Max(0, top[n / 10] - floor);
+            if (late && offset - floor > jitter)
+            {
+                _releaseRate = 0;
+                return Math.Max(target, offset - floor);
+            }
+            // Linear release in arrival time. A compressed batch cannot spend the
+            // same interval twice. Larger drops can steepen the current descent.
+            _releaseRate = Math.Max(_releaseRate, (jitter - target) / (.300 * Hz));
+            double next = Math.Max(target, jitter - elapsed * _releaseRate);
+            if (next == target) _releaseRate = 0;
+            return next;
+        }
     }
 
     private void TrackClock(long arrival, double offset, long elapsed)
@@ -432,39 +572,97 @@ internal sealed class PositionHistory
         }
         _min = Math.Min(_min, offset);
         _max = Math.Max(_max, offset);
+        double oldFloor = _floor;
         _floor = Math.Min(offset, Math.Max(Math.Min(_previousMin, _min), _floor + .0025 * elapsed));
+        if (_window != null)
+        {
+            // Check the previous draw and the unsaturated cursor at receipt. Its
+            // 32 ms prediction cap alone cannot reach a normal 33 ms POS interval.
+            double reserve = Math.Min(.150 * Hz, .040 * Hz + .72 * _jitter) - Math.Max(0, .0395 * Hz - _jitter);
+            bool late = _reading && (arrival - offset < _cursor || offset - _floor > reserve);
+            // A rising floor reduces the same excess immediately, without a second slew.
+            double prior = Math.Max(0, _jitter - Math.Max(0, _floor - oldFloor));
+            _jitter = _window.Track(arrival, offset, _floor, elapsed, prior, late);
+            return;
+        }
         _jitter = Math.Min(Math.Max(_previousMax, _max) - _floor,
             Math.Max(offset - _floor, _jitter - .04 * elapsed));
     }
 
-    internal bool Read(long now, out double x, out double y, Func<int,int,bool>? solid = null)
+    // A cinematic snapshot precedes placement. Project the same bounded cursor without
+    // advancing the reader, consuming a correction, or using the extra prediction tail.
+    private double CursorAt(long now, out double desired)
+    {
+        if (_stamp < 0) return desired = now - PositionProducer.Period;
+        var newest = _samples[_head];
+        double delay = Math.Clamp(.040 * Hz + .72 * _jitter, .040 * Hz, .150 * Hz);
+        double lead = Math.Max(0, .0395 * Hz - _jitter);
+        if (Variant == 'C') lead = Math.Max(0, lead - PositionProducer.Period);
+        desired = now - _floor - delay + lead;
+        if (!_reading) return Math.Min(desired, newest.Time);
+        double dt = Math.Max(0, now - _lastRead);
+        double horizon = Stationary ? double.PositiveInfinity : newest.Time + ShortPrediction;
+        return Math.Min(horizon, _cursor + Math.Clamp(desired - _cursor, .75 * dt, 2 * dt));
+    }
+
+    private double PreviewCursor(long now)
+    {
+        if (_pinChanged && !Pinned) return _samples[_head].Time;
+        now = Math.Max(now, _displayTime);
+        if (_reading && _lastRead == now) return _cursor;
+        return CursorAt(now, out _);
+    }
+
+    // Below 5 ms of jitter the cursor is close enough to the reader to play an edge at once.
+    // C keeps the cursor a send period further back on purpose, so there the edge waits for it.
+    // An untimed or lone sample has no such delay.
+    internal double AnimationThrough(long now) =>
+        _jitter < .005 * Hz && (Variant != 'C' || _stamp < 0 || _count < 2) ? double.PositiveInfinity :
+        _floor + PreviewCursor(now);
+
+    internal int PreviewDir(long now, int latest)
+    {
+        if (_count < 2 || Pinned) return latest;
+        if (_displayed && _displayTime == now) return Dir;
+        double target = PreviewCursor(now);
+        int index = _head;
+        for (int i = 1; i < _count && target < _samples[index].Time; i++)
+            index = (index - 1 + _samples.Length) % _samples.Length;
+        return FacingAt(index);
+    }
+
+    // At rest use the last turn at these feet. Stop at the first displacement, so the turn
+    // neither leads motion into the stop nor disappears when the next run sample arrives.
+    private int FacingAt(int index)
+    {
+        while (index != _head)
+        {
+            int next = (index + 1) % _samples.Length;
+            if (_samples[index].X != _samples[next].X || _samples[index].Y != _samples[next].Y) break;
+            index = next;
+        }
+        return _samples[index].Dir;
+    }
+
+    internal bool Read(long now, out double x, out double y, Func<int,int,bool>? solid = null) =>
+        Read(now, out x, out y, out _dir, solid);
+
+    internal bool Read(long now, out double x, out double y, out int dir, Func<int,int,bool>? solid = null)
     {
         x = y = 0;
+        dir = 0;
         if (_count == 0) return false;
         var newest = _samples[_head];
-        double target = now - PositionProducer.Period;
+        double target = CursorAt(now, out double desired);
         if (_stamp >= 0)
         {
-            double delay = Math.Clamp(.040 * Hz + .72 * _jitter, .040 * Hz, .150 * Hz);
-            // Spend part of the reserve on a short prediction only when transit is
-            // stable. Beyond the short prediction only corroborated motion may advance.
-            double lead = Math.Max(0, .0395 * Hz - _jitter);
-            double desired = now - _floor - delay + lead;
             double dt = Math.Max(0, now - _lastRead);
-            if (!_reading) _cursor = Math.Min(desired, newest.Time);
-            else
-            {
-                var previous = _samples[(_head - 1 + _samples.Length) % _samples.Length];
-                bool atRest = _count > 1 && newest.X == previous.X && newest.Y == previous.Y;
-                // Identical endpoints can advance in time with zero displacement.
-                double horizon = atRest ? double.PositiveInfinity : newest.Time + ShortPrediction;
-                _cursor = Math.Min(horizon, _cursor + Math.Clamp(desired - _cursor, .75 * dt, 2 * dt));
-            }
+            _cursor = target;
             // Extra dead reckoning must not consume interpolation time. A late batch can
             // still contain the part of its sender timeline we have only predicted.
             double sampleTime = _cursor == newest.Time + ShortPrediction
                 ? Math.Clamp(desired, _cursor, newest.Time + PredictionHorizon) : _cursor;
-            Evaluate(sampleTime, out x, out y, solid);
+            Evaluate(sampleTime, out x, out y, out dir, solid);
             if (_recovering && _count > 1)
             {
                 var previous = _samples[(_head - 1 + _samples.Length) % _samples.Length];
@@ -507,7 +705,7 @@ internal sealed class PositionHistory
             _drawY = y;
             return true;
         }
-        Evaluate(target, out x, out y, null);
+        Evaluate(target, out x, out y, out dir, null);
         return true;
     }
 
@@ -515,11 +713,17 @@ internal sealed class PositionHistory
     // carries unpaid displacement across a reanchor, including a long receive gap.
     internal void Present(long now, bool interpolate, double rawX, double rawY, double offset,
         Func<int,int,bool>? solid, out double x, out double y, out double opacity, bool owned = false,
+        bool waitingForView = false) =>
+        Present(now, interpolate, rawX, rawY, offset, solid, out x, out y, out opacity, out _dir, owned, waitingForView);
+
+    internal void Present(long now, bool interpolate, double rawX, double rawY, double offset,
+        Func<int,int,bool>? solid, out double x, out double y, out double opacity, out int dir, bool owned = false,
         bool waitingForView = false)
     {
         now = Math.Max(now, _displayTime);
         x = rawX;
         y = rawY;
+        dir = _count == 0 ? 0 : _samples[_head].Dir;
         // The ordinary pass runs before the lift postfix. Keep the last confirmed lift
         // pivot until the postfix supplies the new one or releases the pin.
         if (waitingForView || (Pinned && !owned))
@@ -538,25 +742,26 @@ internal sealed class PositionHistory
             _lastRead = now;
             _reading = true;
             _recovering = _lost = false;
-            Evaluate(_cursor, out _drawX, out _drawY, null);
+            Evaluate(_cursor, out _drawX, out _drawY, out dir, null);
             if (interpolate)
             {
                 x = _drawX;
                 y = _drawY + offset;
             }
         }
-        else if (interpolate && Read(now, out var sampleX, out var sampleY, solid))
+        else if (interpolate && Read(now, out var sampleX, out var sampleY, out dir, solid))
         {
             x = sampleX;
             y = sampleY + offset;
         }
         else if (Pinned && owned && _count > 0 && rawX == _samples[_head].X &&
-            Read(now, out double riderX, out _, solid))
+            Read(now, out double riderX, out _, out dir, solid))
         {
             // The lift owns height. The rider still walks across the platform between POS.
             x = riderX;
         }
         _followingEdge = false;
+        if (_window != null && !_edgeActive) _window.Fast = false;
         if (interpolate && !Pinned && _edgeActive)
         {
             var end = _samples[_head];
@@ -565,7 +770,10 @@ internal sealed class PositionHistory
             double time = now - _floor - .012 * Hz - _jitter;
             if (time - Math.Max(end.Time, _edgeTime) > .090 * Hz)
                 _edgeSpeed = 0;
-            if (_jitter < .012 * Hz)
+            bool follow = _jitter < .012 * Hz;
+            if (_window != null)
+                follow = _window.Fast = _window.Fast ? _jitter <= .014 * Hz : _jitter < .010 * Hz;
+            if (follow)
             {
                 x = EdgeX(time);
                 if (solid != null)
@@ -589,6 +797,22 @@ internal sealed class PositionHistory
                 double limit = end.Time >= _edgeTime ? end.X : _edgeX;
                 if (_edgeSpeed > 0) x = Math.Min(x, limit);
                 else if (_edgeSpeed < 0) x = Math.Max(x, limit);
+            }
+        }
+        else if (Variant == 'C' && interpolate && !Pinned && _count >= 2 && _stamp >= 0 &&
+            _jitter < .005 * Hz && _motionInterval > 0 && _motionInterval <= 1.25 * PositionProducer.Period)
+        {
+            // A clean dash can cross a whole cell per POS with no fast-X cue.
+            // Keep the delayed cursor, but preview enough of the witnessed segment
+            // to leave a cell of headroom (including 2 px for stamp rounding).
+            var end = _samples[_head];
+            var mid = _samples[(_head - 1 + _samples.Length) % _samples.Length];
+            double travel = end.X - mid.X;
+            if (end.Y == mid.Y && Math.Abs(travel) >= 24 && (end.X - x) * travel > 0)
+            {
+                double age = Math.Max(0, now - _arrival);
+                double lag = Math.Max(0, 22 - Math.Abs(travel) * age / _motionInterval);
+                x = end.X - Math.CopySign(Math.Min(lag, Math.Abs(end.X - x)), travel);
             }
         }
         double changeX = x - _targetX, changeY = y - _targetY;
@@ -655,9 +879,12 @@ internal sealed class PositionHistory
                     x = end.X;
                     y = end.Y + offset;
                     long stamp = _stamp;
-                    ResetSamples();
-                    Add(_arrival, end.X, end.Y, stamp, end.Seq);
+                    // This lands on an accepted sample. Release held animation at the
+                    // endpoint instead of invalidating the actor's motion segment.
+                    ResetSamples(cut: false);
+                    Add(_arrival, end.X, end.Y, stamp, end.Seq, end.Dir);
                     Left = end.Seq;
+                    dir = end.Dir;
                 }
                 _targetX = x;
                 _targetY = y;
@@ -671,6 +898,7 @@ internal sealed class PositionHistory
             }
         }
         _displayTime = now;
+        _drawnArrival = _arrival;
         if (x == _targetX && y == _targetY) _repayingGap = false;
         _displayX = x;
         _displayY = y;
@@ -685,6 +913,9 @@ internal sealed class PositionHistory
         var mid = _samples[(_head - 1 + _samples.Length) % _samples.Length];
         bool horizontal = _count >= 2 && end.X != mid.X && end.Y == mid.Y;
         bool vertical = _count >= 2 && end.Y != mid.Y && end.X == mid.X;
+        // The Boot stamp can precede a pose drained and drawn in the same frame. That
+        // pose is new for one draw only. On the live clock this is the last draw time.
+        long lastDraw = Math.Max(_displayTime, _drawnArrival);
         // Follow an observed turn immediately. A prediction returning to a fixed
         // coordinate must not reverse the repayment on that axis.
         if (!releasing && dx * changeX + dy * changeY < 0)
@@ -713,7 +944,7 @@ internal sealed class PositionHistory
                     double along = (dx * sx + dy * sy) / distance;
                     double shown = ((_displayX - mid.X) * sx + (_displayY - mid.Y - offset) * sy) / distance;
                     double remainingPreview = Math.Min(16, .5 * distance + 2) - Math.Max(0, shown);
-                    double step = _arrival > _displayTime ? 6 : 12;
+                    double step = _arrival > lastDraw ? 6 : 12;
                     double allowance = Math.Min(step - speed * correctionTime, 640 * elapsed);
                     double scale = Math.Max(0, Math.Min(along, Math.Min(remainingPreview, allowance))) / distance;
                     scale = Math.Min(scale, Math.Max(recent, PositionProducer.Rate * elapsed));
@@ -745,9 +976,9 @@ internal sealed class PositionHistory
                         double shown = horizontal ? _displayX - mid.X : _displayY - mid.Y - offset;
                         double accepted = Math.Max(0, (last - shown) * Math.Sign(last));
                         long interval = _motionInterval > 0 ? _motionInterval : end.Time - mid.Time;
-                        double age = Math.Max(0, (_displayTime - _arrival + interval) / (double)Hz);
+                        double age = Math.Max(0, (lastDraw - _arrival + interval) / (double)Hz);
                         double ahead = Math.Max(0, shown * Math.Sign(last) - ordinary * age / elapsed);
-                        double step = _arrival > _displayTime ? 8 : 12;
+                        double step = _arrival > lastDraw ? 8 : 12;
                         double extra = Math.Max(0, Math.Min(24 - ahead, step) - speed * correctionTime);
                         double credit = Math.Min(accepted, Math.Min(travel, ordinary + extra));
                         double available = Math.Max(Math.Abs(horizontal ? baseX : baseY), credit);
@@ -793,7 +1024,7 @@ internal sealed class PositionHistory
                 // Clip speculative travel, but land at the accepted feet if their repayment is blocked.
                 bool blockedDebt = (endX - clearX) * (end.X - clearX) > 0 ||
                     (endY - clearY) * (end.Y + offset - clearY) > 0;
-                if (!releasing && blockedDebt && (_repayingGap || _displayTime - _arrival > PredictionHorizon ||
+                if (!releasing && blockedDebt && (_repayingGap || lastDraw - _arrival > PredictionHorizon ||
                     (_count >= 2 && end.X == mid.X && end.Y == mid.Y))) return true;
                 if (!releasing && remaining > SmallError * SmallError &&
                     BeyondSolid(fromX, fromY, end.X, end.Y + offset, solid)) return true;
@@ -869,7 +1100,7 @@ internal sealed class PositionHistory
         y *= scale;
     }
 
-    private void Evaluate(double target, out double x, out double y, Func<int,int,bool>? solid)
+    private void Evaluate(double target, out double x, out double y, out int dir, Func<int,int,bool>? solid)
     {
         var right = _samples[_head];
         if (_stamp >= 0 && target > right.Time && _count > 1)
@@ -967,17 +1198,21 @@ internal sealed class PositionHistory
             y = right.Y + forecastY;
             if (solid != null) ClipPrediction(right.X, right.Y, ref x, ref y, solid);
             Left = right.Seq;
+            dir = right.Dir;
             Right = 0;
             Weight = 0;
             return;
         }
+        int index = _head;
         for (int offset = 1; offset < _count && target < right.Time; offset++)
         {
-            var left = _samples[(_head - offset + _samples.Length) % _samples.Length];
+            index = (_head - offset + _samples.Length) % _samples.Length;
+            var left = _samples[index];
             if (target > left.Time)
             {
                 Weight = (target - left.Time) / (right.Time - left.Time);
                 Left = left.Seq;
+                dir = FacingAt(index);
                 Right = right.Seq;
                 x = left.X + (right.X - left.X) * Weight;
                 y = left.Y + (right.Y - left.Y) * Weight;
@@ -986,6 +1221,7 @@ internal sealed class PositionHistory
             right = left;
         }
         Left = right.Seq;
+        dir = FacingAt(index);
         Right = 0;
         Weight = 0;
         (x, y) = (right.X, right.Y);

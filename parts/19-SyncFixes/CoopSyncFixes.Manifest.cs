@@ -10,6 +10,7 @@ using HarmonyLib;
 using Newtonsoft.Json;
 using Serilog;
 using TwinCells.Platform;using MS=DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization;
+using BossSyncHelpers=DeadCellsMultiplayerMod.Mobs.Bosses.BossSyncHelpers;
 public sealed partial class CoopSyncFixes
 {
     private sealed class MobBirth
@@ -20,6 +21,8 @@ public sealed partial class CoopSyncFixes
         [JsonProperty(DefaultValueHandling=DefaultValueHandling.Ignore)] public double HurtParent;
         [JsonProperty(DefaultValueHandling=DefaultValueHandling.Ignore)] public NetNode.BossPartActivation? Activation;
         [JsonProperty(DefaultValueHandling=DefaultValueHandling.Ignore)] public char StoryReward;
+        // RoomMob.Nth: which one of its kind was built at X, Y. Nearly always the first, so the line leaves that out.
+        [System.ComponentModel.DefaultValue(1)] [JsonProperty(DefaultValueHandling=DefaultValueHandling.IgnoreAndPopulate)] public int Nth=1;
         public int Id,BirthId;public string Type;public double X,Y;public bool Bootstrap,Dead;
         public double CurrentX,CurrentY;public int Dir,Life,MaxLife;public string State;
     }
@@ -31,10 +34,19 @@ public sealed partial class CoopSyncFixes
         public int V=2,Generation,HighWatermark;public string Level;public double Seed,Frame;public long Epoch,Revision;
         public List<MobBirth> Entries=new();
 
-        // Only active host manifests use this index, under Gate. Entries are append-only,
-        // including retained deaths. Keep the first match as in the original ordered walk.
+        // A guest receives a fresh object even when a replacement reuses the revision.
+        // Publish its complete index only after validation. Host entries remain append-only
+        // under Gate, including retained deaths, with the first match winning as before.
         [JsonIgnore] private Dictionary<int,MobBirth> byId;
         [JsonIgnore] private int indexed;
+        internal void SetSnapshotIndex(Dictionary<int,MobBirth> index)
+        {
+            byId=index;
+            indexed=Entries.Count;
+        }
+        // Locally constructed manifests can lack a validation pass. Use the same
+        // first-match index builder for those as for the host's ordered entries.
+        internal MobBirth FindSnapshotBirth(int id)=>byId==null ? FindHostBirth(id) : byId.GetValueOrDefault(id);
         internal MobBirth FindHostBirth(int id)
         {
             byId??=new Dictionary<int,MobBirth>(Entries.Count);
@@ -50,6 +62,7 @@ public sealed partial class CoopSyncFixes
     private sealed class HostManifestStore
     {
         public string RunKey;public MobManifest Active;public MapHistory Current;
+        public readonly HashSet<int> BossParts=new();
         public readonly Dictionary<IntPtr,MapHistory> Maps=new();
     }
     private static readonly ConditionalWeakTable<NetNode,HostManifestStore> HostManifests=new();
@@ -83,8 +96,10 @@ public sealed partial class CoopSyncFixes
                 var history=GetMapHistory(store,level.map);
                 var previous=history.Manifest;
                 store.Active=new MobManifest {Level=level.map.id.ToString(),Seed=level.map.seed,Epoch=epoch,Generation=(int)Field("s_levelIdentityToken")};
+                store.BossParts.Clear();
                 store.Current=history;
                 foreach(DictionaryEntry pair in (IDictionary)Field("MobToId"))CaptureBirth(store.Active,pair.Key as Mob,(int)pair.Value,true,history);
+                if(previous==null)AddUnseenDeaths(store.Active,level.map);
                 if(!Disabled("HISTORY") && previous!=null)
                     foreach(var birth in previous.Entries)if(birth.Dead)
                     {
@@ -114,8 +129,9 @@ public sealed partial class CoopSyncFixes
         NativeBirth prior=null;
         if(!Disabled("HISTORY") && history!=null && history.Births.TryGetValue(mob.HashlinkPointer,out var found) &&
             found.Native!=null && !found.Native.destroyed && found.Uid==mob.__uid && found.Native.HashlinkPointer==mob.HashlinkPointer && !found.Birth.Dead && found.Birth.Type==type)prior=found;
-        var birth=new MobBirth {Spawn=prior?.Birth.Spawn ?? MS.PublishedSpawn(mob),Id=id,BirthId=prior?.Birth.BirthId ?? id,Type=type,X=prior?.Birth.X ?? (double)Invoke("GetWorldX",mob),
-            Y=prior?.Birth.Y ?? (double)Invoke("GetWorldY",mob),Bootstrap=prior?.Birth.Bootstrap ?? bootstrap};
+        var (homeX,homeY,nth)=prior==null?RoomHome(mob):(prior.Birth.X,prior.Birth.Y,prior.Birth.Nth);
+        var birth=new MobBirth {Spawn=prior?.Birth.Spawn ?? MS.PublishedSpawn(mob),Id=id,BirthId=prior?.Birth.BirthId ?? id,Type=type,X=homeX,
+            Y=homeY,Nth=nth,Bootstrap=prior?.Birth.Bootstrap ?? bootstrap};
         if(mob is dc.en.mob.AmazonBase servant)birth.BossOwner=MS.BossPartRoster.ServantMarker(servant);
         manifest.Entries.Add(birth);manifest.Revision++;
         if(history!=null)history.Births[mob.HashlinkPointer]=new NativeBirth {Native=mob,Birth=birth,Uid=mob.__uid};
@@ -150,6 +166,37 @@ public sealed partial class CoopSyncFixes
     }
     private static void ObserveSentDeath(NetNode __instance,int mobIndex,int generation)=>RememberManifestDeath(__instance,mobIndex,generation);
     private static void ObserveRecordedDeath(int syncId,int generation)=>RememberManifestDeath(ModEntry._net,syncId,generation);
+    // Called under Gate. The enemy has no row any more, but a guest who is on his way here has asked for a snapshot in which it lives. His next
+    // request gets a new one.
+    private static void ObserveDeparture()
+    {
+        if(ModEntry._net is {IsHost:true} net && HostManifests.TryGetValue(net,out var store) && store.Active is {} active)active.Revision++;
+    }
+    // Called under Gate, on the host. True: his enemy has left the world without a death, so no MOBDIE has told the guest. One that lives can be without an
+    // id for a moment.
+    private static bool HasLeftWorld(NetNode net,int id)
+    {
+        if(!HostManifests.TryGetValue(net,out var store) || store.Active?.FindHostBirth(id) is not {Dead:false} birth ||
+            MS.IsEncounterPart(birth.Type) || BossSyncHelpers.IsBossTypeSignature(birth.Type))return false;
+        foreach(var born in store.Current.Births.Values)
+            if(ReferenceEquals(born.Birth,birth))
+                try{return born.Native.destroyed || born.Native.__uid!=born.Uid;}
+                catch{return true;} // a released proxy
+        return true; // a later enemy has its place in memory
+    }
+    // Called under Gate. A part can gain or lose its owner without a birth
+    // or death. Recheck only previously observed parts, never the full roster.
+    private static bool SnapshotOwnersReady(HostManifestStore store)
+    {
+        foreach(int id in store.BossParts)
+        {
+            if(store.Active.FindHostBirth(id) is not {Dead:false} ||
+                !CsfMobs.IdToMob.TryGetValue(id,out var mob) || mob==null || mob.destroyed ||
+                !CsfMobs.MobToId.TryGetValue(mob,out var reverse) || reverse!=id)continue;
+            if(MS.BossPartRoster.IsPart(mob) && MS.BossPartRoster.Describe(default,mob).BossOwner==0)return false;
+        }
+        return true;
+    }
     private static string? BuildManifestSnapshot(NetNode net,long epoch,out long revision)
     {
         revision=0;
@@ -169,12 +216,13 @@ public sealed partial class CoopSyncFixes
                     if(observed.Flags!=0)birth.Spawn=observed;
                     if(MS.BossPartRoster.IsPart(mob))
                     {
+                        store.BossParts.Add(birth.Id);
                         var row=MS.BossPartRoster.Describe(default,mob);
                         if(row.BossOwner==0)return null;
                         birth.BossOwner=row.BossOwner;birth.BossSlot=row.BossSlot;birth.HurtParent=row.HurtParent;birth.Activation=row.Activation;
                     }
                 }
-                var item=new MobBirth {Spawn=birth.Spawn,BossSlot=birth.BossSlot,BossOwner=birth.BossOwner,HurtParent=birth.HurtParent,Activation=birth.Activation,StoryReward=birth.StoryReward,Id=birth.Id,BirthId=birth.BirthId,Type=birth.Type,X=birth.X,Y=birth.Y,Dead=birth.Dead,Bootstrap=birth.Bootstrap,
+                var item=new MobBirth {Spawn=birth.Spawn,BossSlot=birth.BossSlot,BossOwner=birth.BossOwner,HurtParent=birth.HurtParent,Activation=birth.Activation,StoryReward=birth.StoryReward,Id=birth.Id,BirthId=birth.BirthId,Type=birth.Type,X=birth.X,Y=birth.Y,Nth=birth.Nth,Dead=birth.Dead,Bootstrap=birth.Bootstrap,
                     CurrentX=birth.X,CurrentY=birth.Y,Life=0,MaxLife=1,Dir=1,State=""};
                 if(!birth.Dead)
                 {
@@ -191,18 +239,25 @@ public sealed partial class CoopSyncFixes
         if(manifest==null || manifest.V!=2 || manifest.Level!=header.Level || manifest.Epoch!=header.Epoch || manifest.Generation!=header.Generation ||
             manifest.Revision!=header.MobRevision || BitConverter.DoubleToInt64Bits(manifest.Seed)!=BitConverter.DoubleToInt64Bits(header.Seed) ||
             !double.IsFinite(manifest.Frame) || manifest.Entries==null || manifest.Entries.Count>8192)throw new InvalidOperationException("Invalid mob snapshot identity");
-        var seen=new HashSet<int>();var births=new HashSet<int>();
+        var byId=new Dictionary<int,MobBirth>(manifest.Entries.Count);var births=new HashSet<int>();
         foreach(var item in manifest.Entries)
-            if(item.Id<=0 || item.Id>manifest.HighWatermark || item.BirthId<=0 || !seen.Add(item.Id) || !births.Add(item.BirthId) || string.IsNullOrEmpty(item.Type) || item.Type.Length>512 ||
+            if(item.Id<=0 || item.Id>manifest.HighWatermark || item.BirthId<=0 || !byId.TryAdd(item.Id,item) || !births.Add(item.BirthId) || string.IsNullOrEmpty(item.Type) || item.Type.Length>512 ||
                 !double.IsFinite(item.X) || !double.IsFinite(item.Y) || !double.IsFinite(item.CurrentX) || !double.IsFinite(item.CurrentY) ||
                 item.MaxLife<0 || item.Life<0 || (!item.Dead && MS.IsEncounterPart(item.Type) &&
                 (manifest.MobSyncDisabled.HasValue || item.BossOwner!=0 || item.BossSlot!=0 || item.HurtParent!=0 || item.Activation!=null) &&
                 (!MS.BossPartRoster.Valid(item.Type,item.BossOwner,item.BossSlot,item.HurtParent) || item.Activation is { Valid:false })))throw new InvalidOperationException("Invalid mob snapshot entry");
+        manifest.SetSnapshotIndex(byId);
     }
     private static bool WaitForManifestBindings(NetNode net)
     {
+        // Boot reuses this link's last decision. Only the late pass observes
+        // the cinematic, advances activation or creates a pending world.
+        if(net!=null)net.ManifestConsumeHeld=true;
         if(!Disabled("ACTIVATION") && net!=null && !net.IsHost && HoldConsumeForCinematic())return false;
-        EnsureClientActivation(net);return WireConsumeReady(net) && (!PendingWorld(net,out var state) || (!state.ActivationOnly && state.ManifestApplied));
+        EnsureClientActivation(net);
+        var ready=WireConsumeReady(net) && (!PendingWorld(net,out var state) || (!state.ActivationOnly && state.ManifestApplied));
+        if(net!=null)net.ManifestConsumeHeld=!ready;
+        return ready;
     }
     // Alpha2 U2 (PLAN-ALPHA2.md issues 12 and 10 step 1). Alpha1 skipped the client's whole incoming consume (host mob
     // states, moves, attacks, deaths, hits and the base mod's boss death watchdog) while ANY cinematic ran, so every dialog,
@@ -385,6 +440,7 @@ public sealed partial class CoopSyncFixes
         var states=batch.States;var dies=batch.Deaths;var reserved=batch.Reserved;
         var placements=batch.Placements;var servantSlots=batch.ServantSlots;
         int boundCount=0,deadCount=0,spatial=0,replicas=0,known=0;
+        List<RoomRow> killedAlone;List<Mob> ghosts,corpses=null;
         lock(Gate)
         {
             MS.SelectStoryRewardRun(net,state.Header?.HostRunNonce);
@@ -392,13 +448,15 @@ public sealed partial class CoopSyncFixes
             MS.BeginBirthBatchLocked();
             var forward=CsfMobs.IdToMob;var reverse=CsfMobs.MobToId;
             var history=CurrentClientBirthMap();
+            killedAlone=CarryRoom(net,manifest,history);
             foreach(var item in manifest.Entries)
             {
                 if(item.Spawn.Known)known++;
                 bool part=MS.IsEncounterPart(item.Type);
                 if(!part)
                 {
-                    MS.IndexPublishedSpawnLocked(item.Id,item.Type,item.Spawn);
+                    // The guest's own mimic can stand where the host's one, which he could never see, has died.
+                    if(!item.Dead || !MS.IsUnshown(item.Type,item.Spawn))MS.IndexPublishedSpawnLocked(item.Id,item.Type,item.Spawn);
                     // Count the host's colliding rows before consuming any of them.
                     // The guest may already have lost the entire origin index.
                     if(item.Spawn.Flags==32)
@@ -461,7 +519,13 @@ public sealed partial class CoopSyncFixes
                 if(mob==null && !item.Dead && !owned)
                 {
                     if(!MS.TryCreateOrDeferPublishedReplicaLocked(net,entry,item.CurrentX,item.CurrentY,out mob))
-                        throw new InvalidOperationException("Cannot create live snapshot replica "+item.Type);
+                    {
+                        if(BossSyncHelpers.IsBossTypeSignature(item.Type))throw new InvalidOperationException("Cannot create live snapshot replica "+item.Type);
+                        // The mod cannot build this class from a row: a crow, the mimic of a shop. The registry line of such an
+                        // enemy brings none either. Nothing about it may be stored here, neither a state nor a birth.
+                        MS.BindDecision(item.Id,item.Type,"no-native-or-replica");
+                        continue;
+                    }
                     if(mob!=null)replicas++;
                 }
                 if(mob!=null)
@@ -482,6 +546,9 @@ public sealed partial class CoopSyncFixes
                             ledger.GetType().GetMethod("MarkDead").Invoke(ledger,new object[] {manifest.Generation,item.Id});
                         }
                     }
+                    // It died before this player came, and it sleeps here. Its death would wait until he walks up to it, and it
+                    // would stand there without HP until then. An elite and a reward of the story have a death of their own to play.
+                    else if(item.StoryReward=='\0' && DeadCellsMultiplayerMod.Mobs.MobsSynchronization.CombatRules.Ordinary(mob) && CsfMobCalls.MobCulledLocally(mob))(corpses??=new()).Add(mob);
                     else dies.Add(new NetNode.MobDie(1,item.Id,item.X,item.Y,manifest.Generation,item.Type));
                 }
                 else
@@ -493,6 +560,7 @@ public sealed partial class CoopSyncFixes
                 }
             }
             MS.BossPartRoster.OwnerBindingsReady();
+            ghosts=LeftoversOfRoom(manifest);
             // Finish every birth-coordinate match before moving any candidate. Off-screen
             // interpolation is intentionally gated by vanilla culling, so a fresh join must
             // also initialize physical coordinates from the authoritative snapshot.
@@ -501,6 +569,9 @@ public sealed partial class CoopSyncFixes
                 if(!Disabled("CULLED"))PlaceSleepingReplica(placement.Mob,placement.X,placement.Y);
             }
         }
+        if(killedAlone!=null)SendRoomRows(net,null,CsfMobLive.CurrentLevel(),'+',killedAlone);
+        if(ghosts!=null)foreach(var ghost in ghosts)MS.TakeAway(ghost,loot:false);
+        if(corpses!=null)foreach(var corpse in corpses)MS.TakeAway(corpse,loot:true);
         SnapshotApplyDepth++;
         try
         {

@@ -4,7 +4,10 @@ using System.Diagnostics;
 using dc.en;
 using dc.libs.heaps.slib;
 using dc.hxsl;
+using DeadCellsMultiplayerMod.Mobs.Bosses;
 using ModCore.Utilities;
+using TwinCells.Diagnostics;
+using TwinCells.Platform;
 
 namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 {
@@ -31,6 +34,124 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             private const double SettleThreshold = 0.25;
             private const double Epsilon = 1e-9;
             internal static Func<long> Clock = Stopwatch.GetTimestamp;
+
+            private static class SnapCounters
+            {
+                internal static readonly PerfCounters.Counter Hit = new("hit");
+                internal static readonly PerfCounters.Counter Attack = new("attack");
+                internal static readonly PerfCounters.Counter Anim = new("anim");
+                internal static readonly PerfCounters.Counter Other = new("other");
+                // Replicas that had to be lifted above the ground again, because they had fallen through it. A warp is none of these.
+                internal static readonly PerfCounters.Counter Floor = new("floor");
+                // Replicas that stood a floor above the host's enemy and were put beside it.
+                internal static readonly PerfCounters.Counter Down = new("down");
+                // Calls for a replica that the game has brought under a second wrapper (KnownReplica).
+                internal static readonly PerfCounters.Counter Rewrapped = new("rewrapped");
+                internal static void Register() => PerfCounters.Register("SNAP", Hit, Attack, Anim, Other, Floor, Down, Rewrapped);
+            }
+
+            static ClientMobDraw() => SnapCounters.Register();
+
+            // Keep event history with the admitted (session, generation, id) binding.
+            // A material cut can happen every step and must not rearm the same episode.
+            private long lastHit = -1, lastAttack = -1, lastAnim = -1;
+            private int hostLife;
+            private double attackFrame = double.NaN;
+            private string? animation;
+            private bool overSnap;
+            private double hostX, hostY;
+            private bool horizontalSnap;
+
+            internal static double GroundStepLimit(double error, double velocityPx, bool impulse, bool action)
+            {
+                if (impulse) return ClientGroundedLargeDriftCorrectionPxPerFrame;
+                return Math.Clamp(ClientGroundedBaseCorrectionPxPerFrame +
+                    MobConvergence.SpeedWeight / MobConvergence.SpeedScale * Math.Abs(velocityPx) + MobConvergence.ErrorWeight * Math.Abs(error),
+                    ClientGroundedBaseCorrectionPxPerFrame,
+                    action ? ClientGroundedLargeDriftCorrectionPxPerFrame : MobConvergence.GroundLimitPx);
+            }
+
+            // ClientReceive tests the farther of the live and previous target positions.
+            // Require both distances to be below the teleport backstop.
+            private static bool BelowBackstop(double dx, double dy) =>
+                dx * dx + dy * dy < ClientTeleportUnlabelledMagnitudeSnapDistancePx * ClientTeleportUnlabelledMagnitudeSnapDistancePx;
+
+            internal bool CanSoftenSnap(double x, double y)
+            {
+                if (!horizontalSnap || Math.Abs(hostY - y) > ClientGroundedMaxVerticalMismatchPx ||
+                    !BelowBackstop(hostX - x, hostY - y)) return false;
+
+                // Count this fixed step and those strictly before expiry. A fresh MOVE
+                // can reflag the live gap at >= 96 px even if the host hasn't moved.
+                const double FixedStepsPerSecond = 30;
+                long remaining = Stopwatch.Frequency * MobConvergence.ImpulseMs / 1000 - (Clock() - lastHit);
+                double steps = Math.Ceiling(remaining * FixedStepsPerSecond / Stopwatch.Frequency);
+                return steps > 0 && Math.Abs(hostX - x) < ClientTeleportHorizontalSnapDistancePx +
+                    steps * ClientGroundedLargeDriftCorrectionPxPerFrame;
+            }
+
+            internal void ObserveHealth(int life)
+            {
+                // On 112, a newer STATE can supersede HIT in the same drain. Track
+                // accepted host loss once, independently of the guest's HP floor.
+                if (life <= 0)
+                {
+                    lastHit = lastAttack = lastAnim = -1;
+                    animation = null;
+                    attackFrame = double.NaN;
+                    overSnap = false;
+                    EndPushes(CombatCounters.PushCut);
+                }
+                else if (life < hostLife) lastHit = Clock();
+                hostLife = life;
+            }
+
+            internal bool InImpulseWindow()
+            {
+                if (lastHit < 0) return false;
+                long age = Clock() - lastHit;
+                if (age >= 0 && age < Stopwatch.Frequency * MobConvergence.ImpulseMs / 1000) return true;
+                lastHit = -1;
+                return false;
+            }
+
+            internal void ObserveAttack(double frame)
+            {
+                if (double.IsFinite(frame) && frame != attackFrame) lastAttack = Clock();
+                attackFrame = frame;
+            }
+
+            private static ReadOnlySpan<char> Group(string payload)
+            {
+                int end = payload.IndexOf('~');
+                return end < 0 ? payload.AsSpan() : payload.AsSpan(0, end);
+            }
+
+            private void ObserveAnimation(string? payload)
+            {
+                if (string.IsNullOrEmpty(payload) || ReferenceEquals(payload, animation)) return;
+                if (animation != null && !Group(animation).SequenceEqual(Group(payload))) lastAnim = Clock();
+                animation = payload;
+            }
+
+            private static bool Recent(long now, long stamp) =>
+                stamp >= 0 && now >= stamp && now - stamp <= Stopwatch.Frequency * MobConvergence.AttributionMs / 1000;
+
+            // Guest-only signal: correction relative to native motion, before visual
+            // easing. The paired scorer additionally has the host's render trajectory.
+            internal void ObserveCorrection(double squared)
+            {
+                bool over = squared >= MobConvergence.SnapPx * MobConvergence.SnapPx;
+                if (over && !overSnap)
+                {
+                    long now = Clock();
+                    var counter = Recent(now, lastHit) ? SnapCounters.Hit :
+                        Recent(now, lastAttack) ? SnapCounters.Attack : Recent(now, lastAnim) ? SnapCounters.Anim : SnapCounters.Other;
+                    counter.Add();
+                }
+                overSnap = over;
+            }
+
             private readonly Mob mob;
             private readonly NetNode? session;
             private readonly int generation, syncId;
@@ -93,7 +214,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
             internal static void Forget(Mob mob)
             {
-                if (bindings.Remove(mob, out var draw)) draw.Cut();
+                if (!bindings.Remove(mob, out var draw)) return;
+                draw.Cut();
+                draw.EndPushes(CombatCounters.PushCut);
             }
 
             internal static void Accept(Mob mob, int generation, int syncId,
@@ -107,9 +230,22 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 {
                     if (previous != null) draw.warpSeq = previous.warpSeq;
                     previous?.Cut();
+                    previous?.EndPushes(CombatCounters.PushCut);
                     bindings[mob] = draw;
                 }
                 draw.HostFrame = hostFrame;
+                if (!same || !consumingLiveClientStates) draw.ObserveHealth(life);
+                draw.horizontalSnap = false;
+                if (life > 0 && clientMobTargets.TryGetValue(mob, out var target))
+                {
+                    draw.horizontalSnap = same && target.ForcePositionSnap && !target.ForceVerticalPositionSnap &&
+                        BelowBackstop(target.X - draw.hostX, target.Y - draw.hostY) &&
+                        !IsTeleportLikeAnimPayload(target.AnimPayload);
+                    draw.hostX = target.X;
+                    draw.hostY = target.Y;
+                    draw.ObserveHeight(target.Time, target.Y, target.Dy);
+                    draw.ObserveAnimation(target.AnimPayload);
+                }
                 if (life <= 0 || !double.IsFinite(hostFrame) || hostFrame <= 0 ||
                     ((draw.HasOffset || draw.needsCleanup) && !draw.Visible()))
                     draw.Cut();
@@ -180,8 +316,10 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     double cx = x - start.X, cy = y - start.Y;
                     if (!double.IsFinite(cx) || !double.IsFinite(cy)) { Cut(); return; }
                     double correctionSq = cx * cx + cy * cy;
+                    ObserveCorrection(correctionSq);
                     bool warp = placed && correctionSq >= 48 * 48;
                     bool safePlacement = placed && safeLanding;
+                    if (safeLanding && !placed) SnapCounters.Floor.Add();
                     if (start.Ease && !warp && easeState is EaseSpace.Unknown or EaseSpace.Pending)
                         CheckEaseSpace(x, y);
 
@@ -355,6 +493,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
             internal void Clear(DrawClearReason reason)
             {
+                lastAttack = Clock();
                 double kept = landingY > 0 ? landingY : Math.Clamp(oy, 0, floorY);
                 double spent = landingY > 0 ? Length(ox, oy - landingY) : Length(ox, oy) - kept;
                 ox = 0;
@@ -612,6 +751,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
             internal static void Reset()
             {
+                MobPredictionClock.Current.Cut(LobbySession.NetRef?.MotionNow() ?? Stopwatch.GetTimestamp());
                 if (rendering)
                 {
                     // A registry reset can run in a draw callback. Keep the applied chain
@@ -629,6 +769,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                         if (exhausted) break;
                     }
                 }
+                EndAllPushes(CombatCounters.PushCut);
                 bindings.Clear();
                 pending = null;  // called with clientMobTargets.Clear(); no binding survives this reset
                 playerCount = 0;
@@ -675,8 +816,12 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 frameCovered = false;
                 try
                 {
-                    if (dc.Main.Class.ME is not { isLoading: true } main || dc.Boot.Class.ME is not { } boot ||
-                        dc.h3d.Engine.Class.CURRENT is not { } engine) return;
+                    if (dc.Main.Class.ME is not { isLoading: true } main)
+                    {
+                        MaterialCache.NewScreen();
+                        return;
+                    }
+                    if (dc.Boot.Class.ME is not { } boot || dc.h3d.Engine.Class.CURRENT is not { } engine) return;
                     frameStart = engine.lastTime;
                     frameCovered = CoverAttached(main, boot);
                 }
@@ -690,12 +835,17 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             private static bool CoverPresented(dc.h3d.Engine engine, dc.sdl.Window window) =>
                 !frameSeen || frameCovered && engine.lastTime > frameStart && window.lastFrame >= engine.lastTime;
 
+            internal static void NewLoadingScreen() => MaterialCache.NewScreen();
             internal static void RepairShaders(dc.Main main)
             {
                 var boot = dc.Boot.Class.ME;
                 if (boot == null || !Covered(main, boot)) return;
                 shadersStarted = true;
                 MaterialCache.AtLoadBoundary(main, boot);
+            }
+            internal static void UseWait()
+            {
+                if (shadersStarted && dc.Main.Class.ME is { } main && dc.Boot.Class.ME is { } boot && Covered(main, boot)) MaterialCache.WhileWaiting(boot);
             }
             internal static void ResumeShaders() { WatchFrames(true); if (shadersStarted) MaterialCache.Resume(); }
             internal static void LeaveShaders() { WatchFrames(false); if (shadersStarted) MaterialCache.Leave(); }
@@ -705,6 +855,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 WatchFrames(false);
                 // The destination factory has returned a non-game process. The old
                 // renderer owns its outgoing scene. Never detach through its proxies.
+                EndAllPushes(CombatCounters.PushCut);
                 bindings.Clear();
                 pending=applied=retryHead=retryTail=null;
                 playerCount=0; playerFrame=double.NaN;
@@ -724,10 +875,49 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             }
         }
 
+        // Keep this member after RegistryCore in source order. OptClient pins
+        // the compiler-generated ordinal of IsSyncMobByType.
+        private static double PredictionFrame(Mob mob, int generation, long arrival, double host,
+            double x, double y, double dy, int life, bool placement)
+        {
+            double frame = GetCurrentFrame(mob);
+            if (!SwitchTable.MobPrediction.Enabled || LobbySession.NetRef is not { IsHost: false } net)
+                return frame;
+
+            long tick = net.MotionNow();
+            var prediction = MobPredictionClock.Current;
+            prediction.ObserveWorld(net, tick);
+            if (placement || life <= 0 || arrival <= 0 || IsMobCulledLocally(mob)) return frame;
+
+            bool gravity, paused = false;
+            try
+            {
+                gravity = mob.hasGravity;
+                if (SwitchTable.MobPrediction.HostClock)
+                    paused = (mob._level ?? currentLevel)?.paused == true;
+                // Check the raw pose against the same floor-recovery limits as
+                // ClientApply. Only landing candidates need the settings lock.
+                if (gravity && Math.Abs(ToPredictionPixelsPerFrame(dy)) <= ClientGroundedBelowHostRecoveryMaxHostVerticalSpeedPx * MobConvergence.SpeedScale &&
+                    OwnPushLead(mob, host) is var own &&
+                    GetWorldY(mob) - own.Y - y >= ClientGroundedBelowHostRecoveryDistancePx &&
+                    Math.Abs(GetWorldX(mob) - own.X - x) <= ClientGroundedBelowHostRecoveryMaxHorizontalDriftPx &&
+                    (!IsClientVerticalSyncEnabled() || BossSyncHelpers.IsBossMob(mob)))
+                    return frame;
+            }
+            catch { return frame; }
+
+            double cap = gravity ? ClientGroundedMaxPredictionFrames :
+                BossSyncHelpers.IsBossMob(mob) ? ClientBossMaxPredictionFrames : ClientMaxPredictionFrames;
+            double age = prediction.Age(arrival, tick, frame, host, generation, paused);
+            // Never project through the start of the level. ClientApply treats
+            // non-positive receive frames as missing.
+            return frame > 0 ? Math.Max(double.Epsilon, frame - Math.Clamp(age, 0, cap)) : frame;
+        }
+
         private static void ClearDrawOffset(Mob mob, DrawClearReason reason)
         {
             ClientMobDraw? draw;
-            lock (Sync) draw = ClientMobDraw.Find(mob);
+            lock (Sync) draw = ClientMobDraw.Find(KnownReplica(mob));
             draw?.Clear(reason);
         }
 

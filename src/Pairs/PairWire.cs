@@ -82,7 +82,7 @@ internal sealed class PairProof : IDisposable
         if (Players.Local != local || Players.Peer != peer) throw PairWire.Bad();
         var h = host ? nonce : peerNonce;
         var c = host ? peerNonce : nonce;
-        Connection = PairFiles.Hash([.."TwinCells/pair/112"u8, ..Convert.FromHexString(Players.Key), ..h, ..c]);
+        Connection = PairFiles.Hash([.."TwinCells/pair/113"u8, ..Convert.FromHexString(Players.Key), ..h, ..c]);
         string sig = "-";
         if (signer != null)
         {

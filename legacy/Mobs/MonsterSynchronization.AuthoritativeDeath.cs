@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using dc.en;
+using DeadCellsMultiplayerMod.Mobs.Bosses;
+using TwinCells.Platform;
 using Serilog;
 
 namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
@@ -36,6 +38,10 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 SendsRemaining = HostAuthoritativeDeathTombstoneResendCount
             };
 
+            if (BossPartRoster.IsPart(mob)) RegistryBatch.PartChanged = true;
+            if (SwitchTable.TombstoneDiet.Enabled &&
+                (TombstoneSchedule.Encounter(mob) || BossSyncHelpers.IsBossMob(mob) || s_storyFinishers.ContainsKey(syncId)))
+                TombstoneSchedule.Bosses.Add(tombstone, Sync);
             s_hostDeathTombstonesBySyncId[syncId] = tombstone;
         }
 
@@ -72,28 +78,43 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     if (t == null)
                         continue;
 
+                    // Part 19 can promote a record between creation and this
+                    // flush. Charge only actual sends against its original budget.
+                    int sent = HostAuthoritativeDeathTombstoneResendCount - t.SendsRemaining;
+                    bool diet = TombstoneSchedule.Short(t);
+                    double lastAge = t.LastSentFrame - t.CreatedFrame;
                     var expired = t.Generation != identityToken ||
                                   frame - t.CreatedFrame >= HostAuthoritativeDeathTombstoneRetainFrames ||
-                                  (!t.RetainUntilTtl && t.SendsRemaining <= 0);
+                                  (!t.RetainUntilTtl && t.SendsRemaining <= 0) ||
+                                  (diet && lastAge >= MobRepair.Last);
                     if (expired)
                     {
+                        MobCounters.TakeDeath(t.SyncId, t.Generation);
                         s_hostDeathTombstoneRemoveScratch.Add(pair.Key);
                         continue;
                     }
 
-                    // Preserve the early burst. With retention installed, spend the same 18
-                    // attempts across the TTL (at unit steps: 0..40, 56..104, 164..584).
-                    // Never replay a backlog in one frame or refill the budget on a retry.
-                    var sent = HostAuthoritativeDeathTombstoneResendCount - t.SendsRemaining;
-                    var interval = !t.RetainUntilTtl || sent < 6
-                        ? HostAuthoritativeDeathTombstoneResendIntervalFrames
-                        : sent < 10 ? 16.0 : 60.0;
-                    if (t.SendsRemaining > 0 && frame - t.LastSentFrame >= interval)
+                    if (diet)
                     {
-                        t.LastSentFrame = frame;
-                        t.SendsRemaining--;
-                        s_hostDeathTombstoneScratch.Add(t);
+                        // Absolute deadlines. A stalled frame covers all elapsed
+                        // slots with one attempt, never a backlog on subsequent frames.
+                        double due = sent == 0 ? HostAuthoritativeDeathTombstoneResendIntervalFrames :
+                            lastAge < MobRepair.Second ? MobRepair.Second : MobRepair.Last;
+                        if (frame - t.CreatedFrame < due)
+                            continue;
                     }
+                    else
+                    {
+                        // Original burst and retained TTL tail (0..40, 56..104, 164..584).
+                        double interval = !t.RetainUntilTtl || sent < 6
+                            ? HostAuthoritativeDeathTombstoneResendIntervalFrames
+                            : sent < 10 ? 16.0 : 60.0;
+                        if (t.SendsRemaining <= 0 || frame - t.LastSentFrame < interval)
+                            continue;
+                    }
+                    t.LastSentFrame = frame;
+                    t.SendsRemaining--;
+                    s_hostDeathTombstoneScratch.Add(t);
                 }
 
                 if (s_hostDeathTombstoneRemoveScratch.Count > 0)
@@ -107,6 +128,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (s_hostDeathTombstoneScratch.Count == 0)
                 return;
 
+            using var source = new MobCounters.Tag(MobCounters.Source.Tombstone);
             s_hostDeathTombstoneStateScratch.Clear();
             var budget = new StateBatchBudget();
             for (int i = 0; i < s_hostDeathTombstoneScratch.Count; i++)
@@ -115,7 +137,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 if (t == null)
                     continue;
 
-                try
+                // An enemy that has left without a death (RememberDepartureLocked). MOBDIE would kill the guest's copy.
+                bool departed = t.MaxLife == 0;
+                if (!departed) try
                 {
                     net.SendMobDie(t.SyncId, t.X, t.Y, t.Generation, t.Type);
                 }
@@ -123,6 +147,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 {
                     Log.Warning(ex, "[MobSync] host tombstone MOBDIE resend failed syncId={SyncId}", t.SyncId);
                 }
+
+                if (!departed && TombstoneSchedule.Short(t) && t.SendsRemaining != HostAuthoritativeDeathTombstoneResendCount - 1)
+                    continue;
 
                 var zero = new NetNode.MobStateSnapshot(
                     t.SyncId,
@@ -133,9 +160,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     t.MaxLife,
                     string.Empty,
                     t.Type,
-                    EncodeStatePayloadForWire(t.StatePayload),
+                    departed ? string.Empty : EncodeStatePayloadForWire(t.StatePayload),
                     t.Generation,
-                    frame,
+                    departed ? 0.0 : frame,
                     0.0,
                     0.0);
 
@@ -270,6 +297,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (mob == null)
                 return;
 
+            NativeChildren.Leaving(mob);
             try { mob.life = 0; } catch { }
             try { mob.isOnScreen = false; } catch { }
             try { mob.isOutOfGame = true; } catch { }

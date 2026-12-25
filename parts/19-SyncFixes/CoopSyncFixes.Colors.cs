@@ -8,9 +8,12 @@ using DeadCellsMultiplayerMod;
 using TwinCells.Platform;
 public sealed partial class CoopSyncFixes
 {
-    internal static Dictionary<IntPtr,int> BodyTints=new();// M1 (migration design 2.3 R4, D-M1-21): internal, part 7 reads BodyTints, TintDraws, BodyDrawHook, TwoPlayerColors and PlayerPaletteId typed; part 10 BodyDrawHook (R5)
+    private static readonly Dictionary<IntPtr,int> EmptyBodyTints=new();
+    private static readonly Dictionary<IntPtr,int> TintScratch=new(4);
+    internal static Dictionary<IntPtr,int> BodyTints=EmptyBodyTints;// M1 (migration design 2.3 R4, D-M1-21): internal, part 7 reads BodyTints, TintDraws, BodyDrawHook, TwoPlayerColors and PlayerPaletteId typed; part 10 BodyDrawHook (R5)
     internal static readonly long[] TintDraws=new long[5];
     internal static Delegate BodyDrawHook;
+    internal static bool BodyDrawHookInstalled;
     internal static readonly bool TwoPlayerColors=Environment.GetEnvironmentVariable("COOP_TWO_PLAYER_COLORS")=="1";
     private struct TintState {public dc.h3d.Vector Color;public double R,G,B;}
     internal static int PlayerPaletteId(int id,bool pairProfile)
@@ -30,19 +33,52 @@ public sealed partial class CoopSyncFixes
         il.Emit(OpCodes.Ldarg_0);il.Emit(OpCodes.Ldarg_1);il.Emit(OpCodes.Ldarg_2);il.Emit(OpCodes.Callvirt,types[0].GetMethod("Invoke"));
         il.BeginFinallyBlock();il.Emit(OpCodes.Ldarg_1);il.Emit(OpCodes.Ldloc,state);
         il.Emit(OpCodes.Call,typeof(CoopSyncFixes).GetMethod(nameof(AfterPlayerDraw),Flags));il.EndExceptionBlock();il.Emit(OpCodes.Ret);
-        BodyDrawHook=adapter.CreateDelegate(ev.EventHandlerType);RuntimeHelpers.PrepareDelegate(BodyDrawHook);HookHub.AddEvent(ModuleId.SyncFixes,ev,BodyDrawHook,HookHub.Method(typeof(CoopSyncFixes),nameof(BeforePlayerDraw)));// M1 HOOK (migration design 1.4 item 6): the adapter calls BeforePlayerDraw first (build/partspass-rules.tsv addevent-probe)
+        BodyDrawHook=adapter.CreateDelegate(ev.EventHandlerType);RuntimeHelpers.PrepareDelegate(BodyDrawHook);
+        // Keep the adapter for the lobby check and the render fail-safe. A successful
+        // Frame install can own the very first render without ever routing HSprite.draw.
+        if(ModuleHost.Present(ModuleId.Frame) && PlayerTint.Current==PlayerTint.Mode.Waiting &&
+           !string.IsNullOrEmpty(typeof(CoopSyncFixes).Assembly.Location))return;
+        for(int attempt=0;attempt<2;attempt++)
+        {
+            try
+            {
+                NativeHookRoutes.Prepare();
+                HookHub.AddEvent(ModuleId.SyncFixes,ev,BodyDrawHook,HookHub.Method(typeof(CoopSyncFixes),nameof(BeforePlayerDraw)));
+                BodyDrawHookInstalled=true;
+                return;
+            }
+            catch
+            {
+                HookHub.Remove(ModuleId.SyncFixes,ev,BodyDrawHook);
+                if(attempt!=0)throw;
+            }
+        }
     }
     private static void RefreshPlayerColors()
     {
-        if(Disabled("COLORS"))return;
-        var next=new Dictionary<IntPtr,int>();var net=ModEntry._net;
-        if(net!=null && net.IsAlive)
+        var net=ModEntry._net;
+        if(Disabled("COLORS") || net==null || !net.IsAlive){BodyTints=EmptyBodyTints;return;}
+
+        // Game thread only. Re-read all live sprites, including after address reuse.
+        // Slot order matters only for duplicate pointers, where the last id wins.
+        var next=TintScratch;
+        next.Clear();
+        try {var body=dc.pr.Game.Class.ME?.hero?.spr;if(body!=null && net.id>=1 && net.id<=4)next[body.HashlinkPointer]=net.id;}catch { }
+        for(int i=0;i<ModEntry.clients.Length;i++)
+            try {var body=ModEntry.clients[i]?.spr;var id=ModEntry.clientIds[i];if(body!=null && id>=1 && id<=4)next[body.HashlinkPointer]=id;}catch { }
+
+        // PlayerTint holds the published dictionary by reference during a render.
+        // Never publish the scratch buffer or mutate an earlier snapshot.
+        if(next.Count==0){BodyTints=EmptyBodyTints;return;}
+        var current=BodyTints;
+        if(current.Count==next.Count)
         {
-            try {var body=dc.pr.Game.Class.ME?.hero?.spr;if(body!=null && net.id>=1 && net.id<=4)next[body.HashlinkPointer]=net.id;}catch { }
-            for(int i=0;i<ModEntry.clients.Length;i++)
-                try {var body=ModEntry.clients[i]?.spr;var id=ModEntry.clientIds[i];if(body!=null && id>=1 && id<=4)next[body.HashlinkPointer]=id;}catch { }
+            bool same=true;
+            foreach(var pair in next)
+                if(!current.TryGetValue(pair.Key,out var id) || id!=pair.Value){same=false;break;}
+            if(same)return;
         }
-        BodyTints=next;
+        BodyTints=new Dictionary<IntPtr,int>(next);
     }
     private static TintState BeforePlayerDraw(HSprite sprite)
     {

@@ -1,9 +1,11 @@
 using System.Runtime.CompilerServices;
 using dc.en;
 using dc.libs.heaps.slib;
+using dc.libs.heaps.slib._AnimManager;
 using dc.pr;
 using dc.tool;
 using dc.tool.skill;
+using dc.tool.weap;
 using HaxeProxy.Runtime;
 
 namespace DeadCellsMultiplayerMod.Ghost;
@@ -161,6 +163,88 @@ internal static class KingWeaponSupport
         if(value.IndexOf("flint", StringComparison.OrdinalIgnoreCase) >= 0) return true;
         return false;
     }
+
+    /// <summary>
+    /// Native address of the one-shot that this sprite is still playing. Zero for a loop, a state pose, a held last frame
+    /// and a finished pose, which AnimManager takes off its stack (AnimManager.hx:644).
+    /// </summary>
+    internal static nint PlayingOnce(HSprite? sprite)
+    {
+        try
+        {
+            return sprite?._animManager?.stack is { length: > 0 } stack &&
+                stack.getDyn(0) is AnimInstance { plays: <= 1, paused: false, isStateAnim: false } pose
+                ? pose.HashlinkPointer : 0;
+        }
+        catch { return 0; }
+    }
+
+    /// <summary>
+    /// Number of the partner's item in the bag of his avatar. A native weapon keeps its combo and charge windows in the
+    /// cooldowns of its owner, by the low 21 bits of this number (Weapon.hx:885), and the owner of a mirrored weapon is this
+    /// seat's hero. Both games count their items up from 1 and give a starting weapon -1, so the avatar counts down from -9.
+    /// </summary>
+    internal static int AvatarItemNumber(int permanentId) => -8 - permanentId;
+
+    /// <summary>
+    /// One native step. Some weapons ask the wallet, the bag or the cooldowns of their owner, which is this seat's hero. The
+    /// partner's game has already decided what follows from that, and his INV and ATK bring it here.
+    /// </summary>
+    internal static void FixedStep(Weapon weapon)
+    {
+        switch(weapon)
+        {
+            case GoldDigger digger: StepGoldDigger(digger); break;
+            case ClubBroken club: StepBrokenClub(club); break;
+            case MoneyShooter shooter: StepMoneyShooter(shooter); break;
+            default: weapon.fixedUpdate(); break;
+        }
+    }
+
+    // Compares its price with the wallet and puts its other form into the bag (GoldDigger.hx:28). Neither comparison holds with
+    // this value of evolved.
+    private static void StepGoldDigger(GoldDigger digger)
+    {
+        bool evolved = digger.evolved;
+        digger.evolved = digger.owner._level.game.data.money > (digger.itemInf.props.bonus ?? 0);
+        try { digger.fixedUpdate(); }
+        finally { digger.evolved = evolved; }
+    }
+
+    // Without the key of its recharge the broken club counts as whole again. It then looks for itself in the bag and throws a
+    // cloud of wood around the hero, in every step (Club.hx:278), and plays the sound of that (Club.hx:290).
+    private static void StepBrokenClub(ClubBroken club)
+    {
+        club.woodRechargeFXDone = true;
+        if(club.owner?.cd?.fastCheck is not { } keys)
+        {
+            club.fixedUpdate();
+            return;
+        }
+        int key = 1304428544 | (club.item.permanentId & 0x1FFFFF);
+        bool recharges = keys.exists(key);
+        if(!recharges) keys.set(key, null!);
+        try { club.fixedUpdate(); }
+        finally { if(!recharges && (object?)keys.get(key) == null) keys.remove(key); }
+    }
+
+    // Asks the wallet again when the shot leaves (MoneyShooter.hx:52). Hook_Hero_substractMoney keeps the price in it.
+    private static void StepMoneyShooter(MoneyShooter shooter)
+    {
+        var data = shooter.owner._level.game.data;
+        int money = data.money;
+        LetShoot(shooter);
+        data.money = Math.Max(money, 1_000_000);
+        try { shooter.fixedUpdate(); }
+        finally { data.money = money; }
+    }
+
+    /// <summary>The partner could pay, or his strike would not have come. The Money Shooter refuses a press without this.</summary>
+    internal static void LetShoot(Weapon weapon)
+    {
+        if(weapon is MoneyShooter shooter) shooter.hasEnoughGold = true;
+    }
+
     internal static bool TryGetCurrentContextSource(out KingSkin source)
     {
         if(!IsInKingContext || _currentContextSource == null)

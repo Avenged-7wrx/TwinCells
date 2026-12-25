@@ -126,7 +126,8 @@ namespace CoopSteamPresenceProposal
             var owner=new BridgeOwner{Nonce=nonce,ObservedAppId=observedAppId};try{var p=(Process)Read(bridge,"_process");owner.Pid=p.Id;owner.StartedTicks=p.StartTime.ToUniversalTime().Ticks;owner.Verified=observedAppId==588650;}catch{}
             Bridges.Remove(bridge);Bridges.Add(bridge,owner);
         }
-        static uint ActiveAppId(){if((WorkerReady&&Environment.CurrentManagedThreadId!=WorkerThread)||(ParentReady&&!WorkerReady&&Environment.CurrentManagedThreadId!=FrameThread))return 0;try{return SteamUtils.GetAppID().m_AppId;}catch{return 0;}}
+        // The game unloads its Steam client before the process exits (s_steamGone). Every SDK use in the game starts here.
+        static uint ActiveAppId(){if((WorkerReady&&Environment.CurrentManagedThreadId!=WorkerThread)||(ParentReady&&!WorkerReady&&(Environment.CurrentManagedThreadId!=FrameThread||T("DeadCellsMultiplayerMod.ModEntry").GetField("s_steamGone",F).GetValue(null) is true)))return 0;try{return SteamUtils.GetAppID().m_AppId;}catch{return 0;}}
         static void ReadyWritePrefix(object evt)
         {
             if((string)Read(evt,"Type")!="ready")return;uint app=ActiveAppId();ObservedWorkerAppId=app;

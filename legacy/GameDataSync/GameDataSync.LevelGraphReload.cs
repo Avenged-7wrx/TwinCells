@@ -323,23 +323,109 @@ namespace DeadCellsMultiplayerMod
             return (heroCx - roomX, heroCy - roomY);
         }
 
-        private static (int OffsetCx, int OffsetCy) ComputeCurrentLevelReloadOffsets(Hero hero, Level level)
+        // Both paths call reloadAfterBossRuneModif. #9938:90-110 adds these
+        // offsets to the new FlaskRoom even if only the graph changed.
+        private static (int OffsetCx, int OffsetCy) ComputeCurrentLevelReloadOffsets(Hero hero, Level level) =>
+            ComputeBossRuneReloadOffsets(hero, level);
+
+        // #656:1563 -> #663:133 -> #665:29..37 initially places the hero and
+        // writes lastStablePt, sometimes (0,0). #9938:110 will move him again,
+        // without updating that rescue point. The rebuilt map is available now.
+        internal static void LandReload(Game game, dc.tool.CPoint offset, (int X, int Y) from)
         {
-            var heroCx = 0;
-            var heroCy = 0;
-            try { heroCx = hero.cx; } catch { }
-            try { heroCy = hero.cy; } catch { }
+            if (game.hero is not { } hero || game.curLevel is not { map: { } map } level) return;
+            Room? flask = null;
+            Room? entrance = null;
+            var rooms = map.rooms;
+            for (int i = 0; rooms != null && i < rooms.length; ++i)
+            {
+                if (rooms.getDyn(i) is not Room room) continue;
+                switch (room.rType?.ToString())
+                {
+                    case "FlaskRoom": flask ??= room; break; // first, as in #9938
+                    case "TubeEntrance":
+                    case "Entrance": entrance ??= room; break;
+                }
+            }
 
-            var room = TryGetRoomAt(level, heroCx, heroCy);
-            if (room == null)
-                return (0, 0);
+            var grid = map.collisions;
+            int width = map.wid, height = map.hei;
+            long cells = (long)width * height;
+            if (width <= 0 || height <= 0 || cells > int.MaxValue / 4 ||
+                grid == null || grid.length < cells || grid.bytes == IntPtr.Zero) return;
+            int Flags(int x, int y) => System.Runtime.InteropServices.Marshal.ReadInt32(grid.bytes, (x + y * width) * 4);
+            bool Free(int x, int y)
+            {
+                // #2057 and #3183 count out-of-bounds as a wall. It can't
+                // support a landing. Require headroom and stationary ground.
+                if (x < 0 || x >= width || y < 1 || y >= height - 1) return false;
+                int below = Flags(x, y + 1);
+                return (below & 3) != 0 && (below & 288) != 288 &&
+                    (Flags(x, y) & 3) == 0 && (Flags(x, y - 1) & 3) == 0;
+            }
+            (int X, int Y)? Near(int x, int y)
+            {
+                for (int d = 0; d <= 3; d++)
+                    for (int dx = -d; dx <= d; dx++)
+                    {
+                        int dy = d - Math.Abs(dx);
+                        if (Free(x + dx, y + dy)) return (x + dx, y + dy);
+                        if (dy != 0 && Free(x + dx, y - dy)) return (x + dx, y - dy);
+                    }
+                return null;
+            }
 
-            var roomX = 0;
-            var roomY = 0;
-            try { roomX = room.x; } catch { }
-            try { roomY = room.y; } catch { }
-
-            return (heroCx - roomX, heroCy - roomY);
+            // #9938 moves with the first FlaskRoom. Keep that offset for
+            // someone standing inside it, even if the old world cell is free.
+            (int X, int Y)? landing = null;
+            if (flask != null && offset.cx >= 0 && offset.cx < flask.wid && offset.cy >= 0 && offset.cy < flask.hei)
+            {
+                int x = flask.x + offset.cx, y = flask.y + offset.cy;
+                if (Free(x, y)) landing = (x, y);
+            }
+            if (landing == null && Free(from.X, from.Y)) landing = from;
+            if (landing == null && level.entitiesByClass?.get(11020) is ArrayObj switches)
+                for (int i = 0; i < switches.length && landing == null; i++)
+                    if (switches.getDyn(i) is SwitchBossRune altar) landing = Near(altar.cx, altar.cy);
+            // #2400:1805..1835 may skip the switch even with an authored alcove.
+            if (landing == null && flask?.markers is { } alcoves)
+                for (int i = 0; i < alcoves.length && landing == null; i++)
+                    if (alcoves.getDyn(i) is Marker m && m.kind?.ToString() == "FlaskAlcove")
+                        landing = Near(flask.x + m.cx, flask.y + m.cy);
+            // #2400:641..661 sets lastHeroCX/CY from the entrance marker.
+            if (landing == null && (level.lastHeroCX != 0 || level.lastHeroCY != 0))
+                landing = Near(level.lastHeroCX, level.lastHeroCY);
+            if (landing == null && entrance?.markers is { } markers)
+                for (int i = 0; i < markers.length && landing == null; i++)
+                {
+                    if (markers.getDyn(i) is not Marker marker) continue;
+                    if (marker.kind?.ToString() == "SpecialEquipment")
+                        landing = Near(entrance.x + marker.cx + (marker.width >> 1),
+                            entrance.y + marker.cy + marker.height - 1);
+                    // PrisonStart uses TubeEntrance without a lastHero cell.
+                    else if (marker.kind?.ToString() == "UsableBody" && marker.customId?.ToString() == "main")
+                        landing = Near(entrance.x + marker.cx, entrance.y + marker.cy);
+                }
+            if (landing == null && Free(hero.cx, hero.cy)) landing = (hero.cx, hero.cy);
+            if (landing is not { } cell)
+            {
+                _log?.Warning("[NetMod] No grounded cell at reload origin, altar or entrance");
+                return;
+            }
+            // Resolve every proxy getter before editing the native result.
+            var stable = hero.lastStablePt;
+            if (flask != null)
+            {
+                int dx = cell.X - flask.x, dy = cell.Y - flask.y;
+                offset.cx = dx;
+                offset.cy = dy;
+            }
+            else hero.setPosCase(cell.X, cell.Y, null, null);
+            if (stable != null)
+            {
+                stable.cx = cell.X;
+                stable.cy = cell.Y;
+            }
         }
 
         private static Room? TryFindBossRuneAnchorRoom(Level level)
@@ -350,7 +436,7 @@ namespace DeadCellsMultiplayerMod
                 if (entitiesByClass == null)
                     return null;
 
-                var switchClassId = SwitchBossRune.Class.__clid;
+                const int switchClassId = 11020; // #38002 __eclids, also used by #14139
                 var entries = entitiesByClass.get(switchClassId) as ArrayObj;
                 if (entries == null)
                     return null;

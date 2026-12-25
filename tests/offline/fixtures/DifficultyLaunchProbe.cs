@@ -60,6 +60,18 @@ public static class DifficultyLaunchProbe
 
     public static void IsolatePairPanel(Type lobby) => Patch(lobby, "UiCommit", nameof(Skip));
 
+    // A refused commit can deliver EXIT while the menu still owns the screen (FIX1.1).
+    private static object titleClass = null!;
+    private static bool GameClass(ref object __result) { __result = titleClass; return false; }
+    public static void IsolateTitle(Type game)
+    {
+        var type = game.GetProperty("Class", Methods)!.PropertyType;
+        titleClass = System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(type);
+        GC.SuppressFinalize(titleClass);
+        Patch(game, "get_Class", nameof(GameClass));
+        Patch(type, "get_ME", nameof(Skip));
+    }
+
     // The disconnect toast reads the native translation table; keep the source text.
     public static void IsolateToasts(Type lobby) => Patch(lobby, "Localize", nameof(SourceText));
 

@@ -5,6 +5,8 @@ using DeadCellsMultiplayerMod.AdvancedCoop;
 using DeadCellsMultiplayerMod.Mobs.MobsSynchronization;
 using DeadCellsMultiplayerMod.Network;
 using TwinCells.Difficulty;
+using TwinCells.Network;
+using Stopwatch = System.Diagnostics.Stopwatch;
 
 public sealed partial class NetNode
 {
@@ -24,6 +26,48 @@ public sealed partial class NetNode
     private const int PendingBossCineLimit = 64;
     private const int MaxProtocolLineChars = 1_100_000;
     private const int MaxIdentityFieldChars = 128;
+
+    // The ordered inbox hands TryBufferMobTraffic the original string, without
+    // Item.Arrival. Track only guest STATE lines until that callback. The string
+    // identity survives boss prerequisites and distinguishes identical packets.
+    private sealed class MobStateArrivals
+    {
+        private const int Capacity = 16_384 + 1; // ReceiveInbox plus the current callback
+        private readonly Dictionary<string, long> pending = new(Capacity, ReferenceEqualityComparer.Instance);
+        private long domain;
+
+        internal void Record(string line, long arrival, long generation)
+        {
+            lock (pending)
+            {
+                // A PAIR cut can retire queued lines before they reach the decoder.
+                if (domain != generation)
+                {
+                    pending.Clear();
+                    domain = generation;
+                }
+                if (pending.Count < Capacity) pending.TryAdd(line, arrival);
+            }
+        }
+
+        internal long Take(string line, long generation)
+        {
+            lock (pending)
+                return domain == generation && pending.Remove(line, out long arrival) ? arrival : 0;
+        }
+    }
+
+    private MobStateArrivals? _mobStateArrivals;
+    // The B11 prefix unwraps and decodes synchronously on this same thread.
+    // Keep its reader/ordered contention signal (ReceiveLog.ReaderArrival) intact.
+    [ThreadStatic] private static long s_mobStateArrival;
+
+    private static bool IsMobStateLine(string line)
+    {
+        var body = InnerMobLine(line);
+        return body.StartsWith("MOBSTATE|", StringComparison.OrdinalIgnoreCase) ||
+            body.StartsWith("MOBSTATE2|", StringComparison.OrdinalIgnoreCase);
+    }
 
     private static void AppendBoundedLocked<T>(List<T> target, IReadOnlyList<T> items, int maxCount)
     {
@@ -55,14 +99,35 @@ public sealed partial class NetNode
         if (moves == null || moves.Count == 0)
             return;
 
+        var queue = _pendingMobMoves;
+        long arrival = ReceiveLog.ReaderArrival.GetValueOrDefault();
         for (var i = 0; i < moves.Count; i++)
         {
-            var move = moves[i];
-            // Movement is disposable presentation traffic. If the consumer is stalled, keeping a
-            // complete history is actively harmful: the game thread would spend time applying
-            // positions that are already obsolete. Start a fresh latest-only window at the bound.
-            _pendingMobMoves.Upsert((move.Generation, move.Index), move);
+            var move = moves[i] with { ArrivalTicks = arrival };
+            var key = (move.Generation, move.Index);
+            bool queued = queue.TryGetPending(key, out var pending);
+            queue.Upsert(key, move);
+            if (!queued || !(move.HasAnim || pending.HasAnim)) continue;
+
+            // Pose and animation are separate latest values. Part 12 can keep the pending pose over an older one, and
+            // an empty row says nothing about the animation. AnimTime stays with the change, so the game thread can
+            // still tell it from a reliable state in between. The last admitted wins a tie.
+            bool newer = move.HasAnim && !(pending.HasAnim && move.AnimTime > 0 && move.AnimTime < pending.AnimTime);
+            if (queue.TryGetPending(key, out var pose) && pose.Time.Equals(move.Time) != newer)
+                queue.Upsert(key, pose.WithAnim(newer ? move : pending));
         }
+    }
+
+    private void AppendMobStatesLocked(List<MobStateSnapshot> states)
+    {
+        if (_role == NetRole.Client)
+            for (int i = 0; i < states.Count; i++)
+                states[i] = states[i] with { ArrivalTicks = s_mobStateArrival };
+        AppendBoundedLocked(_pendingMobStates, states, PendingMobStateLimit);
+        if (_role != NetRole.Client)
+            return;
+
+        _pendingMobStates.StampTail(_pendingMobStates.Admission ??= new(), states.Count);
     }
 
     private static void AddBoundedLocked<T>(List<T> target, T item, int maxCount)
@@ -79,12 +144,181 @@ public sealed partial class NetNode
         target.AddBounded(item, maxCount);
     }
 
+    // A framed read pins this peer's inbox until TryHandleFastPathLine returns.
+    // The timer also compares the physical peer, not just its reusable actor id.
+    private bool TryEchoPeer(int? sender, out object? peer)
+    {
+        peer = null;
+        if (!IsCurrentNetworkSession()) return false;
+        if (_role == NetRole.Client)
+            return sender == 1 && _pairWelcome && Volatile.Read(ref ID) > 1 &&
+                Volatile.Read(ref _clientBaselineReceived) != 0 && Volatile.Read(ref _receiveClientClosed) == 0;
+        if (_role != NetRole.Host || sender is not int id) return false;
+        lock (_clientsLock)
+        {
+            peer = _useSteamTransport ? _steamClients.GetValueOrDefault(id) : _clients.GetValueOrDefault(id);
+            return peer is ClientConnection { HandshakeComplete: true, Refused: false } or
+                SteamClientConnection { HandshakeComplete: true, Retired: false };
+        }
+    }
+
+    // Only the guest reads a presentation timeout. Do not enter NetNode._sync under
+    // the mob registry lock or reuse the last host's sample on a replacement link.
+    internal double? GuestRttMilliseconds() =>
+        _role == NetRole.Client && _clientReceive is { EchoOpen: true } inbox &&
+        TryEchoPeer(1, out _) && PairWorldAllowed(null)
+            ? inbox.Echo.ReadP95(Stopwatch.GetTimestamp()) : null;
+
+    private static long EchoUs(long ticks) =>
+        ticks / Stopwatch.Frequency * 1_000_000 + ticks % Stopwatch.Frequency * 1_000_000 / Stopwatch.Frequency;
+
+    private static long s_lastEchoUs = -1;
+    private static long NextEchoStamp()
+    {
+        // Probes from two host slots can race within one clock microsecond.
+        long previous, stamp;
+        do
+        {
+            previous = Interlocked.Read(ref s_lastEchoUs);
+            stamp = Math.Max(previous + 1, EchoUs(Stopwatch.GetTimestamp()));
+        } while (Interlocked.CompareExchange(ref s_lastEchoUs, stamp, previous) != previous);
+        return stamp;
+    }
+
+    private void StartEcho(int sender)
+    {
+        // Both live transports have the same keepalive lifetime. A replay node
+        // without a transport must never start periodic work.
+        if (_steamKeepAliveTask == null || _cts is not { IsCancellationRequested: false } lifetime ||
+            !TryEchoPeer(sender, out var peer)) return;
+        var inbox = InboxFor(peer);
+        if (Interlocked.Exchange(ref inbox.Echo.Started, 1) == 0)
+            _ = EchoLoop(sender, peer, inbox, lifetime);
+    }
+
+    private async Task EchoLoop(int sender, object? peer, ReceiveInbox inbox, CancellationTokenSource lifetime)
+    {
+        try
+        {
+            var token = lifetime.Token;
+            while (true)
+            {
+                await Task.Delay(1000, token).ConfigureAwait(false);
+                if (!inbox.EchoOpen || !TryEchoPeer(sender, out var current) || !ReferenceEquals(peer, current)) return;
+                inbox.Echo.Expire(EchoUs(Stopwatch.GetTimestamp()));
+                if (!PairWorldAllowed(peer)) continue;
+                LinkQuality.Transport.Set(_useSteamTransport ? 2 : 1);
+                NetTrafficDiagnostics.TryFlush(_log, NetTrafficDiagnostics.RoleName(_role));
+                _ = SendEcho(peer, null);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
+        finally { inbox.Echo.Retire(); }
+    }
+
+    private void ReceiveEcho(string line, int? sender)
+    {
+        bool reply = line.StartsWith("ECHOR|", StringComparison.Ordinal);
+        if (!reply && !line.StartsWith("ECHO|", StringComparison.Ordinal)) return;
+        var digits = line.AsSpan(reply ? 6 : 5);
+        if (digits.Length is < 1 or > 19 || (digits.Length > 1 && digits[0] == '0') ||
+            digits.ContainsAnyExceptInRange('0', '9') ||
+            !long.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out long stamp) ||
+            !TryEchoPeer(sender, out var peer) || !PairWorldAllowed(peer)) return;
+        var inbox = InboxFor(peer);
+        if (!inbox.EchoOpen) return;
+        long now = EchoUs(ReceiveLog.ReaderArrival ?? Stopwatch.GetTimestamp());
+        if (reply) inbox.Echo.AcceptReply(stamp, now);
+        else if (inbox.Echo.AcceptRequest(stamp, now)) _ = SendEcho(peer, stamp);
+    }
+
+    // Timing probes bypass frame holding and all retry buffers. Only a successful
+    // immediate admission can turn into a missing reply. The writer never waits
+    // for the TCP gate and never adds a busy probe to the parked realtime prefix.
+    private async Task SendEcho(object? peer, long? reply)
+    {
+        long admission = Volatile.Read(ref _pairAdmissionGeneration);
+        var inbox = InboxFor(peer);
+        if (!inbox.EchoOpen || !PairWorldAllowed(peer) || !IsCurrentNetworkSession()) return;
+        var tcp = peer as ClientConnection;
+        var stream = tcp?.Stream ?? _stream;
+        var gate = tcp?.SendLock ?? _sendLock;
+        TcpRealtimeBuffer? pending = null;
+        bool sent = false;
+        long stamp = -1;
+        try
+        {
+            var token = _cts?.Token ?? CancellationToken.None;
+            if (!_useSteamTransport)
+            {
+                if (stream == null || gate == null || !gate.Wait(0)) return;
+                pending = (tcp?.TcpWrites ?? _tcpClientWrites).Realtime;
+                pending.EnterReliable();
+                await pending.Flush(this, stream, tcp, token).ConfigureAwait(false);
+            }
+            // A prefix flush may have yielded across retirement or slot reuse.
+            int sender = peer switch
+            {
+                ClientConnection client => client.AssignedId,
+                SteamClientConnection remote => remote.AssignedId,
+                _ => 1
+            };
+            if (!inbox.EchoOpen || !TryEchoPeer(sender, out var current) || !ReferenceEquals(current, peer) ||
+                !PairWorldAllowed(peer) || admission != Volatile.Read(ref _pairAdmissionGeneration)) return;
+
+            // Stamp only after acquiring the gate and draining any preceding work.
+            stamp = reply ?? NextEchoStamp();
+            string line = reply.HasValue
+                ? string.Create(CultureInfo.InvariantCulture, $"ECHOR|{stamp}\n")
+                : string.Create(CultureInfo.InvariantCulture, $"ECHO|{stamp}\n");
+            if (!_realtimePacketBudget.TryConsume(line.Length))
+            {
+                NetTrafficDiagnostics.RecordBudgetDrop();
+                return;
+            }
+            if (!ProtocolWire.TryEncode(line, 26, out var bytes)) return;
+            if (!reply.HasValue && !inbox.Echo.TryProbe(stamp)) return;
+            if (_useSteamTransport)
+            {
+                var bridge = _steamBridge;
+                if (bridge == null) return;
+                const Steamworks.EP2PSend mode = Steamworks.EP2PSend.k_EP2PSendUnreliable;
+                if (peer is SteamClientConnection steam)
+                {
+                    lock (_clientsLock)
+                        sent = !steam.Retired && IsCurrentPeerLocked(steam) &&
+                            bridge.TrySend(steam.SteamId.m_SteamID, mode, SteamP2PChannelHostToClient, bytes, out _);
+                }
+                else if (peer == null && _steamHostId.m_SteamID != 0)
+                    sent = bridge.TrySend(_steamHostId.m_SteamID, mode, SteamP2PChannelClientToHost, bytes, out _);
+                return;
+            }
+            await stream!.WriteAsync(bytes.AsMemory(), token).ConfigureAwait(false);
+            NetTrafficDiagnostics.RecordSent(bytes);
+            sent = true;
+            await stream.FlushAsync(token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
+        catch (Exception) { NetTrafficDiagnostics.RecordSendError(); }
+        finally
+        {
+            if (!sent)
+            {
+                if (!reply.HasValue && stamp >= 0) inbox.Echo.Cancel(stamp);
+                LinkQuality.EchoRefused.Add();
+            }
+            if (pending != null) _ = pending.Release(this, stream!, gate!, tcp);
+        }
+    }
+
     /// <summary>
     /// Lines that can be fully handled on the network thread, without hopping to the game thread.
     /// </summary>
     /// <remarks>
     /// Preserve the receive-age and wire-epoch observation points on the reader. Only disposable
-    /// mob movement and the managed authority needed to wake a synchronous load bypass the FIFO.
+    /// mob movement, RTT probes and managed load authority bypass the FIFO.
     /// </remarks>
     internal bool TryHandleFastPathLine(string line, int? senderId)
     {
@@ -92,6 +326,12 @@ public sealed partial class NetNode
             return true;
         if (string.IsNullOrEmpty(line))
             return false;
+
+        if (line[0] is 'E' or 'e' && line.StartsWith("ECHO", StringComparison.OrdinalIgnoreCase))
+        {
+            ReceiveEcho(line, senderId);
+            return true;
+        }
 
         if (TryHandleMobTrafficFastPath(line, senderId))
             return true;
@@ -110,7 +350,10 @@ public sealed partial class NetNode
         if (Volatile.Read(ref _clientBaselineReceived) == 0 && IsReplayWorldLine(line))
             return true;
 
-        return TryHandleClientFastPathLine(line);
+        if (TryHandleClientFastPathLine(line)) return true;
+        if (line[0] is 'M' or 'm' && ReceiveLog.ReaderArrival is long arrival && IsMobStateLine(line))
+            (_mobStateArrivals ??= new()).Record(line, arrival, Volatile.Read(ref _pairAdmissionGeneration));
+        return false;
     }
 
     // The outer receive hook is installed before the wire-epoch prefix on this method.
@@ -127,19 +370,21 @@ public sealed partial class NetNode
 
     private bool TryBufferMobTraffic(string line, int? senderId)
     {
-        // A host relaying another peer's MOBEVENT die must keep its position in the ordered
-        // forward stream, so that one case stays on the main-thread path.
+        // A guest's strikes keep their place among its other ordered lines, so a host reads them on the main thread.
         if (_role == NetRole.Host && InnerMobLine(line).StartsWith("MOBEVENT|", StringComparison.OrdinalIgnoreCase))
             return false;
 
+        long previous = s_mobStateArrival;
         try
         {
+            s_mobStateArrival = _role == NetRole.Client && _mobStateArrivals != null && IsMobStateLine(line)
+                ? _mobStateArrivals.Take(line, Volatile.Read(ref _pairAdmissionGeneration)) : 0;
             var forceSenderId = _role == NetRole.Host && senderId.HasValue;
             if (!TryHandleMobTrafficLineCore(line, senderId, forceSenderId, out _))
                 return false;
 
             NetNodeMobTrafficStats.RecordFastPathLine();
-            NetTrafficDiagnostics.TryFlush(_log, _role.ToString());
+            NetTrafficDiagnostics.TryFlush(_log, NetTrafficDiagnostics.RoleName(_role));
             return true;
         }
         catch (PendingReceiveFull) { throw; }
@@ -149,6 +394,7 @@ public sealed partial class NetNode
             _log.Warning("[NetNode] Mob fast-path line handling failed: {msg}", ex.Message);
             return true;
         }
+        finally { s_mobStateArrival = previous; }
     }
 
     // The prefix owns these values until the synchronous enqueue finishes. No cache keyed by
@@ -157,16 +403,19 @@ public sealed partial class NetNode
     {
         internal List<MobStateSnapshot>? States;
         internal List<MobMoveSnapshot>? Moves;
-        internal List<MobEventUpdate>? Events;
+        // The rows of one MOBEVENT line, already checked as a whole.
+        internal List<MobHit>? Hits;
+        internal List<MobAttack>? Attacks;
         internal List<MobDraw>? Draws;
+        internal MobMoveBinary.Anim? Anim;
+        internal ulong Wire; // index of the live ticket that admitted the line
         internal MobAttack Attack;
-        internal MobHit Hit;
         internal MobDie Die;
 
         internal void Clear()
         {
-            States=null; Moves=null; Events=null; Draws=null;
-            Attack=default; Hit=default; Die=default;
+            States=null; Moves=null; Hits=null; Attacks=null; Draws=null; Anim=null; Wire=0;
+            Attack=default; Die=default;
         }
     }
 
@@ -202,7 +451,7 @@ public sealed partial class NetNode
                     // TryConsumeMobStates swap/clear the accumulated frame batch. Generation checks
                     // in MobSync still reject stale old-level states.
                     if (parsedStates.Count > 0)
-                        AppendBoundedLocked(_pendingMobStates, parsedStates, PendingMobStateLimit);
+                        AppendMobStatesLocked(parsedStates);
 
                     _hasRemote = true;
                 }
@@ -221,7 +470,7 @@ public sealed partial class NetNode
                 // MOBSTATE packets can be chunked. Appending on the client is required so a
                 // full next-level mob bootstrap is consumed as one accumulated frame batch instead
                 // of keeping only the last chunk.
-                AppendBoundedLocked(_pendingMobStates, parsedStates, PendingMobStateLimit);
+                AppendMobStatesLocked(parsedStates);
                 _hasRemote = true;
             }
             return true;
@@ -244,16 +493,20 @@ public sealed partial class NetNode
             return true;
         }
 
-        if (line.StartsWith("MOBMOVE|", StringComparison.OrdinalIgnoreCase))
+        if (IsMoveBody(line))
         {
             if (_role != NetRole.Host)
             {
-                var parsedMoves = decoded?.Moves ?? ParseMobMovesPayload(line["MOBMOVE|".Length..]);
+                // MOBMOVE is the text form of offline replays. A MOBMOVE2 row means nothing without its ticket,
+                // so only the epoch gate can hand one over.
+                var parsedMoves = decoded?.Moves ??
+                    (line[7] == '|' ? ParseMobMovesPayload(line["MOBMOVE|".Length..]) : null);
                 lock (_sync)
                 {
-                    if (parsedMoves.Count > 0)
+                    if (parsedMoves is { Count: > 0 })
                     {
                         MobSyncTrace.RecordWireReceive("move", parsedMoves.Count, line.Length);
+                        if (decoded != null) MobAnimsLocked(decoded.Wire);
                         AppendLatestMobMovesLocked(parsedMoves);
                         _hasRemote = true;
                     }
@@ -262,13 +515,20 @@ public sealed partial class NetNode
             return true;
         }
 
+        if (line.StartsWith(MobMoveBinary.AnimTag, StringComparison.OrdinalIgnoreCase))
+        {
+            if (_role != NetRole.Host && decoded?.Anim is { } anim)
+                lock (_sync) InstallMobAnimLocked(anim, decoded.Wire);
+            return true;
+        }
+
+        // Offline replays only. The epoch gate knows no such record.
         if (line.StartsWith("MOBHIT|", StringComparison.OrdinalIgnoreCase))
         {
-            if (_role != NetRole.Host)
+            if (_role != NetRole.Host || decoded != null)
                 return true;
 
-            var hit = decoded?.Hit ?? default;
-            if (decoded != null || TryParseMobHitPayload(line["MOBHIT|".Length..], senderId, forceSenderId, out hit))
+            if (TryParseMobHitPayload(line["MOBHIT|".Length..], senderId, forceSenderId, out var hit))
             {
                 lock (_sync)
                 {
@@ -318,46 +578,31 @@ public sealed partial class NetNode
 
         if (line.StartsWith("MOBEVENT|", StringComparison.OrdinalIgnoreCase))
         {
-            var parsed = decoded?.Events ?? ParseMobEventsPayload(line["MOBEVENT|".Length..]);
-            var effectiveUserId = forceSenderId && senderId.HasValue ? senderId.Value : (senderId ?? 0);
-            var hasDieToForward = false;
-            if (parsed.Count > 0)
+            int seat = forceSenderId && senderId.HasValue ? senderId.Value : (senderId ?? 0);
+            var hits = decoded?.Hits;
+            var attacks = decoded?.Attacks;
+            if (decoded == null)
             {
-                lock (_sync)
+                var payload = line["MOBEVENT|".Length..].TrimEnd('\r', '\n');
+                if (!TryParseCombatEvents(payload, _role == NetRole.Host, seat, out hits, out attacks))
+                    ReplayMobEvents(payload, _role == NetRole.Host, seat, out hits, out attacks);
+            }
+            if (hits == null && attacks == null) return true;
+            lock (_sync)
+            {
+                if (hits != null)
                 {
-                    foreach (var u in parsed)
-                    {
-                        if (u.Events == null)
-                            continue;
-                        foreach (var ev in u.Events)
-                        {
-                            if (string.IsNullOrEmpty(ev))
-                                continue;
-                            if (ev.StartsWith("attack|", StringComparison.Ordinal) && _role != NetRole.Host)
-                            {
-                                if (TryParseMobAttackEvent(ev, u.Index, u.X, u.Y, u.Dir, u.Type, u.Generation, out var attack))
-                                    AddBoundedLocked(_pendingMobAttacks, attack, PendingMobAttackLimit);
-                            }
-                            else if (ev.StartsWith("hit|", StringComparison.Ordinal))
-                            {
-                                if (TryParseMobHitEvent(ev, u.Index, u.X, u.Y, effectiveUserId, u.Type, u.Generation, out var hit))
-                                {
-                                    AddBoundedLocked(_pendingMobHits, hit, PendingMobHitLimit);
-                                }
-                            }
-                            else if (ev == "die")
-                            {
-                                var die = new MobDie(effectiveUserId, u.Index, u.X, u.Y, u.Generation, u.Type);
-                                AddBoundedLocked(_pendingMobDies, die, PendingMobDieLimit);
-                                if (_role == NetRole.Host && senderId.HasValue)
-                                    hasDieToForward = true;
-                            }
-                        }
-                    }
-                    _hasRemote = true;
+                    if (_role == NetRole.Host) AdmitStrikesLocked(hits, seat, decoded?.Wire ?? 0);
+                    AppendBoundedLocked(_pendingMobHits, hits, PendingMobHitLimit);
+                    if (_role == NetRole.Client && hits.Count != 0)
+                        _pendingMobHits.StampTail(_pendingMobStates.Admission ??= new(), hits.Count);
                 }
-                if (hasDieToForward)
-                    forwardLine = line;
+                if (attacks != null)
+                {
+                    AppendBoundedLocked(_pendingMobAttacks, attacks, PendingMobAttackLimit);
+                    if (_role == NetRole.Client) _pendingMobAttacks.StampTail(_pendingMobStates.Admission ??= new(), attacks.Count);
+                }
+                _hasRemote = true;
             }
             return true;
         }
@@ -373,6 +618,7 @@ public sealed partial class NetNode
                 lock (_sync)
                 {
                     AddBoundedLocked(_pendingMobAttacks, attack, PendingMobAttackLimit);
+                    _pendingMobAttacks.StampTail(_pendingMobStates.Admission ??= new(), 1);
                     _hasRemote = true;
                 }
             }
@@ -380,6 +626,35 @@ public sealed partial class NetNode
         }
 
         return false;
+    }
+
+    // Per seat: the ticket index and the last admitted strike of it. A new index starts again at 1.
+    private (ulong Wire, uint Seq)[]? _strikes;
+
+    // The stream is ordered, so a lower number is a repeat. A gap is a strike that the guest could not write.
+    private void AdmitStrikesLocked(List<MobHit> hits, int seat, ulong wire)
+    {
+        _strikes ??= new (ulong, uint)[MaxClientSlots + 2];
+        if ((uint)seat >= (uint)_strikes.Length) return;
+        ref var last = ref _strikes[seat];
+        if (last.Wire != wire) last = (wire, 0);
+        int kept = 0;
+        for (int i = 0; i < hits.Count; i++)
+        {
+            var hit = hits[i];
+            if (hit.Seq != 0)
+            {
+                if (hit.Seq <= last.Seq)
+                {
+                    CombatCounters.SeqDup.Add();
+                    continue;
+                }
+                if (hit.Seq != last.Seq + 1) CombatCounters.SeqGap.Add(hit.Seq - last.Seq - 1);
+                last.Seq = hit.Seq;
+            }
+            hits[kept++] = hit;
+        }
+        hits.RemoveRange(kept, hits.Count - kept);
     }
 
     private static bool TryReadBufferedLine(ReadOnlySpan<char> buffer, ref int head, int scan, out string line)
@@ -396,7 +671,14 @@ public sealed partial class NetNode
             line = string.Empty;
             return false;
         }
-        line = buffer[head..(next - 1)].Trim().ToString();
+        var framed = buffer[head..(next - 1)];
+        var body = framed.Trim();
+        // Preserve the legacy trim rule only for legacy records. A malformed
+        // 113 envelope or probe must not turn into a valid line after trimming.
+        line = framed.Length != body.Length &&
+            (body.StartsWith("ECHO", StringComparison.Ordinal) ||
+             body.StartsWith("CSFTICKET|", StringComparison.Ordinal) ||
+             body.StartsWith("MOBEPOCH|", StringComparison.Ordinal)) ? string.Empty : body.ToString();
         head = next;
         return true;
     }
@@ -440,9 +722,72 @@ public sealed partial class NetNode
         return plate ? streams[id].Plate.Project(sequence) : streams[id].Elevator.Project(sequence);
     }
 
+    // The part installs these at the same time as its mob validation hooks.
+    internal static Func<NetNode, string, bool>? WireTicketReader;
+    internal static bool WireCoreUnavailable;
+    internal static Func<bool>? WireOperational;
+    private static bool WireCoreMissing => WireCoreUnavailable ||
+        TwinCells.Platform.ModuleHost.ActiveSwitches != null && WireOperational?.Invoke() != true;
+    internal long WireAdmission => Volatile.Read(ref _pairAdmissionGeneration);
+    internal object? WireSender(int id)
+    {
+        lock (_clientsLock)
+        {
+            if (_clients != null && _clients.TryGetValue(id, out var tcp) && !tcp.Refused) return tcp;
+            if (_steamClients != null && _steamClients.TryGetValue(id, out var steam) && !steam.Retired) return steam;
+            return null;
+        }
+    }
+
+    // Without the wire core no mob or world record can be addressed, so neither role may go on.
+    // Say why on this side, once per connection. SendJoinWelcome has already told a guest.
+    private bool RefuseWithoutCore(string line, int? senderId)
+    {
+        bool host = _role == NetRole.Host;
+        if (host != line.StartsWith("HELLO|", StringComparison.OrdinalIgnoreCase)) return false;
+        var peer = host && senderId.HasValue ? WireSender(senderId.Value) : null;
+        if (host ? peer == null : Interlocked.Exchange(ref _peerRefusalShown, 1) != 0) return false;
+        var steam = peer as SteamClientConnection;
+        if (steam?.CoreRefused == true) return true;
+
+        // The module switches keep part 19 from installing at all. Its own four apply after that.
+        var switches = TwinCells.Platform.ModuleHost.ActiveSwitches;
+        var disabledBy = switches?.AllOffBy ?? switches?.Module((int)TwinCells.Platform.ModuleId.SyncFixes).By;
+        foreach (var name in new[] { "WIREEPOCH", "WORLD", "TRANSFERS", "ACTIVATION" })
+            if (disabledBy == null && Environment.GetEnvironmentVariable("COOP_SYNC_DISABLE_" + name) == "1")
+                disabledBy = "COOP_SYNC_DISABLE_" + name;
+        if (disabledBy != null) disabledBy += "=1";
+        _log.Warning("[TwinCells.Compat] Co-op core unavailable: side={Side:l} fault={Fault:l} stage={Stage:l}",
+            host ? "host" : "client", disabledBy ?? "part 19 not ready", RefusalStage);
+        LobbySession.NotifyCoreUnavailable(disabledBy, _role);
+        if (steam == null) return false; // The caller keeps a refused socket open for the linger.
+
+        // False would close the P2P session at once, with the reject still in flight.
+        steam.CoreRefused = true;
+        _ = CloseRefusedSteamPeer(steam);
+        return true;
+    }
+
+    private async Task CloseRefusedSteamPeer(SteamClientConnection peer)
+    {
+        try { await Task.Delay(RefusedTcpPeerLingerMs, _cts?.Token ?? CancellationToken.None).ConfigureAwait(false); }
+        catch (OperationCanceledException) { return; }
+        MainThreadPump.EnqueueMainThreadCoalesced(
+            string.Create(CultureInfo.InvariantCulture, $"net:refused-steam-client:{peer.AssignedId}"),
+            () => CleanupHostSteamClient(peer));
+    }
+
     internal bool HandleLine(string line, int? senderId, out string? forwardLine)
     {
         forwardLine = null;
+        if (line.StartsWith("CSFTICKET|", StringComparison.Ordinal))
+            return senderId is null or 1 && WireTicketReader?.Invoke(this, line) == true;
+        if (line.StartsWith("HELLO|", StringComparison.OrdinalIgnoreCase) ||
+            line.StartsWith("WELCOME|", StringComparison.OrdinalIgnoreCase))
+        {
+            if (System.Text.Encoding.UTF8.GetByteCount(line) >= 512) return false;
+            if (WireCoreMissing) return RefuseWithoutCore(line, senderId);
+        }
         var forceSenderId = _role == NetRole.Host && senderId.HasValue;
 
         if (line.Length >= "HEADANIM|".Length && line[0] is ('H' or 'h') &&
@@ -500,15 +845,17 @@ public sealed partial class NetNode
                 if (parsedId == 1 || !IsPlayerId(parsedId) || (!_useSteamTransport &&
                     Interlocked.CompareExchange(ref _tcpClientHandshake, TcpHandshakeComplete, 0) == TcpHandshakeExpired))
                     return true;
-                ID = parsedId;
                 lock (_sync)
                 {
+                    ID = parsedId;
                     _hasRemote = true;
+                    _clientHandshakeWake?.TrySetResult();
                     _connectedClientCount = 1;
                     if (_primaryRemoteId == 0)
                         _primaryRemoteId = 1;
                 }
                 _log.Information("[NetNode] Assigned ID {Id}", ID);
+                StartEcho(1);
                 if (!_useSteamTransport)
                 {
                     MainThreadPump.EnqueueCriticalMainThreadCoalesced("net:client-connected", () =>
@@ -529,6 +876,7 @@ public sealed partial class NetNode
                 return false;
             if (_role == NetRole.Client)
             {
+                RememberExtensions(line, null);
                 _pairWelcome = true;
                 ApplyRemoteLobbyLaunchMode();
                 ShowReceivedDifficultyOffer();
@@ -546,7 +894,11 @@ public sealed partial class NetNode
                 return false;
 
             if (_role == NetRole.Host && senderId.HasValue)
+            {
+                RememberExtensions(line, senderId);
                 CompleteHostHandshake(senderId.Value);
+                StartEcho(senderId.Value);
+            }
 
             lock (_sync) _hasRemote = true;
             if (_role == NetRole.Host && _useSteamTransport && senderId.HasValue)
@@ -1001,7 +1353,9 @@ public sealed partial class NetNode
                 lock (_sync)
                 {
                     var state = GetOrCreateRemoteLocked(effectiveId.Value);
-                    animName = state.EnqueueAnimation(name, q, gFlag);
+                    long arrival = _handlingPosition is { } item && ReferenceEquals(item.Line, line)
+                        ? (item.Stamp.Time > 0 ? item.Stamp.Time : item.Arrival) : MotionNow();
+                    animName = state.EnqueueAnimation(name, q, gFlag, arrival);
                     state.HasRemote = true;
                     _hasRemote = true;
                     if (_primaryRemoteId == 0)
@@ -1029,6 +1383,7 @@ public sealed partial class NetNode
                     state.WeaponSlot = slot;
                     state.WeaponPermanentId = permanentId;
                     state.WeaponAmmo = ammo ?? int.MinValue;
+                    state.CountInventory(slot);
                     state.HasWeaponUpdate = true;
                     state.HasRemote = true;
                     _hasRemote = true;
@@ -1054,7 +1409,11 @@ public sealed partial class NetNode
                     var state = GetOrCreateRemoteLocked(effectiveId.Value);
                     // Its consumer is parked during cinematics; stale attacks are not worth the link.
                     _pendingAttacks.EvictOldestAtBound();
-                    AddBoundedLocked(_pendingAttacks, new RemoteAttack(effectiveId.Value, kind, slot, permanentId, ammo, action), PendingAttackLimit);
+                    long receivedAt = _handlingPosition is { } item && ReferenceEquals(item.Line, line)
+                        ? item.Arrival : MotionNow();
+                    AddBoundedLocked(_pendingAttacks, new RemoteAttack(effectiveId.Value, kind, slot, permanentId, ammo, action)
+                        { ReceivedAtTicks = receivedAt, InventoryRevision = state.InventoryRevision(slot) }, PendingAttackLimit);
+                    state.BreakAnimationRepeat(action == RemoteAttackAction.Interrupt);
                     state.HasRemote = true;
                     _hasRemote = true;
                     if (_primaryRemoteId == 0)
@@ -1100,6 +1459,12 @@ public sealed partial class NetNode
         if (TryHandleMobTrafficLineCore(line, senderId, forceSenderId, out var mobForwardLine))
         {
             forwardLine = mobForwardLine;
+            return true;
+        }
+
+        if (line.StartsWith(RunClockBeat.Tag, StringComparison.Ordinal))
+        {
+            ReceiveRunClock(line);
             return true;
         }
 
@@ -1201,6 +1566,10 @@ public sealed partial class NetNode
             var payload = line["PREVIVE|".Length..];
             if (TryParsePlayerRevivePayload(payload, senderId, forceSenderId, out var request))
             {
+                // The game-thread pump can stall before HandleLine. Direct calls have no inbox item.
+                long receivedAt = _handlingPosition is { Arrival: > 0 } framed && ReferenceEquals(framed.Line, line)
+                    ? framed.Arrival : System.Diagnostics.Stopwatch.GetTimestamp();
+                request = request with { ReceivedAtTicks = receivedAt };
                 lock (_sync)
                 {
                     AddBoundedLocked(_pendingPlayerReviveRequests, request, PendingControlStateLimit);
@@ -1501,6 +1870,8 @@ public sealed partial class NetNode
                     if (!state.HasLegacyLevel) state.AnnouncedLevelId = level;
                 }
                 else state.LevelId = state.AnnouncedLevelId;
+                if (hasDir) state.Dir = dir;
+                else if (hadRemote && cx != prevX) state.Dir = cx < prevX ? -1 : 1;
                 if (!state.MotionDown)
                 {
                     if (stamped)
@@ -1509,18 +1880,10 @@ public sealed partial class NetNode
                         {
                             var sample = framed.EarlierAt(i);
                             if (sample.Sequence > lastApplied)
-                                state.History.Add(sample.Time, sample.X, sample.Y, sample.SenderClock, sample.Sequence);
+                                state.History.Add(sample.Time, sample.X, sample.Y, sample.SenderClock, sample.Sequence, sample.Dir);
                         }
                     }
-                    state.History.Add(stamped ? framed!.Stamp.Time : MotionNow(), cx, cy, stamp, positionSequence);
-                }
-                if (hasDir)
-                {
-                    state.Dir = dir;
-                }
-                else if (hadRemote && cx != prevX)
-                {
-                    state.Dir = cx < prevX ? -1 : 1;
+                    state.History.Add(stamped ? framed!.Stamp.Time : MotionNow(), cx, cy, stamp, positionSequence, state.Dir);
                 }
                 state.HasRemote = true;
                 _hasRemote = true;

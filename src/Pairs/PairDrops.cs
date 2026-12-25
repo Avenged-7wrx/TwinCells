@@ -106,8 +106,37 @@ internal sealed class PairDrops
     internal WorldDrop[] Snapshot() => receipts.Values.OrderBy(d=>d.Owner,StringComparer.Ordinal)
         .ThenBy(d=>d.Kind).ThenBy(d=>d.Ticket).ToArray();
 
-    internal void NewWorld()
+    // The guest never saves a world image. Keep the unclaimed value and its original
+    // ticket in the guest's personal record until pickup. A load can then rebuild it
+    // without putting a guest actor UID in the host's world.
+    internal HeroRecord Pending(HeroRecord record)
     {
+        if (record.Profile is not { } p) return record;
+        var ids = record.Tickets ?? DeathTickets.Empty;
+        foreach (var drop in receipts.Values)
+        {
+            if (drop.Taken || drop.Owner != record.Player || Amount(p,drop.Kind) != 0) continue;
+            p = drop.Kind switch { DeathReward.Item => p with { DeathItem=drop.Item },
+                DeathReward.Money => p with { DeathMoney=drop.Amount }, _ => p with { DeathCells=drop.Amount } };
+            ids = ids.Put(drop.Kind,drop.Ticket);
+        }
+        return p == record.Profile ? record : record with { Profile=p, Tickets=ids };
+    }
+
+    // Imported receipts, including legacy grants for either owner, belong to the
+    // host's image. The guest binds only its own still-unissued profile tickets.
+    internal void GuestWorld() => receipts.Clear();
+
+    internal void NewWorld(bool restart = false)
+    {
+        if (restart)
+        {
+            // A second restart may still be reading the very same HEAD. The live
+            // receipts know what has been taken since then. Do not replay that HEAD.
+            confirmed.Clear();
+            observed.Clear();
+            foreach (var e in receipts.Where(e=>e.Value.Taken).ToArray()) receipts.Remove(e.Key);
+        }
         foreach (var e in receipts.ToArray()) receipts[e.Key]=e.Value with { Level="", Actor=0 };
     }
 
@@ -121,6 +150,19 @@ internal sealed class PairDrops
             }
     }
 
+    // HashLink can restore only the low half of a nonvolatile XMM register. Keep the
+    // ticket in the record until native creation returns, even when Place is inlined.
+    // PairSession holds the placing guard through publication. A failed spawn leaves
+    // the old receipt (or no receipt) for retry, without undoing earlier placements.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private WorldDrop Bind(WorldDrop drop, string level, Func<WorldDrop,int> materialize)
+    {
+        var actor = materialize(drop);
+        var placed = drop with { Level=level, Actor=actor };
+        receipts[(placed.Owner,placed.Kind,placed.Ticket)] = placed;
+        return placed;
+    }
+
     internal HeroRecord Deliver(PlayerId local, PlayerId? peer, HeroRecord live, string level,
         Func<WorldDrop,int> materialize)
     {
@@ -128,21 +170,17 @@ internal sealed class PairDrops
         foreach (var drop in receipts.Values.ToArray())
         {
             if (drop.Taken || (drop.Level != level && drop.Level.Length != 0)) continue;
-            var actor = materialize(drop);
-            receipts[(drop.Owner,drop.Kind,drop.Ticket)] = drop with { Level=level, Actor=actor };
+            Bind(drop,level,materialize);
         }
         void Place(HeroRecord source)
         {
             foreach (var kind in Kinds)
             {
                 var ticket = source.Tickets?.Get(kind) ?? Guid.Empty;
-                var key = (source.Player,kind,ticket);
-                if (ticket == Guid.Empty || receipts.ContainsKey(key)) continue;
+                if (ticket == Guid.Empty || receipts.ContainsKey((source.Player,kind,ticket))) continue;
                 var drop = new WorldDrop(source.Player,ticket,kind,kind==DeathReward.Item ? source.Profile!.DeathItem : null,
                     Amount(source.Profile,kind),level,0,false);
-                var actor = materialize(drop);
-                var placed=drop with {Actor=actor};
-                receipts.Add(key,placed);
+                var placed = Bind(drop,level,materialize);
                 if (confirmed.TryGetValue(source.Player,out var owner))
                     confirmed[source.Player]=ClearIssued(owner,[placed]);
             }

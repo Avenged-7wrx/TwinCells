@@ -51,6 +51,14 @@ public sealed class CoopAdvancedHardening :
     private const int MaxPermanentProgressItems = 4096;
     private const int MaxPermanentItemIdChars = 128;
 
+    // HiddenTrigger.trigger picks these scenes from the save of the PC it runs on. In co-op the host's story decides, so the
+    // guest needs it before he enters the room. It travels as RUNEPROG entries and never becomes an unlock.
+    // KickBackDue: the next visit to the Time Keeper ends the host's run (HiddenTrigger.hx:157-161). Null: not told yet.
+    internal readonly record struct HostStory(bool KickBackDue, bool? CollectorMet, bool? TickPriestMet);
+    private const string HostKickBackEntry = "@kickback=", HostCollectorEntry = "@collectormet=", HostTickPriestEntry = "@tickpriest=";
+    private static HostStory _hostStory;
+    internal static HostStory ReadHostStory() { lock (Sync) return _hostStory; }
+
     public CoopAdvancedHardening(ModEntry entry)
     {
         _log = entry.Logger;
@@ -244,6 +252,15 @@ public sealed class CoopAdvancedHardening :
                 if (processed++ >= MaxPermanentProgressItems || PendingPermanentItems.Count >= MaxPermanentProgressItems)
                     break;
 
+                if (raw.StartsWith('@'))
+                {
+                    var set = raw.EndsWith('1');
+                    if (raw.StartsWith(HostKickBackEntry, StringComparison.Ordinal)) _hostStory = _hostStory with { KickBackDue = set };
+                    else if (raw.StartsWith(HostCollectorEntry, StringComparison.Ordinal)) _hostStory = _hostStory with { CollectorMet = set };
+                    else if (raw.StartsWith(HostTickPriestEntry, StringComparison.Ordinal)) _hostStory = _hostStory with { TickPriestMet = set };
+                    continue;
+                }
+
                 var id = SanitizePermanentItemId(raw);
                 if (string.IsNullOrWhiteSpace(id))
                     continue;
@@ -334,7 +351,38 @@ public sealed class CoopAdvancedHardening :
     private static string BuildLocalPermanentProgressPayload()
     {
         var ids = GetLocalPermanentProgressIds();
-        return ids.Count == 0 ? string.Empty : string.Join(",", ids.OrderBy(x => x, StringComparer.OrdinalIgnoreCase));
+        var items = ids.Count == 0 ? string.Empty : string.Join(",", ids.OrderBy(x => x, StringComparer.OrdinalIgnoreCase));
+        var story = BuildHostStoryEntries();
+        return story.Length == 0 ? items : items.Length == 0 ? story : $"{items},{story}";
+    }
+
+    private static string BuildHostStoryEntries()
+    {
+        try
+        {
+            var user = GetUser();
+            if (user?.story?.counters is not { } counters ||
+                (TwinCells.Pairs.PairMode.Enabled && !TwinCells.Pairs.PairNativeIO.OwnsUser(user)))
+                return string.Empty;
+            var due = ReadStoryCounter(counters, "kingKilled") == 1 && ReadStoryCounter(counters, "collectorKilled") == 1 &&
+                ReadStoryCounter(counters, "kickedBackByBerserk") != 1 &&
+                user.itemMeta?.hasUnlockedItem("KingDefault".AsHaxeString()) == false;
+            var met = ReadStoryCounter(counters, "collectorMet") == 1;
+            var priest = user.story.getNpcProgress(new dc.NpcId.TickPriest()) is > 0;
+            return $"{HostKickBackEntry}{(due ? 1 : 0)},{HostCollectorEntry}{(met ? 1 : 0)},{HostTickPriestEntry}{(priest ? 1 : 0)}";
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    internal static int? ReadStoryCounter(dc.haxe.ds.StringMap counters, string name)
+    {
+        var key = name.AsHaxeString();
+        return counters.exists(key) && int.TryParse(((object?)counters.get(key))?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)
+            ? value
+            : null;
     }
 
     private static string GetLocalPermanentProgressSignature()
@@ -379,6 +427,7 @@ public sealed class CoopAdvancedHardening :
             PendingPermanentItems.Clear();
             _lastSentProgress = string.Empty;
             _lastAppliedProgress = string.Empty;
+            _hostStory = default;
         }
 
         _nextLobbyHeartbeatTicks = 0;

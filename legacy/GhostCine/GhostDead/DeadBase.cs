@@ -70,11 +70,14 @@ namespace DeadCellsMultiplayerMod
             EnsureHomunculus();
             MaintainLocalHomunculusControl();
             EnsureCorpseFalling();
-            EnsureViewportTracksHero(immediate: false);
+            // Part 02 depends on the body of EnsureViewportTracksHero, so the scene test stays here.
+            if (!ModEntry.SceneAimsCamera())
+                EnsureViewportTracksHero(immediate: false);
         }
 
         public override void onDispose()
         {
+            using var removal = RecoveryCounters.Corpse(local: true);
             base.onDispose();
             RestoreCineState();
             DisposeCorpse();
@@ -1097,17 +1100,8 @@ namespace DeadCellsMultiplayerMod
             var corpse = _corpse;
             _corpse = null;
             _lethalFallStarted = false;
-            if (corpse == null)
-                return;
-
-            try
-            {
-                if (!corpse.destroyed)
-                    corpse.destroy();
-            }
-            catch { }
-
-            try { corpse.dispose(); } catch { }
+            if (corpse != null)
+                RemoteDownedCorpse.RemoveBody(corpse);
         }
 
         private void DisposeHomunculus()

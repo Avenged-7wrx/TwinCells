@@ -28,6 +28,20 @@ if ($boundary.Count -ne 1 -or $boundary[0].CatchType.FullName -ne 'System.Except
     $saveCall[0].Offset -ge $boundary[0].TryEnd.Offset -or $report[0].Offset -lt $boundary[0].HandlerStart.Offset -or
     $report[0].Offset -ge $boundary[0].HandlerEnd.Offset) { throw 'Save must contain every failure at its native entry' }
 $guard=@(Body $entry 'SaveWorld')
+# The guard starts where it reads the role of the menu. Before that a save only lets go of a focus that cannot be saved.
+$first=@($guard | Where-Object { $_.OpCode.Code -eq 'Call' -and $_.Operand -like '*LobbySession::get_CurrentRole()' })[0]
+if(!$first -or $first.Next.OpCode.Code -notlike 'Stloc_[0-3]'){throw 'The save guard does not read the role of the menu first'}
+$focus='dc.User::get_mainGame()','dc.pr.Game::get_hero()','dc.pr.Game::get_Class()','dc.pr._Game::get_ME()','dc.en.Hero::get_focused()',
+    'TwinCells.Pairs.NativeHeroBody::FocusForSave(dc.Entity,System.Boolean)','dc.en.Hero::set_focused(dc.Entity)'
+foreach($op in @($guard | Where-Object { $_.Offset -lt $first.Offset })){
+    if($op.OpCode.FlowControl -in 'Return','Throw' -or $op.OpCode.Code -eq 'Ldarg_1' -or
+        ($op.OpCode.FlowControl -eq 'Call' -and "$($op.Operand)".Split(' ')[-1] -cnotin $focus) -or
+        ($op.Operand -is [Mono.Cecil.Cil.Instruction] -and $op.Operand.Offset -gt $first.Offset)){
+        throw "Before the save guard only a focus may be let go: $op"
+    }
+}
+$guard=@($guard | Where-Object { $_.Offset -ge $first.Offset })
+$role="$($first.Next.OpCode.Code)".Replace('Stloc','Ldloc')
 $barrier=@($guard | Where-Object { $_.OpCode.Code -eq 'Call' -and $_.Operand -like '*ManualStoryRuntime::Barrier()*' })[0]
 $earlyReturn=@($guard | Where-Object {$_.OpCode.Code -eq 'Ret'})[0]
 $capture=@($guard | Where-Object { $_.Operand -like '*PairNativeIO::CaptureDepartingGuest(dc.User)' })
@@ -35,38 +49,38 @@ if($capture.Count -ne 1 -or $capture[0].Previous.OpCode.Code -ne 'Ldarg_2' -or
     $capture[0].Next.Offset -ne $barrier.Offset -or $barrier.Offset -ge $earlyReturn.Offset){
     throw 'The guest snapshot must use this user before the story barrier and early return'
 }
-# The client entry either arms a Shared Loot departure or captures its personal hero.
-# Data-only, unbound, host and successfully armed exits must go straight to the barrier.
+# A full guest save arms departure and captures a personal ending answer either way.
+# Only data-only, unbound and host exits go straight to the barrier.
 $captureArg=$capture[0].Previous
 $conditions=@($guard | Where-Object { $_.Offset -lt $captureArg.Offset -and $_.OpCode.FlowControl -eq 'Cond_Branch'})
-if($conditions.Count -ne 9){throw 'Unexpected branch in the client save guard'}
-$dataOnly,$unbound,$isHost,$armed=$conditions[5..8]
+if($conditions.Count -ne 8){throw 'Unexpected branch in the client save guard'}
+$dataOnly,$unbound,$isHost=$conditions[5..7]
+$pair="$($unbound.Previous.OpCode.Code)"
 $arm=@($guard | Where-Object { $_.OpCode.Code -eq 'Call' -and
     $_.Operand -like '*SharedLootRun::ArmDeparture(TwinCells.Pairs.PairSession,System.Int64)' })
 if($dataOnly.Previous.OpCode.Code -ne 'Ldarg_3' -or $dataOnly.OpCode.Code -notlike 'Brtrue*' -or
     $dataOnly.Next.Operand -notlike '*PairMode::get_Bound()' -or $unbound.OpCode.Code -notlike 'Brfalse*' -or
-    $dataOnly.Next.Next.OpCode.Code -ne 'Stloc_1' -or $unbound.Previous.OpCode.Code -ne 'Ldloc_1' -or
-    $unbound.Next.OpCode.Code -ne 'Ldloc_1' -or $unbound.Next.Next.Offset -ne $isHost.Previous.Offset -or
+    $dataOnly.Next.Next.OpCode.Code -ne $pair.Replace('Ldloc','Stloc') -or $unbound.Previous.OpCode.Code -ne $pair -or
+    $unbound.Next.OpCode.Code -ne $pair -or $unbound.Next.Next.Offset -ne $isHost.Previous.Offset -or
     $isHost.Previous.Operand -notlike '*PairSession::Host' -or $isHost.OpCode.Code -notlike 'Brtrue*' -or
-    @($dataOnly,$unbound,$isHost,$armed).Where({$_.Operand.Offset -ne $barrier.Offset}).Count){
-    throw 'Only a full save by the bound PAIR guest may arm an exit or capture its hero'
+    @($dataOnly,$unbound,$isHost).Where({$_.Operand.Offset -ne $barrier.Offset}).Count){
+    throw 'Only a full save by the bound PAIR guest may arm an exit and capture its hero'
 }
-if($arm.Count -ne 1 -or $isHost.Next.OpCode.Code -ne 'Ldloc_1' -or
+if($arm.Count -ne 1 -or $isHost.Next.OpCode.Code -ne $pair -or
     $isHost.Next.Next.OpCode.Code -ne 'Ldsfld' -or $isHost.Next.Next.Operand -notlike '*ModEntry::_presenceFrameStamp' -or
-    $isHost.Next.Next.Next.Offset -ne $arm[0].Offset -or $arm[0].Next.Offset -ne $armed.Offset -or
-    $armed.OpCode.Code -notlike 'Brtrue*' -or $armed.Next.Offset -ne $captureArg.Offset){
-    throw 'Arm the bound guest for this Boot frame and capture its hero only if not armed'
+    $isHost.Next.Next.Next.Offset -ne $arm[0].Offset -or $arm[0].Next.OpCode.Code -ne 'Pop' -or
+    $arm[0].Next.Next.Offset -ne $captureArg.Offset){
+    throw 'Arm the bound guest for this Boot frame and capture its hero regardless of the result'
 }
-Write-Output 'PASS built DLL: guest arm uses the bound pair and current frame, success skips capture, refusal preserves capture'
+Write-Output 'PASS built DLL: guest arm uses the bound pair and current frame, both results preserve capture'
 $enter=$dataOnly.Previous
 $branches=$conditions[0..4]
 if($branches.Count -ne 5 -or $branches[0].Previous.OpCode.Code -ne 'Ldc_I4_2' -or
     $branches[0].Previous.Previous.Operand.Name -ne '_netRole' -or $branches[0].Operand.Offset -ne $enter.Offset -or
-    $branches[1].Previous.OpCode.Code -ne 'Ldc_I4_2' -or $branches[1].Previous.Previous.OpCode.Code -ne 'Ldloc_0' -or
+    $branches[1].Previous.OpCode.Code -ne 'Ldc_I4_2' -or $branches[1].Previous.Previous.OpCode.Code -ne $role -or
     $branches[1].Operand.Offset -ne $enter.Offset -or
     $branches[2].Previous.OpCode.Code -ne 'Ldsfld' -or $branches[2].Previous.Operand.Name -ne 'ClosingClientWorld' -or
     $branches[2].OpCode.Code -notlike 'Brtrue*' -or $branches[2].Operand.Offset -ne $enter.Offset -or
-    $guard[0].Operand.Name -ne 'get_CurrentRole' -or $guard[1].OpCode.Code -ne 'Stloc_0' -or
     $branches[3].Previous.Operand -notlike '*PairMode::get_Enabled()*' -or
     $branches[3].OpCode.Code -notlike 'Brfalse*' -or $branches[3].Operand.Offset -le $earlyReturn.Offset -or
     $branches[4].Previous.Operand -notlike '*PairSession::Host' -or $branches[4].OpCode.Code -notlike 'Brtrue*' -or

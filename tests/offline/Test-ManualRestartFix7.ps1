@@ -56,10 +56,10 @@ try {
     $complete = $sessionType.GetMethod('TryCompleteRestart',$static)
     $restartPending = $nodeType.GetProperty('RestartPending',$instance)
 
-    function Invoke-Launch($mode, [scriptblock]$native) {
+    function Invoke-Launch($mode, [scriptblock]$native, $fast = $null) {
         $original = [dc.Hook_Main+orig_launchGame]$native
-        if ($hook) { $hook.Invoke($null,@($original,$null,$mode,$null,$null)) }
-        else { $original.Invoke($null,$mode,$null,$null) } # 72120d8 has no pre-disposal hook.
+        if ($hook) { $hook.Invoke($null,@($original,$null,$mode,$fast,$null)) }
+        else { $original.Invoke($null,$mode,$fast,$null) } # 72120d8 has no pre-disposal hook.
     }
     function Refresh-Slot {
         $before = $fake::Creations
@@ -83,7 +83,7 @@ try {
     $fake::BossRush = $false
     $pending = $nodeType.GetField('_restartPending',$instance)
     $pending.SetValue($server,1)
-    Invoke-Launch $newGame $control                   # death already owns its preparation
+    Invoke-Launch $newGame $control $true             # RestartCurrentWorldWithLoading passes the native default
     $pending.SetValue($server,0)
     Assert-Value ($calls -eq 5 -and $fake::Preparations -eq 0) 'unrelated launch was intercepted'
     Write-Host 'PASS title, Continue, nested, Boss Rush and queued death each launch once'

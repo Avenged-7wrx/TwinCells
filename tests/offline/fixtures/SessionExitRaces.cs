@@ -97,7 +97,7 @@ public static class SessionExitRaces
             if (ReferenceEquals(LobbySession.Hook__Save_fileName(filename,chosen),originalName))
                 File.WriteAllText(path,"departing-client-fixture");
         };
-        Invoke(typeof(ModEntry),ModEntry.Instance,"Hook__Save_save",write,null,false);
+        Invoke(typeof(ModEntry),ModEntry.Instance,"Hook__Save_save",write,SessionTeardown.SaveUser,false);
         slotChanged = File.ReadAllText(path) != "personal-fixture-before";
         Console.WriteLine($"Save and filename hooks during handoff: originalSoloNameCalls={names} scratchSoloSlotChanged={slotChanged}");
     }
@@ -325,6 +325,7 @@ public static class SessionExitRaces
             state.GetType().GetField("Accepted",All).SetValue(state,true);
             var header=state.GetType().GetField("Header",All);
             header.SetValue(state,Activator.CreateInstance(header.FieldType,true));
+            header.FieldType.GetField("Level",All).SetValue(header.GetValue(state),"SewerShort");
             gameClass=(dc.pr._Game)RuntimeHelpers.GetUninitializedObject(typeof(dc.pr._Game));
             mapGame=(Game)RuntimeHelpers.GetUninitializedObject(typeof(Game));
             mapHero=(Hero)RuntimeHelpers.GetUninitializedObject(typeof(Hero));
@@ -359,6 +360,176 @@ public static class SessionExitRaces
         ResetTitle();
     }
 
+    // A1 and A3. A guest outside a run has no HUD: its reason is one menu notice, never a toast.
+    static int hudToasts, joinMenus;
+    static bool russian, panelVisible = true;
+    static void CountToast() => hudToasts++;
+    static bool Russian(ref bool __result) { __result=russian; return false; }
+    static bool PanelVisible(ref bool __result) { __result=panelVisible; return false; }
+    static bool JoinMenu() { joinMenus++; return false; }
+    static object Pending => lobby.GetField("_pendingRefusal",All).GetValue(null);
+    static string[] Panel() => ((System.Collections.Generic.List<ConnectionUI.PendingInfo>)typeof(ConnectionUI)
+        .GetField("PendingInfos",All).GetValue(null)).ConvertAll(i=>i.Text).ToArray();
+    static void ObserveNotices()
+    {
+        titleScreen=Blank<TitleScreen>();
+        LobbySession.StoreTitleScreen(titleScreen);
+        Patch(typeof(TitleScreen).GetMethod("clearMenu",All),nameof(Skip));
+        Patch(typeof(_ConnectionUI).GetMethod("ShouldAutoHideConnectionUI",All),nameof(Skip));
+        Patch(typeof(ConnectionUI).GetProperty("set_visible",All).GetMethod,nameof(PanelVisible));
+        Patch(typeof(TwinCells.UI.GameLanguage).GetMethod("IsRussian",All),nameof(Russian));
+        Patch(lobby.GetMethod("ShowJoinTransportMenu",All),nameof(JoinMenu));
+        Patch(lobby.GetMethod("ShowClientWaitingMenu",All),nameof(Skip));
+        hooks.Patch(typeof(DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI).GetMethod("PushSystemMessage",All),
+            prefix:new HarmonyMethod(typeof(SessionExitRaces).GetMethod(nameof(CountToast),All),Priority.First));
+        hudToasts=joinMenus=0;
+        ((System.Collections.IList)typeof(ConnectionUI).GetField("PendingInfos",All).GetValue(null)).Clear();
+    }
+    // Menu frames: the critical queue, the UI queue, then the notice retry that is due every 250 ms.
+    static void MenuFrames()
+    {
+        for (int i=0;i<3;i++)
+        {
+            Fixture("Drain");
+            MainThreadPump.ProcessMainThreadQueue();
+            if (Pending is { } waiting) waiting.GetType().GetField("RetryAt",All).SetValue(waiting,0L);
+            LobbySession.UpdateHostDisconnectCountdown();
+        }
+        MainThreadPump.ProcessMainThreadQueue();
+    }
+    static void CloseNotice()
+    {
+        var buttons=(System.Collections.Generic.List<ConnectionUI.PendingButton>)typeof(ConnectionUI).GetField("PendingButtons",All).GetValue(null);
+        Require(buttons.Count==1 && buttons[0].Label=="OK" && Pending==null,"one notice with one OK button is on screen");
+        ((System.Collections.IList)typeof(ConnectionUI).GetField("PendingInfos",All).GetValue(null)).Clear();
+        buttons[0].OnClick();
+        MenuFrames();
+        Require(joinMenus==1 && Panel().Length==0 && Pending==null,"OK returns to the join menu and the notice does not come back");
+    }
+
+    const string SyncFailed="Level failed to synchronize with the host. Return to the menu and rejoin.";
+    static void AbortOutsideRun(bool loading)
+    {
+        ObserveNotices();
+        var node=Start(NetRole.Client);
+        LobbySession._inClientWaitingMenu=true;
+        if (loading) LobbySession._clientLaunchPhase=LobbySession.ClientLaunchPhase.Starting;
+        ClearCounts();
+        LobbySession.AbortClientWorldSync("World join timed out");
+        LobbySession.AbortClientWorldSync("World join timed out");
+        MenuFrames();
+        if (loading)
+        {
+            // The first load still owns the old title. Nothing may be drawn there.
+            Require(titleRequests==1 && Pending!=null && Panel().Length==0 && LobbySession.ClosingClientWorld,"a first load holds its notice for the next title");
+            ResetTitle();
+            MenuFrames();
+        }
+        Console.WriteLine($"Abort outside a run loading={loading}: titleRequests={titleRequests} toasts={hudToasts} panel=[{string.Join(" / ",Panel())}] role={LobbySession.CurrentRole}");
+        Require(LobbySession.NetRef==null && !node.IsAlive && releasesWithOwner==1 && titleRequests==(loading ? 1 : 0) &&
+            hudToasts==0 && Panel().Length==1 && Panel()[0]==SyncFailed && !LobbySession.ClosingClientWorld && !LobbySession._inClientWaitingMenu,
+            "the abort reason is one menu notice");
+        CloseNotice();
+        ResetTitle();
+    }
+
+    static void AbortInRun()
+    {
+        ObserveNotices();
+        Start(NetRole.Client);
+        LobbySession.MarkInRun();
+        ClearCounts();
+        LobbySession.AbortClientWorldSync("lost graph");
+        LobbySession.AbortClientWorldSync("lost graph");
+        MenuFrames();
+        // The world and its HUD close in the same call, so a toast could not be read.
+        Require(titleRequests==1 && Pending!=null && Panel().Length==0 && LobbySession.ClosingClientWorld,"the closing run holds its notice for the title");
+        ResetTitle();
+        MenuFrames();
+        Console.WriteLine($"Abort in a run: titleRequests={titleRequests} toasts={hudToasts} panel=[{string.Join(" / ",Panel())}]");
+        Require(LobbySession.NetRef==null && titleRequests==1 && releasesWithOwner==1 && hudToasts==0 && Panel().Length==1 && Panel()[0]==SyncFailed,
+            "an abort in a run gives its reason once, at the title");
+        CloseNotice();
+        ResetTitle();
+    }
+
+    static void SoloContinue(string which)
+    {
+        ObserveNotices();
+        russian=which=="solo-continue-ru";
+        var node=Start(NetRole.Client);
+        LobbySession._inClientWaitingMenu=true;
+        bool pair=which=="solo-continue-pair";
+        if (pair) TwinCells.Pairs.PairMode.Request();
+        var farewell=typeof(NetNode).GetField("_finalControlWrite",All);
+        farewell.SetValue(node,null); // the transportless node is built with one
+        ClearCounts();
+        var session=Guid.NewGuid();
+        var run=new RunLaunchDescriptor(session,1,1,BuildInfo.NetworkProtocolVersion,404,RunLaunchDescriptor.ContinueKind,"Promenade",null,
+            0,0,false,0,0,0,0,0,"","",0,"Promenade",2,0);
+        LobbySession.ReceiveGeneratePayload("{\"launchAction\":\"LoadSave\",\"levelDesc\":{\"LevelId\":\"Promenade\"}}");
+        LobbySession.TickMenu(0);
+        Require(node.IsAlive && Pending==null,"a host that only selected Continue keeps its lobby");
+        LobbySession.ReceiveRunLaunchCommitPayload(RunLaunchWireCodec.EncodeCommitPayload(run));
+        LobbySession.TickMenu(0);
+        if (pair)
+        {
+            Require(node.IsAlive && Pending==null && releasesWithOwner==0,"pair progress keeps its own Continue");
+            TwinCells.Pairs.PairMode.Leave();
+            LobbySession.StopNetworkFromMenu();
+            return;
+        }
+        LobbySession.TickMenu(0);
+        bool bye=farewell.GetValue(node)!=null;
+        MenuFrames();
+        var text=Panel();
+        Console.WriteLine($"Solo Continue {which}: BYE={bye} titleRequests={titleRequests} toasts={hudToasts} panel=[{string.Join(" / ",text)}]");
+        Require(LobbySession.NetRef==null && !node.IsAlive && bye && releasesWithOwner==1 && titleRequests==0 && hudToasts==0 &&
+            !LobbySession.ClosingClientWorld && !LobbySession._inClientWaitingMenu, "the guest left the lobby cleanly on the first menu tick after RUNCOMMIT");
+        Require(text.Length==3 && text[1]==(russian ? "Хост продолжает своё одиночное сохранение." : "The host is playing a continued solo save.") &&
+            text[2].Contains(russian ? "Прогресс пары" : "Pair progress") && text[2].Contains(russian ? "новый забег" : "new run"),
+            "the notice names the reason and both ways out");
+        CloseNotice();
+        ResetTitle();
+    }
+
+    // The guest accepted another Steam invite while this host was loading. The old host's solo Continue or a failed
+    // sync ends the old lobby only: no notice about it, and the selected join goes on.
+    static void LeaveForInvite(bool abort)
+    {
+        ObserveNotices();
+        typeof(ModEntry).GetField("_ready",All).SetValue(ModEntry.Instance,true);
+        Patch(lobby.GetMethod("PrepareSteamJoinConnectionUiOnly",All),nameof(Skip));
+        Patch(lobby.GetMethod("ApplySteamPersonaUsername",All),nameof(Skip));
+        Patch(typeof(SteamConnect).GetMethod("TryResolveJoinEndpointFromLobbyId",All),nameof(ResolveInvite));
+        Patch(lobby.GetMethod("StartNetwork",All),nameof(MockJoinStart));
+        var old=Start(NetRole.Client);
+        LobbySession._inClientWaitingMenu=true;
+        LobbySession.ReceiveGeneratePayload("{\"launchAction\":\"LoadSave\",\"levelDesc\":{\"LevelId\":\"Promenade\"}}");
+        LobbySession.HandleSteamOverlayJoinRequest(101);
+        if (!resolving.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("No invite request");
+        ClearCounts();
+        if (abort) LobbySession.AbortClientWorldSync("World join timed out");
+        else
+        {
+            LobbySession.ReceiveRunLaunchCommitPayload(RunLaunchWireCodec.EncodeCommitPayload(new RunLaunchDescriptor(Guid.NewGuid(),1,1,
+                BuildInfo.NetworkProtocolVersion,404,RunLaunchDescriptor.ContinueKind,"Promenade",null,0,0,false,0,0,0,0,0,"","",0,"Promenade",2,0)));
+            LobbySession.TickMenu(0);
+        }
+        MenuFrames();
+        bool left=LobbySession.NetRef==null && !old.IsAlive && releasesWithOwner==1 && titleRequests==0;
+        bool quiet=Pending==null && Panel().Length==0 && hudToasts==0;
+        allowResolve.Set();
+        if (!resolved.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("No invite resolution");
+        var timer=System.Diagnostics.Stopwatch.StartNew();
+        while (joinStarts==0 && timer.ElapsedMilliseconds<4000) { MainThreadPump.ProcessMainThreadQueue(); Thread.Sleep(2); }
+        MenuFrames();
+        Console.WriteLine($"Old lobby ended during an accepted invite abort={abort}: left={left} quiet={quiet} joinStarts={joinStarts} destination={joinDestination} panel=[{string.Join(" / ",Panel())}]");
+        Require(left && quiet && joinStarts==1 && joinDestination==121 && LobbySession.NetRef is { IsAlive: true } && Pending==null && Panel().Length==0,
+            "the accepted invite survived the end of the old lobby and the player got no notice about it");
+        LobbySession.StopNetworkFromMenu();
+    }
+
     static void QueuedBossRune(bool waitAtTitle)
     {
         var old=Start(NetRole.Client);
@@ -386,6 +557,67 @@ public static class SessionExitRaces
         if (!GameDataSync.TryGetHostBossRune(out var hostCells)) throw new InvalidOperationException("No host snapshot");
         Console.WriteLine($"Queued rune after rehost: previousClientAlive={old.IsAlive} currentRole={LobbySession.CurrentRole} localBeforeDrain={before} localAfterDrain={cells} newHostAdvertises={hostCells}");
         Require(cells == 1 && hostCells == 1, "preserved local and advertised Boss Cells");
+    }
+
+    // A guest who has joined again knows nothing of the last run (ClearPairCaches). The first level graph of the Continue has to bring him the
+    // rune, although this process has told the same number before. Without it he waits in the lobby for good
+    // (IsPendingLaunchReadyForAutoStartLocked).
+    static int runesTold;
+    static void CountRune() => runesTold++;
+    static void RuneAfterRejoin()
+    {
+        localUser=Blank<User>(); cells=2;
+        Patch(typeof(User).GetMethod("get_bossRuneActivated",All),nameof(GetCells));
+        Patch(typeof(GameDataSync).GetMethod("SendLevelGraph",All),nameof(Skip));
+        Patch(typeof(NetNode).GetMethod("SendBossRune",All),nameof(CountRune));
+        var hook=typeof(ModEntry).GetMethod("Hook_LevelGen_generateGraph",All);
+        var native=System.Linq.Expressions.Expression.Lambda(hook.GetParameters()[0].ParameterType,
+            System.Linq.Expressions.Expression.Constant(null,hook.ReturnType),
+            Array.ConvertAll(hook.GetParameters()[0].ParameterType.GetMethod("Invoke").GetParameters(),p=>System.Linq.Expressions.Expression.Parameter(p.ParameterType))).Compile();
+        object Told() => typeof(NetNode).GetField("_cachedHostBossRune",All).GetValue(LobbySession.NetRef);
+        void Continue()
+        {
+            typeof(ModEntry).GetField("levelId",All).SetValue(ModEntry.Instance,"PrisonStart");
+            typeof(ModEntry).GetField("_netRole",All).SetValue(ModEntry.Instance,NetRole.Host);
+            var args=new object[hook.GetParameters().Length]; args[0]=native; args[2]=localUser;
+            hook.Invoke(ModEntry.Instance,args);
+        }
+        var host=Start(NetRole.Host);
+        Continue();
+        Require(Equals(Told(),2) && runesTold==1,$"the first run tells the rune ({Told() ?? "nothing"})");
+        Continue();
+        Require(runesTold==1,"the next level says nothing new");
+        Invoke(typeof(NetNode),host,"ClearPairCaches");
+        Continue();
+        Require(Equals(Told(),2) && runesTold==2,$"the guest has joined again, and the Continue tells him ({Told() ?? "nothing"})");
+        LobbySession.StopNetworkFromMenu(); Fixture("Drain");
+        Start(NetRole.Host);
+        Continue();
+        Require(Equals(Told(),2) && runesTold==3,$"so it does after the host has closed his lobby and hosted again ({Told() ?? "nothing"})");
+        cells=3; Continue();
+        Require(Equals(Told(),3) && runesTold==4,"a new number goes out at once");
+    }
+
+    // The countdown after a lost host holds on to the native game. DCCM hands out another wrapper of it after a garbage collection, and the guest
+    // then stayed in the dead world: "client already left the run" (3 of 8 cuts in pair runs).
+    static readonly ConditionalWeakTable<object,object> addresses=new();
+    static bool Address(object __instance,ref nint __result) { __result=addresses.TryGetValue(__instance,out var at) ? (nint)at : 0; return false; }
+    static Game Wrapper(nint at) { var game=Blank<Game>(); addresses.Add(game,at); return game; }
+    static void CountdownWrapper()
+    {
+        hooks.Patch(typeof(Game).GetMethod("get_Class",All),postfix:new HarmonyMethod(typeof(SessionExitRaces).GetMethod(nameof(BlankGameClass),All)));
+        Patch(typeof(dc.pr._Game).GetMethod("get_ME",All),nameof(ReadGame));
+        Patch(typeof(dc.libs.Process).GetMethod("get_destroyed",All),nameof(Skip));
+        Patch(typeof(HaxeProxyBase).GetMethod("get_HashlinkPointer",All),nameof(Address));
+        bool Stays(nint at) { mapGame=Wrapper(at); GC.Collect(); GC.WaitForPendingFinalizers(); return LobbySession.IsHostDisconnectCountdownGameStillActive(); }
+        [MethodImpl(MethodImplOptions.NoInlining)] static void Begin() { mapGame=Wrapper(77); LobbySession.CaptureHostDisconnectCountdownGame(); }
+        Begin();
+        Require(LobbySession.IsHostDisconnectCountdownGameStillActive(),"the guest stands in the world of the lost host");
+        Require(Stays(77),"another wrapper of the same game is still that world");
+        Require(!Stays(78),"another game is not");
+        mapGame=null;
+        Require(!LobbySession.IsHostDisconnectCountdownGameStillActive(),"and the title is not");
+        LobbySession.ResetHostDisconnectCountdown();
     }
 
     static void PumpUntil(Func<bool> ready)
@@ -643,8 +875,14 @@ public static class SessionExitRaces
     static string ReadPeer(string name)
     {
         var file=Path.Combine(doorExchange,name);
-        if (!SpinWait.SpinUntil(()=>File.Exists(file),TimeSpan.FromSeconds(45))) throw new TimeoutException(name);
-        return File.ReadAllText(file);
+        // The rename of a new file can still hold it for a moment.
+        string text=null;
+        if (!SpinWait.SpinUntil(()=>{
+            try { text=File.Exists(file) ? File.ReadAllText(file) : null; }
+            catch (IOException) { }
+            return text!=null;
+        },TimeSpan.FromSeconds(45))) throw new TimeoutException(name);
+        return text;
     }
     static string receipt, commitLine, execLine, exitLine;
     static int receiptCount, exitCount, chosenSeed, nativeDoors;
@@ -693,6 +931,11 @@ public static class SessionExitRaces
         var hero=Blank<Hero>();
         var level=Blank<Level>();
         var testDoor=Blank<BossRushDoor>();
+        // These commits arrive at a plain door before any scene or selector is open.
+        mapGame=Blank<Game>();
+        Patch(typeof(Level).GetMethod("get_game",All),nameof(ReadGame));
+        Patch(typeof(Game).GetMethod("get_curCine",All),nameof(Skip));
+        Patch(typeof(BossRushDoor).GetMethod("get_isCustomBossRushUIOpen",All),nameof(Skip));
         Patch(typeof(NetNode).GetMethod("SendLineSafe",All),nameof(RecordWire));
         Patch(typeof(NetNode).GetMethod("PublishHostWorldLocked",All),nameof(RecordWire));
         Patch(lobby.GetMethod("StartHostRunLaunchBeacon",All),nameof(Skip));
@@ -943,7 +1186,7 @@ public static class SessionExitRaces
             Console.WriteLine($"Failed Steam lookup: replies={oldReplies} completions={joinCompletions} starts={joinStarts} menus={errorMenus} text=[{string.Join(" / ",menuText)}] exception={completionError?.GetType().Name ?? "none"}");
             Require(oldReplies==1 && joinCompletions==1 && completionError==null && joinStarts==0 && selected==null &&
                 popups==0 && errorMenus==1 && menuText.Contains("Steam join failed") &&
-                menuText.Contains("Steam join failed. Check console logs."), "failure message committed to the menu once after the old host left");
+                menuText.Contains("Could not open this lobby. Check Steam and try again."), "failure message committed to the menu once after the old host left");
             return;
         }
         Console.WriteLine($"Selected Steam invite, previous host {(drops?"left":"stayed")} during lookup: previousCurrent={ReferenceEquals(previous,selected)} clientStartRequests={joinStarts} destination={joinDestination} role={LobbySession.CurrentRole} transport={LobbySession._menuTransport} ownedTeardowns={releasesWithOwner} failurePopups={popups}");
@@ -1034,8 +1277,14 @@ public static class SessionExitRaces
             case "pt3r": RestartLoading(); break;
             case "latejoin": LateJoinAbort(); break;
             case "latejoin-spawn": LateJoinAbort(true); break;
+            case "abort-lobby": case "abort-loading": AbortOutsideRun(which=="abort-loading"); break;
+            case "abort-run": AbortInRun(); break;
+            case "solo-continue": case "solo-continue-ru": case "solo-continue-pair": SoloContinue(which); break;
+            case "solo-continue-invite": case "abort-invite": LeaveForInvite(which=="abort-invite"); break;
             case "rune": QueuedBossRune(false); break;
             case "rune-title": QueuedBossRune(true); break;
+            case "rune-rejoin": RuneAfterRejoin(); break;
+            case "countdown-wrapper": CountdownWrapper(); return;
             case "queued": QueuedApplications(); break;
             case "watermark": Watermark(); break;
             case "boss-host": case "boss-fresh": case "boss-return": case "boss-before-hero":

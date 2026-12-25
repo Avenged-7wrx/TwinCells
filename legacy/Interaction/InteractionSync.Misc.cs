@@ -103,7 +103,7 @@ public partial class InteractionSync
     private void Hook_VineLadder_activate(Hook_VineLadder.orig_activate orig, VineLadder self)
     {
         orig(self);
-        // Latched: remember it so the host keeps re-asserting it for peers that missed the event.
+        // Latched: remember it for a peer that missed the event.
         RememberHostLatchedVineLadder(self);
         TrySendVineLadderEvent(self);
     }
@@ -124,20 +124,52 @@ public partial class InteractionSync
 
     private void Hook_Hero_breakBreakableGround(Hook_Hero.orig_breakBreakableGround orig, Hero self, int x, int y)
     {
-        orig(self, x, y);
-        if (_applyingRemoteBreakableGroundEvents)
-            return;
         var net = LobbySession.NetRef;
-        if (!IsNetReadyForSend(net) || ModEntry.me == null || !ReferenceEquals(self, ModEntry.me))
-            return;
+        var level = self?._level;
+        var ground = net is { IsAlive: true } ? FindBreakableGround(level, x, y) : null;
+        orig(self!, x, y);
         try
         {
-            net!.SendInterBreakableGround(x, y, LobbySession.NetRef!.AddressInteraction(self._level));
+            // Every swing of a heavy weapon ends here. Only a floor that really broke is news.
+            if (level == null || ground == null || ground.life > 0)
+                return;
+            Latches(level, net!).BrokenFloors.Add((x, y));
+            if (_applyingRemoteBreakableGroundEvents || !IsNetReadyForSend(net) || ModEntry.me == null || !ReferenceEquals(self, ModEntry.me))
+                return;
+            net!.SendInterBreakableGround(x, y, net.AddressInteraction(level));
         }
         catch (Exception ex)
         {
             _log.Warning(ex, "[InteractionSync] BreakableGround send failed");
         }
+    }
+
+    // The test of the native breakBreakableGround: one cell below the hero, both ends included.
+    private static BreakableGround? FindBreakableGround(Level? level, int x, int y)
+    {
+        if (level == null)
+            return null;
+        try
+        {
+            foreach (var ground in GetInteractionCache(level).BreakableGrounds)
+                if (ground.life > 0 && ground.cy == y + 1 && ground.cx <= x && x <= ground.cx + ground.cwid)
+                    return ground;
+        }
+        catch
+        {
+            // The level is going away.
+        }
+
+        return null;
+    }
+
+    // A broken floor leaves the level, so it cannot be read back like a door. Tell a player who enters the room.
+    private void RepeatBrokenFloors(NetNode net, Level level, InteractionRoom room)
+    {
+        if (!_latches.TryGetValue(level, out var state))
+            return;
+        foreach (var (x, y) in state.BrokenFloors)
+            net.SendInterBreakableGround(x, y, room);
     }
 
     private void TrySendTeleportEvent(Teleport self)
@@ -153,11 +185,12 @@ public partial class InteractionSync
         TrySendPortalEvent(self, "show");
     }
 
-    private void Hook_Portal_close(Hook_Portal.orig_close orig, Portal self)
-    {
-        orig(self);
-        TrySendPortalEvent(self, "close");
-    }
+    // Not for the partner. The game closes a portal when one player has done his challenge, and the other may still want to go in.
+    private void Hook_Portal_close(Hook_Portal.orig_close orig, Portal self) => orig(self);
+
+    // A portal has no sprite of its own (Portal.initGfx), so its cell tells where it stands.
+    private static (double X, double Y) PortalPos(Portal portal) =>
+        ((portal.cx + portal.xr) * TileSizePx, (portal.cy + portal.yr) * TileSizePx);
 
     private void TrySendPortalEvent(Portal self, string action)
     {
@@ -167,7 +200,7 @@ public partial class InteractionSync
             return;
         try
         {
-            var (x, y) = GetEntityPixelPos(self);
+            var (x, y) = PortalPos(self);
             LobbySession.NetRef!.SendInterPortal(x, y, action, LobbySession.NetRef!.AddressInteraction(self._level));
         }
         catch (Exception ex)
@@ -245,6 +278,9 @@ public partial class InteractionSync
 
                 try
                 {
+                    // Both seats repeat a ladder when they meet, and activate() would grow it again.
+                    if (vineLadder.used)
+                        continue;
                     vineLadder.activate();
                 }
                 catch (Exception ex)
@@ -279,10 +315,9 @@ public partial class InteractionSync
 
                 try
                 {
-                    if (ev.Action == "show")
-                        portal.show();
-                    else if (ev.Action == "close")
-                        portal.close();
+                    // The host repeats what he shows. Only the first word does something.
+                    if (ev.Action == "show" && !portal.visible)
+                        RevealPortal(level, portal);
                 }
                 catch (Exception ex)
                 {
@@ -293,6 +328,45 @@ public partial class InteractionSync
         finally
         {
             _applyingRemotePortalEvents = false;
+        }
+    }
+
+    // The end of cine.SecretExitOpening without its scene: the portal is there, and the lever has done its work.
+    private static void RevealPortal(Level level, Portal portal)
+    {
+        portal.show();
+        var (x, y) = PortalPos(portal);
+        level.fx?.portalEnd(x, y - portal.hei * 0.5, RiftPortalColor);
+        // This player has pulled it himself in the same moment. His scene still needs the lever and removes it.
+        if (level.game?.curCine is dc.cine.SecretExitOpening || level.entities is not { } entities)
+            return;
+        for (var i = entities.length - 1; i >= 0; i--)
+        {
+            if (entities.getDyn(i) is not SecretLever { destroyed: false } lever || lever.portal?.HashlinkPointer != portal.HashlinkPointer)
+                continue;
+            lever.isUsed = true;
+            lever.destroy();
+        }
+    }
+
+    private const int RiftPortalColor = 8450041;
+
+    // The state behind the one-shot event above, for a player who comes later or who was in another room.
+    private void BroadcastShownPortals(NetNode net, Level level, List<Portal> portals, InteractionRoom room)
+    {
+        foreach (var portal in portals)
+        {
+            try
+            {
+                if (!portal.visible || portal.isExit || portal.destroyed || !ReferenceEquals(portal._level, level))
+                    continue;
+                var (x, y) = PortalPos(portal);
+                net.SendInterPortal(x, y, "show", room);
+            }
+            catch
+            {
+                // This portal is going away. Go on with the others.
+            }
         }
     }
 
@@ -339,38 +413,31 @@ public partial class InteractionSync
     private void ApplyRemoteBreakableGroundEvents(List<InterBreakableGroundEvent> events)
     {
         var hero = ModEntry.me;
-        if (hero == null || events == null || events.Count == 0)
+        if (hero?._level is not { } level || LobbySession.NetRef is not { } net || events == null || events.Count == 0)
             return;
 
         _applyingRemoteBreakableGroundEvents = true;
         try
         {
-            _scratchAppliedBreakableGround.Clear();
             foreach (var ev in events)
             {
                 if (!IsInteractionEventForCurrentLevel(ev.LevelId, ev.Branch))
                     continue;
 
-                var alreadyNearby = false;
-                for (var i = 0; i < _scratchAppliedBreakableGround.Count; i++)
-                {
-                    var (ax, ay) = _scratchAppliedBreakableGround[i];
-                    if (System.Math.Abs(ax - ev.X) <= BreakableGroundPosTolerance && System.Math.Abs(ay - ev.Y) <= BreakableGroundPosTolerance)
-                    {
-                        alreadyNearby = true;
-                        break;
-                    }
-                }
-                if (alreadyNearby)
-                    continue;
-
                 var cx = (int)System.Math.Round(ev.X);
                 var cy = (int)System.Math.Round(ev.Y);
-                _scratchAppliedBreakableGround.Add((ev.X, ev.Y));
 
                 try
                 {
+                    var ground = FindBreakableGround(level, cx, cy);
+                    if (ground == null)
+                        continue;
                     hero.breakBreakableGround(cx, cy);
+                    if (ground.life <= 0)
+                        continue;
+                    // Native only shakes the floor when this save lacks the ram rune. The partner had it.
+                    ground.kill();
+                    Latches(level, net).BrokenFloors.Add((cx, cy));
                 }
                 catch (Exception ex)
                 {
@@ -397,17 +464,21 @@ public partial class InteractionSync
 
     private static Portal? FindPortalByPos(Level level, double x, double y)
     {
-        var byPos = FindInteractByPos<Portal>(level, x, y, PortalPosTolerance);
-        if (byPos != null)
-            return byPos;
-        var nearest = FindNearestByPos<Portal>(level, x, y, PortalPosTolerance * PortalPosTolerance * 4);
-        if (nearest != null)
-            return nearest;
-        return FindPortalInTriggers(level, x, y);
+        Portal? nearest = null;
+        double best = PortalPosTolerance * PortalPosTolerance;
+        foreach (var portal in GetInteractionCache(level).Portals)
+        {
+            if (portal.destroyed)
+                continue;
+            var (px, py) = PortalPos(portal);
+            double distance = (px - x) * (px - x) + (py - y) * (py - y);
+            if (distance >= best)
+                continue;
+            best = distance;
+            nearest = portal;
+        }
+        return nearest;
     }
-
-    private static Portal? FindPortalInTriggers(Level level, double x, double y) =>
-        FindNearestTriggerByPos<Portal>(level, x, y, PortalPosTolerance * PortalPosTolerance * 4);
 
     private static Teleport? FindTeleportInTriggers(Level level, double x, double y) =>
         FindNearestTriggerByPos<Teleport>(level, x, y, TeleportPosTolerance * TeleportPosTolerance * 4);
@@ -418,8 +489,8 @@ public partial class InteractionSync
     }
 
     /// <summary>
-    /// Resolves a button/switch activator. Matches ATSwitch and BossRushTierButton too, since both
-    /// derive from Button. Same tolerance as plates: both are grid-aligned level fixtures.
+    /// Resolves a button/switch activator. Matches ATSwitch too, which derives from Button.
+    /// Same tolerance as plates: both are grid-aligned level fixtures.
     /// </summary>
     private static dc.en.inter.button.Button? FindButtonByPos(Level level, double x, double y)
     {

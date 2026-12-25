@@ -1,8 +1,13 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Build, [string]$RefDir, [string]$Scenario, [string]$BossHostBuild)
 $ErrorActionPreference = 'Stop'
+$Build = (Resolve-Path -LiteralPath $Build).Path
+if ($RefDir) { $RefDir = (Resolve-Path -LiteralPath $RefDir).Path }
 $scratch = [IO.Directory]::CreateTempSubdirectory('tc-session-')
+$previousDirectory = [Environment]::CurrentDirectory
 try {
+    # The door replays write relative MSave metadata.
+    [Environment]::CurrentDirectory = $scratch.FullName
     $env:DCCM_OverridePath_CORE_ROOT = Join-Path $scratch.FullName 'dccm/coremod'
     . (Join-Path $PSScriptRoot 'fixtures/RestartFixture.ps1')
     $proxy = Join-Path $scratch.FullName 'GameProxy.dll'
@@ -56,6 +61,7 @@ try {
     }
     if ($replayError) { throw $replayError }
 } finally {
+    [Environment]::CurrentDirectory = $previousDirectory
     $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
     $target = [IO.Path]::GetFullPath($scratch.FullName)
     if ([IO.Path]::GetDirectoryName($target) -eq $tempRoot.TrimEnd('\','/') -and $scratch.Name -like 'tc-session-*') {

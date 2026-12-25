@@ -5,9 +5,16 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using dc.cine;
 using dc.en;
+using dc.en.inter;
+using dc.en.inter.door;
+using dc.tool.skill;
 using dc.en.mob;
 using dc.hl.types;
 using dc.pr;
+using dc.tool.atk;
+using HaxeProxy.Runtime;
+using Entity = dc.Entity;
+using Point = dc.tool.CPoint;
 
 public static partial class BossReplicaOwnerChecks
 {
@@ -28,6 +35,9 @@ public static partial class BossReplicaOwnerChecks
         actor.visible = false;
         Call("Hook_Level_registerEntity", (Hook_Level.orig_registerEntity)((_, _) => Bucket(classId, actor)), level, actor);
         actor._level = level;
+        // #7045:46-63 reads the first entry at 26020 before #7001 runs.
+        actor.manager = (AmazonManager)Buckets[LighthouseClass].getDyn(0);
+        Require(ReferenceEquals(actor.manager, manager), "native Servant constructor owner");
         actor.visible = true;
 
         void NativeBase(AmazonBase sister)
@@ -35,7 +45,6 @@ public static partial class BossReplicaOwnerChecks
             // AmazonBase.init calls Mob.init then registers the initialized sister with the manager.
             Init(sister);
             FinishNativeGraphics(sister);
-            sister.manager = manager;
             if (sister is AmazonSurvival calliope) manager.amazonSurvival = calliope;
             else if (sister is AmazonBrutal kleio) manager.amazonBrutal = kleio;
             else manager.amazonTactic = (AmazonTactic)sister;
@@ -135,9 +144,11 @@ public static partial class BossReplicaOwnerChecks
     private static readonly Type[] Sisters = { typeof(AmazonBrutal), typeof(AmazonSurvival), typeof(AmazonTactic) };
     private static readonly int[] SisterClasses = { 38651, 17814, 52880 };
 
-    private static (AmazonManager Manager, AmazonBase[] Local, NetNode.MobRegistryEntry[] Rows) LighthouseRoom()
+    private static (AmazonManager Manager, AmazonBase[] Local, NetNode.MobRegistryEntry[] Rows) LighthouseRoom(int cx = 0, int cy = 0)
     {
         var manager = Actor<AmazonManager>();
+        manager.cx = cx;
+        manager.cy = cy;
         Bucket(LighthouseClass, manager);
         var local = Sisters.Select((kind, i) => InlineServantFactory(kind, SisterClasses[i], manager)).ToArray();
         Bucket(91919, local);
@@ -145,6 +156,120 @@ public static partial class BossReplicaOwnerChecks
         Require(Call("RebuildMobArray", level) is true, "admit all three scene actors");
         var rows = Sisters.Select((kind, i) => HostEntry(6810 + i, kind, Sig(kind)) with { Activation = new(27,25,true) }).ToArray();
         return (manager, local, rows);
+    }
+
+    private static void ReplayFallingManager()
+    {
+        BeginMode("host");
+        Field(typeof(NetNode), "_role").SetValue(net, NetRole.Host);
+        Field(typeof(NetNode), "ID").SetValue(net, 1);
+        var host = Actor<AmazonManager>();
+        host.cx = 12;
+        var actors = new AmazonBase[] { Actor<AmazonBrutal>(), Actor<AmazonSurvival>(), Actor<AmazonTactic>() };
+        var encode = Method(Sync.Assembly.GetType("DeadCellsMultiplayerMod.MobWireCodec", true)!, "BuildMobRegistryLine")
+            .CreateDelegate<Func<int, IReadOnlyList<NetNode.MobRegistryEntry>, string>>();
+        var decode = Method(typeof(NetNode), "TryParseMobRegistryPayload").CreateDelegate<ParseRegistry>();
+        NetNode.MobRegistryEntry[] Phase(int cy, int tier, int visible, int cx = 12)
+        {
+            host.cy = cy;
+            host.cx = cx;
+            var rows = actors.Select((a, i) =>
+            {
+                a.manager = host;
+                a.brutalityTier = a.survivalTier = a.tacticTier = tier;
+                a.trueLifeTier = 25;
+                a.visible = (visible & (1 << i)) != 0;
+                return (NetNode.MobRegistryEntry)Roster("Describe", HostEntry(6810 + i, Sisters[i], Sig(Sisters[i])), a)!;
+            }).ToArray();
+            string line = encode(Generation, rows);
+            Require(decode(line[(line.IndexOf('|') + 1)..].TrimEnd(), out var decoded), "Lighthouse registry");
+            return decoded.ToArray();
+        }
+        // Calliope, then Euterpe, then Kleio. Both clocks advance between publications.
+        // The chase fire is the manager's attack: a hero with a force field pushes him aside, on each seat by another amount.
+        var phases = new[] { Phase(19, 27, 2), Phase(203, 28, 6, 11), Phase(457, 29, 7, 2) };
+        foreach (var (h, g, late) in new[] { (0, 1, false), (0, 10, false), (1, 0, false), (10, 1, false), (3, 3, false), (0, 1, true), (10, 0, true) })
+        {
+            var before = Phase(19, 27, 2, 124);
+            var after = Phase(203, 28, 6, 124 - h);
+            BeginMode("existing client");
+            var (pushed, sisters, _) = LighthouseRoom(124, 85);
+            if (!late) RegistryBatch(before);
+            pushed.cx -= g;
+            RegistryBatch(after);
+            Later();
+            int kept = sisters.Where((s, i) => !s.destroyed && ReferenceEquals(ById(after[i].NetId), s) && s.manager == pushed &&
+                s.brutalityTier == 28).Count();
+            Check(kept == 3 && constructions == 3 && onDies == 0,
+                $"Lighthouse manager pushed host={h} guest={g} late={late}: sisters kept={kept} births={constructions} deaths={onDies}");
+        }
+        BeginMode("existing client");
+        var (guest, local, _) = LighthouseRoom(12, 85);
+        for (int p = 0; p < phases.Length; p++)
+        {
+            guest.cy = 85 + p * 211;
+            guest.cx = 12 + p * 7;
+            var rows = phases[p];
+            RegistryBatch(rows);
+            Later();
+            bool bound = rows.Select((r, i) => r.BossOwner == phases[0][0].BossOwner &&
+                ReferenceEquals(ById(r.NetId), local[i]) && local[i].manager == guest &&
+                local[i].visible == r.Activation!.Value.Visible && local[i].brutalityTier == 27 + p).All(b => b);
+            Check(bound && constructions == 3 && onDies == 0,
+                $"Lighthouse phase={p+1} guest cy={guest.cy} marker={rows[0].BossOwner} original slots={bound} births={constructions}");
+            if (!bound) return;
+            // Scene flags are local inputs from #6891. An HP update alone
+            // cannot prove the #7019 cutscene ran or actually unlocked a door.
+            foreach (var sister in local)
+            {
+                sister.inFirstBossFight = p == 0;
+                sister.inSecondBossFight = p == 1;
+                sister.inThirdBossFight = p == 2;
+            }
+            int target = p == 1 ? 2 : 1;
+            int hp = p < 2 ? 1 : 75;
+            Snap(rows[target].NetId, rows[target].Type, hp);
+            Check(local[target].life == hp && onDies == 0 && !local[target].onDieDone,
+                $"Lighthouse phase={p+1} hp={local[target].life} callbacks={onDies} didTriggerDoor={local[target].didTriggerDoor} openedDoors={guest.openedDoors}");
+        }
+        // #7145 checks all three manager slots. #7163:187-204 guards the
+        // openAndUnlock loop at 302. A duplicate terminal cannot advance it.
+        int deaths = 0;
+        foreach (var row in phases[^1])
+        {
+            Die(row.NetId, row.Type);
+            Die(row.NetId, row.Type);
+            Later();
+            deaths++;
+            var slots = new AmazonBase[] { guest.amazonBrutal, guest.amazonSurvival, guest.amazonTactic };
+            bool unlock = slots.All(s => s == null || s.destroyed || s.life <= 0);
+            Check(local.SequenceEqual(slots) && onDies == deaths && slots.Count(s => s.onDieDone) == deaths &&
+                unlock == (deaths == 3), $"Lighthouse deaths={deaths} callbacks={onDies} doorEligible={unlock}");
+        }
+        RegistryBatch(phases[^1]);
+        Check(constructions == 3 && local.All(s => s.life == 0) && onDies == 3, "no rebirth after the last Servant");
+        Require(ReferenceEquals(Roster("Owner", phases[0][0]), guest), "one Lighthouse manager");
+        var other = Actor<AmazonManager>();
+        other.cx = 13;
+        Bucket(LighthouseClass, other, guest);
+        Check(Roster("Owner", phases[0][0]) == null, "two live Lighthouse managers must defer");
+    }
+
+    private static void ReplayStationaryManager()
+    {
+        BeginMode("existing client");
+        var correct = Actor<DookuManager>();
+        var other = Actor<DookuManager>();
+        correct.cx = other.cx = 12;
+        correct.cy = 19;
+        other.cy = 85;
+        var kind = typeof(dc.en.mob.boss.Dooku);
+        var row = HostEntry(6820, kind, Sig(kind)) with { BossOwner = ~((12L << 32) | 19L) };
+        Bucket(DraculaClass, other);
+        bool deferred = Roster("Owner", row) == null;
+        Bucket(DraculaClass, other, correct);
+        Check(deferred && ReferenceEquals(Roster("Owner", row), correct),
+            "Dracula still distinguishes two stationary managers at the same X by Y");
     }
 
     private static void ReplayDeadJoin(bool allDead, bool lateManager)
@@ -182,7 +307,7 @@ public static partial class BossReplicaOwnerChecks
         WriteValue(store, "Active", manifest);
         InsertContext("HostManifests", store);
         const int id = 6811;
-        // The constructor registers before AmazonBase.init finds the manager. The
+        // The constructor registers before #7045 finds the manager. The
         // host asks for the ID again at onDie, before its first guest requests a snapshot.
         Fix("CaptureBirth", manifest, host, id, true, null);
         host.manager = manager;
@@ -708,6 +833,9 @@ public static partial class BossReplicaOwnerChecks
         ReplayDeadJoin(allDead: false, lateManager: false);
         ReplayDeadJoin(allDead: true, lateManager: false);
         ReplayDeadJoin(allDead: true, lateManager: true);
+        ReplayFallingManager();
+        ReplayRetreats();
+        ReplayStationaryManager();
         ReplayFirstTombstone();
         ReplayTerminalBeforeFactory();
         ReplayChainPresentation();
@@ -719,7 +847,536 @@ public static partial class BossReplicaOwnerChecks
         CheckTerminalSnapshotAllocations();
         CheckIdleFrameAllocations();
         ReplayMissingOrigins();
+        ReplayFailedSlots();
         Console.WriteLine($"BOSS FACTORY ORDERING {(failed == 0 ? "PASS" : "FAIL")} {passed}/{passed + failed}");
         if (failed != 0) throw new Exception($"{failed} boss factory or idle allocation checks failed");
+    }
+}
+
+// Only native endpoints are detached. Use the actual host presence encoder,
+// registry binding, ordered state receiver, health and attack replay scopes.
+public static partial class BossReplicaOwnerChecks
+{
+    static ArrayObj? affectTable, chargingSkills;
+    static OldMobSkill? chargingShot;
+    static ArrayObj[] affectLists = Array.Empty<ArrayObj>();
+    static bool ReadAffectOrEntity(ArrayObj __instance, int __0, ref object __result)
+    {
+        if (ReferenceEquals(__instance, chargingSkills)) { __result=chargingShot!; return false; }
+        if (!ReferenceEquals(__instance, affectTable)) return At(__instance, __0, ref __result);
+        __result = affectLists[__0];
+        return false;
+    }
+    static bool hasSpot;
+    static int retreats;
+    static readonly Queue<Action> scene = new();
+    static readonly HashSet<AmazonBase> down = new();
+    static readonly bool[] locks = new bool[5];
+    static bool AffectTable(ref ArrayObj __result) { __result = affectTable!; return false; }
+    static bool Spot(ref dc.level.Marker __result)
+    { __result = hasSpot ? Blank<dc.level.Marker>() : null!; return false; }
+    static bool SpotName(ref dc.String __result) { __result = Blank<dc.String>(); return false; }
+    static bool Attacks(ref _AttackUtils __result) { __result = Blank<_AttackUtils>(); return false; }
+    static bool SceneAttack(ref HlFunc<AttackData, Entity, object, int?> __result)
+    {
+        __result = (hero, damage, _) => {
+            Require(hero == Hero && Convert.ToDouble(damage) == 0, "no damage replay");
+            return Blank<AttackData>();
+        };
+        return false;
+    }
+    static bool NewPoint(Point __instance, int __0, int __1)
+    { __instance.cx = __0; __instance.cy = __1; return false; }
+    static void SetPrevent(AmazonBase a, bool value)
+    {
+        if (a is AmazonSurvival s) s.tryToPreventDeathBool = value;
+        else ((AmazonTactic)a).tryToPreventDeathBool = value;
+    }
+    static bool NativeRetreat(AmazonBase __instance, AttackData __0, ref bool __result)
+    {
+        var a = __instance;
+        Require(__0 != null && a.cd != null && a.manager != null && arena && a.life == 1, "#1070/#7031 live boss");
+        retreats++;
+        SetPrevent(a, true);
+        AmazonBase partner = a is AmazonSurvival ? a.manager.amazonTactic : a.manager.amazonSurvival;
+        // #7081:107-485 / #7266:107-438. The first sister down in room
+        // two jumps behind the door, sets cd -1746927616 and stays alive.
+        if (a.inSecondBossFight && partner.life > 0 && !partner.destroyed &&
+            !down.Contains(partner) && (a is AmazonTactic || partner.didIntroduce))
+        {
+            if (!hasSpot) throw new NullReferenceException("behindDoor.cx");
+            a.teleportTo ??= new Point(18, 19);
+            down.Add(a);
+            a.inSecondBossFight = false;
+            SetPrevent(a, false);
+            __result = false;
+            return false;
+        }
+        // #27205/#27219/#27223 and #27318/#27323 are deferred, in order.
+        scene.Enqueue(() => a.life = a.maxLife);
+        void End(AmazonBase owner)
+        {
+            owner.didTriggerDoor = true;
+            owner.manager.openedDoors = true;
+            for (int i = 0; i < locks.Length; i++) locks[i] = false; // #7019 -> #8873
+            owner.inFirstBossFight = owner.inSecondBossFight = false;
+            SetPrevent(owner, false);
+        }
+        scene.Enqueue(() => End(a));
+        if (down.Remove(partner)) scene.Enqueue(() => End(partner));
+        __result = a is AmazonSurvival;
+        return false;
+    }
+
+    // Construction has completed and the manager already points at the new
+    // body when the last native placement fails. Discard must not leave it there.
+    private static Mob? failedPlacement;
+    private static void FailPlacement(Entity __instance)
+    {
+        if (__instance is AmazonSurvival a && ReferenceEquals(a.manager.amazonSurvival, a) ||
+            __instance is dc.en.mob.boss.DookuBeast b && ReferenceEquals(b.manager.dookuBeast, b))
+        {
+            failedPlacement = (Mob)__instance;
+            throw new InvalidOperationException("detached position failure after slot write");
+        }
+    }
+
+    private static void ReplayFailedSlots()
+    {
+        var place = Method(typeof(Entity), "setPosPixel");
+        var fail = Method(typeof(BossReplicaOwnerChecks), nameof(FailPlacement));
+        Hooks.Patch(place, prefix: new HarmonyLib.HarmonyMethod(fail) { priority = HarmonyLib.Priority.First });
+        try
+        {
+            BeginMode("existing client");
+            var manager = Actor<AmazonManager>();
+            Bucket(LighthouseClass, manager);
+            var prior = manager.amazonSurvival = Actor<AmazonSurvival>();
+            prior.manager = manager;
+            prior.destroyed = true;
+            failedPlacement = null;
+            var result = SpawnType(typeof(AmazonSurvival));
+            Check(result == null && failedPlacement is { destroyed: true } && ReferenceEquals(prior, manager.amazonSurvival),
+                "W1 failed placement restores the previous Servant slot");
+
+            BeginMode("existing client");
+            var other = Actor<DookuManager>();
+            Bucket(DraculaClass, other);
+            failedPlacement = null;
+            result = SpawnType(typeof(dc.en.mob.boss.DookuBeast));
+            Check(result == null && failedPlacement is { destroyed: true } && other.dookuBeast == null,
+                "W1 failed placement restores an empty DookuBeast slot");
+        }
+        finally { Hooks.Unpatch(place, fail); }
+    }
+
+    static readonly Dictionary<dc.String,string> nativeNames = new(ReferenceEqualityComparer.Instance);
+    static dc.String NameInGame(string name)
+    {
+        var key = Blank<dc.String>();
+        nativeNames.Add(key, name);
+        return key;
+    }
+    static bool ReadName(object __instance, ref string __result)
+    {
+        if (__instance is not dc.String key || !nativeNames.TryGetValue(key, out string? text)) return true;
+        __result = text;
+        return false;
+    }
+    static dc.level.Room[] rooms = Array.Empty<dc.level.Room>();
+    static bool ArenaAt(int __0, ref dc.level.Room __result)
+    {
+        __result = __0 >= 10 && __0 < 40 ? rooms[__0 / 10 - 1] : room;
+        return false;
+    }
+    static void NativeOpen(BossDoor door, Ref<int> duration)
+    {
+        Method(Sync,"Hook_BossDoor_openAndUnlock").CreateDelegate<Hook_BossDoor.hook_openAndUnlock>()(
+            (d,_)=>d.locked=d._closed=false,door,duration);
+    }
+    static IEnumerable<HarmonyLib.CodeInstruction> StubDoor(IEnumerable<HarmonyLib.CodeInstruction> code)
+    {
+        var open=typeof(BossDoor).GetMethod("openAndUnlock",Any,null,new[]{typeof(Ref<int>)},null)!;
+        bool found=false;
+        foreach(var instruction in code)
+        {
+            if (Equals(instruction.operand,open))
+            {
+                found=true;
+                instruction.opcode=System.Reflection.Emit.OpCodes.Call;
+                instruction.operand=Method(typeof(BossReplicaOwnerChecks),nameof(NativeOpen));
+            }
+            yield return instruction;
+        }
+        Require(found,"#8873 call");
+    }
+    static string? notice;
+    static bool CaptureNotice(string __0) { notice = __0; return false; }
+
+    static void SetWorld(bool host, int epoch)
+    {
+        string run = new Guid(1,0,0,new byte[8]).ToString("N");
+        var state = NewJoinType("WireState");
+        var authority = NewJoinType("WireAuthority");
+        WriteValue(authority,"RunNonce",run);
+        WriteValue(authority,"Epoch",(long)epoch);
+        WriteValue(authority,"Generation",Generation);
+        WriteValue(authority,"Floor",1);
+        WriteValue(authority,"Level","Lighthouse");
+        if (host) WriteValue(state,"Host",authority);
+        else
+        {
+            WriteValue(state,"Expected",authority);
+            WriteValue(state,"ClientTicket",Activator.CreateInstance(Fixes.GetNestedType("WireTicket",Any)!,Any,null,
+                new object[]{run,(long)epoch,Generation,1,"fixture"},null)!);
+            WriteValue(state,"ClientOpen",true);
+        }
+        InsertContext("WireStates",state);
+    }
+
+    static readonly string[] eventsByRoom = { "startAmazonSurvivalBossFight", "startAmazonTacticBossFight", "startAmazonBrutalBossFight" };
+    static HiddenTrigger[] Zones()
+    {
+        var zones = Enumerable.Range(0,6).Select(i => {
+            var zone = Actor<HiddenTrigger>();
+            zone.cx = (i / 2 + 1) * 10;
+            zone.genericEventId = NameInGame(eventsByRoom[i / 2]);
+            return zone;
+        }).ToArray();
+        Bucket(60264,zones);
+        return zones;
+    }
+    static void LateEntry()
+    {
+        Hooks.Unpatch(Method(typeof(dc.level.LevelMap),"getRoomAt"), Method(typeof(BossReplicaOwnerChecks),nameof(ReadRoom)));
+        Hooks.Patch(Method(typeof(dc.level.LevelMap),"getRoomAt"),prefix:new HarmonyLib.HarmonyMethod(Method(typeof(BossReplicaOwnerChecks),nameof(ArenaAt))){priority=HarmonyLib.Priority.First});
+        if (Sync.GetMethod("RepairServantRooms",Any) is { } repair)
+            Hooks.Patch(repair,transpiler:new HarmonyLib.HarmonyMethod(Method(typeof(BossReplicaOwnerChecks),nameof(StubDoor))));
+        Patch(typeof(NetNode),"SendBossCine",nameof(CaptureNotice));
+        rooms = Enumerable.Range(0,3).Select(i=>Blank<dc.level.Room>()).ToArray();
+        var mod = RuntimeHelpers.GetUninitializedObject(Mod);
+        Field(Mod,"_netRole").SetValue(mod,NetRole.Client);
+        for (int fight = 1; fight <= 3; fight++)
+        {
+            string? Result(bool finished)
+            {
+                BeginMode("host");
+                Field(typeof(NetNode),"_role").SetValue(net, NetRole.Host);
+                var (manager,actors,_) = LighthouseRoom();
+                var zones = Zones();
+                for(int i=0;i<fight*2;i++) zones[i].used = true;
+                int cleared = finished ? fight : fight-1;
+                manager.amazonSurvival.didTriggerDoor = cleared >= 1;
+                manager.amazonTactic.didTriggerDoor = cleared >= 2;
+                manager.openedDoors = true; // also true during some live scenes
+                if (fight == 3)
+                {
+                    actors[0].life = actors[1].life = 0;
+                    if (finished) actors[2].life = 0;
+                }
+                SetWorld(true,5);
+                notice = null;
+                Sync.GetMethod("ServantProgress",Any)?.Invoke(null,new object?[]{net,null,null});
+                return notice;
+            }
+            var active = Result(false);
+            var done = Result(true);
+            foreach (bool restored in new[]{false,true})
+            {
+                BeginMode("existing client");
+                var (manager,actors,_) = LighthouseRoom();
+                var zones = Zones();
+                var doors = Enumerable.Range(1,3).Select(i=>{
+                    var d=Actor<BossDoor>(); d.cx=i*10+1; d.locked=d._closed=true; return d;
+                }).ToArray();
+                Bucket(30847,doors);
+                SetWorld(false,5);
+                int calls=0;
+                int index = fight-1;
+                var trigger = zones[2*index];
+                void Enter()
+                {
+                    Hook_HiddenTrigger.orig_trigger orig = (z,h) => {
+                        if (z.used) return;
+                        calls++; z.used = true; doors[index].locked=doors[index]._closed=true;
+                    };
+                    Method(Mod,"TriggerStoryScene").Invoke(mod,new object[]{orig,trigger,Hero,eventsByRoom[index]});
+                }
+                void Deliver(string? packet)
+                {
+                    if (packet == null) return;
+                    object?[] parsed = {packet,null,null,null,null,null,null,null,null};
+                    Require((bool)Method(Mod,"TryParseBossCinePayload").Invoke(null,parsed)!, "BOSSCINE parse");
+                    Method(Mod,"ReceiveHostScene").Invoke(mod,new object?[]{net,parsed[1],parsed[2]});
+                }
+                Enter();
+                Check(calls == 0 && !trigger.used,"S1 unknown line waits "+fight);
+                calls=0; trigger.used=false;
+                Deliver(done?.Replace(".5.952.",".4.952."));
+                Check(!trigger.used && doors[index].locked,"S1 stale floor refused "+fight);
+                if (!restored)
+                {
+                    Deliver(active); Enter();
+                    NativeOpen(doors[index],Ref<int>.Null); // a previous room's #7019 tries every door
+                    Check(calls==1 && doors[index].locked && doors[index]._closed,"S1 live intro and seal "+fight);
+                    calls=0; trigger.used=false;
+                }
+                else trigger.used=true;
+                Deliver(done); Deliver(active);
+                if (restored) trigger.used=false; // ReplayCutBossIntro can rearm a zone
+                Enter();
+                Check(calls==0 && trigger.used && zones[2*index+1].used && !doors[index].locked &&
+                    !doors[index]._closed && doors.Skip(fight).All(d=>d.locked && d._closed) && onDies==0,
+                    $"S1 LateEntry fight={fight} restored={restored} calls={calls} active={active!=null} done={done!=null} used={trigger.used}/{zones[2*index+1].used} doors={string.Join(",",doors.Select(d=>d.locked))} died={onDies}");
+                doors[index].locked = doors[index]._closed = true; // #6951
+                Deliver(done);
+                Check(!doors[index].locked && !doors[index]._closed,"S1 restored lock "+fight);
+            }
+        }
+    }
+
+    sealed class PrepareSink : Serilog.Core.ILogEventSink
+    {
+        public readonly List<string> Lines = new();
+        public void Emit(Serilog.Events.LogEvent e) => Lines.Add(e.RenderMessage());
+    }
+    static void CheckPrepare(AmazonSurvival c, AmazonTactic a)
+    {
+        var instance = RuntimeHelpers.GetUninitializedObject(Sync);
+        var prepare = (Hook_OldSkill.hook_prepare)Method(Sync,"Hook_OldSkill_prepare").CreateDelegate(typeof(Hook_OldSkill.hook_prepare),instance);
+        var target = (Hook_OldMobSkill.hook_prepareOnOwnerTarget)Method(Sync,"Hook_OldMobSkill_prepareOnOwnerTarget")
+            .CreateDelegate(typeof(Hook_OldMobSkill.hook_prepareOnOwnerTarget),instance);
+        var skill = Blank<OldMobSkill>(); skill.id = NameInGame("shoot"); skill.owner=a;
+        Call("MarkClientBossSkillCallbackLease",a);
+        a.teleportTo = a.currentSpot = a.lastStablePt = a.curTarget = null;
+        a.aTarget = a.curTargetEntity = null;
+        Hero.cx=148; Hero.cy=274;
+        bool charged = prepare((_,_)=>true,skill,null);
+        int x=-1;
+        try { if(charged) x=a.curTargetEntity.cx; } catch(NullReferenceException) { }
+        Check(x==148 && a.curTarget?.cx==148 && a.teleportTo?.cx==a.cx && a.lastStablePt?.cy==a.cy &&
+            a.currentSpot?.cx==a.cx,"S2 shoot skipped AI #27274 -> #27275:6 + missing points");
+        chargingShot = skill;
+        a.oldSkills = chargingSkills = Blank<ArrayObj>();
+        chargingSkills.length=1;
+        skill.chargeF=2;
+        a.curTargetEntity=null;
+        a.curTarget=null;
+        RosterType.GetMethod("ReadyForSecondFight",Any)?.Invoke(null,new object?[]{a,null});
+        Check(a.curTargetEntity?.cx==148 && a.curTarget?.cx==148,"S2 crossing intro with active charge");
+        skill.chargeF=0;
+        // The host walks in first: his Euterpe shoots before the guest's own scene has set the flag, and
+        // the third scene clears it again. Neither may leave the charge without a target.
+        foreach(bool third in new[]{false,true})
+        {
+            string when=third?"third fight":"late guest";
+            a.inSecondBossFight=false; a.inThirdBossFight=third;
+            a.curTargetEntity=null; a.curTarget=null; a.teleportTo=a.lastStablePt=null;
+            bool ready=prepare((_,_)=>true,skill,null);
+            Check(ready && a.curTargetEntity?.cx==148 && a.curTarget?.cx==148,"S2 shoot without the flag, "+when);
+            Check(a.teleportTo==null && a.lastStablePt==null,"S2 no invented place without the flag, "+when);
+            a.curTargetEntity=null; a.curTarget=null; skill.chargeF=2;
+            RosterType.GetMethod("ReadyForSecondFight",Any)?.Invoke(null,new object?[]{a,null});
+            Check(a.curTargetEntity?.cx==148 && a.curTarget?.cx==148,"S2 running charge without the flag, "+when);
+            skill.chargeF=0;
+        }
+        a.inSecondBossFight=true; a.inThirdBossFight=false;
+        a.teleportTo=new Point(a.cx,a.cy); a.lastStablePt=new Point(a.cx,a.cy);
+        var old = a.curTarget = new Point(9,8);
+        var native = a.curTargetEntity = Actor<Archer>();
+        prepare((_,_)=>true,skill,null);
+        Check(a.curTarget==old && a.curTargetEntity==native,"S2 keep native shooting pair");
+        skill.id=NameInGame("teleportJump"); skill.owner=c; c.aTarget=null;
+        Check(!prepare((_,_)=>true,skill,null),"S2 #7065 no aim");
+        var previous=Serilog.Log.Logger;
+        var sink=new PrepareSink();
+        Serilog.Log.Logger=new Serilog.LoggerConfiguration().WriteTo.Sink(sink).CreateLogger();
+        try
+        {
+            int caught=0;
+            foreach(var owner in new AmazonBase[]{c,a})
+            {
+                skill.owner=owner;
+                Call("MarkClientBossSkillCallbackLease",owner);
+                foreach(var name in new[]{"probe1","probe2"})
+                {
+                    skill.id=NameInGame(name);
+                    for(int i=0;i<4;i++)
+                    {
+                        if(!prepare((_,_)=>throw new InvalidOperationException("windup"),skill,null)) caught++;
+                        if(!target((_,_,_)=>throw new InvalidOperationException("nested"),skill,null,null)) caught++;
+                    }
+                }
+            }
+            Check(caught==32 && sink.Lines.Count==4 && sink.Lines.All(l=>l.Contains("probe") && l.Contains("Amazon")),
+                $"S2 prepare refused={caught} warnings={sink.Lines.Count}");
+        }
+        finally { Serilog.Log.Logger=previous; }
+    }
+
+    private static void ReplayRetreats()
+    {
+        Fields(typeof(AmazonBase), "didIntroduce", "teleportTo");
+        Fields(typeof(AmazonTactic),"curTarget","curTargetEntity","currentSpot");
+        Fields(typeof(Entity),"lastStablePt");
+        Fields(typeof(Mob),"aTarget","oldSkills");
+        Fields(typeof(OldSkill),"owner","id","chargeF");
+        Fields(typeof(HiddenTrigger),"genericEventId","used");
+        Fields(typeof(Door),"locked","_closed");
+        Fields(typeof(dc.pr.Game),"curCine");
+        Fields(typeof(dc.libs.Process),"destroyed");
+        Patch(typeof(HaxeProxyBase),"ToString",nameof(ReadName));
+        Fields(typeof(AmazonSurvival), "tryToPreventDeathBool");
+        Fields(typeof(AmazonTactic), "tryToPreventDeathBool");
+        Fields(typeof(Entity), "cd");
+        Fields(typeof(Level), "game");
+        Fields(typeof(dc.pr.Game), "hero");
+        Fields(typeof(Point), "cx", "cy");
+        Patch(typeof(Point).GetConstructor(new[] { typeof(int), typeof(int) })!, nameof(NewPoint));
+        Hooks.Unpatch(Method(typeof(ArrayObj), "getDyn"), Method(typeof(BossReplicaOwnerChecks), nameof(At)));
+        Patch(typeof(ArrayObj), "getDyn", nameof(ReadAffectOrEntity));
+        Patch(typeof(Entity), "getAllAffects", nameof(AffectTable));
+        Patch(typeof(AttackUtils).GetProperty("Class", Any)!.GetMethod!, nameof(Attacks));
+        Patch(typeof(_AttackUtils).GetProperty("createFromHero", Any)!.GetMethod!, nameof(SceneAttack));
+        Patch(typeof(AmazonSurvival), "tryToPreventDeath", nameof(NativeRetreat));
+        Patch(typeof(AmazonTactic), "tryToPreventDeath", nameof(NativeRetreat));
+        Patch(typeof(ModCore.Utilities.StringUtils), "AsHaxeString", nameof(SpotName));
+        Patch(typeof(dc.level.Room).GetMethods(Any).Single(m => m.Name == "getMarker" && m.GetParameters().Last().ParameterType.IsByRef), nameof(Spot));
+        BeginMode("host");
+        Field(typeof(NetNode), "_role").SetValue(net, NetRole.Host);
+        affectTable = Blank<ArrayObj>();
+        affectTable.length = 81;
+        affectLists = Enumerable.Range(0,81).Select(_ => Blank<ArrayObj>()).ToArray();
+        foreach (int i in new[]{5,27,80,76}) affectLists[i].length = 1;
+        string cue = (string)Call("BuildMobAffectPresencePayload", Actor<AmazonSurvival>())!;
+        Require(cue == "5.27.76.80", "#7081/#7266 effect table encoded");
+        foreach (int first in new[] {1,2})
+        {
+            BeginMode("existing client");
+            var (owner, local, rows) = LighthouseRoom(12,85);
+            level.game = Blank<dc.pr.Game>();
+            level.game.hero = Hero;
+            rows = rows.Select(r => r with { BossOwner = -1 }).ToArray();
+            RegistryBatch(rows);
+            Later();
+            Require(rows.Select((r,i) => ReferenceEquals(local[i],ById(r.NetId))).All(x => x), "C3 admitted original slots");
+            down.Clear(); scene.Clear(); Array.Fill(locks, true);
+            retreats = 0;
+            foreach (var a in local) { a.cd = Blank<dc.tool.Cooldown>(); a.life = 100; }
+            var c = (AmazonSurvival)local[1];
+            c.didIntroduce = c.inFirstBossFight = true;
+            int stamp = 100;
+            void State(int i, int hp, string effects)
+            {
+                var r = rows[i];
+                Call("ApplyIncomingHostMobStates", (object)new[] {
+                    new NetNode.MobStateSnapshot(r.NetId, 96,144,1,hp,100,"",r.Type,effects,Generation,++stamp) });
+            }
+            void Finish(int count)
+            {
+                Check(retreats == count && locks.All(b => b) && !owner.openedDoors && scene.Count >= 2 &&
+                    onDies == 0, $"C3 order={first} queued={scene.Count} callbacks={retreats} before doors");
+                if (scene.Count == 0) return;
+                scene.Dequeue()();
+                Check(locks.All(b => b), "C3 drink precedes doors");
+                while (scene.Count > 0) scene.Dequeue()();
+                Check(locks.All(b => !b) && owner.openedDoors && c.didTriggerDoor && onDies == 0,
+                    $"C3 native #7019 open 5 before death after {count}");
+            }
+            arena = false; State(1,1,cue); arena = true;
+            State(1,1,"5.27.80"); State(1,2,cue); Snap(6811, rows[1].Type, 1);
+            Check(retreats == 0 && locks.All(b => b), "C3 chase, partial, >1 HP, missing metadata");
+            level.game.curCine=Blank<dc.GameCinematic>();
+            c.didIntroduce=false;
+            State(1,1,cue); State(1,100,"-");
+            Check(retreats==0,"S1 first surrender during intro waits");
+            c.didIntroduce=true;
+            level.game.curCine=null;
+            Sync.GetMethod("RetryServantRetreats",Any)?.Invoke(null,new object[]{net});
+            Check(retreats==1,"S1 IntroCovered first after HP restoration");
+            State(1,1,cue); State(1,1,cue);
+            Finish(1);
+            // QA advanced the guest to the second scene even when the first retreat did not run.
+            State(1,100,"-");
+            Array.Fill(locks,true); owner.openedDoors = false;
+            foreach (var a in local.Skip(1))
+            { a.didTriggerDoor = false; a.inSecondBossFight = a.didIntroduce = true; }
+            // #15928 after #15923. A charge callback must have a point
+            // even if the earlier charge-start that allocates it was skipped.
+            c.teleportTo = null;
+            var tick = Method(RosterType,"FixedUpdateCalliope").CreateDelegate<Hook_AmazonSurvival.hook_fixedUpdate>();
+            tick(a => Check(a.teleportTo != null && a.teleportTo.cx == a.cx && a.teleportTo.cy == a.cy,
+                "C3 second intro jump target present before fixedUpdate"), c);
+            var target = c.teleportTo = new Point(4,5);
+            tick(a => Check(a.teleportTo == target, "C3 retain native teleport target"), c);
+            CheckPrepare(c,(AmazonTactic)local[2]);
+            if (retreats == 0) continue;
+            hasSpot = false;
+            State(first,1,cue);
+            Check(retreats == 1, "C3 no behindDoor marker, no native call");
+            hasSpot = true;
+            level.game.curCine=Blank<dc.GameCinematic>();
+            State(first,1,cue); State(first,100,"-");
+            Check(retreats==1,"S1 second intro blocks KO");
+            level.game.curCine=null;
+            Sync.GetMethod("RetryServantRetreats",Any)?.Invoke(null,new object[]{net});
+            Check(retreats==2 && down.Contains(local[first]),"S1 IntroCovered second sister="+first);
+            State(first,1,cue); State(first,1,cue);
+            Check(down.Contains(local[first]) && scene.Count == 0 && retreats == 2 && locks.All(b => b),
+                $"C3 order={first} first KO alone stays locked");
+            State(3-first,1,cue); State(3-first,1,cue);
+            Finish(3);
+            Check(local[2].didTriggerDoor, "C3 both sisters end room two");
+            Array.Fill(locks,true); owner.openedDoors = false;
+            foreach (var a in local) a.inThirdBossFight = a.didIntroduce = true;
+            foreach (int i in new[]{0,1,2}) State(i,1,cue);
+            Check(retreats == 3 && onDies == 0, "C3 third retreat forbidden");
+            foreach (var row in rows)
+            {
+                Die(row.NetId,row.Type); Die(row.NetId,row.Type); Later();
+                if (local.All(a => a.life <= 0 || a.destroyed)) Array.Fill(locks,false); // #7145/#7163
+                Check(locks.All(b => b == (onDies < 3)), $"C3 exit after three, deaths={onDies}");
+            }
+            Check(onDies == 3 && !locks.Any(b => b), "C3 three terminals, exit eligible");
+        }
+        LateEntry();
+        foreach(var (fight,stale) in new[]{(1,false),(2,false),(2,true)})
+        {
+            // stale: the guest lay on the ground when fight one ended, so nothing cleared Calliope's first flag.
+            int who=stale?1:fight;
+            BeginMode("existing client");
+            var (owner,local,rows)=LighthouseRoom(12,85);
+            level.game=Blank<dc.pr.Game>(); level.game.hero=Hero;
+            rows=rows.Select(r=>r with {BossOwner=-1}).ToArray();
+            RegistryBatch(rows); Later(); Zones();
+            int cell=10*fight+1;
+            Hero.cx=1; arena=false; retreats=0; down.Clear(); scene.Clear(); Array.Fill(locks,true);
+            foreach(var a in local)
+            {
+                a.cx=cell; a.cd=Blank<dc.tool.Cooldown>(); a.life=100;
+                a.inFirstBossFight=a.inSecondBossFight=a.didIntroduce=false;
+            }
+            int stamp=100;
+            void Row(int hp,string payload)
+            {
+                var r=rows[who];
+                Call("ApplyIncomingHostMobStates",(object)new[]{
+                    new NetNode.MobStateSnapshot(r.NetId,cell*24+12,144,1,hp,100,"",r.Type,payload,Generation,++stamp)});
+            }
+            Row(1,cue); Row(100,"-");
+            Call("FlushClientBirthWork",net);
+            Check(retreats==0,"S1 outside no phase "+fight);
+            foreach(var a in local.Skip(1))
+            {
+                a.didIntroduce=true;
+                a.inFirstBossFight=fight==1 || stale && a is AmazonSurvival;
+                a.inSecondBossFight=fight==2;
+            }
+            arena=true; Hero.cx=cell;
+            for(int i=0;i<4;i++) Call("FlushClientBirthWork",net);
+            Check(retreats==1 && (fight==1 ? scene.Count>=2 : down.Contains(local[who]) && locks.All(b=>b)),
+                $"S1 OutsideCovered room={fight} stale={stale} callbacks={retreats}");
+            if(stale) Check(!local[1].inFirstBossFight,"S1 the missed end of fight one is made up");
+        }
     }
 }

@@ -15,6 +15,7 @@ using ModCore.Events;
 using ModCore.Events.Interfaces.Game.Hero;
 using ModCore.Utilities;
 using Serilog;
+using DoorHold = TwinCells.Modes.SharedLoot.DoorHold;
 
 namespace DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit;
 
@@ -33,6 +34,7 @@ public class LevelExitSync :
         public int LastTextWidth = -1;
         public int LastReadyCount = -1;
         public int LastExpectedCount = -1;
+        public DoorHold LastHold;
     }
 
     private sealed class PlayerExitState
@@ -106,6 +108,9 @@ public class LevelExitSync :
     private long _bossRushGateStartTicks;
     private const double BossRushLaunchGateTimeoutSeconds = 15.0;
 
+    // The custom door opens a window for the bosses. Each player can also close it without a choice.
+    private BossRushDoor? _bossSelectorDoor;
+
     /// <summary>
     /// Diagnostics for a rendezvous that never completes. The exit is a mutual "everyone at the
     /// same door" gate with no timeout by design (leaving alone would strand the other player), so
@@ -120,18 +125,11 @@ public class LevelExitSync :
     private const double ExitStallReportAfterSeconds = 12.0;
     private const double ExitStallReportIntervalSeconds = 10.0;
 
-    // PAIR transfer window of one door: opens when the departing level is disposed under the local hero, closes at the
-    // hero's first update in the next level (see PairDoorWindow for the native order). Inert while pair mode is off.
-    private readonly TwinCells.Pairs.PairDoorWindow _pairDoor = new();
-    private NetNode.PairLink? _pairDoorLink;
-
     /// <summary>
-    /// Client fallback deadline. The host owns the decision, but a client that has satisfied the
-    /// rendezvous and never receives a commit must not be stranded at the door forever, so after
-    /// this long it proceeds on its own and says so. This is a recovery path, not the normal one.
+    /// Start of the current ready retry interval. Only the host can commit the transition.
     /// </summary>
     private long _clientAwaitingCommitSinceTicks;
-    private const double ClientTransitionCommitFallbackSeconds = 6.0;
+    private const double ClientReadyRetrySeconds = 6.0;
 
     /// <summary>Exit/portal/boss-door entities only — avoids scanning <c>level.entities</c> every hero frame.</summary>
     private readonly List<Entity?> _exitTargetCandidates = new();
@@ -148,6 +146,7 @@ public class LevelExitSync :
     private bool _readyStateCacheDirty = true;
     private bool _watchedDoorCacheDirty = true;
     private bool _doorVisualRefreshDirty = true;
+    private DoorHold _doorHold;
     private bool _exitPointerDirty = true;
     private int _cachedExpectedPlayerCount = 1;
     private string _cachedWatchedDoorKey = string.Empty;
@@ -172,6 +171,8 @@ public class LevelExitSync :
         Hook_ZDoor.onActivate += Hook_ZDoor_onActivate;
         Hook_EntranceTeleporter.onActivate += Hook_EntranceTeleporter_onActivate;
         Hook_BossRushDoor.onActivate += Hook_BossRushDoor_onActivate;
+        Hook_TrainingDoor.onActivate += Hook_TrainingDoor_onActivate;
+        Hook_ScoringDoor.onActivate += Hook_ScoringDoor_onActivate;
         Hook_Level.registerEntity += Hook_Level_registerEntity;
         Hook_Level.unregisterEntity += Hook_Level_unregisterEntity;
         Hook_Level.onDispose += Hook_Level_onDispose;
@@ -202,8 +203,43 @@ public class LevelExitSync :
             target => SafeRead(() => target.visible, false));
     }
 
+    // #24843 and #24591 use the same door to return via LoadSave. Only block entry.
+    private static bool RefuseSoloDoor()
+    {
+        if (!TwinCells.Pairs.PairMode.Enabled && LobbySession.NetRef is not { IsAlive: true, HasRemote: true }) return false;
+        MultiplayerUI.PushSystemMessage(LobbySession.PairText(
+            "Training and the Daily Challenge are solo only.",
+            "Тренировка и ежедневное испытание доступны только в одиночной игре.",
+            "El entrenamiento y el desafío diario solo están disponibles en solitario."));
+        return true;
+    }
+
+    private void Hook_TrainingDoor_onActivate(Hook_TrainingDoor.orig_onActivate orig, TrainingDoor self, Hero by, bool pressed)
+    {
+        if (self._level?.game?.isTraining() == true || !RefuseSoloDoor()) orig(self, by, pressed);
+    }
+
+    private void Hook_ScoringDoor_onActivate(Hook_ScoringDoor.orig_onActivate orig, ScoringDoor self, Hero by, bool pressed)
+    {
+        if (self._level?.game?.isScoring() == true || !RefuseSoloDoor()) orig(self, by, pressed);
+    }
+
     private void Hook_BossRushDoor_onActivate(Hook_BossRushDoor.orig_onActivate orig, BossRushDoor self, Hero by, bool cine)
     {
+        if (RefusePairBossRush(self, by))
+            return;
+        // Another press cannot turn a committed exit back into a reservation.
+        if (!_suppressDoorActivateHook && LobbySession.ReservedBossRushDoor == null &&
+            RunLaunchCoordinator.GetDisplacingHostSequence() > 0) return;
+        // The host's commit for this door is spent. Until he takes his launch back, the guest may still choose and follow.
+        if (LobbySession.UnusedBossRushWorld != IntPtr.Zero && ReferenceEquals(by, ModEntry.me) &&
+            by._level?.game is { curCine: null } game && game.HashlinkPointer == LobbySession.UnusedBossRushWorld &&
+            self.bossRushType?.ToString() == "custom" && LobbySession.HasPendingRemoteBossRushLaunch())
+        {
+            LobbySession.UnusedBossRushWorld = IntPtr.Zero;
+            TriggerExitTransition(self, by, () => orig(self, by, cine));
+            return;
+        }
         TryPrecommitBossRushEntranceSeed(self, by);
         HandleExitTargetActivate(
             self,
@@ -278,6 +314,18 @@ public class LevelExitSync :
         return destination != null && destination.HashlinkPointer == current.map.HashlinkPointer;
     }
 
+    // A pair save holds one run and Boss Rush is another one, so the door could only end the run for both.
+    private bool RefusePairBossRush(BossRushDoor door, Hero by)
+    {
+        if (!TwinCells.Pairs.PairMode.Enabled || _suppressDoorActivateHook || by == null ||
+            !ReferenceEquals(by, ModEntry.me) || SafeRead(() => door.locked, true))
+            return false;
+        MultiplayerUI.PushSystemMessage(LobbySession.PairText(
+            "Boss Rush does not work with Pair progress. Choose Manual slots in the lobby to play it.",
+            "Boss Rush не работает в режиме \"Прогресс пары\". Для него выберите в лобби \"Ручные слоты\"."));
+        return true;
+    }
+
     private void TryPrecommitBossRushEntranceSeed(BossRushDoor door, Hero by)
     {
         if (_suppressDoorActivateHook || door == null || by == null)
@@ -301,7 +349,8 @@ public class LevelExitSync :
         if (alreadyInBossRush)
             return;
 
-        ArmBossRushEntrance(door);
+        var sequence = ArmBossRushEntrance(door);
+        if (sequence > 0) LobbySession.ReservedBossRushDoor = (sequence, door.cx, door.cy);
     }
 
     private int ArmBossRushEntrance(BossRushDoor door)
@@ -342,12 +391,7 @@ public class LevelExitSync :
     {
         var localLevel = ModEntry.me?._level;
         if (localLevel != null && ReferenceEquals(localLevel, self))
-        {
-            if (TwinCells.Pairs.PairMode.Enabled && _pairDoorLink is { } owner &&
-                LobbySession.NetRef is { } net && net.OwnsPairDoor(owner) && _pairDoor.Disposed(self, localLevel) is { } window)
-                net.PairOpenDoor(owner, window);
             ModEntry.PrepareRemoteKingsForLevelTransition("level-onDispose-current");
-        }
 
         if (ReferenceEquals(_exitCandidatesLevel, self))
         {
@@ -451,11 +495,6 @@ public class LevelExitSync :
     {
         var hero = ModEntry.me;
         var net = LobbySession.NetRef;
-        if (_pairDoorLink is { } owner && (!TwinCells.Pairs.PairMode.Enabled || net?.OwnsPairDoor(owner) != true))
-        {
-            _pairDoor.Reset();
-            _pairDoorLink = null;
-        }
         if (hero == null || net == null || !net.IsAlive || net.id <= 0)
         {
             if (_lastLevel != null || _doorVisuals.Count > 0 || _playerStates.Count > 0 || _exitPointer != null)
@@ -465,9 +504,6 @@ public class LevelExitSync :
         }
 
         var currentLevel = hero._level;
-        // The hero's first update in the next level ends the door's transfer window: combat may start now.
-        if (_pairDoorLink is { } link && _pairDoor.Update(currentLevel) is { } closing)
-            net.PairCloseBoundary(link, closing);
         if (!ReferenceEquals(_lastLevel, currentLevel))
             ResetLevelState(currentLevel);
 
@@ -481,6 +517,7 @@ public class LevelExitSync :
             MarkExitUiStateDirty();
 
         PruneDoorVisuals(currentLevel);
+        WatchBossSelector(net, currentLevel);
 
         if (RefreshDownedSignature(net.id))
             MarkExitUiStateDirty();
@@ -491,6 +528,16 @@ public class LevelExitSync :
         if (nearestTarget != null)
             EnsureDoorVisual(nearestTarget);
 
+        if (LobbySession.ReservedBossRushDoor is { } reserved &&
+            (!insideCircle || nearestTarget is not BossRushDoor || _localDoorCx != reserved.Cx || _localDoorCy != reserved.Cy))
+        {
+            LobbySession.ReleaseUnusedBossRushDoor();
+            ClearBossRushGate();
+            _localPressed = false;
+            MarkExitUiStateDirty();
+        }
+        else if (LobbySession.ReservedBossRushDoor is { } held && held.Sequence == LobbySession._precommittedHostSeedSequence)
+            LobbySession._precommittedHostSeedExpiresAtTicks = Environment.TickCount64 + LobbySession.PrecommittedHostSeedTtlMs;
         if (_localPressed && (!_localInsideCircle || string.IsNullOrEmpty(_localDoorKey)))
         {
             _localPressed = false;
@@ -551,6 +598,9 @@ public class LevelExitSync :
 
         if (net.IsHost)
         {
+            // Losing the partner released the reservation. Honour the press that is still in this circle.
+            if (target is BossRushDoor door && _localPressed && !net.HasRemote && !LobbySession.HasPrecommittedHostBossRushLaunch())
+                TryPrecommitBossRushEntranceSeed(door, hero);
             // Wait for the authoritative launch and the guest reservation before issuing EXITCOMMIT.
             if (target is BossRushDoor && !TryPassBossRushLaunchGate(target))
                 return false;
@@ -569,15 +619,20 @@ public class LevelExitSync :
             if (otherRoom && !rescue && !EnterDownedExitRoom(source!, target, hero))
                 return false;
 
+            if (target is BossRushDoor) LobbySession.ReservedBossRushDoor = null;
             var sequence = ++net.NextExitTransitionSequence;
             net.LastAppliedExitTransitionSequence = sequence;
-            if (!rescue) CommitPairDoor(net, sequence, target._level ?? hero._level);
+            if (!rescue) TwinCells.Modes.SharedLoot.SharedLootRun.CommitExit(net, sequence);
             _clientAwaitingCommitSinceTicks = 0;
             try
             {
                 var destination = ResolveExitDestinationLevelId(target);
                 if (target is Exit)
+                {
                     ModEntry.Instance?.ObserveLevelCommit(net, "exit", destination, sequence, Environment.TickCount64);
+                    if (TwinCells.Pairs.PairMode.Bound is { Host:true, LootRevision:0 })
+                        net.PairCommand(pair => pair.BeginArrival(destination));
+                }
                 if (rescue)
                     net.SendExitCommitForRoom(sequence, target.cx, target.cy, levelId, destination, sourceBranch);
                 else
@@ -600,7 +655,7 @@ public class LevelExitSync :
             return false;
         }
 
-        if (Stopwatch.GetElapsedTime(_clientAwaitingCommitSinceTicks).TotalSeconds < ClientTransitionCommitFallbackSeconds)
+        if (Stopwatch.GetElapsedTime(_clientAwaitingCommitSinceTicks).TotalSeconds < ClientReadyRetrySeconds)
             return false;
 
         if (net.HasQueuedLootExit())
@@ -618,7 +673,7 @@ public class LevelExitSync :
         try { UpdateLocalPlayerState(net, forceSend: true); } catch { }
         _log.Warning(
             "[ExitSync] Still waiting for host transition commit after {Seconds:F0}s at door={DoorKey}; re-sent ready state and will not transition locally",
-            ClientTransitionCommitFallbackSeconds,
+            ClientReadyRetrySeconds,
             _localDoorKey);
         return false;
     }
@@ -691,7 +746,7 @@ public class LevelExitSync :
                         commit.DoorCy,
                         localLevelId);
                     MultiplayerUI.PushSystemMessage(
-                        Localize("Level failed to synchronize with the host. Return to the menu and rejoin."),
+                        LobbySession.LevelSyncFailed(),
                         8.0,
                         1.0);
                     // Consume the sequence anyway: the host has moved on, and re-evaluating this
@@ -702,6 +757,12 @@ public class LevelExitSync :
 
                 if (target is Exit && (commit.DestinationLevelId.Length == 0 || !HasExitDestination(target)))
                 {
+                    net.LastAppliedExitTransitionSequence = commit.Sequence;
+                    return;
+                }
+                if (target is BossRushDoor && currentLevel.game?.curCine != null)
+                {
+                    LobbySession.BossRushExitRun = RunLaunchCoordinator.GetCurrentRemoteDescriptor()?.Sequence ?? 0;
                     net.LastAppliedExitTransitionSequence = commit.Sequence;
                     return;
                 }
@@ -720,7 +781,9 @@ public class LevelExitSync :
                     hero = selectedLevel!.game.hero;
                 }
                 net.LastAppliedExitTransitionSequence = commit.Sequence;
-                CommitPairDoor(net, commit.Sequence, selectedLevel);
+                if (target is BossRushDoor)
+                    LobbySession.BossRushExitRun = RunLaunchCoordinator.GetCurrentRemoteDescriptor()?.Sequence ?? 0;
+                TwinCells.Modes.SharedLoot.SharedLootRun.CommitExit(net, commit.Sequence);
                 _clientAwaitingCommitSinceTicks = 0;
                 _log.Information(
                     "[ExitSync] Applying host transition commit seq={Sequence} door={DoorCx}:{DoorCy} to={Dest}",
@@ -747,15 +810,6 @@ public class LevelExitSync :
         {
             NetNode.ReleaseConsumedList(commits);
         }
-    }
-
-    private void CommitPairDoor(NetNode net, long sequence, Level? level)
-    {
-        TwinCells.Modes.SharedLoot.SharedLootRun.CommitExit(net, sequence);
-        if (net.CapturePairDoorLink() is not { } link) return;
-        if (!ReferenceEquals(_pairDoorLink, link)) _pairDoor.Reset();
-        _pairDoorLink = link;
-        _pairDoor.Commit(sequence, level);
     }
 
     // The pinned Boss Rush door launches a run variant. Its route can validate the
@@ -892,10 +946,11 @@ public class LevelExitSync :
             _cachedExpectedPlayerCount,
             builder.ToString());
 
-        MultiplayerUI.PushSystemMessage(
-            Localize("Still waiting for your friend at this exit."),
-            5.0,
-            1.0);
+        if (_doorHold is DoorHold.None or DoorHold.Partner)
+            MultiplayerUI.PushSystemMessage(
+                Localize("Still waiting for your friend at this exit."),
+                5.0,
+                1.0);
     }
 
 
@@ -1069,6 +1124,11 @@ public class LevelExitSync :
                 origActivate();
             else
                 InvokeExitTargetActivate(target, hero);
+            if (target is BossRushDoor { isCustomBossRushUIOpen: true } door)
+            {
+                _bossSelectorDoor = door;
+                if (connection is { IsHost: false }) LobbySession.GuestChoosingBosses = true;
+            }
         }
         catch (Exception ex)
         {
@@ -1158,6 +1218,27 @@ public class LevelExitSync :
         }
 
         return false;
+    }
+
+    // BossSelector #37935 closes its window and starts the door scene in one call. A window that is gone without that scene
+    // was closed by the player, and the native door is ready for another try.
+    private void WatchBossSelector(NetNode net, Level? level)
+    {
+        if (_bossSelectorDoor is not { isCustomBossRushUIOpen: false }) return;
+        _bossSelectorDoor = null;
+        if (level?.game is not { curCine: null }) return;
+        _localPressed = false;
+        _transitionDoorKey = string.Empty;
+        MarkExitUiStateDirty();
+        if (net.IsHost) LobbySession.ReleaseHostDoorLaunch("boss_selector_closed");
+        else
+        {
+            // The hall is a Z child. Coming back creates a new Level in this same Game.
+            if (RunLaunchCoordinator.GetCurrentRemoteDescriptor() is { BossRush: true } rush && rush.Sequence == LobbySession.BossRushExitRun)
+                LobbySession.UnusedBossRushWorld = level.game.HashlinkPointer;
+            LobbySession.FinishBossSelector();
+        }
+        ModEntry.FinishRemoteKingLevelTransition();
     }
 
     private void ClearBossRushGate()
@@ -1254,13 +1335,17 @@ public class LevelExitSync :
         if (net.id > 0)
             _activePlayerScratchIds.Add(net.id);
 
-        net.CopyRemoteUserIdsTo(_activePlayerScratchIds);
-
-        for (int i = 0; i < ModEntry.clientIds.Length; i++)
+        // A pair partner who is not in this world can never come to its doors, connected or not.
+        if (!net.PairPartnerOutside)
         {
-            var id = ModEntry.clientIds[i];
-            if (id > 0)
-                _activePlayerScratchIds.Add(id);
+            net.CopyRemoteUserIdsTo(_activePlayerScratchIds);
+
+            for (int i = 0; i < ModEntry.clientIds.Length; i++)
+            {
+                var id = ModEntry.clientIds[i];
+                if (id > 0)
+                    _activePlayerScratchIds.Add(id);
+            }
         }
 
         if (_activePlayerIds.SetEquals(_activePlayerScratchIds))
@@ -1385,7 +1470,7 @@ public class LevelExitSync :
 
         if (net.IsHost)
         {
-            var hostExpected = 1 + NetNode.ConnectedClientCount;
+            var hostExpected = net.PairPartnerOutside ? 1 : 1 + NetNode.ConnectedClientCount;
             if (localId > 0 && IsPlayerDownedForExit(localId, localId))
                 hostExpected--;
 
@@ -1444,23 +1529,18 @@ public class LevelExitSync :
 
             var byLevel = SafeRead(() => exit.destLevel?.ToString() ?? string.Empty, string.Empty);
             if (!string.IsNullOrWhiteSpace(byLevel))
-                return byLevel.Trim();
+                return TwinCells.UI.LevelNames.Of(byLevel.Trim());
         }
 
         if (target is Portal portal)
         {
             var mapId = SafeRead(() => portal.destMap?.id?.ToString() ?? string.Empty, string.Empty);
             if (!string.IsNullOrWhiteSpace(mapId))
-                return mapId.Trim();
+                return TwinCells.UI.LevelNames.Of(mapId.Trim());
         }
 
-        if (target is BossRushDoor bossDoor)
-        {
-            var type = SafeRead(() => bossDoor.bossRushType?.ToString() ?? string.Empty, string.Empty);
-            if (!string.IsNullOrWhiteSpace(type))
-                return type.Trim();
+        if (target is BossRushDoor)
             return Localize("Boss Rush");
-        }
 
         return Localize("next area");
     }
@@ -1492,13 +1572,13 @@ public class LevelExitSync :
         {
             var localized = Lang.Class.t.get(value.AsHaxeString(), null)?.ToString();
             if (!string.IsNullOrWhiteSpace(localized))
-                return localized;
+                return TwinCells.UI.CoopText.Local(value, localized);
         }
         catch
         {
         }
 
-        return value;
+        return TwinCells.UI.CoopText.Local(value, null);
     }
 
     private static string FormatLocalized(string format, params object[] args)
@@ -1738,12 +1818,20 @@ public class LevelExitSync :
     {
         if (_doorVisuals.Count == 0)
         {
+            _doorHold = DoorHold.None;
             _doorVisualRefreshDirty = false;
             return;
         }
 
-        if (!_doorVisualRefreshDirty)
+        // A claim or a save can settle without changing the ready counts.
+        var hold = _localPressed && _localInsideCircle && !string.IsNullOrEmpty(_localDoorKey) &&
+            _transitionDoorKey != _localDoorKey && net is { IsAlive: true }
+            ? TwinCells.Modes.SharedLoot.SharedLootRun.DoorStatus(net,
+                AreAllPlayersReadyForDoor(_localDoorKey, net), _bossRushGateDoorKey == _localDoorKey)
+            : DoorHold.None;
+        if (!_doorVisualRefreshDirty && hold == _doorHold)
             return;
+        _doorHold = hold;
 
         if (net != null && net.IsAlive)
             EnsureReadyStateCache(net);
@@ -1766,12 +1854,16 @@ public class LevelExitSync :
             return;
 
         _readyPlayerCounts.TryGetValue(visual.DoorKey, out var ready);
-        if (visual.LastReadyCount != ready || visual.LastExpectedCount != expected)
+        var hold = visual.DoorKey == _localDoorKey ? _doorHold : DoorHold.None;
+        if (visual.LastReadyCount != ready || visual.LastExpectedCount != expected || visual.LastHold != hold)
         {
             var label = BuildCounterLabel(ready, expected);
+            if (hold != DoorHold.None)
+                label += DoorHint(hold, TwinCells.UI.GameLanguage.IsRussian());
             counter.set_text(label.AsHaxeString());
             visual.LastReadyCount = ready;
             visual.LastExpectedCount = expected;
+            visual.LastHold = hold;
             visual.LastTextWidth = SafeRead(() => counter.textWidth, label.Length * 10);
             var textWidth = visual.LastTextWidth > 0 ? visual.LastTextWidth : label.Length * 10;
             counter.x = -(textWidth * counter.scaleX) * 0.5;
@@ -1779,6 +1871,15 @@ public class LevelExitSync :
 
         counter.visible = true;
     }
+
+    private static string DoorHint(DoorHold hold, bool russian) => hold switch
+    {
+        DoorHold.Partner => russian ? " - Ждём напарника" : " - Waiting for partner",
+        DoorHold.Claim => russian ? " - Выдача добычи" : " - Resolving claim",
+        DoorHold.Save => russian ? " - Сохранение" : " - Saving",
+        DoorHold.Launch => russian ? " - Ждём запуска" : " - Waiting for launch",
+        _ => string.Empty
+    };
 
     private static string BuildCounterLabel(int ready, int expected)
     {
@@ -2131,6 +2232,7 @@ public class LevelExitSync :
 
     private void ResetLevelState(Level? newLevel)
     {
+        LobbySession.ReleaseUnusedBossRushDoor();
         _lastLevel = newLevel;
         _exitCandidatesLevel = null;
         _exitTargetCandidates.Clear();
@@ -2150,9 +2252,9 @@ public class LevelExitSync :
         _lastSentDoorCy = 0;
         _lastSentStateFlags = 0;
         _transitionDoorKey = string.Empty;
-        // Must reset per level. A stale non-zero value carried into the next biome would already be
-        // older than the fallback window, so the client's very first rendezvous there would skip
-        // waiting for the host commit entirely and transition on its own.
+        if (_bossSelectorDoor != null && LobbySession.GuestChoosingBosses) LobbySession.FinishBossSelector();
+        _bossSelectorDoor = null;
+        // Start a fresh interval so the first press in the next biome cannot trigger an early ready retry.
         _clientAwaitingCommitSinceTicks = 0;
         _exitStallDoorKey = string.Empty;
         _exitStallStartedTicks = 0;

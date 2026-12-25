@@ -22,7 +22,8 @@ public static partial class BossReplicaOwnerChecks
 {
     private const BindingFlags Any = MobDrawNative.Any;
     private const int Generation = 952;
-    private const int BeholderClass = 1, TentacleClass = 2, LighthouseClass = 3, DraculaClass = 4;
+    // EntityHelper #38002 populates __eclids independently of the hxbit ordinal returned by #349.
+    private const int BeholderClass = 63454, TentacleClass = 31357, LighthouseClass = 26020, DraculaClass = 23126;
     private static readonly Type Sync = MobDrawNative.Sync;
     private static readonly Harmony Hooks = new("TwinCells.Offline.BossReplicaOwners");
     private static readonly Dictionary<int, ArrayObj> Buckets = new();
@@ -40,6 +41,9 @@ public static partial class BossReplicaOwnerChecks
     private static int constructions, destroys, classReads, passed, failed;
     private static double frame;
     private static bool failInit;
+    private static readonly List<(Type Type, long Time)> failedInits = new();
+    private static bool missClass, failCtor;
+    private static readonly List<Mob> levelActors = new();
 
     private static T Blank<T>() where T : class => (T)RuntimeHelpers.GetUninitializedObject(typeof(T));
     private static MethodInfo Method(Type type, string name) => type.GetMethod(name, Any) ?? throw new MissingMethodException(type.FullName, name);
@@ -82,7 +86,21 @@ public static partial class BossReplicaOwnerChecks
         constructions++;
         if (!timedHeap)
         {
+            // #19700 -> #5078 -> #963:53 -> #790:13. Registration precedes _level and init.
+            if (__instance is BeholderTtcl || failCtor)
+            {
+                __instance.__uid = ++nextFixtureUid;
+                Call("Hook_Level_registerEntity", (Hook_Level.orig_registerEntity)((_, _) =>
+                {
+                    levelActors.Add(__instance);
+                    if (__instance is BeholderTtcl && !missClass && Buckets.TryGetValue(TentacleClass, out var bucket))
+                        bucket.push(__instance);
+                    foreach (int key in new[] { 32068, 38538 })
+                        if (Buckets.TryGetValue(key, out var baseList)) baseList.push(__instance);
+                }), __0, __instance);
+            }
             __instance._level = __0;
+            if (failCtor) throw new InvalidOperationException("after registration");
             if (__instance is AmazonBase or Dooku or DookuBeast) __instance.visible = true;
         }
         return false;
@@ -99,13 +117,26 @@ public static partial class BossReplicaOwnerChecks
             DookuBeast beast => beast.manager,
             _ => null
         };
-        if (failInit) throw new InvalidOperationException("detached init failure");
+        if (failInit)
+        {
+            failedInits.Add((__instance.GetType(), Environment.TickCount64));
+            throw new InvalidOperationException("detached init failure");
+        }
         __instance.initDone = true;
         __instance.life = __instance.maxLife = 100;
         return false;
     }
     public static bool SetLevel(Entity __instance, Level __0, ref Level __result)
     { if (!timedHeap) __instance._level = __0; __result = __0; return false; }
+    // Entity.setPosPixel #860:0-23, before the sprite updates.
+    public static bool PlacePart(Entity __instance, double __0, double __1)
+    {
+        __instance.cx = (int)(__0 / 24);
+        __instance.cy = (int)(__1 / 24);
+        __instance.xr = (__0 - __instance.cx * 24) / 24;
+        __instance.yr = (__1 - __instance.cy * 24) / 24;
+        return false;
+    }
     public static bool Destroy(Mob __instance) { destroys++; __instance.destroyed = true; return false; }
     public static bool Skip() => false;
     public static bool SyncMob(ref bool __result) { __result = true; return false; }
@@ -125,12 +156,13 @@ public static partial class BossReplicaOwnerChecks
 
     private static void Bucket(int id, params Entity[] actors)
     {
-        var entries = Blank<ArrayObj>();
-        entries.length = actors.Length;
-        Arrays[entries] = actors;
-        Buckets[id] = entries;
-        if (id == BeholderClass && actors.Length == 1 && actors[0] is Beholder body)
-            AuthorizeBody(body);
+        if (id == BeholderClass)
+        {
+            // #38002 has no Beholder list. Only a host identity can address the body.
+            if (actors.Length == 1 && actors[0] is Beholder body) AuthorizeBody(body);
+            return;
+        }
+        Buckets[id] = NativeList(actors);
     }
 
     private static void Install()
@@ -153,19 +185,20 @@ public static partial class BossReplicaOwnerChecks
         Fields(typeof(ArrayBase), "length");
         Fields(typeof(Beholder), "isDying");
         Fields(typeof(BeholderTtcl), "bldr");
-        Fields(typeof(AmazonBase), "manager");
+        Fields(typeof(AmazonBase), "manager", "inFirstBossFight", "inSecondBossFight", "inThirdBossFight", "didTriggerDoor");
         Fields(typeof(AmazonSurvival), "chainLeft", "chainRight", "chainHookLeft", "chainHookRight");
-        Fields(typeof(AmazonManager), "amazonSurvival", "amazonBrutal", "amazonTactic");
+        Fields(typeof(AmazonManager), "amazonSurvival", "amazonBrutal", "amazonTactic", "openedDoors");
         Fields(typeof(DookuManager), "dookuBeast");
         Fields(typeof(Dooku), "manager");
         Fields(typeof(DookuBeast), "manager");
-        ClassIndex(typeof(Beholder), BeholderClass);
-        ClassIndex(typeof(BeholderTtcl), TentacleClass);
-        ClassIndex(typeof(AmazonManager), LighthouseClass);
-        ClassIndex(typeof(DookuManager), DraculaClass);
+        ClassIndex(typeof(Beholder), 567);
+        ClassIndex(typeof(BeholderTtcl), 568);
+        ClassIndex(typeof(AmazonManager), 16);
+        ClassIndex(typeof(DookuManager), 33);
         Patch(typeof(IntMap).GetMethod("get", Any, null, new[] { typeof(int) }, null)!, nameof(GetBucket));
         Patch(typeof(ArrayObj), "getDyn", nameof(At));
-        Patch(typeof(Entity), "setPosPixel", nameof(Skip));
+        Patch(typeof(Entity), "setPosPixel", nameof(PlacePart));
+        Patch(typeof(Queen), "setPosPixel", nameof(Skip));
         Patch(typeof(Entity), "set_level", nameof(SetLevel));
         Patch(typeof(Mob), "destroy", nameof(Destroy));
         Patch(typeof(HaxeProxyBase), "get_HashlinkPointer", nameof(Pointer));
@@ -199,6 +232,10 @@ public static partial class BossReplicaOwnerChecks
         Call("ResetMobTrackingStateLocked");
         Buckets.Clear();
         Arrays.Clear();
+        levelActors.Clear();
+        Bucket(TentacleClass);
+        Bucket(32068);
+        Bucket(38538);
         level = Blank<Level>();
         level.map = Blank<dc.level.LevelMap>();
         level.map.mobDmgTier = 27;
@@ -273,6 +310,7 @@ public static partial class BossReplicaOwnerChecks
         Check(SpawnType(typeof(BeholderTtcl)) == null && initialized is BeholderTtcl { destroyed: true, bldr: null },
             "failed owned init discards the partially constructed tentacle");
         failInit = false;
+        if (tentacle == null) throw new Exception("No bound tentacle for the owner death checks");
 
         var dead = Actor<BeholderTtcl>(); dead.bldr = body;
         bool nativeSawOwner = false;
@@ -280,9 +318,9 @@ public static partial class BossReplicaOwnerChecks
         Check(nativeSawOwner && dead.bldr == null, "individual native onDie can notify Beholder before bldr is cleared");
         var native = Actor<BeholderTtcl>(); native.bldr = body;
         var unrelated = Actor<BeholderTtcl>(); unrelated.bldr = other;
-        Bucket(TentacleClass, tentacle!, native, unrelated);
+        Bucket(TentacleClass, tentacle, native, unrelated);
         Call("RunStoryDeath", body, (Action)(() => throw new Exception("unconfirmed death reached native")));
-        Check(!tentacle!.destroyed && ReferenceEquals(tentacle.bldr, body), "unconfirmed body death preserves linked tentacles");
+        Check(!tentacle.destroyed && ReferenceEquals(tentacle.bldr, body), "unconfirmed body death preserves linked tentacles");
         ConfirmedDeath(body, () => { body.onDieDone = true; native.destroyed = true; });
         Check(tentacle.destroyed && tentacle.bldr == null && native.bldr == null && !unrelated.destroyed && unrelated.bldr == other,
             "confirmed body death retires matching replicas and clears already-destroyed links");
@@ -424,8 +462,9 @@ public static partial class BossReplicaOwnerChecks
         foreach (var type in new[] { typeof(HandBase), typeof(Hand), typeof(SecondaryHand), typeof(Eye) })
             Check(SpawnType(type) == null && constructions == 0, type.Name + " stays on its Giant-taking constructor path");
         int beforeOrdinary = classReads;
-        Check(SpawnType(typeof(MamaTick)) is MamaTick && SpawnType(typeof(Queen)) is Queen && classReads == beforeOrdinary,
-            "Mama Tick and Queen bodies retain ordinary creation with no owner lookup");
+        var tick = SpawnType(typeof(MamaTick)); var queen = SpawnType(typeof(Queen));
+        Check(tick is MamaTick && queen is Queen && classReads == beforeOrdinary,
+            $"Mama Tick and Queen bodies retain ordinary creation with no owner lookup tick={tick != null} queen={queen != null} attempts={constructions} destroys={destroys} init={initialized?.GetType().Name} reads={classReads-beforeOrdinary}");
     }
 
     public static void Run(bool benchmark)

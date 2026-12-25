@@ -93,6 +93,7 @@ public partial class InteractionSync
         var localHeroTyped = ModEntry.me;
         var localHero = localHeroTyped as Entity;
         var net = LobbySession.NetRef;
+        var partnerPlates = net != null ? Latches(level, net).PartnerPlates : null;
         UseSequenceConnection(net);
         var localId = net?.id ?? 0;
         if (localHero == null || localHeroTyped == null)
@@ -120,6 +121,9 @@ public partial class InteractionSync
                 // this both keeps the replay idempotent and stops a late/duplicated packet from
                 // re-running the activation FX on an already-open door.
                 if (button != null && SafeRead(() => button.isActivated(), false))
+                    continue;
+                // The same for a plate that works only once. A second run would flip its doors, platforms and spikes back.
+                if (plate != null && IsSpent(plate))
                     continue;
 
                 if (ev.Sequence > 0 && ev.UserId > 0)
@@ -151,14 +155,18 @@ public partial class InteractionSync
                         }
 
                         _lastRemotePlateTriggerTickMs[plate] = nowTicks;
-                        plate.trigger(localHero);
+                        partnerPlates?.Add(plate);
+                        // A pulley puts the hero who pulled it on the rope. Here nobody did, so only its weight falls.
+                        plate.trigger(plate is PulleyAttachPoint ? plate : localHero);
                     }
                     else
                     {
                         // onActivationSuccess is the post-validation entry point, so the replay is not
                         // rejected for the local hero standing somewhere else, while vanilla still
                         // runs the button's own FX/sound and whatever its triggerId is linked to.
-                        button!.onActivationSuccess(localHeroTyped);
+                        // Native onActivate marks the button first. The Sanctuary counts only marked switches.
+                        button!.setActivated();
+                        button.onActivationSuccess(localHeroTyped);
                         // Record the remotely applied state immediately so the next hero-update poll
                         // does not mistake it for a new local activation and echo it back.
                         _buttonActivationState[button] = SafeRead(() => button.isActivated(), true);
@@ -176,4 +184,9 @@ public partial class InteractionSync
         }
     }
 
+    private static bool IsSpent(PressurePlate plate)
+    {
+        try { return !plate.active && !plate.multiUse; }
+        catch { return false; }
+    }
 }

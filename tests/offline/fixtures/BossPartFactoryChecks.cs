@@ -36,11 +36,20 @@ public static partial class BossReplicaOwnerChecks
         };
     }
 
-    public static bool ArrayCtor(ArrayObj __instance)
+    // The proxy constructor allocates only the object. #6263 runs in the VM,
+    // whereas ModCore.CreateDyn explicitly installs backing storage.
+    private static ArrayObj NativeList(params Entity[] entries)
     {
-        if (timedHeap)
-            return false;
-        Arrays[__instance] = Array.Empty<Entity>();
+        var array = Blank<ArrayObj>();
+        Arrays[array] = entries;
+        array.length = entries.Length;
+        return array;
+    }
+
+    public static bool DynamicBatch(ref ArrayDyn __result)
+    {
+        __result = Blank<ArrayDyn>();
+        __result.array = NativeList();
         return false;
     }
 
@@ -58,13 +67,20 @@ public static partial class BossReplicaOwnerChecks
 
     public static bool PushItem(ArrayObj __instance, object __0, ref int __result)
     {
+        if (!Arrays.TryGetValue(__instance, out var items))
+        {
+            // Materialize catches managed exceptions. Record the fatal #52:2
+            // separately so even a successful retry cannot hide the violation.
+            const string error = "ArrayObj.push #52:2 ArraySize on null VM backing";
+            Check(false, error);
+            throw new InvalidOperationException(error);
+        }
         if (timedHeap)
         {
             __result = 1;
             return false;
         }
 
-        var items = Arrays[__instance];
         if (items.Length == __instance.length)
             Array.Resize(ref items, Math.Max(4, items.Length * 2));
         items[__instance.length] = (Entity)__0;
@@ -90,22 +106,23 @@ public static partial class BossReplicaOwnerChecks
             // The native heap is detached in both benchmark versions. Allocate a
             // fresh wrapper per actor, as the legacy reflected constructor does.
             timedActor = new BeholderTtcl(body._level, body.cx, 6, 0, 0);
+            timedActor._level = body._level;
             timedActor.init();
+            timedActor.initDone = true;
             return;
         }
 
-        var bucket = Buckets[TentacleClass];
         for (int i = 0; i < count; i++)
         {
             var part = new BeholderTtcl(body._level, body.cx, 6, 0, 0);
-            part.__uid = ++nextFixtureUid;
             part.visible = part.isOnScreen = true;
-            bucket.push(part);
             part.init();
             part.bldr = body;
             WaveActors.Add((body, part));
         }
 
+        // #7547:61-65 reads the constant key after the last bldr write.
+        var bucket = Buckets[31357];
         for (int i = 0; i < bucket.length; i++)
         {
             var part = (BeholderTtcl)bucket.getDyn(i);
@@ -148,7 +165,9 @@ public static partial class BossReplicaOwnerChecks
     {
         Fields(typeof(Entity), "visible", "isOnScreen", "isOutOfGame");
         Fields(typeof(BeholderTtcl), "hurtParent", "sweepEnable");
-        Patch(typeof(ArrayObj).GetConstructor(Type.EmptyTypes)!, nameof(ArrayCtor));
+        Fields(typeof(ArrayDyn), "array");
+        Patch(typeof(ArrayObj).GetConstructor(Type.EmptyTypes)!, nameof(Skip));
+        Patch(typeof(ModCore.Utilities.ArrayUtils), "CreateDyn", nameof(DynamicBatch));
         Patch(typeof(IntMap), "set", nameof(SetBucket));
         Patch(typeof(ArrayObj), "push", nameof(PushItem));
         Patch(typeof(ArrayObj), "setDyn", nameof(SetItem));

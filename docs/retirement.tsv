@@ -93,7 +93,6 @@
 23-BranchVisibility	branch-head	absorbed	M5	port review 23.5	the head-flame postfix on Kinghead.UpdateHeadFxWithKingContext (HUD and labels row)
 23-BranchVisibility	branch-marker	absorbed	M5	PLAN 9 row 23	M5: the minimap marker (the frame postfix on ModEntry.OnFrameUpdate)
 24-Combo	combo-part-a	absorbed	M3	PLAN 9 row 24	Part A in the intent pipeline (remote intents never trigger host combo or perks)
-24-Combo	combo-part-b	absorbed	M6	PLAN 9 row 24; PLAN 9 "What is left after Alpha3"	Part B (the client's own combo) is kept through M3 (it must still fire on ReadAttackIntentDamage, M3-remote-intent-applier); M6: CCMB1 becomes a capability. [I] M1 B12a (B12-pre review): part 24 is not in PLAN 9's list of what is left after Alpha3, so Part B is absorbed by M6's capability, not kept until R-final; lead decision C3 in offline verification
 25-DeathSound	network-death-sound	absorbed	M3	PLAN 9 row 25	the ApplyHostDeath helper (which wraps the legacy death path); R-mob, one death event
 26-Nameplate	nameplate-look	absorbed	M2b	PLAN 9 row 26	M2b, direct edit of GhostHero.GetNicknameScale / UpdateLabels; M5, label service. [I] PLAN 9.1's M5 row says "26 absorbed (M5)"; PLAN 9 row 26 is followed
 27-Pad	pad-dpad-default	kept	R-final	PLAN 9 row 27	stays an input module and feeds the M5 InputAdapter; writes a player option on first start (docs/player-settings.md)

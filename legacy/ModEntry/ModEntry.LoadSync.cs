@@ -7,6 +7,7 @@ using dc.pr;
 using dc.tool;
 using HaxeProxy.Runtime;
 using TwinCells.Loading;
+using TwinCells.Diagnostics;
 
 namespace DeadCellsMultiplayerMod;
 
@@ -17,6 +18,56 @@ public partial class ModEntry
     private const int LevelLoadTraceTimeoutMs = 90000;
     private const int UnstartedLevelLoadTimeoutMs = 15000;
     private LevelLoad? _levelLoad;
+
+    // Player builds have no host loadMainLevel hook. Observe the shared commit, generator
+    // and hero level change instead. Never feed these records into asset preparation.
+    private LevelLoad? _playerLoad;
+    private long _lastHeld;
+
+    private void PlayerCommit(NetNode net, string kind, string target, long sequence, long tick)
+    {
+        if (s_traceLevelLoads || string.IsNullOrEmpty(target) || _netRole == NetRole.None ||
+            net != _net || net != LobbySession.NetRef || !net.IsAlive) return;
+        if (_playerLoad is { } current && current.Connection == net && current.Sequence == sequence &&
+            current.Kind == kind && current.Target == target) return;
+        _playerLoad = new LevelLoad(net, kind, target, sequence, tick);
+    }
+
+    private LevelLoad? PlayerLevelGraph(string target)
+    {
+        if (_netRole == NetRole.None || _net is not { IsAlive: true } net || net != LobbySession.NetRef)
+            return null;
+        if (_playerLoad is { } load && load.Connection == net)
+        {
+            if (load.Target == target) return load;
+            // Do not attribute an eager child graph to its parent.
+            if (load.FirstGraphEntry != 0 && load.GenEnd == 0) return null;
+        }
+        return _playerLoad = new LevelLoad(net, "graph", target, 0, 0) { HeldStart = _lastHeld };
+    }
+
+    private void CompletePlayerLevel(string target)
+    {
+        if (s_traceLevelLoads || _netRole == NetRole.None || _net is not { IsAlive: true } net ||
+            net != LobbySession.NetRef || string.IsNullOrEmpty(target)) return;
+        var load = _playerLoad;
+        if (load == null || load.Connection != net || load.Target != target)
+            load = new LevelLoad(net, "level", target, 0, 0) { HeldStart = _lastHeld };
+        else
+            _playerLoad = null;
+        _lastHeld = CoopDiagTimers.HeldNow();
+        try
+        {
+            Serilog.Log.Information(
+                FrameLog.Load + "{Role} kind={Kind} level={Level} seq={Seq} originTickMs={Origin} " +
+                "pairMs={Pair} HeldTransitionFrames={Held} genStartMs={GenStart} genEndMs={GenEnd} result=level",
+                net.IsHost ? "host" : "client", load.Kind, target, load.Sequence, load.Origin,
+                load.Offset(load.Authority), Math.Max(0, _lastHeld - load.HeldStart),
+                load.Offset(load.GenStart), load.Offset(load.GenEnd));
+        }
+        catch (Exception) { /* Observations must never stop level entry. */ }
+    }
+
     private LevelAssetReadAhead? _levelAssetReadAhead;
     private bool _clientLevelReadAheadHooks;
     private bool _clientTransitionHook;
@@ -29,6 +80,7 @@ public partial class ModEntry
         internal readonly string Kind = kind, Target = target;
         internal readonly long Sequence = sequence, CommitTick = commitTick;
         internal readonly long Origin = origin != 0 ? origin : commitTick != 0 ? commitTick : Environment.TickCount64;
+        internal long HeldStart = CoopDiagTimers.HeldNow();
         internal nint Cine, Departure, Destination;
         internal bool NativeStarted;
         internal long CineStart, NativeStart, FirstGraphEntry;
@@ -51,6 +103,8 @@ public partial class ModEntry
 
     private void SetClientLevelReadAheadHooks(bool enabled)
     {
+        _playerLoad = null;
+        _lastHeld = CoopDiagTimers.HeldNow();
         // The native fallbacks cover story transitions without a co-op commit.
         // The probe already observes those entry points when enabled.
         if (s_traceLevelLoads || (enabled == _clientLevelReadAheadHooks && enabled == _clientTransitionHook)) return;
@@ -112,6 +166,7 @@ public partial class ModEntry
 
     internal void ObserveLevelCommit(NetNode net, string kind, string target, long sequence, long tick)
     {
+        PlayerCommit(net, kind, target, sequence, tick);
         if (string.IsNullOrEmpty(target) || !ReferenceEquals(net, ObservedLevelLoadConnection())) return;
         if (_levelLoad is { } current && current.Connection == net && current.Kind == kind &&
             current.Sequence == sequence && current.Target == target) return;
@@ -120,12 +175,16 @@ public partial class ModEntry
 
     internal void CancelLevelRunCommit(NetNode? net, long sequence)
     {
+        if (_playerLoad is { Kind: "run" } record && record.Connection == net && record.Sequence == sequence)
+            _playerLoad = null;
         if (_levelLoad is { Kind: "run" } load && load.Connection == net && load.Sequence == sequence)
             FinishLevelLoad(load, "run-cancelled");
     }
 
     internal void CancelLevelExitCommit(NetNode? net, long sequence)
     {
+        if (_playerLoad is { Kind: "exit" } record && record.Connection == net && record.Sequence == sequence)
+            _playerLoad = null;
         if (_levelLoad is { Kind: "exit" } load && load.Connection == net && load.Sequence == sequence)
             FinishLevelLoad(load, "exit-failed");
     }
@@ -239,11 +298,31 @@ public partial class ModEntry
             FinishLevelLoad(previous, "superseded");
         if (s_traceLevelLoads && load != null && load.Connection.IsHost)
             load.Departure = self.curLevel?.HashlinkPointer ?? 0;
+        // #9938:17 enters here. The old hero is still in the source map. The
+        // same transition reads its offset again at :99, after #656 returns.
+        var client = LobbySession.NetRef;
+        CPoint? point = null;
+        (int X, int Y) from = default;
+        try
+        {
+            if (client is { IsHost: false, IsAlive: true } && cine?.heroPosAfterBossRuneReload is { } pending &&
+                self?.hero is { } hero)
+            {
+                from = (hero.cx, hero.cy);
+                point = pending;
+            }
+        }
+        catch (Exception error) { Serilog.Log.Warning(error, "[NetMod] Unable to sample the reload origin"); }
         try { orig(self, cine, destination, shouldSave, forceSeed); }
         catch
         {
             if (load != null) FinishLevelLoad(load, "native-error");
             throw;
+        }
+        if (point != null && ReferenceEquals(client, LobbySession.NetRef))
+        {
+            try { GameDataSync.LandReload(self, point, from); }
+            catch (Exception error) { Serilog.Log.Warning(error, "[NetMod] Keeping native landing after a reload placement error"); }
         }
         if (load != null) CompleteNativeLevelLoad(load, self);
     }
@@ -315,18 +394,18 @@ public partial class ModEntry
         static long? Span(long start, long end) => start != 0 && end >= start ? end - start : null;
         var job = load.Preparation;
         Logger.Information(
-            "[NetMod][LoadSync] role={Role} kind={Kind} level={Level} seq={Seq} originTickMs={Origin} " +
+            FrameLog.Load + "{Role} kind={Kind} level={Level} seq={Seq} originTickMs={Origin} " +
             "commitMs={Commit} prepStartMs={PrepStart} prepEndMs={PrepEnd} pairMs={Pair} " +
             "genStartMs={GenStart} genEndMs={GenEnd} worldEndMs={WorldEnd} controlMs={Control} " +
             "cineMs={Cine} hostPreGenMs={HostPreGen} hostSaveMs={HostSave} hostDisposeMs={HostDispose} " +
             "layoutBuildMs={LayoutBuild} snapshotMs={Snapshot} " +
-            "prep={Prep} bytes={Bytes} result={Result}",
+            "prep={Prep} bytes={Bytes} result={Result} HeldTransitionFrames={Held}",
             load.Connection.IsHost ? "host" : "client", load.Kind, load.Target, load.Sequence, load.Origin,
             load.Offset(load.CommitTick), load.Offset(job?.Start ?? 0), load.Offset(job?.End ?? 0),
             load.Offset(load.Authority), load.Offset(load.GenStart), load.Offset(load.GenEnd), load.Offset(load.WorldEnd),
             load.Offset(control), Span(load.CineStart, load.NativeStart),
             load.Connection.IsHost ? Span(load.NativeStart, load.FirstGraphEntry) : null, load.HostSaveMs, load.HostDisposeMs,
             Span(load.GenEnd, load.WorldEnd), load.SnapshotMs, job is null ? (load.PrepAttempted ? "unavailable" : "off") :
-                job.End == 0 ? "cancelled-in-flight" : job.Status, job?.Bytes ?? 0, result);
+                job.End == 0 ? "cancelled-in-flight" : job.Status, job?.Bytes ?? 0, result, Math.Max(0, CoopDiagTimers.HeldNow() - load.HeldStart));
     }
 }

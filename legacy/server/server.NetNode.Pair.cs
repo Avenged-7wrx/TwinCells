@@ -11,6 +11,7 @@ public sealed partial class NetNode
     internal sealed class PairLink(object? peer)
     {
         internal volatile bool LootOff;
+        internal volatile bool LootLeft; // the partner is at the title and the host stays: nobody answers for the loot any more
         internal string? LateReadyScope;
         internal readonly object? Peer = peer;
         internal string? FramedOffer;
@@ -20,6 +21,8 @@ public sealed partial class NetNode
         internal volatile bool TitlePending;
         // One rejection already queued before this link's return to the lobby.
         internal volatile string? ResyncAck;
+        // The partner's EXIT since the last PLAY. A stopped exchange never takes it out of its mailbox.
+        internal volatile string? LastExit;
         internal volatile int WithdrawnQaReadyRevision;
         // Run IDs increase within the host session. This receipt belongs to this physical connection only.
         // The launch coordinator reads and updates it under its own lock.
@@ -56,8 +59,21 @@ public sealed partial class NetNode
         }
     }
 
+    // Both players are in this pair world. A partner whose link is gone, who waits in the lobby after a reconnect or
+    // who has left for the title can neither revive the host nor confirm the save the next run starts from.
+    internal bool PairTogether => _pairLink is { } link && PairWorldOpenOn(link) && link.Worker?.Current is { PartnerLeft: false };
+    // The one answer for doors, exits, revives and restarts of a host in a pair run. Nobody can enter a running pair world, so
+    // a partner who connects again waits in the lobby until the host is back there. Always false on manual slots, where a
+    // late join really enters the world.
+    internal bool PairPartnerOutside => IsHost && PairMode.Enabled && !PairTogether;
+    internal bool PartnerAtTitle => _pairLink?.Worker?.Current is { Playing: true, PartnerLeft: true };
+    // This PC is in the lobby and the partner is still in his run.
+    internal bool PartnerInWorld => _pairLink?.Worker?.Current?.PartnerInWorld == true;
+    // A guest whose pair exchange is not in a common run, or who declined it: no line about the host's world reaches him.
+    internal bool PairEntryClosed => !IsHost && (!PairWorldOpen || _declinedPairNonce != null);
+
     // Only an admitted physical PAIR connection may carry a loot snapshot.
-    internal PairLink? LootLink => _pairLink is { TitlePending: false } link &&
+    internal PairLink? LootLink => _pairLink is { TitlePending: false, LootLeft: false } link &&
         link.Worker?.Current is { WorldAdmitted: true, Playing: true, PlaysSharedLoot: true } ? link : null;
     internal Task SendLootPacket(PairLink link,string packet,LootWalletSuffix wallet = default)
     {
@@ -83,6 +99,23 @@ public sealed partial class NetNode
     }
 
     internal TwinCells.Network.ReceiveInbox LootInbox(PairLink link) => InboxFor(link.Peer);
+
+    // The host could not follow his partner out of the run. Not earlier: until then a departure that is settling needs the link.
+    internal void PartnerLeftLoot()
+    {
+        if (IsHost && PartnerAtTitle && _pairLink is { } link) link.LootLeft = true;
+    }
+
+    // The partner's last ROOM report names another room than this one. Without a report the room is unknown.
+    internal bool PartnerInOtherRoom(string? room, int token)
+    {
+        if (string.IsNullOrEmpty(room)) return false;
+        lock (_sync)
+            foreach (var peer in _remotes.Values)
+                if (peer.HasRemote && peer.HasRoom && (peer.RoomId != token || peer.RoomLevelId != room)) return true;
+        return false;
+    }
+
     internal long LootRestartGeneration => PairedPositionGeneration;
 
     internal bool MatchesPairLaunch(RunLaunchDescriptor descriptor)
@@ -124,7 +157,7 @@ public sealed partial class NetNode
         int end = tag.IndexOfAny('|', '\n', ' ');
         if (end >= 0) tag = tag[..end];
         return tag is "HELLO" or "WELCOME" or "ID" or "USER" or "USERNAME" or "READY" or "PING" or "BYE" or "KICK" or "SKIN" or "HEAD" ||
-            tag is "COPTS" or "COPTACK" or "CPCOL1" or "CCMB1" ||
+            tag is "COPTS" or "COPTACK" or "CPCOL1" ||
             IsPairLine(line) || line.StartsWith("RESTART|base", StringComparison.Ordinal) ||
             (tag is "LAUNCHMODE" && IsLobbyLaunchMode(line)) ||
             line.StartsWith("RESTART|ack|", StringComparison.Ordinal);
@@ -146,7 +179,7 @@ public sealed partial class NetNode
     {
         if (line[0] == 'W' && peer == null && !_pairWelcomeFramed &&
             line.StartsWith("WELCOME|", StringComparison.Ordinal) &&
-            TryValidateHandshakeLine(Volatile.Read(ref _firstWelcomeLine) ?? "", "WELCOME", out _, out _, out _))
+            TryAcceptHandshake(Volatile.Read(ref _firstWelcomeLine) ?? "", "WELCOME", out _, out _, out _))
             _pairWelcomeFramed = true;
 
         if (_pairLink != null || line[0] != 'P' || line.Length > PairWire.MaxLine ||
@@ -198,6 +231,8 @@ public sealed partial class NetNode
             if (line.StartsWith("PAIR_NO|", StringComparison.Ordinal)) { PairDeclinedByPeer(peer); return; }
             if (link.Worker is { } worker)
             {
+                if (line.StartsWith("PAIR_EXIT|", StringComparison.Ordinal)) link.LastExit = line;
+                else if (line.StartsWith("PAIR_PLAY", StringComparison.Ordinal)) link.LastExit = null;
                 if (!worker.Post(exchange => exchange.Receive(line))) PairFailure("Pair receive queue closed", peer);
             }
             else if (offer && link.Offer == null)
@@ -226,12 +261,14 @@ public sealed partial class NetNode
 
     private void PairFailure(string why, object? peer)
     {
-        _pairLink?.Worker?.Stop();
+        var link = _pairLink;
+        link?.Worker?.Stop();
+        if (link?.LastExit is { } exit) link.Worker?.Current?.ReadLastExit(exit);
         // Every later line or command of a stopped worker fails again: only the first failure is logged and shown.
         if (!_pairProblem.Raise(why)) return;
         _log?.Warning("[PAIR] connection stopped: {Reason}", why);
         // The co-op world keeps running; only the save exchange stopped. Say so instead of failing silently.
-        if (LobbySession.IsInActualRun()) MainThreadPump.EnqueueMainThreadCoalesced("pair:paused", LobbySession.NotifyPairPaused);
+        if (LobbySession.IsInActualRun()) MainThreadPump.EnqueueMainThreadCoalesced("pair:paused", LobbySession.PairExchangeStopped);
         LobbySession.RequestLobbyMenuRefresh();
     }
 
@@ -308,11 +345,8 @@ public sealed partial class NetNode
                     ulong owner = IsHost ? local : _steamHostId.m_SteamID;
                     proof = new(IsHost, PlayerId.Steam(local), player => {
                         ulong claim = ulong.Parse(player.Value.AsSpan(6), System.Globalization.CultureInfo.InvariantCulture);
-                        bool member = _steamBridge is SteamP2PWorkerBridge worker
-                            ? worker.VerifyPairMember(claim, lobby, owner).GetAwaiter().GetResult()
-                            : SteamP2PWorkerBridge.IsPairMember(claim, lobby, owner);
                         int slot = peer is SteamClientConnection steam ? steam.AssignedId : 1;
-                        return VerifiedSteamPair(claim, slot, owner, member);
+                        return ProvePairMember(peer, claim, lobby, owner, slot);
                     });
                 }
                 else proof = new(IsHost, LanIdentity.Open(Path.GetDirectoryName(pins)!, localId), pins);
@@ -336,10 +370,13 @@ public sealed partial class NetNode
                         SteamClientConnection steam => SendLineToSteamClientSafe(steam, line + "\n", EP2PSend.k_EP2PSendReliable),
                         _ => SendLineSafe(line + "\n")
                     };
-                    write.WaitAsync(TimeSpan.FromSeconds(8)).GetAwaiter().GetResult();
+                    // A stalled LAN link keeps its queue for about 20 s, and its end completes this write.
+                    write.WaitAsync(TimeSpan.FromSeconds(_useSteamTransport ? 8 : 25)).GetAwaiter().GetResult();
                 }, _ => LobbySession.NotifyPairLobbyChanged(this),
                 (q, complete) => MainThreadPump.EnqueueMainThreadCoalesced("pair:hero", () => {
-                    if (ReferenceEquals(_pairLink, link)) complete(PairNativeIO.CaptureConfirmation(q));
+                    if (ReferenceEquals(_pairLink, link)) PairNativeIO.AnswerConfirmation(q, PairPlaying, hero => {
+                        if (ReferenceEquals(_pairLink, link)) complete(hero);
+                    });
                 }), (_, resume) => OnPairMain(link, () => { if (!LobbySession.LaunchPair(resume)) LobbySession.ReturnPairToLobby(this); }),
                 _ => { /* Keep the native world bound until its owner leaves the lobby/world. */ });
                 exchange.LaunchOptions = PairLaunchOptions;
@@ -354,6 +391,8 @@ public sealed partial class NetNode
                 exchange.ExitRequested = () => OnPairMain(link, LobbySession.PairReturnToTitle);
                 exchange.LoadRefused = () => OnPairMain(link, () => LobbySession.PartnerLoadRefused(this));
                 exchange.WorldChanged = () => OnPairWorldChanged(link);
+                // A partner who joins again during the run reads that it still goes on. The window opens at the title.
+                if (link.Boundary == null) exchange.CloseBoundary();
                 return exchange;
             }, ex => { if (ReferenceEquals(_pairLink, link)) PairFailure(ex.GetBaseException().Message, peer); });
             if (link.Offer is { } offer) link.Worker.Post(x => x.Receive(offer));
@@ -379,37 +418,20 @@ public sealed partial class NetNode
     private void SetPairBoundary(PairLink link, string? boundary)
     {
         if (link.Worker is not { } worker) return;
-        // A door disposal during a checkpoint cannot displace its restart hold.
-        if (boundary?.StartsWith("door-", StringComparison.Ordinal) == true &&
-            link.Boundary?.StartsWith("restart-", StringComparison.Ordinal) == true) return;
         link.Boundary = boundary;
         if (boundary == null) worker.Current?.CloseBoundary();
         if (!worker.Post(x => x.Boundary(boundary != null, boundary ?? "-"))) PairFailure("Pair worker unavailable", link.Peer);
     }
 
-    internal PairLink? CapturePairDoorLink() =>
-        PairMode.Enabled && _pairLink is { } link && PairWorldOpenOn(link) && PairCheckpointReady ? link : null;
-
-    internal bool OwnsPairDoor(PairLink owner) => ReferenceEquals(_pairLink, owner) && PairWorldOpenOn(owner);
-
-    internal void PairOpenDoor(PairLink owner, string boundary)
-    {
-        lock (PairLock)
-            if (OwnsPairDoor(owner) && PairCheckpointReady) SetPairBoundary(owner, boundary);
-    }
-
-    // A restart hold may have replaced this door even on the same connection.
-    internal void PairCloseBoundary(PairLink owner, string boundary)
-    {
-        lock (PairLock)
-            if (OwnsPairDoor(owner) && owner.Boundary == boundary) SetPairBoundary(owner, null);
-    }
-
     internal void PairAtTitle()
     {
+        PairLink link;
+        PairWorker worker;
+        ForgetTakenReady(); // the run used it up
         lock (PairLock)
         {
-            if (_pairLink is not { TitlePending: false, Worker: { } worker } link) return;
+            if (_pairLink is not { TitlePending: false, Worker: { } running } current) return;
+            (link, worker) = (current, running);
             // The worker still needs Playing to announce EXIT. Fence world traffic here,
             // before a slow save or a queued protocol action can delay AtTitle.
             link.TitlePending = true;
@@ -417,15 +439,29 @@ public sealed partial class NetNode
             // Both mob-sync caches live for the connection across PAIR runs.
             // Only a new PAIR baseline resets the replay cache.
             link.Boundary = "lobby";
-            if (worker.Finished.IsCompleted) worker.Current?.Abandon();
-            else if (!worker.Post(x => {
+            if (!worker.Finished.IsCompleted && !worker.Post(x => {
                 x.AtTitle();
                 // OFF belongs to the retired PLAY. Keep admission closed until both latches are reset.
                 link.LateReadyScope = null;
-                link.LootOff = false;
+                link.LootOff = link.LootLeft = false;
                 link.TitlePending = false;
             })) PairFailure("Pair worker unavailable", link.Peer);
         }
+        // An exchange that has stopped, or stops with this command unread, announces nothing. The partner must still
+        // learn that this player has left the world: he can neither help nor confirm a restart there any more.
+        _ = worker.Finished.ContinueWith(_ => {
+            if (link.TitlePending && ReferenceEquals(_pairLink, link) && worker.Current?.Abandon() is { } exit) SendPairExit(link.Peer, exit);
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    private void SendPairExit(object? peer, string exit)
+    {
+        _log?.Information("[PAIR] exit sent for a stopped exchange");
+        _ = peer switch {
+            ClientConnection tcp => SendLineToClientSafe(tcp, exit + "\n"),
+            SteamClientConnection steam => SendLineToSteamClientSafe(steam, exit + "\n", EP2PSend.k_EP2PSendReliable),
+            _ => SendLineSafe(exit + "\n")
+        };
     }
 
     internal void RetirePair(object? peer, bool sessionEnding = false)

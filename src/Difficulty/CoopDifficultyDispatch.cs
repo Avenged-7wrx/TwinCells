@@ -21,20 +21,18 @@ internal sealed class CoopDifficultyDispatch<T> where T : Delegate
     private readonly Delegate _handler;
     private readonly Delegate _entry;
     private readonly T _fast;
-    private readonly nint _originalPointer;
 
     internal readonly T Original;
     internal readonly T Fallback;
 
     private CoopDifficultyDispatch(HlCallback callback, List<Delegate> handlers, Delegate handler,
-        Delegate entry, T fast, T fallback, T original, nint originalPointer)
+        Delegate entry, T fast, T fallback, T original)
     {
         _callback = callback;
         _handlers = handlers;
         _handler = handler;
         _entry = entry;
         _fast = fast;
-        _originalPointer = originalPointer;
         Original = original;
         Fallback = fallback;
     }
@@ -62,7 +60,7 @@ internal sealed class CoopDifficultyDispatch<T> where T : Delegate
         var original = (HashlinkClosure)type.GetField("origClosure", Instance)!.GetValue(manager)!;
         var fallback = (T)entry.Method.CreateDelegate(typeof(T), manager);
         return new CoopDifficultyDispatch<T>(callback, handlers, handler, entry, fast,
-            fallback, original.CreateDelegate<T>(), original.FunctionPtr);
+            fallback, original.CreateDelegate<T>());
     }
 
     internal void Activate()
@@ -75,10 +73,6 @@ internal sealed class CoopDifficultyDispatch<T> where T : Delegate
     {
         if (ReferenceEquals(_callback.Target, _fast))
             _callback.Target = _entry;
-
-        // DCCM's RemoveHook only removes the delegate. Its own native redirect skips all
-        // managed dispatch once the last subscriber is gone. AddHook clears that redirect.
-        if (_handlers.Count == 0 && ReferenceEquals(_callback.Target, _entry) && _callback.RedirectTarget == 0)
-            _callback.RedirectTarget = _originalPointer;
+        // Never set RedirectTarget here, see NativeHookRoutes. An entry without handlers calls the original by itself.
     }
 }

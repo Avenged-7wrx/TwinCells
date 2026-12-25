@@ -9,7 +9,7 @@ using dc.cine;
 using DeadCellsMultiplayerMod;
 using HarmonyLib;
 using Serilog;
-using TwinCells.Platform;using LES=DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync;
+using TwinCells.Platform;using LES=DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync;using MS=DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization;
 public sealed partial class CoopSyncFixes
 {
     private sealed class HostLeaseSet {public readonly List<(object Connection,WorldTransferSlot Slot)> Entries=new();}
@@ -48,12 +48,47 @@ public sealed partial class CoopSyncFixes
     {
         if(Disabled("LEASE") || slot.FinishAcknowledged || slot.Cancelled)return;
         if(slot.LeaseUntil==0)slot.LeaseUntil=Environment.TickCount64+30000;
+        if(slot.Header?.Source is {} source)source.LeaseUntil=slot.LeaseUntil;
         var set=HostJoinLeases.GetValue(net,_=>new HostLeaseSet());
         if(!set.Entries.Exists(e=>ReferenceEquals(e.Slot,slot)))set.Entries.Add((connection,slot));
+    }
+    // The host cannot read the guest's last word while he is busy himself, so the guest keeps his place. He asks about once a second,
+    // and one who has gone silent still loses it after 30 s. Not while a level load of this PC waits for the join: each would wait
+    // for the other.
+    private static void HoldHostJoinLease(WorldTransferSlot slot)
+    {
+        if(slot?.Header?.Source is not {} source || slot.LeaseUntil==0 || slot.FinishAcknowledged || slot.Cancelled ||
+            dc.pr.Game.Class.ME?.curCine is LevelTransition)return;
+        slot.LeaseUntil=source.LeaseUntil=Environment.TickCount64+30000;
+    }
+    private static void ReleaseActivationLease(NetNode net,object connection,ActivationRequest previous)
+    {
+        if(!WorldTransfers.TryGetValue(connection,out var slot) || slot.FinishAcknowledged ||
+            slot.Header is not {ActivationOnly:true} header || header.RequestToken!=previous.Token ||
+            header.Source?.Number!=previous.Number)return;
+        // A different target may defer without replacing this slot. Keep its
+        // serial usable, but never let its deadline block or evict the peer.
+        if(HostJoinLeases.TryGetValue(net,out var set))
+            for(int i=set.Entries.Count-1;i>=0;i--)
+                if(set.Entries[i].Connection==connection && set.Entries[i].Slot==slot)set.Entries.RemoveAt(i);
+        slot.LeaseUntil=header.Source.LeaseUntil=0;
+        IssuedFinishes.Remove(connection);
     }
     private static void TickHostJoinLeases(NetNode net)
     {
         if(net==null || !net.IsHost || !HostJoinLeases.TryGetValue(net,out var set))return;
+        // A restart ends every join of the old world: its guest drops the FINISH and never acknowledges it. A lease kept
+        // here would hold the first load of the new Game, and its deadline would close the guest during the restart.
+        // Tested on each call, not once at the boundary: a control sent before it can still arrive and begin a lease.
+        if(net.RestartPending)
+        {
+            foreach(var (_,slot) in set.Entries)
+            {
+                slot.LeaseUntil=0;
+                if(slot.Header?.Source is {} source)source.LeaseUntil=0;
+            }
+            set.Entries.Clear();return;
+        }
         // The set is kept between calls (gc-opt call sites): taken out of its slot while in use, so a nested call makes its
         // own, and put back empty at the end. The connections are read from the same table, under the same lock, in the
         // same order (its values), and the transport flag and the lock object directly (the fields NetField read).
@@ -93,26 +128,24 @@ public sealed partial class CoopSyncFixes
         var hold=HostJoinLeasePending(net) || net!=null && !net.IsHost && PendingWorld(net,out var state) && state.Finalizing;
         return hold;
     }
+    // Ending the leases must not release a load of the world that the host restarts. It waits until the restart
+    // destroys its cinematic. The new Game has no level at its own first load.
+    private static bool DepartingWorldLoad(NetNode net,LevelTransition cine)=>
+        net is {IsHost:true,RestartPending:true} && cine.parent is dc.pr.Game {curLevel:not null};
     private static bool DeferNativeTransitionLoad(Delegate original,LevelTransition cine)
     {
         var net = ModEntry._net;
         foreach (var queued in NativeTransitionGates)
             if (queued.Net == net && queued.Cine.HashlinkPointer == cine.HashlinkPointer) return true;
-        if (Disabled("LEASE") || !HoldJoiningTransition(cine))
+        if (Disabled("LEASE") || !DepartingWorldLoad(net, cine) && !HoldJoiningTransition(cine))
         {
             var pair = BeginTransitionPair(net, cine);
             if (pair == null) return false;
             NativeTransitionGates.Add(new NativeTransitionGate {Net=net, Cine=cine, Original=original, Pair=pair});
             return true;
         }
-        // The replacement Game has no level yet. LevelTransition.hx:127 loads its first
-        // level inline so Game.update can read curLevel.entitiesByClass on this same tick.
-        if (net is { ManualRestartDepartingWorld: not null, HostLoadingGeneration: > 0 } &&
-            cine.parent is dc.pr.Game { destroyed: false, curLevel: null })
-        {
-            Log.Information("[CoopSyncFixes] Loading first level synchronously during host manual restart g={Generation} with an active join lease", net.HostLoadingGeneration);
-            return false;
-        }
+        // The replacement Game of a restart has no level yet. LevelTransition.hx:127 loads its first level inline so
+        // Game.update can read curLevel.entitiesByClass on this same tick. The host has no lease left (TickHostJoinLeases).
         // On the client, Loading starts only after the restart seed and graph are claimed.
         // The departing world's join may still be finalizing when the replacement loads.
         if (net is { IsHost: false, IsAlive: true, RestartPending: true } &&
@@ -179,7 +212,7 @@ public sealed partial class CoopSyncFixes
                     NativeTransitionGates.RemoveAt(i);
                     continue;
                 }
-                if (status == GameDataSync.PairStatus.Waiting) { HeldTransitionFrames++; continue; }
+                if (status == GameDataSync.PairStatus.Waiting) { HeldTransitionFrames++; MS.PrepareWhileWaiting(); continue; }
                 if (status != GameDataSync.PairStatus.Ready)
                 {
                     NativeTransitionGates.RemoveAt(i);
@@ -188,7 +221,7 @@ public sealed partial class CoopSyncFixes
                     continue;
                 }
             }
-            if (live && !Disabled("LEASE") && HoldJoiningTransition(gate.Cine)) { HeldTransitionFrames++; continue; }
+            if (live && !Disabled("LEASE") && (DepartingWorldLoad(gate.Net, gate.Cine) || HoldJoiningTransition(gate.Cine))) { HeldTransitionFrames++; MS.PrepareWhileWaiting(); continue; }
             if (live && (gate.Pair == null || gate.Pair.Local != null))
             {
                 gate.Pair = BeginTransitionPair(gate.Net, gate.Cine);

@@ -101,7 +101,11 @@ public static class CoopSyncFixesWireEpochChecks
             AddWeak("HostConnections", connection, context);
             var peer = New("WirePeer");
             var ticketType = Csf.GetNestedType("WireTicket", BindingFlags.NonPublic);
-            Set(peer, "Ticket", Activator.CreateInstance(ticketType, RunNonce, 12L, 7, 29, nonce));
+            var ticket = Activator.CreateInstance(ticketType, RunNonce, 12L, 7, 29, nonce);
+            Set(ticket, "Index", (ulong)id);
+            Set(ticket, "Transfer", 5L);
+            Set(peer, "Ticket", ticket);
+            Set(peer, "Connection", connection);
             Set(peer, "Open", open);
             peers.Add(id, peer);
         }
@@ -115,7 +119,8 @@ public static class CoopSyncFixesWireEpochChecks
         }
     }
 
-    private static string Header(string nonce) => $"MOBEPOCH|{RunNonce},12,7,29,{nonce}|";
+    private static string Header(string nonce) => nonce == "-" ? $"MOBEPOCH|{RunNonce},12,7,29,-|"
+        : nonce == Nonce1 ? "MOBEPOCH|0000000000000002|" : "MOBEPOCH|0000000000000003|";
     private static bool SameBytes(string actual, string expected) => Encoding.UTF8.GetBytes(actual).AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(expected));
 
     public static List<string> Run()
@@ -125,7 +130,7 @@ public static class CoopSyncFixesWireEpochChecks
 
         var f = new Fixture();
         var steam = new Fixture(steam: true);
-        foreach (var kind in new[] { "MOBATK", "MOBDIE", "MOBDRAW", "MOBEVENT", "MOBHIT", "MOBMOVE", "MOBREG", "MOBSTATE", "MOBSTATE2" })
+        foreach (var kind in new[] { "MOBATK", "MOBDIE", "MOBDRAW", "MOBEVENT", "MOBHIT", "MOBMOVE", "MOBREG", "MOBSTATE2" })
         {
             var inner = kind + "|7,12,é\n";
             var produced = f.Produce(inner);
@@ -134,7 +139,7 @@ public static class CoopSyncFixesWireEpochChecks
             var steamDelivered = steam.Deliver(steamProduced, steam.First);
             Check(ReferenceEquals(produced, delivered) && ReferenceEquals(steamProduced, steamDelivered) &&
                 SameBytes(delivered, Header(Nonce1) + inner) && SameBytes(steamDelivered, delivered),
-                kind + " addressed once on TCP and Steam with m2-int bytes");
+                kind + " addressed once on TCP and Steam with protocol 113 bytes");
         }
 
         const string state = "MOBSTATE2|1,2,3\n";
@@ -143,16 +148,18 @@ public static class CoopSyncFixesWireEpochChecks
         f.Open(3, true);
         Check(SameBytes(f.Deliver(preaddressed, f.Second), Header(Nonce2) + state), "newly opened peer receives the right header during fan-out");
         var broadcast = f.Produce(state);
-        Check(SameBytes(broadcast, Header("-") + state), "two open peers retain the m2-int placeholder");
-        Check(SameBytes(f.Deliver(broadcast, f.First), Header(Nonce1) + state), "first multi-peer output matches m2-int");
-        Check(SameBytes(f.Deliver(broadcast, f.Second), Header(Nonce2) + state), "second multi-peer output matches m2-int");
-        var noncanonical = Header(Nonce1).Replace(",12,", ",012,", StringComparison.Ordinal) + state;
-        Check(SameBytes(f.Deliver(noncanonical, f.First), Header(Nonce1) + state), "matching decoded fields still canonicalize the header");
+        Check(SameBytes(broadcast, Header("-") + state), "two open peers retain the internal placeholder");
+        Check(SameBytes(f.Deliver(broadcast, f.First), Header(Nonce1) + state), "first multi-peer output uses its own index");
+        Check(SameBytes(f.Deliver(broadcast, f.Second), Header(Nonce2) + state), "second multi-peer output uses its own index");
+        var noncanonical = "MOBEPOCH|2|" + state;
+        Check(!f.TryAddress(f.First, ref noncanonical), "short index rejected even for a known peer");
+        var old = $"MOBEPOCH|{RunNonce},12,7,29,{Nonce1}|" + state;
+        Check(!f.TryAddress(f.First, ref old), "five-field peer header cannot authorize a 113 send");
         var bad = Header(Nonce1) + "MOBSTATE2|bad\r\n";
         Check(!f.TryAddress(f.First, ref bad), "invalid body is rejected even with the correct header");
         f.Open(2, false);
         f.Open(3, false);
-        Check(SameBytes(f.Produce(state), Header("-") + state), "no open peers retain the m2-int placeholder");
+        Check(SameBytes(f.Produce(state), Header("-") + state), "no open peers retain the internal placeholder");
         f.Open(2, true);
         f.SetEpoch(13);
         Check(!f.TryAddress(f.First, ref preaddressed), "stale preaddressed epoch is rejected");

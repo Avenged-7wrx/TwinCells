@@ -39,6 +39,16 @@ public static partial class MobDrawNative
             return address;
         }
 
+        // A second managed wrapper of the same native object.
+        internal static T Rewrap<T>(T original) where T : class
+        {
+            var copy=(T)RuntimeHelpers.GetUninitializedObject(original.GetType());
+            nint address=Address(original);
+            addresses.Add(copy,address);
+            objects[address]=copy;
+            return copy;
+        }
+
         internal static int Offset(Type t, string name)
         {
             if (typeof(ShaderList).IsAssignableFrom(t)) return name switch { "s" => 8, "next" => 16, _ => 0 };

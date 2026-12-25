@@ -15,13 +15,14 @@ using DeadCellsMultiplayerMod.Interaction;
 public static partial class PairNativeFixture
 {
     static string sentInteraction;
+    static List<string> sentLines;
     static int sentInteractionCount;
     static int chestOpens, plateEdges, doorDeaths, teleportOpens;
     public static bool RecordDoorDeath() { doorDeaths++; return false; }
     public static bool RecordTeleportOpen() { teleportOpens++; return false; }
     public static bool RecordChest() { chestOpens++; return false; }
     public static bool RecordPlate() { plateEdges++; return false; }
-    public static bool RecordLine(string __0) { sentInteractionCount++;sentInteraction=__0.TrimEnd();return false; }
+    public static bool RecordLine(string __0) { sentInteractionCount++;sentInteraction=__0.TrimEnd();sentLines?.Add(sentInteraction);return false; }
     public static bool Connected(ref bool __result) { __result=true;return false; }
 
     static InteractionSync Interactions()
@@ -43,15 +44,15 @@ public static partial class PairNativeFixture
     static Level FixtureLevel(bool sub)
     {
         var level=Blank<Level>();
-        level.entities=new ArrayObj();level.map=Blank<LevelMap>();
-        level.isSubLevel=sub;level.map.id=Text("Castle");level.map.rooms=new ArrayObj();
+        level.entities=VmList();level.map=Blank<LevelMap>();
+        level.isSubLevel=sub;level.map.id=Text("Castle");level.map.rooms=VmList();
         Set(level.map,true,"initDone");
         return level;
     }
 
     static void RetainRooms(Level main, params Level[] others)
     {
-        var game=Blank<Game>(); game.curLevel=main; game.subLevels=new ArrayObj(); main.game=game;
+        var game=Blank<Game>(); game.curLevel=main; game.subLevels=VmList(); main.game=game;
         foreach (var other in others) { other.game=game; game.subLevels.push(other); }
     }
 
@@ -248,7 +249,7 @@ public static partial class PairNativeFixture
         var stableChest=AtFixture<TreasureChest>(complete);
         complete.map.rooms.push(Blank<Room>());
         Check(Send(client,stableChest)=="INTERCHEST|320|192|Stable","completed ordinary layout accepts legacy");
-        var reread=new ArrayObj();reread.push(room);complete.map.rooms=reread;
+        var reread=VmList();reread.push(room);complete.map.rooms=reread;
         Check(Send(client,stableChest,false)==null,"replaced room array invalidates the completed map even with the same room count");
         var added=FixtureLevel(false);added.map.id=Text("NewSibling");
         var beforeSplit=AtFixture<TreasureChest>(added);

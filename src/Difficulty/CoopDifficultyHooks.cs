@@ -81,7 +81,7 @@ internal static partial class CoopDifficultyHooks
 
         LogRun(level, source, host ? "host" : "client", mobSync);
         bool ru = GameLanguage.IsRussian();
-        MultiplayerUI.PushSystemMessage(CoopDifficultyRules.Text("diffRun", ru, CoopDifficultyRules.Name(level, ru),
+        MultiplayerUI.PushSystemMessage(LobbyText.DifficultyText("diffRun", ru, LobbyText.DifficultyName(level, ru),
             EffectiveHp(level, mobSync), EffectiveDamage(level)));
     }
 

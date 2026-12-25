@@ -25,9 +25,9 @@ internal sealed class LootBank(int balance)
 
 internal readonly record struct LootWallet(long Revision,int Balance,long HostGain,long PeerGain,long HostDebit,long PeerDebit)
 {
-    internal string Encode(string scope,string end,string prefix = "") =>
+    internal string Encode(string scope,string end,string prefix = "",string tag = "LOOT_WALLET") =>
         string.Create(CultureInfo.InvariantCulture,
-            $"{prefix}LOOT_WALLET|{scope}|{Revision}|{Balance}|{HostGain}|{PeerGain}|{HostDebit}|{PeerDebit}{end}");
+            $"{prefix}{tag}|{scope}|{Revision}|{Balance}|{HostGain}|{PeerGain}|{HostDebit}|{PeerDebit}{end}");
     internal bool Precedes(LootWallet next) => HostGain <= next.HostGain && PeerGain <= next.PeerGain &&
         HostDebit <= next.HostDebit && PeerDebit <= next.PeerDebit;
 }
@@ -76,6 +76,7 @@ internal sealed partial class LootChannel
         if (economy?.Active != true) return;
         transactions!.RetireAttempt();
         economy.Retire();
+        share.Reset();
         Ledger = null;
     }
     internal void ObserveMoney(long delta) => economy?.Observe(delta);
@@ -84,7 +85,7 @@ internal sealed partial class LootChannel
     // Never pass a cut, COMMIT or queued send, or spend a ninth send slot.
     internal void FinishReceive()
     {
-        if (Faulted || economy is not { ReceivedChange: true, Published: true } e) return;
+        if (Faulted || economy is not { ReceivedChange: true } e || !e.Published && !Alone) return;
         bool slot = IdleSender && !sendRecut && !sendRecutAck && snapshot == null &&
             immediateSends + previousBatch < LootWire.SendsPerFrame;
         if (e.SendWallet(slot))
@@ -103,14 +104,18 @@ internal sealed partial class LootChannel
         private int head, count, sent;
         private long generation = -1, localGain, localDebit;
         private LootWallet last;
-        private bool hasWallet, project, publish, replayAfterDrain;
+        private bool hasWallet, project, publish, replayAfterDrain, projectApart;
+        // Guest only: native has already paid these granted pickups. The bank shows them after their COMMIT.
+        private readonly Dictionary<string,int> granted = new(StringComparer.Ordinal);
+        private long unbanked;
+        internal long Attempt => generation;
         internal LootBank? Bank { get; private set; }
         internal bool Active { get; private set; }
         internal bool Published { get; private set; }
         internal bool ReceivedChange { get; private set; }
         internal bool Applied(long revision) => hasWallet && !project && last.Revision == revision && count == 0;
         internal bool Ready { get; private set; }
-        internal bool NeedsFrame => project || Ready && (publish || replayAfterDrain || sent < count);
+        internal bool NeedsFrame => project || Ready && (publish || replayAfterDrain || sent < count) || publish && channel.Alone;
         internal bool HasReports => project || replayAfterDrain || sent < count;
         private string WireScope => framed ? channel.transactions!.WireScope ?? channel.scope! : channel.scope!;
         private string End => framed ? "\n" : "";
@@ -136,12 +141,27 @@ internal sealed partial class LootChannel
         internal void Retire()
         {
             ResetExchange();
-            Active = hasWallet = false;
+            Active = hasWallet = projectApart = false;
             Bank = null;
             localGain = localDebit = 0;
             head = count = 0;
             last = default;
+            ForgetGrants();
+            unbanked = 0;
         }
+
+        internal void Granted(string id,int credit)
+        {
+            if (channel.IsHost || credit == 0 || !granted.TryAdd(id,credit)) return;
+            unbanked += credit;
+        }
+        // Banked: the COMMIT arrived. The next wallet includes the credit, so keep showing it until then.
+        internal void Decided(string id,bool banked)
+        {
+            if (granted.Count != 0 && granted.Remove(id,out int credit) && !banked) unbanked -= credit;
+        }
+        // A cut: no COMMIT will follow. The receipts have left ahead of it (SendReceipts), so the next wallet has these credits.
+        internal void ForgetGrants() => granted.Clear();
 
         internal void ResetExchange()
         {
@@ -231,12 +251,20 @@ internal sealed partial class LootChannel
 
         internal bool SendWallet(bool canSend = true)
         {
-            if (!publish || !Ready || !channel.IsHost) return false;
+            if (!publish || !channel.IsHost) return false;
+            // A partner in another room has no scope that could carry the wallet. He gets it under the attempt.
+            string? apart = channel.Alone ? channel.Attempt : null;
+            if (apart == null && !Ready) return false;
             var w = Bank!.Wallet;
             if (!effects.ProjectMoney(w.Balance)) return false;
             ReceivedChange = false;
-            if (!canSend) return false; // Keep publish set for the regular FIFO slice.
+            if (!canSend || apart != null && channel.transactions!.AwaitsAnswer) return false; // Keep publish set for the regular FIFO slice.
             publish = false;
+            if (apart != null)
+            {
+                channel.SendEconomy(w.Encode(apart,End,tag:"LOOT_BANK"));
+                return true;
+            }
             Published = true;
             if (channel.WriteWallet is { } write) write(WireScope,w);
             else channel.SendEconomy(w.Encode(WireScope,End));
@@ -292,9 +320,37 @@ internal sealed partial class LootChannel
             return true;
         }
 
-        internal void Accept(LootWallet wallet)
+        // ---- the players stand in different rooms (LootChannel.Rooms.cs) ----
+        // The journal and its cursors belong to the attempt. Only the envelope of a report needs a loot scope.
+        internal bool ApartDue => projectApart || hasWallet && sent < count;
+        internal void ShowAgain() => projectApart = hasWallet;
+        internal void ReportApart(string attempt)
         {
-            if (!Active || !channel.opened || channel.awaitRecut || channel.Faulted) return;
+            if (projectApart) ProjectApart();
+            // Before the first wallet the numbers of the guest are relative to zero, not to the bank.
+            for (; hasWallet && sent < count; sent++)
+            {
+                var report = journal[(head+sent)%journal.Length];
+                channel.SendEconomy(report.Debit == 0
+                    ? string.Create(CultureInfo.InvariantCulture,$"LOOT_PURSE|{attempt}|{report.Number}|0{End}")
+                    : string.Create(CultureInfo.InvariantCulture,$"LOOT_PURSE|{attempt}|{report.Number}|{report.Debit}{End}"));
+            }
+        }
+
+        internal void ReceiveApart(ReadOnlySpan<char> terms)
+        {
+            if (!Active || !LootWire.FitsPayload(terms)) return;
+            if (!channel.IsHost) { if (TryWallet(terms,out var wallet)) Accept(wallet,true); return; }
+            int split = terms.IndexOf('|');
+            if (split > 0 && Number(terms[..split],out long number) && Number(terms[(split+1)..],out long charge) &&
+                charge <= LootLedger.MaxMoney && (number > 0 || charge == 0)) Apply(new(number,(int)charge),2);
+        }
+
+        private void ProjectApart() => projectApart = !effects.ProjectMoney(Shown());
+
+        internal void Accept(LootWallet wallet,bool apart = false)
+        {
+            if (!Active || channel.Faulted || !apart && (!channel.opened || channel.awaitRecut)) return;
             if (hasWallet && wallet.Revision < last.Revision) return;
             if (hasWallet && (wallet.Revision == last.Revision && wallet != last || !last.Precedes(wallet)))
             { channel.Fault("wallet-conflict"); return; }
@@ -327,14 +383,29 @@ internal sealed partial class LootChannel
             // cannot enqueue that whole tail again on top of frames already queued.
             replayAfterDrain = count != 0 && !channel.IdleSender;
             if (!replayAfterDrain) sent = 0;
+            unbanked = 0;
+            foreach (int credit in granted.Values) unbanked += credit;
             last = wallet;
-            hasWallet = project = true;
+            hasWallet = true;
+            // Only a wallet of the open loot world settles its exchange.
+            if (apart) { ProjectApart(); return; }
+            projectApart = false;
+            project = true;
             Project();
+        }
+
+        // The bank does not know the reports, purchases and granted pickups that are still on their way to the host.
+        // Without them a wallet that crosses them would give spent gold back for a moment, or take new gold away.
+        private int Shown()
+        {
+            long money = last.Balance + (localGain-last.PeerGain) + unbanked;
+            for (int i=0;i<count;i++) money -= journal[(head+i)%journal.Length].Debit;
+            return (int)Math.Clamp(money,0,LootLedger.MaxMoney);
         }
 
         private void Project()
         {
-            if (!effects.ProjectMoney(last.Balance)) return;
+            if (!effects.ProjectMoney(Shown())) return;
             project = false;
             Ready = true;
             if (channel.awaitingWallet) channel.AcknowledgeWallet();

@@ -2,6 +2,7 @@
 param([Parameter(Mandatory)][string]$Build, [Parameter(Mandatory)][string]$RefDir, [Parameter(ParameterSetName='Measure')][switch]$Measure,
     [Parameter(ParameterSetName='Model')][switch]$Model,
     [Parameter(ParameterSetName='Activation')][switch]$Activation,
+    [Parameter(ParameterSetName='TentFix')][switch]$TentFix,
     [Parameter(ParameterSetName='FactoryOrdering')][switch]$FactoryOrdering)
 $ErrorActionPreference = 'Stop'
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
@@ -20,15 +21,17 @@ try {
     $proxy = Join-Path $scratch 'GameProxy.dll'
     & "$repo/build/retarget-gameproxy.ps1" -In "$RefDir/GameProxy.dll" -Out $proxy
     $files = 'BossReplicaOwnerChecks.cs','BossOwnerDeliveryChecks.cs','BossPartFactoryChecks.cs','MobDrawNative.cs','MobVertexProgram.cs','MobShaderAbi.cs','MobShaderCache.cs','MobShaderCases.cs','MobShaderRecovery.cs','MobShaderBoot.cs','MobShaderBoundary.cs','MobDrawChecks.cs','MobDrawSmooth2.cs','MobDrawCost.cs' | ForEach-Object { "$PSScriptRoot/fixtures/$_" }
-    if ($Model -or $Activation -or $FactoryOrdering) {
+    if ($Model -or $Activation -or $FactoryOrdering -or $TentFix) {
         $files += "$PSScriptRoot/fixtures/BossPartModelReceiver.cs", "$PSScriptRoot/fixtures/BossPartModel.cs"
     }
     if ($Activation -or $FactoryOrdering) { $files += "$PSScriptRoot/fixtures/BossPartActivationChecks.cs" }
     if ($FactoryOrdering) { $files += "$PSScriptRoot/fixtures/BossPartFactoryOrderingChecks.cs" }
-    $fixture = & "$repo/build/gates/Compile-InMemory.ps1" -Sources $files -References ($refs + $proxy + $dll)
+    if ($TentFix) { $files += "$PSScriptRoot/fixtures/TentFix.cs" }
+    $fixture = & "$repo/build/gates/Compile-InMemory.ps1" -Sources $files -References ($refs + $proxy + $dll) -AsPartsFixture
     $suite = $fixture.GetType('BossReplicaOwnerChecks', $true)
     try {
-        if ($FactoryOrdering) { $suite::CheckFactoryOrdering() }
+        if ($TentFix) { $suite::TentFix() }
+        elseif ($FactoryOrdering) { $suite::CheckFactoryOrdering() }
         elseif ($Activation) { $suite::ActivationChecks() }
         elseif ($Model) { $suite::Model() }
         else { $suite::Run($Measure.IsPresent) }

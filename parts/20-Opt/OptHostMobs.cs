@@ -32,15 +32,18 @@ public static partial class OptHost
     // any raw pointer is followed: on every call until each of the three slots was confirmed once with a non-null pointer
     // equal to the getter's, then on every shadow call. Dropped side effect: the getters may create a wrapper/handle for an
     // object that has none yet (not game state; changes CoopNetMeter's handle count). On a shadow call EnableMobsSync is
-    // read twice (fast, then original); after its first normalisation the getter only locks and returns.
+    // read twice (fast, then original). Both paths check the published snapshot and current host option.
     // Guard: IsMobHostileToPlayers and IsSyncMob with everything they can run (the three getters, destroyed,
-    // EnableMobsSync and its normalisation, IsSyncMobByType and its factory) carry no foreign patch.
+    // MobSyncActive, EnableMobsSync and the cold snapshot load, IsSyncMobByType and its factory) carry no foreign patch.
     // =====================================================================================================
     static readonly HostItem A1=new("A1","hostileCalls","hostileFast","syncCalls","syncFast","notArmed","nullMob","bypass"){Arm=ArmA1,PatchCheck=CheckA1};
     const int A1HostileCalls=0,A1HostileFast=1,A1SyncCalls=2,A1SyncFast=3,A1Waiting=4,A1Null=5,A1Bypass=6;
     static MethodInfo HostileMethod,SyncMobMethod,ByTypeMethod,EnableMobsSyncGetter;
     static Func<Mob,bool> SyncMobByType,OriginalHostile,OriginalSyncMob;
     static FieldInfo CacheLevel,CacheTeam,CacheTeamMob;
+    // Bind once against exactly the fields validated by ProxyGetter. A proxy may populate
+    // its cache after installation, so re-read the live struct on each arm attempt.
+    static readonly Dictionary<FieldInfo,Func<ObjFieldInfoCache>> CacheReaders=new();
     static int OffLevel,OffTeam,OffTeamMob;
     static bool LevelSlotConfirmed,TeamSlotConfirmed,TeamMobSlotConfirmed;
     static long HostileSamples,SyncSamples;
@@ -68,6 +71,8 @@ public static partial class OptHost
         CacheTeam=ProxyGetter(typeof(Entity),"get__team","_team","GetFieldById");
         CacheTeamMob=ProxyGetter(typeof(Level),"get_teamMob","teamMob","GetFieldById");
         ProxyGetter(typeof(Entity),"get_destroyed","destroyed","GetValueFieldById");
+        foreach(var field in new[]{CacheLevel,CacheTeam,CacheTeamMob})
+            CacheReaders[field]=StaticGetter<ObjFieldInfoCache>(field);
         A1Guard=NewGuard(null,new MethodBase[]{HostileMethod,SyncMobMethod});
     }
     // End-init: private copies of the two release bodies, for the shadow comparison (compiled after every module's
@@ -90,12 +95,12 @@ public static partial class OptHost
         OptCore.Info("host A1 offsets _level={Level} _team={Team} teamMob={TeamMob} ({LevelType}, {TeamType})",level,team,teamMob,FieldTypeName(CacheLevel),FieldTypeName(CacheTeamMob));
         return null;
     }
-    static string FieldTypeName(FieldInfo f){try{return ((ObjFieldInfoCache)f.GetValue(null)).field?.Name??"?";}catch{return "?";}}
+    static string FieldTypeName(FieldInfo f){try{return CacheReaders[f]().field?.Name??"?";}catch{return "?";}}
     // "~..." while the getter has not filled its cache yet (the original fills it); an unusable filled cache never changes.
     static string ReadOffset(FieldInfo cache,out int offset)
     {
         offset=0;
-        var c=(ObjFieldInfoCache)cache.GetValue(null);
+        var c=CacheReaders[cache]();
         if(!c.hasCache)return "~proxy field cache "+cache.DeclaringType?.Name+"."+cache.Name+" not filled yet";
         bool obj=c.field!=null&&c.field.TypeKind==Hashlink.TypeKind.HOBJ;
         if(!R.OffsetUsable(c.hasCache,(long)c.offset,obj,IntPtr.Size))return "unusable proxy field cache "+cache.Name+" (offset "+(long)c.offset+", object "+obj+")";
@@ -230,7 +235,7 @@ public static partial class OptHost
     // TryAssignHostAttackTarget run only after a true near test. The near test (IsWithinRangeBox with its own catch,
     // value reads) is pure, so it is evaluated first, with the same list object on the same thread; a mob that is not
     // near returns false at once. A near mob, a null mob and any problem run the original unchanged. Dropped for skipped
-    // mobs: the pure IsSyncMob / hostile / value reads, EnableMobsSync's idempotent normalisation and the idempotent
+    // mobs: the pure IsSyncMob / hostile / value reads including the settings snapshot, and the idempotent
     // s_syncMobTypeCache.GetOrAdd.
     // Shadow: the original runs for the call; a postfix on IsMobNearAnyRemotePlayer records what the original's own near
     // test returned; the call agrees when the original returned false and did not find the mob near. If the near test is
@@ -242,7 +247,7 @@ public static partial class OptHost
     const int A3Calls=0,A3Skipped=1,A3Near=2,A3Waiting=3,A3Null=4,A3Observed=5,A3Unseen=6;
     static MethodInfo ActivateMethod,NearMethod,RangeBoxMethod,WorldXMethod,WorldYMethod;
     static Func<Mob,List<Entity>,bool> NearTest;
-    static FieldInfo PlayersField;
+    static Func<List<Entity>> ReadPlayers;
     static List<Entity> ActivationPlayers;
     static long ActivationSamples,ActivationObserved;
     static Guard A3Guard;
@@ -262,8 +267,9 @@ public static partial class OptHost
         WorldXMethod=SyncMethod("GetWorldX",typeof(double),typeof(Entity));
         WorldYMethod=SyncMethod("GetWorldY",typeof(double),typeof(Entity));
         // M1 PIN: the IL pins of these eight bodies are deleted (replica rows of build/legacy-pins.tsv); the lookups above stay
-        PlayersField=OptCore.Field(Sync,"s_hostRemoteActivationPlayers",typeof(List<Entity>),true);
-        if(!PlayersField.IsInitOnly)throw new InvalidOperationException("pinned s_hostRemoteActivationPlayers is not readonly");
+        var playersField=OptCore.Field(Sync,"s_hostRemoteActivationPlayers",typeof(List<Entity>),true);
+        if(!playersField.IsInitOnly)throw new InvalidOperationException("pinned s_hostRemoteActivationPlayers is not readonly");
+        ReadPlayers=StaticGetter<List<Entity>>(playersField);
         NearTest=OptCore.Delegate<Func<Mob,List<Entity>,bool>>(NearMethod);
         // The pinned body calls IsSyncMob, IsMobHostileToPlayers, destroyed, life, isOutOfGame, isOnScreen before IL_0047,
         // then IsMobNearAnyRemotePlayer at IL_004D.
@@ -276,7 +282,7 @@ public static partial class OptHost
     static string ArmA3()
     {
         var f=CheckA3();if(f!=null)return f;
-        var players=(List<Entity>)PlayersField.GetValue(null);       // static readonly: the list the original reads at IL_0048
+        var players=ReadPlayers();       // static readonly: the list the original reads at IL_0048
         if(players==null)return "~remote activation player list not created yet";
         ActivationPlayers=players;
         return null;

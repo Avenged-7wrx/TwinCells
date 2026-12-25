@@ -168,9 +168,20 @@ public static partial class BossReplicaOwnerChecks
     {
         var join = PrepareFixtureManifest(entries, dead, hp, reward, run, deadIds);
         Fix("ApplyJoinManifest", join);
+        BindFixtureTicket(sequence);
         if (!(bool)Field(join.GetType(), "ManifestApplied").GetValue(join)! || !(bool)Fix("OpenClientWire", net, join)!)
             throw new Exception("wire did not open");
         return join;
+    }
+
+    // Direct manifest replays detach the reliable CSFTICKET delivery between adoption and FINISH.
+    static void BindFixtureTicket(long transfer)
+    {
+        var states = Field(Fixes, "WireStates").GetValue(null)!;
+        var state = Method(states.GetType(), "GetOrCreateValue").Invoke(states, new[] { net })!;
+        var ticket = Field(state.GetType(), "ClientTicket").GetValue(state)!;
+        WriteValue(ticket, "Transfer", transfer);
+        WriteValue(ticket, "Index", (ulong)transfer);
     }
 
     static object PrepareFixtureManifest(NetNode.MobRegistryEntry[] entries, bool dead, int hp, char reward, string? run, HashSet<int>? deadIds)
@@ -205,6 +216,8 @@ public static partial class BossReplicaOwnerChecks
         var header = NewJoinType("WorldHeader");
         WriteValue(header, "Generation", Generation);
         WriteValue(header, "Epoch", (long)sequence);
+        WriteValue(header, "TransferId", (long)sequence);
+        WriteValue(net, "_clientBaselineReceived", 1);
         WriteValue(header, "HostRunNonce", run ?? ("offline-run-" + sequence));
         var join = NewJoinType("WorldJoin");
         WriteValue(join, "Header", header);

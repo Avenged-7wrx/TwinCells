@@ -158,6 +158,7 @@ namespace DeadCellsMultiplayerMod
 
         public override void onDispose()
         {
+            using var removal = RecoveryCounters.Corpse(local: false);
             base.onDispose();
             RestoreCineState();
             DisposeCorpse();
@@ -771,7 +772,7 @@ namespace DeadCellsMultiplayerMod
                 if (viewport == null)
                     return;
 
-                if (!ReferenceEquals(viewport.tracked, hero))
+                if (!ReferenceEquals(viewport.tracked, hero) && (immediate || !ModEntry.SceneAimsCamera()))
                     viewport.track(hero, immediate);
             }
             catch
@@ -881,9 +882,17 @@ namespace DeadCellsMultiplayerMod
             var corpse = _corpse;
             _corpse = null;
             _lethalFallStarted = false;
-            if (corpse == null)
-                return;
+            if (corpse != null)
+                RemoveBody(corpse);
+        }
 
+        // Level.runEntitiesGC #2356 disposes an actor and then takes it off the level. Entity.dispose #866 removes the actor from the
+        // list that this pass reads. A body disposed here would therefore stay in Level.savedEntities and go into the next save. It has
+        // no cd any more, and Entity.preUpdate #907 ends the game on the first frame after Continue.
+        internal static void RemoveBody(HeroDeadCorpse corpse)
+        {
+            dc.pr.Level? level = null;
+            try { level = corpse._level; } catch { }
             try
             {
                 if (!corpse.destroyed)
@@ -894,6 +903,7 @@ namespace DeadCellsMultiplayerMod
             }
 
             try { corpse.dispose(); } catch { }
+            try { level?.unregisterEntity(corpse); } catch { }
         }
 
         private void DisposeHomunculus()

@@ -446,6 +446,13 @@ internal static partial class CoopDifficultyHooks
 
     private static bool IsBossForHealth(Mob mob)
     {
+        // The Eye carries the Giant's health bar, and its end is his. Its name makes it a boss part for everything else.
+        if (mob is dc.en.mob.boss.giant.Eye)
+            return true;
+        // A Servant takes one health pool from the tower chase into her fight. IsBossMob follows her room, and nothing
+        // sets her health again when the fight starts.
+        if (mob is AmazonBase)
+            return true;
         if (mob._level?.boss is { } primary && primary.HashlinkPointer == mob.HashlinkPointer)
             return true;
         if (mob.type is not { } nativeType)
@@ -527,6 +534,21 @@ internal static partial class CoopDifficultyHooks
             }
             catch (Exception ex) { Gate.Fail(ex); }
         }
+    }
+
+    // The guest plays a room alone, and this enemy has no copy on the host's PC that brings its health: the guest's own fight has built
+    // it. The caller asks once for each enemy. Without the health hooks, because every other enemy takes the host's maximum.
+    internal static void ScaleGuestBirth(Mob mob)
+    {
+        double factor = MushroomFactor();
+        if (factor == 1.0 || !CheckHook())
+            return;
+        try
+        {
+            if (mob is not S_HeroWorm && MobsSynchronization.IsMobHostileToPlayers(mob))
+                ApplyHealth(mob, factor, nativeReset: false);
+        }
+        catch (Exception ex) { Gate.Fail(ex); }
     }
 
     private static double MushroomFactor()

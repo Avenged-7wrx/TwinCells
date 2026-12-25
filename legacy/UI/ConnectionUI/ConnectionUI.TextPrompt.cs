@@ -10,6 +10,7 @@ using ModCore.Modules;
 using ModCore.Utilities;
 using Serilog;
 using DeadCellsMultiplayerMod.Tools;
+using TwinCells.UI;
 
 namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
 {
@@ -86,6 +87,9 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
         private double _promptFieldW;
         private double _promptFieldH;
         private double _promptValueScale;
+        private string _promptPadSet = PadText.Name;
+        private MenuRepeat _promptRepeat;
+        private dc.ui.Text? _promptPadHint;
 
         /// <summary>Opens a styled text prompt centered on screen.</summary>
         public static void ShowTextPrompt(
@@ -93,12 +97,14 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             string initial,
             Action<string> onOk,
             Action? onCancel = null,
-            bool noSpaces = false)
+            bool noSpaces = false,
+            string? padSet = null)
         {
             var instance = TryGetLiveInstance();
             if (instance == null)
                 return;
             set_visible = true;
+            instance._promptPadSet = padSet ?? PadText.Name;
             instance.OpenTextPrompt(title, initial ?? string.Empty, onOk, onCancel, noSpaces);
         }
 
@@ -121,7 +127,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                 initial = initial.Replace(" ", string.Empty, StringComparison.Ordinal);
 
             this._promptTitle = title ?? string.Empty;
-            this._promptPlaceholder = string.IsNullOrWhiteSpace(title) ? "…" : title.Trim();
+            this._promptPlaceholder = string.IsNullOrWhiteSpace(title) ? "..." : title.Trim();
             this._promptBuffer = initial ?? string.Empty;
             this._promptCaret = this._promptBuffer.Length;
             this._promptSelStart = 0;
@@ -154,6 +160,8 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             var value = this._promptBuffer;
 
             this._promptOpen = false;
+            // Enter and Escape reach this window event first. The page behind reads the same press later this frame.
+            CoopMenuInput.Focus.WaitForRelease();
             this._promptOnOk = null;
             this._promptOnCancel = null;
             this._promptValueText = null;
@@ -162,6 +170,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             this._promptSelectionGfx = null;
             this._promptCaretGfx = null;
             this._promptFieldParent = null;
+            this._promptPadHint = null;
             this._promptRenderedBuffer = "\u0001";
 
             try { this._promptRoot?.remove(); } catch { }
@@ -613,6 +622,59 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             RefreshPromptValueText(blink: true);
         }
 
+        /// <summary>
+        /// Text entry with the gamepad: left and right select one character (or the place after the last), up and down
+        /// change it. Confirm and Cancel are the two buttons.
+        /// </summary>
+        private void TickPadPrompt(in MenuInput input)
+        {
+            var move = this._promptRepeat.Step(input.Move, System.Diagnostics.Stopwatch.GetTimestamp() /
+                (double)System.Diagnostics.Stopwatch.Frequency);
+            if (CoopMenuInput.PadUsed)
+                ShowPadHint();
+            if (input.Cancel || input.Confirm)
+            {
+                CloseTextPrompt(apply: !input.Cancel);
+                return;
+            }
+            if (move == MenuMove.None)
+                return;
+
+            ClampPromptCaretState();
+            int selected = this._promptSelEnd - this._promptSelStart;
+            // The prompt opens with all text selected. The first press takes the last character.
+            int cell = selected > 1 ? this._promptSelEnd : selected == 1 ? this._promptSelStart : this._promptCaret;
+            if (selected > 1)
+                cell--;
+            else if (move == MenuMove.Left)
+                cell = System.Math.Max(0, cell - 1);
+            else if (move == MenuMove.Right)
+                cell = System.Math.Min(this._promptBuffer.Length, cell + 1);
+            else
+                this._promptBuffer = PadText.Cycle(this._promptBuffer, cell, move == MenuMove.Up, this._promptPadSet);
+
+            this._promptSelAnchor = -1;
+            this._promptCaret = this._promptSelStart = cell;
+            this._promptSelEnd = System.Math.Min(this._promptBuffer.Length, cell + 1);
+            this._promptCaretBlink = 0;
+            RefreshPromptValueText();
+        }
+
+        private void ShowPadHint()
+        {
+            if (this._promptPadHint != null || this._promptRoot == null || this._promptFieldParent == null)
+                return;
+            var text = LobbyText.Get("padEdit");
+            this._promptPadHint = Assets.Class.makeText(text.AsHaxeString(), Tools.MultiColor.ColorFromHex("#9098a8"), false, this._promptRoot);
+            double scale = 0.42 * this._promptTextUi;
+            this._promptPadHint.customScale = scale;
+            this._promptPadHint.onResize();
+            this._promptPadHint.textColor = HelpColor;
+            CenterMenuText(this._promptPadHint, text, 0, this._layoutW, scale);
+            // The card is centred, so the same distance below it as above it is free.
+            this._promptPadHint.y = this._layoutH - this._promptFieldParent.y + 12.0 * UiScale.GetResolutionScale();
+        }
+
         private void PollPromptTypedKeys()
         {
             bool shift = IsPromptShiftDown();
@@ -668,12 +730,12 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
         private void RebuildTextPromptUi()
         {
             try { this._promptRoot?.remove(); } catch { }
+            this._promptPadHint = null;
             this._promptRoot = new dc.h2d.Object(null);
             this.root.addChild(this._promptRoot);
 
-            var win = Window.Class.getInstance();
-            double screenW = win?.get_width() ?? 1280;
-            double screenH = win?.get_height() ?? 720;
+            double screenW = this._layoutW;
+            double screenH = this._layoutH;
             var uiScale = UiScale.GetResolutionScale();
             var textUi = System.Math.Max(uiScale, 1.0) * GetWindowedTextBoost();
             this._promptTextUi = textUi;

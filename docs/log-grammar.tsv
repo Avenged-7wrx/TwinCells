@@ -3,11 +3,12 @@
 # of a line text changes this file in the same commit (tests/offline/platform/LogGrammarTests.cs and gate G10 fail
 # otherwise). Columns (one TAB): id, channel, coverage, sources, template, note. Format: build/lib/LogGrammar.cs header.
 # Channels: modules = "[TwinCells.Modules] ", hookhub = "[TwinCells.HookHub] ", startup / guard / verify = the M0 lines,
-# file:<name> = a row of a file in coremod/logs (COOP_PROBE=1), gate = a FaultGate line through a part's own sink, msg = text
+# diag = "[CoopDiag] ", file:<name> = a row of a file in coremod/logs (COOP_PROBE=1),
+# gate = a FaultGate line through a part's own sink, msg = a complete performance or load message or text
 # printed only inside a {msg} or {step} of another line, ignore = a string of a scanned file that is no log text, serilog =
 # a Serilog message template made only of properties (M1 B3 fixes round 1; no line is matched against it).
 # Placeholders of a Serilog template keep the code's render specifier ({Product:l} = the value without quotes).
-# Coverage: g10 = gate G10 prints it in some scenario; static = only the static check covers it.
+# Coverage is g10 for gate G10 scenarios, offline for offline tests and static for the source check alone.
 #
 # ---- ModuleHost (src/Platform/ModuleHost.cs; the off and all-off lines and the notes are SwitchTable's B2 texts, as they are)
 modules.start	modules	g10	src/Platform/ModuleHost.cs	start: modules={n} dll={dll} build={build}	first line of Install; dll = SHA-256 of TwinCells.dll (unknown when unreadable), build = Product.Build
@@ -53,8 +54,10 @@ modules.note-qa-fault-unattributed	modules	g10	src/Platform/FaultGate.cs;src/Pla
 modules.note-qa-fault-other-module	modules	g10	src/Platform/FaultGate.cs;src/Platform/SwitchTable.cs	TC_QA_FAULT={Part}@gate:{gate}: gate {gate2} was built during {Part2}'s call and is not armed	M1 B3 fixes round 2: once per arming, when a gate with the armed owner is constructed during another module's call (a cross-part static holder another part touches first, or that part's own gate of the same name); the fault cannot fire on it
 modules.note-qa-stall-bad	modules	g10	src/Platform/SwitchTable.cs	TC_QA_STALL={v} ignored: expected <step>:<ms> with a breadcrumb step of LastStep and 1..{max} ms	malformed TC_QA_STALL (max = LastStep.MaxStallMilliseconds, 300000)
 modules.note-qa-armed-stall	modules	g10	src/Platform/SwitchTable.cs	QA armed: TC_QA_STALL={step}:{ms} (sleeps once, at the first mark of that step)	TC_QA_STALL armed
-modules.note-retired	modules	g10	src/Platform/SwitchTable.cs	{VAR}={v} ignored (retired)	COOP_PACK_SHARED_PROXY_DISABLE, COOP_QA_OPT_T3_SYMBOLIC, TC_QA_SHARED_LOOT (M2 BETA1 B4)
+modules.note-retired	modules	g10	src/Platform/SwitchTable.cs	{VAR}={v} ignored (retired)	COOP_PACK_SHARED_PROXY_DISABLE, COOP_QA_OPT_T3_SYMBOLIC, TC_QA_SHARED_LOOT (M2 BETA1 B4), COOP_COMBO_PARTB_DISABLE (NET13 B56)
 modules.note-version	modules	g10	src/Platform/SwitchTable.cs	COOP_LOBBY_VERSION_DISABLE=1 accepted: VERSION removed (D-M1-13)	the removed VERSION sub-feature
+modules.experiments	modules	offline	src/Platform/SwitchTable.cs	experiments: {list}	NET13 AUD4: after the notes, only when an inner setting of row - is set. {list} = msg.experiment entries separated by one space, in switches.md order
+msg.experiment	msg	offline	src/Platform/SwitchTable.cs	{NAME}={value}[ ({v} ignored)]	{value} is in effect. The mark names a set value that is not recognised or has no effect (TC_MOB_HOST_CLOCK with prediction off)
 # ---- HookHub (src/Platform/HookHub*.cs, src/Platform/TranspilerExpect.cs, src/Platform/PatchCounters.cs). record = "<kind> <target> <owner>::<method>", for a native hook "native <event key> <method>"
 hookhub.adopted	hookhub	g10	src/Platform/HookHub.Journal.cs	{Part} adopted {record} (installed outside HookHub during its transaction)	adoption safety net (1.4 item 8)
 hookhub.late	hookhub	g10	src/Platform/HookHub.Journal.cs	{Part} late {record}	an install after the module's Commit (Opt at end-init); a late transpiler's MISMATCH or missing report only makes Patch throw: nothing rolls a late install back, the part's own catch unpatches it (HookHub.Unpatch by owner; Opt in B11)
@@ -116,7 +119,7 @@ msg.transpiler-row-self	msg	static	src/Platform/TranspilerExpect.cs	selfAsserted
 msg.transpiler-row-helper	msg	static	src/Platform/TranspilerExpect.cs	helper '{v}' is not Type::Method	TranspilerRow.TryParse error
 msg.transpiler-row-none	msg	static	src/Platform/TranspilerExpect.cs	no line	TranspilerRow.TryParse error
 # ---- M0 start-up lines (src/Startup/StartupGate.cs, the problem texts of src/Startup/EnvironmentPins.cs; Serilog templates, properties written as in the code, {Name:l} = rendered without quotes, from M1 B3 fixes round 1; M1 B3c: module-owned GameProxy members)
-startup.identity	startup	static	src/Startup/StartupGate.cs	{Product:l} {Version:l} protocol={Protocol} build={Build:l}	first TwinCells line
+startup.identity	startup	static	src/Startup/StartupGate.cs	{Product:l} {Version:l} protocol={Protocol} build={Build:l}	first TwinCells line. Version is the stamp of the DLL, with the commit outside a -NoCommitStamp build. modules.start tells such builds apart by the hash of the DLL
 guard.legacy	guard	static	src/Startup/StartupGate.cs	Legacy mod installed: {Folders:l}. TwinCells installed no hooks.	legacy guard tripped
 guard.ok	guard	static	src/Startup/StartupGate.cs	ok: no legacy mod (mod folders={FolderCount}, assemblies={AssemblyCount}) in {Ms} ms	legacy guard passed
 verify.ok	verify	static	src/Startup/StartupGate.cs	ok: {Proxy:l}; {Hlboot:l}; DCCM {Dccm:l} generators={Generators} in {Ms} ms	environment verifier passed (G10-verify row)
@@ -207,3 +210,64 @@ ignore.dualsense-motion-activation	ignore	static	src/Platform/Dccm/MotionWasapi.
 ignore.dualsense-motion-format	ignore	static	src/Platform/Dccm/MotionWasapi.cs	"target format changed"	Endpoint format notification.
 msg.dualsense.coverage	msg	static	src/Platform/Dccm/DualSenseOutput.cs	clip coverage level={level} captured={captured} fallback={fallback} silent={silent}	One completed level, formatted by the output worker.
 ignore.dualsense-motion-default-check	ignore	static	src/Platform/Dccm/MotionWasapi.cs	$"GetDefaultAudioEndpoint(render, role={role})"	COM operation and default role for a failed endpoint query.
+# ---- NET13 B01 Performance counters (FRAME, PLAYOUT, RX, RX_FENCE, LINK, STEAM, STEAM_MENU, MOB, MOB_ORDER, MOB_DIE, MOB_KILL, DOWNED, REVIVE, REVIVE_RETRY, ANIM, PAIR_EXIT, TCPRT, SEND, MOBBUDGET, COMBAT, LOOT, LOOT_EXIT, MOB_ATTACK, MOB_AGGRO, BOSS_LEASE, SNAP, LIFT and BIRTH)
+msg.perf	msg	offline	src/Diagnostics/PerfCounters.cs	\[TwinCells.Perf\] g={group} role={role} {fields}	One line per active group per five-second window. FRAME covers frame timing. PLAYOUT reports samples, deltaUsP50 and deltaUsP95 for callback interval minus game dt in signed microseconds, 250 us upper bounds saturated at +/-16000. LINK adds rttN, nearest-rank rttP50 and rttP95 in ms when populated, rttMiss for expired probes and echoRefused for local send refusals. RX, LINK, STEAM and TCPRT track receive queues, pose delivery, Steam transport and realtime buffering; RX_FENCE measures Shared Loot stops and extra drains. STEAM_MENU measures lobby startup and cancellation. SEND tracks lines per coalescer flush and packet counts by reason. rxmobdefer counts guest Boot passes deferring the early MOVE take for queued ordered mob traffic. MOB, MOB_ORDER and MOBBUDGET cover mob traffic, guest ordering and packet budgets. MOB_DIE counts guest receipts by binding, death and age, plus quiesced, skipped and overflow. MOB_KILL counts guest marks, hit/state/timeout rollbacks, cuts, onDieMs and damage from marked mobs. DOWNED, REVIVE and REVIVE_RETRY track knockdowns, recovery and retries. ANIM counts animation repairs. PAIR_EXIT measures capture and save waits. COMBAT tracks held hits and unresolved targets; sentAfterHoldOver1s sentAfterHoldOver2s sentAfterHoldOver4s sentAfterHoldOver8s count submissions strictly above each age, cumulatively. avatarSkip and avatarLeak count strikes of the mirrored partner weapon, foreignSkip strikes that the guest leaves to the host. Histogram P50/P95 are capped at Max. Overflow above 1024 ms uses 2000 ms before capping. LOOT reports guest claim latency and local claim limit refusals. LOOT_EXIT counts immediate door flushes. MOB_ATTACK counts culled routes, teleports, warnings and shot observations. MOB_AGGRO tracks guest hits, host target changes and delay in level frames. BOSS_LEASE counts guest boss callback grants and renewals by attack, presentation, animation, bind and loop. SNAP counts guest correction episodes of at least 6 px by hit, attack, anim or other within 100 ms. LIFT counts predicted guest lift starts with their echo time, correction in pixels, refusals, timeouts, cancellations and backward snaps, and the host's accepted and refused requests.
+# ---- NET13 B02 Frame timing
+diag.hitch	diag	offline	src/Platform/SwitchTable.cs	HITCH role={roleAndFields}	RuntimeHitchWatch.Frame. frameMs excludes module forwarding, the early network drain and early guest MOBMOVE2 processing. suppressed=N worst=- or gap:gc0/gc1/gc2:pause:jit:hl:hooks:logs:frameMs:heroMs:mobMs, then level, cinematic and LastStep.Tail().
+diag.gcinfo	diag	offline	src/Platform/SwitchTable.cs	GCINFO IsServerGC={modeAndFields}	GC mode and environment names only. RuntimeHitchWatch.Session.
+diag.avatar	diag	offline	src/Platform/SwitchTable.cs	AVATAR #{numberAndFields}	Inclusive component ms/count and JIT delta. CoopDiagTimers.SlotFinal.
+msg.perf.frame	msg	offline	src/Diagnostics/PerfCounters.cs;src/Platform/SwitchTable.cs	\[TwinCells.Perf\] g=FRAME role={role} {fields}	FrameCounters for either seat. sendStatesMs includes any pending HitBatch flush. Every 61st cached Mob phase dispatch includes the original game call. hooks counts the calls of hooked game functions. consumeMs and flushMs time both halves of the mob sync once per frame, consumeMs with the guest's early MOBMOVE2 pass.
+# ---- NET13 B30 Lobby method preparation
+diag.prejit	diag	offline	src/Platform/SwitchTable.cs	PREJIT prepared={n} skipped={n2} failed={k} ms={duration}	One summary per lobby prepare pass. See SessionPrejit.Prepare and Test-Prejit.
+diag.prejit-error	diag	static	src/Platform/SwitchTable.cs	PREJIT entry={entry} error={error}	Managed entry and exception type only. SessionPrejit.Warn.
+# ---- NET13 B03 Receive and link counters (RX and LINK use msg.perf)
+modules.note-qa-rx-drop-bad	modules	offline	src/Platform/SwitchTable.cs	COOP_QA_RX_DROP={v} ignored: expected 1..100 or burst	Invalid receive loss setting.
+modules.note-qa-armed-rx-drop	modules	offline	src/Platform/SwitchTable.cs	QA armed: COOP_QA_RX_DROP={v}	Probe-only receive loss injection.
+# ---- NET13 B04 STEAM uses msg.perf. It records transport selection, queue depth, packet sizes, refusals, timings and connection state.
+# ---- NET13 B49 STEAM adds superseded, poseFailed and fifoAgeMs, pollWaitMs, sendWaitMs histograms (P50/P95/Max). Subtract superseded and poseFailed from the other seat's LINK lost.
+# ---- NET13 B51 STEAM_MENU uses msg.perf for menuGapMs (P50/P95/Max), lobbyReadyMs (latest/Max) and cancelCleanups.
+# ---- NET13 B05 MOB uses msg.perf. It tracks state sources (activation is an enemy near a guest that wakes up in the host's game), movement, deaths, state application and replicas.
+# ---- NET13 B07 Local input and recovery
+diag.input	diag	offline	src/Platform/SwitchTable.cs	INPUT role={roleAndFields}	QA only. Local input poll through the first changed render. Nearest ranks and callback time.
+msg.perf.downed	msg	offline	src/Diagnostics/PerfCounters.cs;src/Platform/SwitchTable.cs	\[TwinCells.Perf\] g=DOWNED role={role} {fields}	Down conversion, cine start and combat state repair.
+msg.perf.revive	msg	offline	src/Diagnostics/PerfCounters.cs;src/Platform/SwitchTable.cs	\[TwinCells.Perf\] g=REVIVE role={role} {fields}	Sent attempts, targeted packets, accepts and recovery spans. Peer acceptance inferred from transition to UP.
+msg.loadsync	msg	offline	src/Platform/SwitchTable.cs	\[NetMod\]\[LoadSync\] role={roleAndFields}	Player and QA rows include pairMs and HeldTransitionFrames.
+# ---- NET13 B09 ANIM uses msg.perf. It counts resends, dedupSkips and guardSkips.
+# ModEntry.ReceiveGhostCoords.Remote slow-step detail on disposal: remoteId={id} slot={slot} disposed=1 headAnim={0|1}. Only a live slot reports anim.
+# ---- NET13 B13 TCPRT uses msg.perf. It counts buffered, skipped and dropped lines by tag, plus poseSkipped, poseFlushed and pingSkipped.
+# ---- NET13 B14 MOBBUDGET uses msg.perf. It counts moveSplits, drawSplits, oversize and rejected before fan-out.
+# ---- NET13 B55 MOB adds animLines and animBytes for MOBANIM2. moveBytes counts MOBMOVE2. MOBBUDGET oversize and rejected count rows that go out as a reliable state.
+# ---- NET13 B19 MOB_ORDER uses msg.perf. It counts rejected positive HP writes (hpOrderSkips) and completed metadata applications behind newer poses (stalePoseMeta).
+# ---- NET13 B23 COMBAT uses msg.perf. It counts held, sentAfterHold, expired, dead, session and unresolved, with holdAgeMsP50/P95/Max for submitted guest hits. B56 adds avatarSkip, avatarLeak, foreignSkip, strikes, hits, none, gone, lost, strikeExpired, seqGap, seqDup, mismatch, numberSkipped and verdictMsP50/P95/Max. B57 adds push, pushApplied, pushContained, pushRefused, pushCut, pushFar and pushErrPxP50/P95/Max. B58 adds cc, ccApplied, ccExcluded, ccAttackDropped and ccUnmatchedStun/Freeze/Root/Stone. GAMEFIXB adds partnerShown and partnerSkipped. FEELA adds broke and brokeLate.
+# ---- NET13 B24 MOB_DIE uses msg.perf. Each of live, dead and unknown has First, Lt8, 8, 40 and 120 buckets.
+# ---- NET13 GAMEFIXA The two sides of an accepted handshake. Test-Extensions113 checks the line on the built DLL.
+# legacy.extensions	legacy	replay	legacy/server/server.NetNode.Extensions.cs	[NetNode] Extensions with seat {Seat}: own={Own:l} peer={Peer:l} active={Active:l}	Once per accepted HELLO or WELCOME, again only when a repeated one changes the set. Tokens in wire order, - for none. active is what this session uses.
+# ---- NET13 B32 Room entry
+msg.entry	msg	static	src/Platform/SwitchTable.cs	\[NetMod\]\[ENTRY\] reason={Reason:l} finishMs={FinishMs:l} visibleMs={VisibleMs:l}	Guard to finish and first positive opacity per remote slot. Missing samples use -.
+# ---- NET13 B33 REVIVE_RETRY uses msg.perf. It counts automatic resends and terminal drops by reason.
+# ---- NET13 B38 Spectate steps
+diag.spectate-steps	diag	static	src/Platform/SwitchTable.cs	spectate remote={Remote} follow={Follow} cam={Cam:l} cell={Cell:l} spr={Sprite:l} steps={Steps} camera={CameraSteps:l} body={BodySteps:l} sprite={SpriteSteps:l}	COOP_PROBE=1 only. ModEntry.CameraSpectate samples the tracked target, viewport and partner sprite once per boot frame.
+# ---- NET13 B39 LOOT uses msg.perf. Guest claimGrantP50, claimGrantP95 and claimGrantMax in Stopwatch ms. On either seat refused16 counts each locally refused occurrence once while 16 claims remain outstanding, across flushes.
+# ---- NET13 GAMEFIXC LOOT madeWay counts the guest's own rolls that went for the host's, madeWayUnknown those without a known origin.
+# ---- NET13 B40 LOOT_EXIT uses msg.perf. Immediate door flushes only. Host fence and guest ack are counts.
+# ---- NET13 B29 uses hookhub.late for the cinematic guard and draw fallback. Empty draw routes do not count in HITCH.
+# PlayerTint fallback error in parts/07-Frame/PlayerTint.cs (outside the src grammar)
+# [CoopFrameFix] Player colour takeover switched off and the owner handler could NOT be restored (will retry on the next render): {Error}
+# ---- NET13 B16 RX_FENCE uses msg.perf. Head counts and retry counts, items and durations per five-second window.
+# legacy.mob-fence-retry	legacy	replay	legacy/Mobs/MonsterSynchronization.cs	[MobSync] loot fence retry failed	Receive retry exception after mob consumption.
+# ---- NET13 B43 PAIR_EXIT uses msg.perf. The capture and wait histograms measure checkpoint work and save writer waits in milliseconds.
+# ---- NET13 B22 SNAP counts guest corrections by hit, attack, animation or other cause. GAMEFIXB adds floor: replicas lifted above the ground again. GAMEFIXE adds down (put beside a host's enemy on a lower floor) and rewrapped (calls for a replica under a second wrapper).
+# ---- NET13 GAMEFIXB BIRTH uses msg.perf. loneHeld, loneClaimed and loneRetired count enemies that only the guest's game has built.
+# ---- NET13 B44 BOSS_LEASE counts grants and extensions of guest boss callback leases.
+# ---- NET13 B46 MOB_AGGRO uses msg.perf. Host hits, hitSwitches and flips are counts. hitSwitchFP50, hitSwitchFP95 and hitSwitchFMax use level ftime units from first pending hit to observed attack target.
+# ---- NET13 B28 legacy mob trace. Test-LogOutsideLock verifies delivery outside Sync on the built DLL.
+# legacy.mob-suppressed	legacy	replay	legacy/Mobs/MobSyncTrace.cs	[MobSync] SUPPRESSED kind={Kind:l} count={Count}	Skipped details of this kind since its last window boundary, same level as details.
+# legacy.mob-focus	legacy	replay	legacy/Mobs/MobSyncTrace.cs	[MobSync] FOCUS syncId={SyncId} event={Event} detail={Detail}	ID 43 at Information even with trace off, 1/s per event outside Debug limits. BIND carries reason={reason} type={type} x={x} y={y}. APPLY_HIT carries hp={hp} user={userId}.
+# legacy.mob-remove	legacy	replay	legacy/Mobs/MobSyncTrace.cs	[MobSync] REMOVE_ATTEMPT syncId={SyncId} reason={Reason} destroyed={Destroyed} depth={Depth} role={Role}	Debug with mob sync trace, 4/s for all ids combined.
+# ---- NET13 B45 MOB_ATTACK uses msg.perf. Debug details pair the attack and its shots.
+# legacy.mob-attack	legacy	replay	legacy/Mobs/MobSyncTrace.cs	[TwinCells.Perf] g=MOB_ATTACK role={role} culled={culled} teleport={teleport} tells={tells} shots={shots} truncated={truncated} refused={refused} silent={silent}	Five-second route and effect counts. Shot observations require Debug mob trace.
+# legacy.attack-cue	legacy	replay	legacy/Mobs/MobSyncTrace.cs	[MobSync] ATTACK_CUE role={Role:l} gen={Gen} syncId={Id} type={Type:l} skill={Skill:l} seq={Seq} utcMs={UtcMs} frame={Frame} ordinal={Ordinal} queueF={QueueF} x={X} y={Y} gapPx={GapPx}	Send or dispatch, level-frame ordinal, pending boss age and replica distance from event coordinates.
+# legacy.mob-shot	legacy	replay	legacy/Mobs/MobSyncTrace.cs	[MobSync] SHOT role={Role:l} gen={Gen} syncId={Id} type={Type:l} skill={Skill:l} shot={Shot} utcMs={UtcMs} frame={Frame} x={X} y={Y}	Pair host and client bullet observations by generation, actor, skill, execution order and shot index.
+# ---- NET13 B52 Frame coalescing uses msg.perf. Role applies to the whole process window.
+# legacy.net-traffic	legacy	replay	legacy/server/NetTrafficDiagnostics.cs	[NetTraffic] PERF role={Role} sentLines={SentLines} sentPackets={SentPackets} sentBytes={SentBytes} receivedLines={ReceivedLines} receivedBytes={ReceivedBytes} sendErrors={SendErrors} budgetDrops={BudgetDrops}	Successful TCP writes or Steam SDK sends per recipient. The fallback worker reports its own SDK sends in its delta.
+# legacy.send	legacy	replay	legacy/server/NetTrafficDiagnostics.cs	[TwinCells.Perf] g=SEND role={role} coalescedLines={lines} coalescedPackets={packets} linesPerPacket={mean} frame={frame} urgent={urgent} cap={cap} bypass={bypass}	Mean lines per nonempty flush and submissions by reason. Excludes direct writes. A batch submitted to a busy TCP socket is counted, also if it is evicted later.

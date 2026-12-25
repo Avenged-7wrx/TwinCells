@@ -272,6 +272,16 @@ function Select-Action([string]$action) {
     $hostSide.Intent = $intent.GetValue($null)
 }
 
+# The guest leaves before the host acts alone.
+function Remove-Seats {
+    foreach ($seat in $seats) { if ($steam) { $seat.Physical.Retire() } }
+    $table.Clear()
+    $world.Clear()
+    $nodeType.GetField('_remotes', $instance).GetValue($hostSide.Node).Clear()
+    Set-Field $hostSide.Node '_connectedClientCount' 0
+    $script:seats = @()
+}
+
 function Host-Offer([bool]$resend) {
     Use-Side $hostSide
     $publish.Invoke($null, @($resend))
@@ -314,6 +324,8 @@ function Check-Commit([string]$action, [string]$level, [bool]$allowed, [string]$
     Use-Side $hostSide
     $expectedLevel = [array]::IndexOf($levels, $level) + 1
     $committed = $null
+    # A guest never writes a run file. Two players cannot continue a manual slot, even with matching ids and Ready.
+    if ($action -eq 'Continue' -and $seats.Count -and !$hostSide.Pair) { $allowed = $false }
     if ($action -eq 'Continue') {
         foreach ($seat in $seats) { Feed $hostSide "COOPID|$($seat.Id)|fixture-slot-$($hostSide.Slot)|1" $seat }
         $before = $probe::NativeCalls
@@ -453,6 +465,7 @@ function Replay-BossRushDoor([string]$action) {
     Connect-Seat $seat (Read-Offer $seat)
     $accepted = if ($action -eq 'Continue') { 'Hard' } else { 'Easy' }
     Ready-All $action $accepted
+    if ($action -eq 'Continue') { Remove-Seats }
     Check-Commit $action $accepted $true
     $descriptor = $coord.GetMethod('GetCurrentHostDescriptor', $static).Invoke($null, $null)
     $coord.GetMethod('MarkLocalLoading', $static).Invoke($null, @($descriptor.Sequence, 'fixture'))
@@ -579,12 +592,22 @@ function Replay-ActiveJoin([string]$transport, [string]$launch, [int]$slot, [boo
     $previous = $seats[0]
     Connect-Seat $previous (Read-Offer $previous)
     Ready-All $action $(if ($action -eq 'Continue') { 'Hard' } else { 'Normal' })
+    if ($action -eq 'Continue') { Remove-Seats }
     Check-Commit $action $(if ($action -eq 'Continue') { 'Hard' } else { 'Normal' }) $true $level
     Use-Side $hostSide
     $hostNode = $hostSide.Node
     $descriptor = $coord.GetMethod('GetCurrentHostDescriptor', $static).Invoke($null, $null)
     $mark = $coord.GetMethod('MarkLocalPlaying', $static)
     $null = $mark.Invoke($null, @($level))
+    # The host is alone in a run from its slot save. It stands at the Boss Rush door, or already plays behind it.
+    $solo = $launch -in 'Continue', 'RushDoor', 'RushRun'
+    if ($launch -like 'Rush*') {
+        $sessionType.GetMethod('ResetRunLaunchCompatStateLocked', $static).Invoke($null, $null)
+        $actualRun.SetValue($null, $true)
+        Assert-Value ($sessionType.GetMethod('PrecommitHostBossRushRunSeed', $static).Invoke($null, @('fixture-route', 10, 20, 0, 0))) 'Boss Rush door did not commit'
+        Assert-Value ($coord.GetMethod('GetCurrentHostDescriptor', $static).Invoke($null, $null).BossRush) 'the door did not replace the run'
+        if ($launch -eq 'RushRun') { $null = $mark.Invoke($null, @('BossRushZone')) }
+    }
     $hostNode.SendBossRune(3)
     $sessionType.GetMethod('SendCachedGeneratePayload', $static).Invoke($null, $null)
     $cached = $nodeType.GetField('_cachedHostGeneratePayload', $instance)
@@ -597,7 +620,7 @@ function Replay-ActiveJoin([string]$transport, [string]$launch, [int]$slot, [boo
         $generation = $nodeType.GetMethod('BeginHostRestart', $instance).Invoke($hostNode, @($descriptor.RunSeed))
         Assert-Value ($generation -gt 0) 'host did not begin restart'
     }
-    if ($launch -ne 'Continue') {
+    if (!$solo) {
         $hostNode.SendLevelSeed('PrisonStart', 37.0)
         $graph = '{"LevelId":"PrisonStart","Seq":25,"PostGraphRandSeed":53,"Nodes":[{"Uid":"root","RType":"start"}]}'
         $sendGraph = $nodeType.GetMethod('SendLevelGraph', $instance, $null,
@@ -633,10 +656,11 @@ function Replay-ActiveJoin([string]$transport, [string]$launch, [int]$slot, [boo
     $initial.WaitAsync([TimeSpan]::FromSeconds(5)).GetAwaiter().GetResult() | Out-Null
     $replay = @(Read-Writes $hostSide $seat | Where-Object { $_ })
     $gen = @($replay | Where-Object { $_ -clike 'GEN|*' })
-    $expectedAction = if ($launch -eq 'Continue') { 'LoadSave' } else { 'NewGame' }
-    $expectedLevel = if ($launch -eq 'Continue') { 'Promenade' } else { 'PrisonStart' }
-    Assert-Value ($gen.Count -eq 1 -and ($replay -clike 'RUNEXEC|*')) 'host omitted committed launch records'
-    $payload = $gen[0].Substring(4) | ConvertFrom-Json
+    $expectedAction = if ($solo) { 'LoadSave' } else { 'NewGame' }
+    $expectedLevel = if ($solo) { 'Promenade' } else { 'PrisonStart' }
+    # A host in a run sends its cached GEN again when the peer connects. That copy may be written after this read.
+    Assert-Value ($gen.Count -in 1..$(if ($launch -like 'Rush*') { 2 } else { 1 }) -and ($replay -clike 'RUNEXEC|*')) "host omitted committed launch records gen=$($gen.Count)"
+    $payload = $gen[-1].Substring(4) | ConvertFrom-Json
     Assert-Value ($payload.launchAction -eq $expectedAction -and $payload.levelDesc.LevelId -eq $expectedLevel) 'host GEN does not describe the committed world'
 
     $steam = $transport -eq 'Steam'
@@ -652,10 +676,20 @@ function Replay-ActiveJoin([string]$transport, [string]$launch, [int]$slot, [boo
     $receipts = @(Read-Writes $client | Where-Object { $_ -clike 'RESTART|ack|*' })
     Assert-Value ($receipts.Count -eq 1 -and $receipts[0] -ceq "RESTART|ack|$generation") 'client did not acknowledge the replay baseline'
     $options = $remoteOptions.GetValue($client.Node)
-    Feed $client $replay
+    # A slot save played by the host alone is known at RUNCOMMIT, not before. A restarted run is never one,
+    # at any record of its replay and after a repeated old offer.
+    $alone = $sessionType.GetMethod('HostContinuesAloneLocked', $static)
+    Assert-Value ($null -ne $alone) 'the guest cannot recognize a slot save that the host plays alone'
+    $aloneAt = @()
+    foreach ($record in $replay) {
+        Feed $client $record
+        if ($alone.Invoke($null, $null)) { $aloneAt += $record.Split('|')[0] }
+    }
     if ($repeatOffer) {
         Feed $client @($offer[0], ($offer[0] -replace '\|rev=\d+$', ''), $previousGen, $gen[0])
     }
+    Assert-Value ($alone.Invoke($null, $null) -eq $solo -and [bool]$aloneAt.Count -eq $solo -and
+        (!$aloneAt.Count -or $aloneAt[0] -ceq 'RUNCOMMIT')) "host alone recognized at [$($aloneAt -join ',')] for $launch"
 
     Assert-Value ($intent.GetValue($null).Action -eq $expectedAction) "pending action $($intent.GetValue($null).Action) expected $expectedAction"
     Assert-Value ($options -and $remoteOptions.GetValue($client.Node).Equals($options)) 'world replay changed the lobby offer'
@@ -663,17 +697,17 @@ function Replay-ActiveJoin([string]$transport, [string]$launch, [int]$slot, [boo
     $sessionType.GetMethod('ReevaluateClientLaunchArmLocked', $static).Invoke($null, $null)
     $claimed = $sessionType.GetMethod('TryClaimClientAutoStartLocked', $static).Invoke($null, $null)
     if ($claimed) { $sessionType.GetMethod('TryAutoStartPendingLaunch', $static).Invoke($null, @($null)) }
-    $wantsContinue = $launch -eq 'Continue' -and $slot -eq 0
-    if ($probe::NativeCalls -ne [int]$wantsContinue -or $probe::ClientNewGames -ne [int]($launch -ne 'Continue')) {
+    if ($probe::NativeCalls -or $probe::ClientNewGames -ne [int]!$solo) {
         $phase = $sessionType.GetField('_clientLaunchPhase', $static).GetValue($null)
         $hasGraph = $syncType.GetMethod('HasPendingRemoteLevelGraph', $static).Invoke($null, @('PrisonStart'))
         $tags = ($replay | ForEach-Object { $_.Split('|')[0] }) -join ','
         throw "native boundary Continue=$($probe::NativeCalls) NewGame=$($probe::ClientNewGames) claimed=$claimed phase=$phase graph=$hasGraph wire=$tags"
     }
-    if ($launch -eq 'Continue' -and $slot -ne 0) {
+    if ($solo) {
+        # Slot 0 holds a file with the host's co-op id. It is still not the host's run.
         $reason = @('')
         Assert-Value (!$claimed -and !$sessionType.GetMethod('CanClientAcceptContinueLaunchLocked', $static).Invoke($null, $reason) -and
-            $reason[0] -eq 'Coop world mismatch') 'mismatched Continue did not stay at the title'
+            $reason[0] -like '*manual slot save') "the guest of slot $slot may load its own save: $($reason[0])"
     }
 }
 
@@ -984,6 +1018,9 @@ function Replay-Pair([string]$first, [string]$last, [bool]$resume, [string]$titl
                 }
                 $null = Relay-Ready $seat
                 Assert-Value ($revision.GetValue($profile) -gt $rev) 'PAIR title retained an earlier run receipt'
+                Use-Side $hostSide
+                Assert-Value (!$ready.GetValue($null)) 'the host still counts as Ready after the title'
+                $ready.SetValue($null, $true) # he presses it for the next run
             }
         }
     } finally {
@@ -1000,6 +1037,7 @@ function Read-LaunchRecord([string]$record) {
 
 function New-PairCommit([bool]$resume) {
     Use-Side $hostSide
+    $ready.SetValue($null, $true) # a launch before this one has taken his Ready back
     $options = Read-Property $profile 'Options'
     if ($resume) { Check-Commit Continue $options.ContinueLevel $true -CaptureClientWire }
     else {
@@ -1559,6 +1597,21 @@ function Check-SharedLootPanel([bool]$pair, [bool]$offered, [bool]$russian) {
         $view = Get-PairClientView
         $notice = if ($russian) { 'Хост изменил параметры забега.*' } else { 'The host changed the run options.*' }
         Assert-Value ($view.Notice -clike $notice -and $view.New -clike "*: $($modeNames[$newMode])*${hardName}") 'overlay lost the change notice or the revised profile'
+        # NET13 XFIXA X14. After a Shared Loot quit without a common save the guest keeps a save notice for the whole lobby. It has
+        # its own line. Only after a refused load is Ready off for good, and "Press Ready again" would be wrong.
+        $storage = $sessionType.GetField('_storageNotice', $static)
+        $boundPair = $assembly.GetType('TwinCells.Pairs.PairMode', $true).GetProperty('Bound', $static).GetValue($null)
+        Assert-Value ($null -ne $boundPair) 'no pair session on the guest'
+        $refusedLoad = $boundPair.GetType().GetMember('NativeLoadFailed', $instance)[0]
+        try {
+            $storage.SetValue($null, 'fixture save notice')
+            Assert-Value ((Get-PairClientView).Notice -clike $notice) 'a save notice hid the reason why Ready went off'
+            $refusedLoad.SetValue($boundPair, $true)
+            Assert-Value (!(Get-PairClientView).Notice) 'a refused load was told to press Ready again'
+        } finally {
+            $refusedLoad.SetValue($boundPair, $false)
+            $storage.SetValue($null, $null)
+        }
         $fresh = @($view.Buttons | Where-Object Label -CEQ $readyLabel)
         Assert-Value ($fresh.Count -eq 1 -and $fresh[0].Enabled) 'revised displayed offer did not enable Ready'
         $fresh[0].OnClick.Invoke()
@@ -1624,6 +1677,7 @@ function Check-LootIdle([bool]$preview) {
 }
 
 if ($FixtureOnly) { return }
+$probe::IsolateTitle([dc.pr.Game])
 $writer = [IO.StreamWriter]::new($TablePath)
 try {
     $writer.WriteLine((@('family', 'sequence', 'result', 'detail') -join [char]9))
@@ -1695,7 +1749,7 @@ try {
     if ($Group -in 'All', 'ActiveJoin') {
         $probe::IsolateClientLaunch($sessionType, $hooks)
         foreach ($transport in 'TCP', 'Steam') {
-            foreach ($launch in 'Restart', 'Continue', 'NewGame') {
+            foreach ($launch in 'Restart', 'Continue', 'NewGame', 'RushDoor', 'RushRun') {
                 foreach ($slot in 0, 1) {
                     foreach ($repeat in $false, $true) {
                         Run-Row ActiveJoin "$transport host=$launch slot=$slot repeatOldOffer=$repeat" {
@@ -1730,6 +1784,10 @@ try {
         $lootRun = New-LootRun @{ COOP_PROBE = $null; TC_QA_SHARED_LOOT = $null }
         $killRun = New-LootRun @{ COOP_PROBE = $null; TC_QA_SHARED_LOOT = $null; TC_SHARED_LOOT_DISABLE = '1' }
         $probeRun = New-LootRun @{ COOP_PROBE = '1'; TC_QA_SHARED_LOOT = $null }
+        # With a switch table the handshake also asks part 19 for its wire core (protocol 113). It is not installed here.
+        $wireReady = $nodeType.GetField('WireOperational', $static)
+        # Any static bool that is true. The readers call it on pool threads, where a script block cannot run.
+        if ($wireReady) { $wireReady.SetValue($null, [Environment].GetProperty('Is64BitProcess').GetMethod.CreateDelegate([Func[bool]])) }
         try {
             $lootLobby = $assembly.GetType('TwinCells.Modes.SharedLoot.SharedLootLobby', $true)
             # The hints of a PC that cannot offer, continue or accept Shared Loot: the kill switch named, or the generic one.
@@ -1775,7 +1833,10 @@ try {
                     } } }
                 } } }
             }
-        } finally { $moduleRun.SetValue($null, $null) }
+        } finally {
+            $moduleRun.SetValue($null, $null)
+            if ($wireReady) { $wireReady.SetValue($null, $null) }
+        }
     }
     if (!$controlOnly -and $Group -in 'All', 'PairRecovery', 'PairDropTitle') {
         $drawPair = $sessionType.GetMethod('DrawPairPanel', $static)

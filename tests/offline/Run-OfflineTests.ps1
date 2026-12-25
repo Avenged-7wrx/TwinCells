@@ -48,6 +48,7 @@ try {
     'src\Presence\PositionMotion.cs', 'src\Restart\RestartMachine.cs', 'src\Restart\RestartWire.cs', 'src\Identity\Product.cs', 'src\Compat\LegacyNames.cs', 'src\Compat\PeerCompat.cs',
     'src\Settings\LegacySettingsImport.cs', 'src\Settings\MenuConfigLocation.cs',
     'src\Startup\LegacyGuard.cs', 'src\Startup\EnvironmentPins.cs', 'src\Startup\ProxyMemberCheck.cs',
+    'src\UI\MenuFocus.cs',
     'legacy\MultiplayerSettingsStorage.cs', 'src\Platform\Haptics\TriggerPolicy.cs', 'src\Platform\Haptics\VibrationPolicy.cs',
     'src\Platform\PadFeedback.cs', 'src\Platform\Dccm\DualSenseOutput.cs', 'src\Platform\Dccm\DualSenseSdl.cs') | ForEach-Object { Join-Path $RepoRoot $_ }
   $sources += @(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src/Story') -Filter *.cs -File | Sort-Object Name | ForEach-Object FullName)
@@ -247,8 +248,21 @@ if ($Build) {
     'NetHostLobby', 'ReceiveHardening', 'B16World', 'B11Hostile', 'PairPlayer', 'LobbySlotChooser',
     'SharedLootFix1', 'SharedLootFix2', 'SharedLootFix3', 'SharedLootFix4', 'SharedLootFix5',
     'SharedLootGateway', 'SharedLootPickup', 'SharedLootTransactions', 'SharedLootWire', 'PairNative',
-    'Guardian', 'BossCombatReplay', 'BossFactoryOrdering', 'BossReplicaOwners', 'StoryDeathAuthority',
-    'Fix15', 'Fix16', 'Fix19', 'StoryTransport', 'PatchedJoin', 'DifficultyWire', 'GcRootTailNative'
+    'Guardian', 'BossCombatReplay', 'BossCues', 'BossFactoryOrdering', 'BossReplicaOwners', 'StoryDeathAuthority', 'BossState'
+    'Fix15', 'Fix16', 'Fix19', 'StoryTransport', 'PatchedJoin', 'DifficultyWire', 'GcRootTailNative',
+    'GcRootTail', 'ReceiveIngress', 'ReceiveHeadroom', 'LinkQuality', 'SteamTelemetry', 'MobCounters', 'MobDraw',
+    'AnimRepair', 'SnapshotFenceIndex', 'ActivationReuse', 'SteamJoinDeadlineFix2', 'DoorFixtureCache', 'SpectateFollow', 'B11Unproven',
+    'SessionExitRaces', 'GuestHpFloor', 'TcpReliableFix3', 'TcpRealtimeBuffer', 'ReceiveOrdering', 'MobAnimSurvives', 'RoomEntryPresence',
+    'RemoteWeaponOrder', 'B11Low', 'GuestHpOrder', 'MobMoveBudget', 'PositionMotion', 'ReviveRetry', 'ExitFenceFlush',
+    'EarlyMoveConsume', 'GhostTeardown', 'HitBatching', 'Prejit', 'MobPrediction', 'MobConvergence',
+    'AnimBacklog', 'CinematicBacklog', 'MobPayloadCache', 'TombstoneDiet', 'SendAllocs', 'Part19Reflection', 'LogOutsideLock',
+    'HookScope', 'AttackTells', 'RenderDiet', 'SteamWriterFix2', 'FenceLoop', 'KeyframeDiet', 'GuestThreat',
+    'LevelLoadPreparation', 'SteamMenuFix6', 'KillPending', 'SendCoalescer', 'Wire113', 'Extensions113', 'SeparatedRooms',
+    'ManualRestartLoadFix9', 'MobMove2', 'DownedSync', 'SessionTeardown', 'ChallengeSeedJoin', 'LobbySequences', 'StrikeOwnership',
+    'DoorWorld', 'StoryScenes', 'PairRunEnd', 'LinkLoss', 'MenuPad', 'CoopTexts', 'PartyHudScale', 'HitVerdict', 'HitImpulse',
+    'RoomOwners', 'RoomHandover', 'CcIntent', 'PartnerWeapon', 'RunClock', 'LobbyTexts', 'SharedLootMoney', 'GuestEnemies',
+    'RemoteActivation', 'FirstFight', 'SteamExit', 'EnemyPlaces', 'FlyFix', 'ContinueReadyFix12', 'StoryNativeProfile', 'GuestFeel', 'WorldWindows', 'EnemyMotion', 'PairFloorItems',
+    'BossRushDoor'
   )
   foreach ($replay in $replays) {
     $driver = "$TestDir/Test-$replay.ps1"

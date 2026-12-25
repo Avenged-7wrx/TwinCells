@@ -330,11 +330,10 @@ public static partial class PairTests
                 Equal(good.Hash,retry.ReopenStoryHead()!.Hash,"retry selected only the intact ticket");
                 True(retry.Waiting()==null,"damaged draft cannot come back");
                 // A cut between rejection and the object move leaves the
-                // original in place, excluded by its per-ticket rejection.
+                // original in place. The next open finishes the move.
                 string folder=Path.Combine(retry.Root,"quarantine");
-                bool rejected=!waiting && retry.HasObject(damaged) &&
-                    Directory.EnumerateFiles(Path.Combine(retry.Root,"rejected"),"*-"+damaged).Any();
-                True(rejected || Directory.Exists(folder) && Directory.EnumerateFileSystemEntries(folder).Any(),
+                True(waiting || !retry.HasObject(damaged),"the damaged copy still passes for one this PC holds, second fault "+cut);
+                True(Directory.Exists(folder) && Directory.EnumerateFileSystemEntries(folder).Any(),
                     "evidence retained at second fault "+cut);
             }
             ctx.Note($"{(waiting?"Waiting":"Recover")} second faults={steps}");

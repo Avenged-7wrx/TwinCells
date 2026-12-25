@@ -185,13 +185,19 @@ public static class SharedLootProbe
     public static void InstallLanguage(Type language) => Patch(language, "IsRussian", nameof(Language));
     private static bool Language(ref bool __result) { __result = Russian; return false; }
 
-    // The LOOT_OFF notices queued for the HUD (MultiplayerUI drains them only in a game frame).
-    public static int Notices(Assembly mod, bool russian)
+    // The LOOT_OFF notices queued for the HUD (MultiplayerUI drains them only in a game frame). The second one,
+    // UnsavedNotice, says that progress is no longer saved.
+    public static int Notices(Assembly mod, bool russian, string name = "OffNotice")
     {
         const BindingFlags S = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
-        var text = (string)mod.GetType("TwinCells.Modes.SharedLoot.SharedLootLobby", true)!.GetMethod("OffNotice", S)!.Invoke(null, new object[] { russian })!;
-        var queue = (System.Collections.IEnumerable)mod.GetType("DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI", true)!
-            .GetField("PendingSystemMessages", S)!.GetValue(null)!;
-        return queue.Cast<object>().Count(m => (string)AccessTools.Field(m.GetType(), "Text").GetValue(m)! == text);
+        var text = (string)mod.GetType("TwinCells.Modes.SharedLoot.SharedLootLobby", true)!.GetMethod(name, S)!.Invoke(null, new object[] { russian })!;
+        return Queued(mod).Cast<object>().Count(m => (string)AccessTools.Field(m.GetType(), "Text").GetValue(m)! == text);
     }
+
+    // The queue holds eight messages. Without a HUD, earlier rows fill it and a new message pushes out an old one.
+    public static void DropNotices(Assembly mod) { var queue = Queued(mod); AccessTools.Method(queue.GetType(), "Clear").Invoke(queue, null); }
+
+    private static System.Collections.IEnumerable Queued(Assembly mod) =>
+        (System.Collections.IEnumerable)mod.GetType("DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI", true)!
+            .GetField("PendingSystemMessages", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)!.GetValue(null)!;
 }

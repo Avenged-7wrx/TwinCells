@@ -9,7 +9,7 @@ $ErrorActionPreference='Stop'
 $expected = @(Import-Csv -LiteralPath $Manifest)
 if (!$expected.Count) { throw 'Empty fixture manifest' }
 foreach ($row in $expected) {
-    if ($row.kind -cnotin 'Equipment','Gold','Gem','Cell' -or
+    if ($row.kind -cnotin 'Equipment','Gold','Gem','Cell','Treasure' -or
         $row.x -notmatch '^-?\d+$' -or $row.y -notmatch '^-?\d+$' -or $row.value -notmatch '^\d+$') {
         throw 'Invalid expected kind, x, y or value'
     }
@@ -69,7 +69,7 @@ function Check-Floor([string]$path,[string]$role,[string]$beforePath) {
         }
         if ($role -ceq 'host') {
             $entry=@($f.ledger | Where-Object id -CEQ $hostIds[$i])
-            $kind=@{Gold='Gold';Gem='Gold';Cell='Cells';Equipment='Equipment'}[$e.kind]
+            $kind=@{Gold='Gold';Gem='Gold';Treasure='Gold';Cell='Cells';Equipment='Equipment'}[$e.kind]
             if ($entry.Count -ne 1 -or $entry[0].state -cne 'Available' -or $entry[0].kind -cne $kind) {
                 throw "Host ledger lookup differs for $($hostIds[$i])"
             }

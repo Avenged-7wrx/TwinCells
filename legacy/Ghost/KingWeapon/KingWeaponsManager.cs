@@ -24,11 +24,17 @@ namespace DeadCellsMultiplayerMod.Ghost
         private Inventory inventory = null!;
         private Weapon weapon = null!;
         private InventItem weaponItem = null!;
-        private int pendingAttacks;
-        private int pendingInterrupts;
-        private int pendingSlot = -1;
-        private const int MaxQueuedActions = 6;
+        // One pre-sized circular FIFO. Slot/edge and its inline timestamp share the queue's
+        // count and advance together in RemoveHead. No action object or second pending stage.
+        private const int MaxQueuedActions = 8;
+        [System.Runtime.CompilerServices.InlineArray(MaxQueuedActions)]
+        private struct ArrivalTimes { private long _first; }
         private readonly Queue<(int Slot, bool Interrupt)> queuedActions = new(MaxQueuedActions);
+        private ArrivalTimes _arrivals;
+        private int _head;
+        private int pendingSlot = -1;
+        private dc.pr.Level? _stepLevel;
+        private double _lastFrame, _fraction;
         private long _shieldLastPulseTicks;
         private bool _shieldActive;
         private bool _idleShieldClean, _idleVisualOnly;
@@ -40,6 +46,30 @@ namespace DeadCellsMultiplayerMod.Ghost
         private readonly HashSet<string> _visualOnlyNoticeKinds = new(StringComparer.OrdinalIgnoreCase);
 
         public bool IsShieldActive => _shieldActive;
+        internal bool IsMeleeSwingActive => _meleeSwingActive;
+        public bool IsAttackActive => _meleeSwingActive || _shieldActive;
+        internal bool HasQueuedPress => queuedActions.Count != 0 && QueuedPresses() != 0;
+        // A follow-up press can wait behind a running swing. Only the successful
+        // prepare transfers facing, before SyncSource copies the king's direction.
+        internal System.Action<GhostKing>? BeforePrepare;
+        internal (string? Name, int? Queue, bool? G) PendingLoop;
+        // Reader time of the body edge that the presenter offers now, and of PendingLoop.
+        internal long OfferedAt, PendingAt;
+
+        // A weapon is ready for the next strike long before its swing is over on screen. The own hero shows the rest,
+        // until the pose ends or he walks (Hero.hx:5122), so the avatar holds it as well.
+        private bool _poseHeld;
+        private nint _poseBefore; // what the sprite was playing at the press
+        private long _poseStart;  // when the swing replaced it, 0 while the weapon charges
+        internal bool IsPoseHeld => _poseHeld;
+
+        /// <summary>A loop that waits for the running swing, or that does not end the one on screen.</summary>
+        internal bool Defers(string? loop) => IsAttackActive || (_poseHeld && !HasLeft(loop, OfferedAt));
+
+        // The partner leaves a swing by walking or jumping. He also stands idle while it charges, and Steam sends that idle
+        // three times (MaybeReaffirmHeroAnim), so a copy can come after the swing has begun. One that ends it comes much later.
+        private bool HasLeft(string? loop, long at) =>
+            loop != null && at > _poseStart + (loop == "idle" ? Stopwatch.Frequency * 3 / 20 : 0);
 
         public KingWeaponsManager(Hero hero, GhostKing king) : base(hero)
         {
@@ -63,6 +93,7 @@ namespace DeadCellsMultiplayerMod.Ghost
         {
             try
             {
+                if(_poseHeld && KingWeaponSupport.PlayingOnce(king.spr) == 0) RestoreRemoteIdlePose();
                 UpdateCore();
             }
             catch(Exception ex)
@@ -80,7 +111,29 @@ namespace DeadCellsMultiplayerMod.Ghost
             if(inventory == null && inv != null)
                 inventory = inv;
 
-            SelectPendingSlot();
+            // Consume at most one transition per hero tick. A blocked press stays at
+            // the head and cannot be overtaken by a later press or interrupt.
+            long now = Stopwatch.GetTimestamp();
+            while(HeadExpired(now)) RemoveHead();
+            bool hasAction = queuedActions.TryPeek(out var action);
+            bool press = hasAction && !action.Interrupt;
+            if(hasAction && action.Interrupt && action.Slot >= 0 && pendingSlot >= 0 && action.Slot != pendingSlot)
+            {
+                // Switching already ended that slot's action. Its delayed INT must
+                // not retire the weapon that took its place.
+                RemoveHead();
+                hasAction = false;
+            }
+            else if(hasAction && action.Slot >= 0 && action.Slot != pendingSlot)
+            {
+                if(weapon != null && (IsAttackActive || (!weapon.destroyed && weapon.isCharging())))
+                    InterruptCurrent(weapon, now);
+                DisposeCurrentWeaponSafely();
+                pendingSlot = action.Slot;
+                _shieldActive = _meleeSwingActive = false;
+                _shieldLastPulseTicks = _lastShieldReleaseTimestamp = 0;
+            }
+
             var item = GetWeaponItem(pendingSlot);
             if(item == null || item.kind?.Index == InventItemKind.Indexes.Meta)
             {
@@ -91,20 +144,15 @@ namespace DeadCellsMultiplayerMod.Ghost
             var kindId = GetWeaponKindId(item) ?? string.Empty;
             bool unsafeKind = KingWeaponSupport.RequiresVisualOnlyRemoteReplay(kindId);
             bool quarantine = kindId.Length > 0 && _quarantinedKinds.Contains(kindId);
-            if(_idleShieldClean && weapon == null && !_shieldActive && pendingAttacks == 0 && pendingInterrupts == 0 &&
+            if(_idleShieldClean && weapon == null && !_shieldActive && !hasAction &&
                 ReferenceEquals(weaponItem, item) && _activeKindId == kindId && _idleSlot == pendingSlot &&
                 _idlePermanentId == item.permanentId && _idleVisualOnly == (unsafeKind || quarantine) && ShieldBucketsEmpty())
                 return;
             _idleShieldClean = false;
-            if(unsafeKind)
+            if(unsafeKind || quarantine)
             {
-                EnterVisualOnlyMode(item, kindId, "known-unsafe");
-                return;
-            }
-
-            if(quarantine)
-            {
-                EnterVisualOnlyMode(item, kindId, "runtime-quarantine");
+                if(hasAction) RemoveHead();
+                EnterVisualOnlyMode(item, kindId, unsafeKind ? "known-unsafe" : "runtime-quarantine");
                 return;
             }
 
@@ -124,10 +172,10 @@ namespace DeadCellsMultiplayerMod.Ghost
                 // Do not construct an idle detached weapon merely because the remote player equipped it.
                 // A runtime is needed only when an actual remote attack arrives. Flint's sender never
                 // requests that duplicated execution, so its powered-feedback runtime is never created.
-                if(pendingAttacks <= 0)
+                if(!press)
                 {
                     RememberIdleCleanup(item, false, cleared);
-                    pendingInterrupts = 0;
+                    if(hasAction) RemoveHead();
                     return;
                 }
 
@@ -143,13 +191,13 @@ namespace DeadCellsMultiplayerMod.Ghost
                     // Do not call dispose on this raw unsafe candidate: a Flint dispose/interrupt path
                     // can itself enter stopPoweredFeedback. It was never bound or advanced and is left
                     // for the Hashlink runtime to reclaim.
+                    RemoveHead();
                     EnterVisualOnlyMode(item, kindId, unsafeReason, disposeCurrent: false);
                     return;
                 }
 
                 KingWeaponSupport.ActivateRemoteWeapon(candidate, king);
-                pendingInterrupts = 0;
-                if(perfEnabled)
+                if(perfEnabled && RuntimeHitchWatch.GetElapsedMilliseconds(rebuildStart) >= RuntimeHitchWatch.GhostRuntimeStepSlowThresholdMs)
                     LogKingWeaponsStepIfSlow(
                         "KingWeaponsManager.Rebuild",
                         rebuildStart,
@@ -164,66 +212,70 @@ namespace DeadCellsMultiplayerMod.Ghost
 
             var game = dc.pr.Game.Class.ME;
             if(game != null) activeWeapon.cd.update(game.tmod);
-            var now = Stopwatch.GetTimestamp();
+            now = Stopwatch.GetTimestamp();
+            // The first native build can take time. Recheck before consuming its press.
+            if(hasAction && HeadExpired(now))
+            {
+                RemoveHead();
+                press = hasAction = false;
+            }
+            bool interrupt = hasAction && action.Interrupt;
+            int steps = StepsThisFrame();
 
-            if(activeWeapon is BaseShield)
+            if(activeWeapon is BaseShield shield)
             {
                 var shieldStart = RuntimeHitchWatch.Start();
-                if(pendingInterrupts > 0)
+                if(interrupt)
                 {
-                    pendingInterrupts = 0;
-                    pendingAttacks = 0;
-                    if(_shieldActive || activeWeapon.isCharging())
-                        ReleaseShield(now);
+                    RemoveHead();
+                    InterruptCurrent(shield, now);
                 }
-
-                if(pendingAttacks > 0)
+                else if(press)
                 {
-                    // Treat incoming ATK as "button still held" pulses. Don't stack them.
-                    pendingAttacks = 0;
-
-                    // When the remote releases the shield, a few late ATK packets can arrive and would re-trigger hold,
-                    // causing the animation/state to flicker (release -> hold -> release ...). Ignore pulses briefly after release.
-                    var ignorePulses = _lastShieldReleaseTimestamp != 0 &&
+                    // Only the 220 ms fallback leaves a late-pulse suppression window.
+                    bool ignore = _lastShieldReleaseTimestamp != 0 &&
                         Stopwatch.GetElapsedTime(_lastShieldReleaseTimestamp, now).TotalSeconds < ShieldPulseIgnoreAfterReleaseSeconds;
-                    if(!ignorePulses)
+                    if(ignore || _shieldActive || shield.isReady())
                     {
-                        _shieldLastPulseTicks = now;
-
-                        if(!_shieldActive && activeWeapon.isReady())
+                        do { RemoveHead(); }
+                        while(queuedActions.TryPeek(out var next) && next == action);
+                        if(!ignore)
                         {
-                            ClearShieldAffects();
-                            KingWeaponSupport.SyncSource(activeWeapon);
-                            activeWeapon.prepare(getWeaponAttackSpeed(activeWeapon));
-                            _shieldActive = true;
+                            _shieldLastPulseTicks = now;
+                            if(!_shieldActive)
+                            {
+                                ClearShieldAffects();
+                                BeforePrepare?.Invoke(king);
+                                KingWeaponSupport.SyncSource(shield);
+                                shield.prepare(getWeaponAttackSpeed(shield));
+                                _shieldActive = true;
+                            }
                         }
                     }
                 }
 
-                if(_shieldActive && !activeWeapon.destroyed)
+                if(_shieldActive && !shield.destroyed)
                 {
-                    if(activeWeapon is BaseShield shield)
+                    try { shield.onShieldHolding(1.0); } catch { }
+                    bool release = _shieldLastPulseTicks != 0 &&
+                        Stopwatch.GetElapsedTime(_shieldLastPulseTicks, now).TotalSeconds > ShieldReleaseAfterLastPulseSeconds;
+                    // ReleaseShield itself performs a final step.
+                    if(release && steps > 1) steps = 1;
+                    for(int i = 0; i < steps && !shield.destroyed; i++)
                     {
-                        try { shield.onShieldHolding(1.0); } catch { }
+                        shield.fixedUpdate();
+                        shield.postUpdate();
                     }
-
-                    activeWeapon.fixedUpdate();
-                    activeWeapon.postUpdate();
-
-                    var sincePulseS = _shieldLastPulseTicks != 0
-                        ? Stopwatch.GetElapsedTime(_shieldLastPulseTicks, now).TotalSeconds
-                        : 0.0;
-                    if(_shieldLastPulseTicks != 0 && sincePulseS > ShieldReleaseAfterLastPulseSeconds)
-                        ReleaseShield(now);
+                    if(release) ReleaseShield(now);
                 }
 
-                if(perfEnabled)
+                if(perfEnabled && RuntimeHitchWatch.GetElapsedMilliseconds(shieldStart) >= RuntimeHitchWatch.GhostRuntimeStepSlowThresholdMs)
                     LogKingWeaponsStepIfSlow(
                         "KingWeaponsManager.ShieldUpdate",
                         shieldStart,
                         string.Create(
                             System.Globalization.CultureInfo.InvariantCulture,
-                            $"shieldActive={(_shieldActive ? 1 : 0)} pendingAttacks={pendingAttacks} pendingInterrupts={pendingInterrupts} weapon={activeWeapon.GetType().Name}"));
+                            $"shieldActive={(_shieldActive ? 1 : 0)} pendingAttacks={QueuedPresses()} pendingInterrupts={queuedActions.Count - QueuedPresses()} weapon={activeWeapon.GetType().Name}"));
 
                 var shieldTotalMs = RuntimeHitchWatch.GetElapsedMilliseconds(hitchStart);
                 if(perfEnabled && shieldTotalMs >= RuntimeHitchWatch.GhostRuntimeSlowThresholdMs)
@@ -234,50 +286,40 @@ namespace DeadCellsMultiplayerMod.Ghost
                         shieldTotalMs,
                         string.Create(
                             System.Globalization.CultureInfo.InvariantCulture,
-                            $"pendingAttacks={pendingAttacks} pendingInterrupts={pendingInterrupts} shieldActive={(_shieldActive ? 1 : 0)} weapon={activeWeapon.GetType().Name}"));
+                            $"pendingAttacks={QueuedPresses()} pendingInterrupts={queuedActions.Count - QueuedPresses()} shieldActive={(_shieldActive ? 1 : 0)} weapon={activeWeapon.GetType().Name}"));
                 }
 
                 return;
             }
 
-            if(pendingAttacks > 0 && activeWeapon.isReady())
+            if(press && activeWeapon.isReady())
             {
+                RemoveHead();
+                BeforePrepare?.Invoke(king);
                 KingWeaponSupport.SyncSource(activeWeapon);
+                _poseBefore = KingWeaponSupport.PlayingOnce(king.spr);
+                _poseStart = 0;
+                _poseHeld = false;
+                KingWeaponSupport.LetShoot(activeWeapon);
                 activeWeapon.prepare(getWeaponAttackSpeed(activeWeapon));
-                pendingAttacks--;
                 _meleeSwingActive = true;
             }
 
-            if(pendingAttacks > 1)
-                pendingAttacks = 1;
-
-            if(!activeWeapon.destroyed)
+            // An interrupt can need its own finishing step. Bows advance recoveries
+            // only, without re-triggering the full bow fixed logic.
+            if(interrupt && steps > 1) steps = 1;
+            for(int i = 0; i < steps && !activeWeapon.destroyed; i++)
             {
-                if(activeWeapon is BaseBow)
-                {
-                    // Keep ranged recoveries (mini-arrows/boomerangs) bound to KingSkin context
-                    // without re-triggering full bow fixed logic each tick.
-                    activeWeapon.postUpdate();
-                }
-                else
-                {
-                    activeWeapon.fixedUpdate();
-                    activeWeapon.postUpdate();
-                }
+                if(activeWeapon is not BaseBow) KingWeaponSupport.FixedStep(activeWeapon);
+                activeWeapon.postUpdate();
             }
+            if(_meleeSwingActive && _poseStart == 0 && KingWeaponSupport.PlayingOnce(king.spr) is var pose and not 0 && pose != _poseBefore)
+                _poseStart = ModEntry.AttackPoseNow();
 
-            if(pendingInterrupts > 0)
+            if(interrupt)
             {
-                pendingInterrupts = 0;
-                if(!activeWeapon.destroyed && activeWeapon.isCharging())
-                {
-                    try { activeWeapon.interrupt(); } catch { }
-                    try { activeWeapon.fixedUpdate(); } catch { }
-                    try { activeWeapon.postUpdate(); } catch { }
-                }
-
-                _meleeSwingActive = false;
-                RestoreRemoteIdlePose();
+                RemoveHead();
+                InterruptCurrent(activeWeapon, now);
             }
             else if(_meleeSwingActive &&
                      !activeWeapon.destroyed &&
@@ -287,7 +329,8 @@ namespace DeadCellsMultiplayerMod.Ghost
                 // Melee/ranged ATK uses stopOnLastFrame; without a locomotion ANIM change the
                 // ghost stays frozen on the last attack frame while the player stands still.
                 _meleeSwingActive = false;
-                RestoreRemoteIdlePose();
+                _poseHeld = KingWeaponSupport.PlayingOnce(king.spr) != 0 && !HasLeft(PendingLoop.Name, PendingAt);
+                if(!_poseHeld) RestoreRemoteIdlePose();
             }
 
             var hitchMs = RuntimeHitchWatch.GetElapsedMilliseconds(hitchStart);
@@ -299,39 +342,127 @@ namespace DeadCellsMultiplayerMod.Ghost
                     hitchMs,
                     string.Create(
                         System.Globalization.CultureInfo.InvariantCulture,
-                        $"pendingAttacks={pendingAttacks} pendingInterrupts={pendingInterrupts} shieldActive={(_shieldActive ? 1 : 0)} weapon={activeWeapon.GetType().Name}"));
+                        $"pendingAttacks={QueuedPresses()} pendingInterrupts={queuedActions.Count - QueuedPresses()} shieldActive={(_shieldActive ? 1 : 0)} weapon={activeWeapon.GetType().Name}"));
             }
         }
 
-        public void queueAttack(int slot = -1) => QueueAction(slot, false);
+        // age is the time since the reader received the action. The network queue
+        // can stay parked for seconds behind a local scene or dialog.
+        public void queueAttack(int slot = -1, long age = 0) => QueueAction(slot, false, age);
 
-        public void queueInterrupt(int slot = -1) => QueueAction(slot, true);
+        public void queueInterrupt(int slot = -1, long age = 0) => QueueAction(slot, true, age);
 
-        private void QueueAction(int slot, bool interrupt)
+        internal static bool IsOver(long age) => age > Stopwatch.Frequency * 3 / 10;
+
+        // The slot rules of UpdateCore for a row that is too old to play: a press of the other
+        // slot ends the running action, a delayed interrupt of the other slot does not.
+        internal bool IsEndedBy(int slot, bool interrupt) => IsAttackActive &&
+            (interrupt ? slot < 0 || pendingSlot < 0 || slot == pendingSlot : slot >= 0 && slot != pendingSlot);
+
+        private void QueueAction(int slot, bool interrupt, long age)
         {
-            if(queuedActions.Count == MaxQueuedActions)
-                queuedActions.Dequeue();
+            long arrival = Stopwatch.GetTimestamp() - age;
+            // The first drain may precede weapon creation. Only a known shield can
+            // refresh the tail here. An intervening INT or other slot breaks the run.
+            if(!interrupt && weapon is BaseShield && slot >= 0 && slot == pendingSlot && queuedActions.Count != 0)
+            {
+                (int Slot, bool Interrupt) tail = default;
+                foreach(var edge in queuedActions) tail = edge;
+                if(tail == (slot, false) && StillEquipped(slot))
+                {
+                    _arrivals[(_head + queuedActions.Count - 1) % MaxQueuedActions] = arrival;
+                    return;
+                }
+            }
+
+            if(queuedActions.Count == MaxQueuedActions) RemoveHead();
+            _arrivals[(_head + queuedActions.Count) % MaxQueuedActions] = arrival;
             queuedActions.Enqueue((slot, interrupt));
         }
 
-        // Advance only one runtime per frame. Coalesce successive pulses for the same slot.
-        private void SelectPendingSlot()
+        private bool StillEquipped(int slot)
         {
-            if(!queuedActions.TryPeek(out var first)) return;
-            if(first.Slot >= 0 && first.Slot != pendingSlot)
+            // INV may already have replaced this shield before the next update.
+            // If the proxy is unavailable, preserve both edges for the consumer.
+            try { return ReferenceEquals(king.inventory?.getEquippedWeaponOn(slot), weaponItem); }
+            catch { return false; }
+        }
+
+        private void RemoveHead()
+        {
+            queuedActions.Dequeue();
+            _head = (_head + 1) % MaxQueuedActions;
+        }
+
+        private bool HeadExpired(long now) =>
+            queuedActions.Count != 0 && IsOver(now - _arrivals[_head]);
+
+        // Presentation and slow-log fields only. Playback consumes the ordered edges.
+        private int QueuedPresses()
+        {
+            int count = 0;
+            foreach(var edge in queuedActions)
+                if(!edge.Interrupt) count++;
+            return count;
+        }
+
+        private int StepsThisFrame()
+        {
+            if(!TwinCells.Platform.SwitchTable.Partner.WeaponFtime) return 1;
+
+            // Follow the same live clock as B05 FTIME. Never assume a fixed 30 or 60 Hz.
+            dc.pr.Level? level;
+            double frame;
+            try
             {
-                pendingSlot = first.Slot;
-                pendingAttacks = pendingInterrupts = 0;
+                level = king._level;
+                frame = level?.ftime ?? double.NaN;
             }
-            while(queuedActions.TryPeek(out var next) && (next.Slot < 0 || next.Slot == pendingSlot))
+            catch
             {
-                queuedActions.Dequeue();
-                if(next.Interrupt)
+                _stepLevel = null;
+                return 1;
+            }
+
+            double delta = frame - _lastFrame;
+            bool reset = level == null || !ReferenceEquals(level, _stepLevel) ||
+                !double.IsFinite(delta) || delta < 0;
+            _stepLevel = double.IsFinite(frame) ? level : null;
+            _lastFrame = frame;
+            if(reset)
+            {
+                _fraction = 0;
+                return 1;
+            }
+
+            double due = delta + _fraction;
+            double whole = Math.Floor(due);
+            _fraction = due - whole; // Drop excess whole steps after a stall.
+            return (int)Math.Min(2, whole);
+        }
+
+        private void InterruptCurrent(Weapon current, long now)
+        {
+            if(current is BaseShield)
+            {
+                if(!current.destroyed && (_shieldActive || current.isCharging())) ReleaseShield(now);
+                // Reliable INT closes this hold. The next ATK is a fresh press even
+                // if the fallback released the shield first.
+                _lastShieldReleaseTimestamp = 0;
+                return;
+            }
+
+            if(!current.destroyed && (current.isCharging() || (_meleeSwingActive && !current.isReady())))
+            {
+                try { current.interrupt(); } catch { }
+                if(current is not BaseBow)
                 {
-                    if(pendingInterrupts < 3) pendingInterrupts++;
+                    try { KingWeaponSupport.FixedStep(current); } catch { }
                 }
-                else if(pendingAttacks < 3) pendingAttacks++;
+                try { current.postUpdate(); } catch { }
             }
+            _meleeSwingActive = false;
+            RestoreRemoteIdlePose();
         }
 
         /// <summary>Disposes the managed weapon and clears shield state; call when GhostKing is torn down to avoid use-after-dispose.</summary>
@@ -342,13 +473,14 @@ namespace DeadCellsMultiplayerMod.Ghost
             weaponItem = null!;
             _activeKindId = string.Empty;
             queuedActions.Clear();
-            pendingAttacks = 0;
-            pendingInterrupts = 0;
+            _head = 0;
             pendingSlot = -1;
             _shieldActive = false;
             _shieldLastPulseTicks = 0;
             _lastShieldReleaseTimestamp = 0;
             _meleeSwingActive = false;
+            _poseHeld = false;
+            PendingLoop = default;
             _quarantinedKinds.Clear();
             _visualOnlyNoticeKinds.Clear();
         }
@@ -375,9 +507,8 @@ namespace DeadCellsMultiplayerMod.Ghost
 
             weaponItem = item;
             _activeKindId = kindId;
-            pendingAttacks = 0;
-            pendingInterrupts = 0;
             _shieldActive = false;
+            _meleeSwingActive = false;
             _shieldLastPulseTicks = 0;
             _lastShieldReleaseTimestamp = 0;
             RememberIdleCleanup(item, true, ClearShieldAffects());
@@ -403,10 +534,10 @@ namespace DeadCellsMultiplayerMod.Ghost
 
             DisposeCurrentWeaponSafely();
             queuedActions.Clear();
-            pendingAttacks = 0;
-            pendingInterrupts = 0;
+            _head = 0;
             pendingSlot = -1;
             _shieldActive = false;
+            _meleeSwingActive = false;
             _shieldLastPulseTicks = 0;
             _lastShieldReleaseTimestamp = 0;
             ClearShieldAffects();
@@ -424,6 +555,7 @@ namespace DeadCellsMultiplayerMod.Ghost
 
         private void DisposeCurrentWeaponSafely()
         {
+            _stepLevel = null;
             var current = weapon;
             weapon = null!;
             if(current == null)
@@ -516,7 +648,7 @@ namespace DeadCellsMultiplayerMod.Ghost
             _lastShieldReleaseTimestamp = now;
             ClearShieldAffects();
             RestoreRemoteIdlePose();
-            if(RuntimeHitchWatch.Enabled)
+            if(RuntimeHitchWatch.Enabled && RuntimeHitchWatch.GetElapsedMilliseconds(hitchStart) >= RuntimeHitchWatch.GhostRuntimeStepSlowThresholdMs)
                 LogKingWeaponsStepIfSlow(
                     "KingWeaponsManager.ReleaseShield",
                     hitchStart,
@@ -525,8 +657,12 @@ namespace DeadCellsMultiplayerMod.Ghost
                         $"weapon={weapon?.GetType().Name ?? "null"}"));
         }
 
+        /// <summary>Another pose has taken the sprite. The held swing must not put idle over it.</summary>
+        internal void ReleasePose() => _poseHeld = false;
+
         private void RestoreRemoteIdlePose()
         {
+            _poseHeld = false;
             try { king.spr?._animManager?.play("idle".AsHaxeString(), null, null)?.loop(null); } catch { }
         }
 

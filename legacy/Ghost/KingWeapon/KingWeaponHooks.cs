@@ -5,6 +5,7 @@ using dc.hl.types;
 using dc.tool;
 using dc.tool.atk;
 using dc.tool.weap;
+using DeadCellsMultiplayerMod.Mobs.MobsSynchronization;
 using Hashlink.Virtuals;
 using HaxeProxy.Runtime;
 
@@ -46,6 +47,7 @@ internal static class KingWeaponHooks
         Hook_Hero.lockControlFromSkill += Hook_Hero_lockControlFromSkill;
         Hook_Hero.unlockControls += Hook_Hero_unlockControls;
         Hook_Hero.addKillCount += Hook_Hero_addKillCount;
+        Hook_Hero.substractMoney += Hook_Hero_substractMoney;
         Hook_Hero.onMobDeath += Hook_Hero_onMobDeath;
         Hook_Hero.onOwnAttackDealt += Hook_Hero_onOwnAttackDealt;
         Hook_Hero.setAffectS += Hook_Hero_setAffectS;
@@ -68,6 +70,16 @@ internal static class KingWeaponHooks
 
         Hook__AttackUtils.createFromHero += Hook__AttackUtils_createFromHero;
         Hook__AttackUtils.createFromHeroAndHit += Hook__AttackUtils_createFromHeroAndHit;
+        Hook__AttackUtils.hit += Hook__AttackUtils_hit;
+        Hook_Mob.setAffectS += Hook_Mob_setAffectS;
+        dc.pr.Hook_Level.addAreaAffectS += Hook_Level_addAreaAffectS;
+        dc.pr.Hook_Level.addTickAreaAffectS += Hook_Level_addTickAreaAffectS;
+        dc.pr.Hook_Level.addTickLineAreaAffectS += Hook_Level_addTickLineAreaAffectS;
+        Hook_Bullet.fixedUpdate += Hook_Bullet_fixedUpdate;
+        Hook_Bullet.onTouch += Hook_Bullet_onTouch;
+        Hook_Bullet.shootFromWeapon += Hook_Bullet_shootFromWeapon;
+        GuestStrikes.Install();
+        CombatWire.Installed(CombatWire.Pushes);
 
         Hook_Weapon.prepare += Hook_Weapon_prepare;
         Hook_Weapon.get_shootX += Hook_Weapon_get_shootX;
@@ -211,6 +223,14 @@ internal static class KingWeaponHooks
         orig(self, mob);
     }
 
+    // The partner pays for his own shot. The Money Shooter that is drawn here would take the price from this seat's hero
+    // again (MoneyShooter.hx:56).
+    private static void Hook_Hero_substractMoney(Hook_Hero.orig_substractMoney orig, Hero self, int amount, Ref<bool> noStats)
+    {
+        if(!KingWeaponSupport.IsInKingContext)
+            orig(self, amount, noStats);
+    }
+
     private static void Hook_Hero_onMobDeath(Hook_Hero.orig_onMobDeath orig, Hero self, Mob old)
     {
         if(ShouldSuppressLocalHeroKillProgress(self))
@@ -246,16 +266,21 @@ internal static class KingWeaponHooks
         orig(self, dx);
     }
 
-    private static void Hook_Entity_bump(Hook_Entity.orig_bump orig, Entity self, double dy, double ignoreResist, bool? dx)
+    private static void Hook_Entity_bump(Hook_Entity.orig_bump orig, Entity self, double dx, double dy, bool? ignoreResist)
     {
-        if(KingWeaponSupport.IsInKingContext && ModEntry.me != null && ReferenceEquals(self, ModEntry.me))
+        if(IsAvatarActing && self is Mob ||
+           KingWeaponSupport.IsInKingContext && ModEntry.me != null && ReferenceEquals(self, ModEntry.me))
             return;
-        orig(self, dy, ignoreResist, dx);
+        if(self is Mob mob)
+            GuestStrikes.Bump(orig, mob, dx, dy, ignoreResist);
+        else
+            orig(self, dx, dy, ignoreResist);
     }
 
     private static void Hook_Entity_bumpAwayFrom(Hook_Entity.orig_bumpAwayFrom orig, Entity self, Entity e, double? pow, bool? ignoreResist)
     {
-        if(KingWeaponSupport.IsInKingContext && ModEntry.me != null && ReferenceEquals(self, ModEntry.me))
+        if(IsAvatarActing && self is Mob ||
+           KingWeaponSupport.IsInKingContext && ModEntry.me != null && ReferenceEquals(self, ModEntry.me))
             return;
         orig(self, e, pow, ignoreResist);
     }
@@ -274,6 +299,145 @@ internal static class KingWeaponHooks
             return;
 
         orig(self, a);
+    }
+
+    private static void Hook__AttackUtils_hit(Hook__AttackUtils.orig_hit orig, AttackData attack, Entity target)
+    {
+        if(target is not Mob mob || attack == null || LobbySession.NetRef is not { IsAlive: true } net)
+        {
+            if(target is Hero && attack != null)
+                GuestStrikes.RunOnHero(orig, attack, target);
+            else
+                orig(attack, target);
+            return;
+        }
+
+        // Suppressing Entity.onDamage is too late for a mob. Entity.applyAttackResult has already taken
+        // its HP by then, and the weapon's own onHit callback still runs.
+        if(t_avatarBullet || ShouldSuppressDamageFromKingWeapon(mob, attack))
+        {
+            GuestStrikes.Skip(attack);
+            CombatCounters.AvatarSkip.Add();
+            return;
+        }
+
+        GuestStrikes.Run(orig, attack, mob, net);
+    }
+
+    private static void Hook_Mob_setAffectS(
+        Hook_Mob.orig_setAffectS orig,
+        Mob self,
+        int id,
+        double sec,
+        Ref<double> value,
+        bool? ignoreResist)
+    {
+        if(IsAvatarActing)
+            return;
+        if(GuestStrikes.SetsOwnAffect)
+        {
+            if(GuestStrikes.Withstands(self, id) || GuestStrikes.LeavesToHost(self, id, sec, value, ignoreResist))
+                return;
+            ReplicaDots.BeforeOwn(self, id);
+        }
+        if(!GuestStrikes.IsOwnBleed(id))
+        {
+            orig(self, id, sec, value, ignoreResist);
+            if(!GuestStrikes.SetsOwnAffect)
+                return;
+            if(id is not (CombatRecord.Wall or CombatRecord.Crowd))
+                GuestStrikes.TakeControl(self, id, sec);
+            else if(!value.IsNull)
+                GuestStrikes.TakeThrow(self, id, sec, value.value);
+            return;
+        }
+
+        var outer = GuestStrikes.EnterBleed(self);
+        try { orig(self, id, sec, value, ignoreResist); }
+        finally { GuestStrikes.Leave(outer); }
+    }
+
+    // A mirrored projectile lays its cloud, fire or ice from its own callbacks. All of them run inside one of
+    // these two, long after the weapon has left King context.
+    [ThreadStatic]
+    private static bool t_avatarBullet;
+
+    internal static bool IsAvatarActing => KingWeaponSupport.IsInKingContext || t_avatarBullet;
+
+    // The partner has smashed this door on his PC. What that does to the enemies behind it (#6938) comes from there, with his
+    // strikes or with the host's keyframes. The door here does not even know from which side he came.
+    internal static void ReplayDoorDeath(dc.en.inter.Door door)
+    {
+        var outer = t_avatarBullet;
+        t_avatarBullet = true;
+        try { door.onDie(); }
+        finally { t_avatarBullet = outer; }
+    }
+
+    private static bool IsAvatarBullet(Bullet bullet)
+    {
+        if(LobbySession.NetRef is not { IsAlive: true } || bullet?.atk is not { } attack)
+            return false;
+        if(attack.sourceWeapon is { } weapon)
+            return IsAvatarWeapon(weapon);
+        return IsAvatarItem(attack.sourceItem) || attack.source is KingSkin || s_avatarShots.Contains(bullet.__uid);
+    }
+
+    private static bool IsAvatarWeapon(Weapon? weapon) =>
+        weapon != null && (weapon is KingWeapon || KingWeaponSupport.IsKingWeapon(weapon));
+
+    // Some projectiles name neither the weapon nor the item. The ones of Ice Shards (#35899) lay their ice so. A managed
+    // wrapper can be collected while its projectile flies, so keep the native id. No projectile outlives 512 newer ones.
+    private static readonly HashSet<int> s_avatarShots = new();
+    private static readonly Queue<int> s_avatarShotOrder = new();
+
+    private static void Hook_Bullet_shootFromWeapon(Hook_Bullet.orig_shootFromWeapon orig, Bullet self, Weapon weapon,
+        Ref<bool> useSpeed, Ref<double> speed, Ref<double> angle)
+    {
+        orig(self, weapon, useSpeed, speed, angle);
+        if(LobbySession.NetRef is not { IsAlive: true } || !IsAvatarWeapon(weapon) || !s_avatarShots.Add(self.__uid))
+            return;
+        s_avatarShotOrder.Enqueue(self.__uid);
+        if(s_avatarShotOrder.Count > 512)
+            s_avatarShots.Remove(s_avatarShotOrder.Dequeue());
+    }
+
+    private static void Hook_Bullet_fixedUpdate(Hook_Bullet.orig_fixedUpdate orig, Bullet self)
+    {
+        var outer = t_avatarBullet;
+        t_avatarBullet = IsAvatarBullet(self);
+        try { orig(self); }
+        finally { t_avatarBullet = outer; }
+    }
+
+    private static void Hook_Bullet_onTouch(Hook_Bullet.orig_onTouch orig, Bullet self, Entity e)
+    {
+        var outer = t_avatarBullet;
+        t_avatarBullet = IsAvatarBullet(self);
+        try { orig(self, e); }
+        finally { t_avatarBullet = outer; }
+    }
+
+    // Fire and lightning on the ground act later, outside King context, with the local hero as their source.
+    private static void Hook_Level_addAreaAffectS(dc.pr.Hook_Level.orig_addAreaAffectS orig, dc.pr.Level self,
+        int cx, int cy, double durationS, int affect, double affectDurationS, double value, ArrayObj affixes)
+    {
+        if(!IsAvatarActing)
+            orig(self, cx, cy, durationS, affect, affectDurationS, value, affixes);
+    }
+
+    private static void Hook_Level_addTickAreaAffectS(dc.pr.Hook_Level.orig_addTickAreaAffectS orig, dc.pr.Level self,
+        int cx, int cy, int affect, double durationS, double value)
+    {
+        if(!IsAvatarActing)
+            orig(self, cx, cy, affect, durationS, value);
+    }
+
+    private static void Hook_Level_addTickLineAreaAffectS(dc.pr.Hook_Level.orig_addTickLineAreaAffectS orig, dc.pr.Level self,
+        double fromX, double fromY, double toX, double toY, int affect, double durationS, double value)
+    {
+        if(!IsAvatarActing)
+            orig(self, fromX, fromY, toX, toY, affect, durationS, value);
     }
 
     private static void Hook_Hero_setAffectS(
@@ -967,7 +1131,7 @@ internal static class KingWeaponHooks
         return false;
     }
 
-    private static bool ShouldSuppressDamageFromKingWeapon(Entity? target, AttackData? attack)
+    internal static bool ShouldSuppressDamageFromKingWeapon(Entity? target, AttackData? attack)
     {
         if(attack == null)
             return false;
@@ -1011,11 +1175,6 @@ internal static class KingWeaponHooks
         if(sourceEntity is KingSkin)
             return true;
 
-        // sourceItem can remain bound to a stale King source after inventory churn.
-        // Never block trusted local hero hits based on item binding alone.
-        if(!KingWeaponSupport.IsInKingContext && IsAttackFromLocalHero(attack, sourceWeapon, sourceEntity))
-            return false;
-
         InventItem sourceItem;
         try
         {
@@ -1026,12 +1185,36 @@ internal static class KingWeaponHooks
             sourceItem = null!;
         }
 
-        if(sourceItem != null &&
-           (KingWeaponSupport.IsRetiredRemoteItem(sourceItem) ||
-            (KingWeaponSupport.TryGetSourceByItem(sourceItem, out var source) && source != null)))
-            return true;
+        // An avatar's strike can name the local Hero as its source, and then only the item gives it away.
+        // sourceItem can also remain bound to a stale King source after inventory churn. Never block a
+        // local hero's hit with an item that he still owns.
+        if(!KingWeaponSupport.IsInKingContext && IsAttackFromLocalHero(attack, sourceWeapon, sourceEntity))
+            return IsAvatarItem(sourceItem);
 
-        return false;
+        return IsRemoteItem(sourceItem);
+    }
+
+    private static bool IsRemoteItem(InventItem? item) => item != null &&
+        (KingWeaponSupport.IsRetiredRemoteItem(item) ||
+         (KingWeaponSupport.TryGetSourceByItem(item, out var source) && source != null));
+
+    internal static bool IsAvatarItem(InventItem? item) => IsRemoteItem(item) && !IsInLocalInventory(item!);
+
+    private static bool IsInLocalInventory(InventItem item)
+    {
+        try
+        {
+            var items = ModEntry.me?.inventory?.items;
+            for(int i = 0; items != null && i < items.length; i++)
+                if(items.getDyn(i) is InventItem owned && owned.HashlinkPointer == item.HashlinkPointer)
+                    return true;
+            return false;
+        }
+        catch
+        {
+            // An unreadable inventory cannot prove that the item belongs to an avatar.
+            return true;
+        }
     }
 
     private static bool IsKingWeaponAttack(AttackData? attack)

@@ -160,7 +160,7 @@ public static partial class PairNativeFixture
                 var entrance = Blank<EntranceTeleporter>(); var room = Blank<Room>(); var parent = Blank<Room>();
                 entranceRooms[entrance] = room; entranceParents[room] = parent;
                 entranceMarkers[room] = Blank<Marker>(); entranceMarkers[parent] = Blank<Marker>();
-                room.zLinks = new dc.hl.types.ArrayObj();
+                room.zLinks = VmList();
                 var link = Blank<Hashlink.Virtuals.virtual_contentClue_doorId_id_map_>();
                 link.id = 42; link.map = destination; room.zLinks.push(link);
                 target = entrance; break;
@@ -196,6 +196,8 @@ public static partial class PairNativeFixture
                 Coordinator.GetMethod("Hook_Portal_onActivate", All).CreateDelegate<Hook_Portal.hook_onActivate>(p.Sync)
                     ((d,h,_) => CrossRoute(d,h), a, hero, false); break;
             case BossRushDoor b:
+                // The activation hook checks the seat before it reaches the launch gate.
+                LaunchRole(p.Net.IsHost ? NetRole.Host : NetRole.Client);
                 Coordinator.GetMethod("Hook_BossRushDoor_onActivate", All).CreateDelegate<Hook_BossRushDoor.hook_onActivate>(p.Sync)
                     ((d,h,_) => CrossRoute(d,h), b, hero, false); break;
             case ZDoor z:
@@ -231,6 +233,7 @@ public static partial class PairNativeFixture
     static void InstallRouteFixture()
     {
         InstallExitFixture();
+        Properties(typeof(Game), "curCine");
         InstallRouteDoors();
     }
 

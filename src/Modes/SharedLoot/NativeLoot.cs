@@ -90,7 +90,7 @@ internal sealed partial class NativeLoot
     internal Action<int,int,int>? Moved;
     internal Func<bool>? Admitted;
     internal bool Quarantined(Entity actor) => clientFloor.Contains((actor.HashlinkPointer,actor.__uid)) &&
-        (!Enabled || LiveLevel?.HashlinkPointer != actor._level.HashlinkPointer || Admitted?.Invoke() == false ||
+        !TakesAlone((actor.HashlinkPointer,actor.__uid)) && (!Enabled || LiveLevel?.HashlinkPointer != actor._level.HashlinkPointer || Admitted?.Invoke() == false ||
             !TryOccurrence(actor,out _));
     internal Func<int,string> PublishedId = null!;
     internal bool Enabled;
@@ -123,7 +123,7 @@ internal sealed partial class NativeLoot
 
     internal void Enter(Level level)
     {
-        TransactionActors?.Clear();
+        ChangeRoom(level);
         // The menu can admit the client well before CSF publishes the first epoch.
         // Keep this floor's producer slots for the ordinary first discovery scan.
         var early = beforeFirstEpoch?.HashlinkPointer == level.HashlinkPointer ? closedSources : null;
@@ -133,13 +133,18 @@ internal sealed partial class NativeLoot
         beforeFirstEpoch = null;
         awaitingFirstEpoch = false;
         CaptureLevel = LiveLevel = level;
-        departing = replacementCut = hadCut = false;
+        departing = replacementCut = hadCut = cutDone = false;
         ids = new();
         occurrences = new();
         consumed = new(StringComparer.Ordinal);
-        personal = earlyMoneyFloor?.HashlinkPointer == level.HashlinkPointer ? earlyMoney! : new();
         earlyMoneyFloor = null; earlyMoney = null;
-        queuedSources = new();
+        // Loot of the guest's own kills can still wait for its timer when the host is back.
+        if (host) queuedSources = new();
+        else
+        {
+            foreach (var (row,entry) in queuedSources) if (entry.Producer is not (AloneKill or LocalOnly)) queuedSources.Remove(row);
+            NameQueue(level);
+        }
         pending = new(); cells = new(); waitingPickup = new(); boundPickups = new();
         tracked = new(); stockOwners = new();
         sourcesByActor = new();
@@ -150,13 +155,15 @@ internal sealed partial class NativeLoot
 
     private static SliceKind Kind(Entity e) => e switch
     {
-        ItemDrop => SliceKind.Equipment, GoldOre => SliceKind.Gold, Gem => SliceKind.Gem,
+        ItemDrop drop => LootEquipment.IsTreasure(drop.item) ? SliceKind.Treasure : SliceKind.Equipment,
+        GoldOre => SliceKind.Gold, Gem => SliceKind.Gem,
         GenericCell => SliceKind.Cell, _ => SliceKind.Other
     };
 
     private bool Stock(ItemDrop drop)
     {
         var item = drop.item;
+        if (LootEquipment.IsTreasure(item)) return drop.inArmory;
         if (drop.inArmory || !LootEquipment.Eligible(item)) return true;
         // A Forge offer aliases the hero's inventory. Booth/shrine stock can alias a drop too.
         // This lookup runs on equipment creation or the single world-entry cut only.
@@ -202,9 +209,12 @@ internal sealed partial class NativeLoot
         orig(e);
         if (LootGateway.Child(e)) return;
         if (replayDepth != 0) return;
+        // PartnerSpent: the partner has been paid for this. A loot world that is closed at the moment would find it on the floor later.
+        if (following) { if (Kind(e) != SliceKind.Other) e.destroy(); return; }
         if (TransactionActors != null && (moneySourceDepth != 0 || personalDepth != 0 || Source == LocalOnly) && e is GoldOre or Gem)
         { MarkLocalMoney(e); return; }
-        if (personalDepth > 0 || Source == LocalOnly) { if (Kind(e) != SliceKind.Other) personal.Add((e.HashlinkPointer, e.__uid)); return; }
+        if (personalDepth > 0 || Source == LocalOnly || IsCursed(Source) || e is GenericCell && OutOfHero(e))
+        { if (Kind(e) is not (SliceKind.Other or SliceKind.Treasure)) personal.Add((e.HashlinkPointer, e.__uid)); return; }
         if (!Enabled)
         {
             RememberClosed(e,Source);
@@ -213,6 +223,8 @@ internal sealed partial class NativeLoot
         if (e is ShopBooth or UpgradeShrine) stockOwners[e.HashlinkPointer] = e;
         else if (e is GenericCell cell && LiveLevel?.HashlinkPointer == e._level.HashlinkPointer)
         {
+            // A roll of the guest that makes way for the host's must not be on the screen for a frame first.
+            if (MakesWay(Source)) { Observe(e); return; }
             // Some callers set value, scale or disableStats after init returns.
             var key = (e.HashlinkPointer,e.__uid);
             if (pending.ContainsKey(key) || occurrences.ContainsKey(key)) return;
@@ -225,6 +237,12 @@ internal sealed partial class NativeLoot
         }
         else if (e is GoldOre or Gem or GenericCell) Observe(e);
     }
+
+    // The mutation Ygdar Orus Li Ox saves a hero and throws his cells around him (Hero.tryToApplyYoloPerk #2038 op1801..1876). He collects
+    // them again, so they are no find that both would get. An enemy, a chest and a shrine name their cells. These come without a
+    // name, in the hero's own cell, before his counter goes to 0.
+    private bool OutOfHero(Entity cell) => Source == null && draining == null && Game.Class.ME?.hero is { cells:>0 } hero &&
+        cell.cx == hero.cx && cell.cy == hero.cy && cell._level.HashlinkPointer == hero._level?.HashlinkPointer && !PairNativeDrops.OwnsActor(cell);
 
     internal void FinishCreates() => AdvanceCreates(LootWire.Deadline());
     internal bool HasBoundPickup => boundPickups.Count != 0;
@@ -274,7 +292,7 @@ internal sealed partial class NativeLoot
     {
         DisarmGems();
         CaptureLevel ??= LiveLevel;
-        Enabled = false;
+        Enabled = cutDone = false;
         LiveLevel = null;
     }
 
@@ -283,7 +301,7 @@ internal sealed partial class NativeLoot
     internal bool CellContact(GenericCell cell, Hero hero,bool consume)
     {
         var key = (cell.HashlinkPointer,cell.__uid);
-        if (personal.Contains(key) || PairNativeDrops.OwnsActor(cell)) return true;
+        if (IsPersonal(key) || PairNativeDrops.OwnsActor(cell)) return true;
         return BoundCellContact(cell,hero,key,consume,out _);
     }
 
@@ -292,7 +310,7 @@ internal sealed partial class NativeLoot
         occurrence = null;
         if (!Enabled || LiveLevel?.HashlinkPointer != cell._level.HashlinkPointer)
         {
-            if (CaptureLevel?.HashlinkPointer != cell._level.HashlinkPointer && !clientFloor.Contains(key) &&
+            if (TakesAlone(key) || CaptureLevel?.HashlinkPointer != cell._level.HashlinkPointer && !clientFloor.Contains(key) &&
                 !occurrences.ContainsKey(key) && !guardedCells.Contains(key)) return true;
             return WaitForCell(cell,hero);
         }
@@ -319,7 +337,8 @@ internal sealed partial class NativeLoot
 
     private bool DenyContact(Entity actor)
     {
-        if (!host && !departing && actor._level.HashlinkPointer == (LiveLevel ?? CaptureLevel ?? beforeFirstEpoch)?.HashlinkPointer)
+        if (!host && (leftIds.ContainsKey((actor.HashlinkPointer,actor.__uid)) ||
+            !departing && actor._level.HashlinkPointer == (LiveLevel ?? CaptureLevel ?? beforeFirstEpoch)?.HashlinkPointer))
             deniedContact = actor;
         return false;
     }
@@ -330,8 +349,9 @@ internal sealed partial class NativeLoot
     internal bool BeforeMoneyPickup(Entity actor)
     {
         if (Quarantined(actor)) return DenyContact(actor);
+        if (TakesAlone((actor.HashlinkPointer,actor.__uid))) return true;
         if (!Enabled && CaptureLevel != null && CaptureLevel.HashlinkPointer == actor._level.HashlinkPointer &&
-            !personal.Contains((actor.HashlinkPointer,actor.__uid)) && !PairNativeDrops.OwnsActor(actor))
+            !IsPersonal((actor.HashlinkPointer,actor.__uid)) && !PairNativeDrops.OwnsActor(actor))
             return DenyContact(actor);
         return true;
     }
@@ -398,7 +418,7 @@ internal sealed partial class NativeLoot
 
     private LootSpawn Describe(Entity e) => e switch
     {
-        ItemDrop d => new(SliceKind.Equipment, e.cx, e.cy, 0, d.isNew, 1, null, LootEquipment.Pack(d.item)),
+        ItemDrop d => new(Kind(d), e.cx, e.cy, 0, d.isNew, 1, null, LootEquipment.Pack(d.item)),
         GoldOre g => new(SliceKind.Gold, e.cx, e.cy, g.value, g.fromCombo, 1, null, "-"),
         Gem g => new(SliceKind.Gem, e.cx, e.cy, GemAmount(g), g.fromCombo, 1, null, "-"),
         GenericCell c => new(SliceKind.Cell, e.cx, e.cy, c.value, c.disableStats, c.scale, c.colorOverride, "-"),
@@ -408,11 +428,19 @@ internal sealed partial class NativeLoot
     {
         orig(drop);
         LootGateway.Ejected(drop);
-        if (replayDepth == 0 && !stagedActors.Contains((drop.HashlinkPointer,drop.__uid))) Observe(drop);
+        if (replayDepth != 0 || following || stagedActors.Contains((drop.HashlinkPointer,drop.__uid))) return;
+        if (!Dug(drop,out bool fromFire)) drop.destroy();
+        else if (IsGift(drop)) KeepOwn(drop);
+        else ObserveFrom(drop,fromFire ? LocalOnly : Source);
     }
     private void RememberClosed(Entity e,string? producer)
     {
-        if (Kind(e) == SliceKind.Other || departing && e is ItemDrop) return;
+        if (Kind(e) == SliceKind.Other || KeepKill(e,producer) || OwnTreasure(e,ref producer)) return;
+        if (IsCursed(producer)) producer = LocalOnly; // all but its gems
+        if (Free) { RememberAlone(e,producer); return; }
+        // The host's copy of this nugget, pile or wall pays (Breaks), and needs no ticket of the guest for that.
+        if (!host && LootFixture.IsSource(producer)) { MadeWay?.Invoke(true); e.destroy(); return; }
+        if (!host && StillMine(e,producer) || departing && e is ItemDrop) return;
         if (!host && awaitingFirstEpoch && CaptureLevel == null && !departing && producer != null &&
             e._level.HashlinkPointer == Game.Class.ME?.curLevel?.HashlinkPointer)
             beforeFirstEpoch ??= e._level;
@@ -425,14 +453,23 @@ internal sealed partial class NativeLoot
             if (e is ItemDrop stock && Stock(stock)) return;
             if (closedSources.Count >= LootLedger.MaxWorldEntries) { fail(new InvalidDataException("closed producer capacity")); return; }
             closedSources[key] = (e,producer);
-            if (!host) { clientFloor.Add(key); GuardGem(e); }
+            if (!host) { clientFloor.Add(key); GuardGem(e); HandOver(e,producer); }
             else if (e is ItemDrop equipment && producer != null) SetOrigin(key,equipment,producer);
         }
     }
 
+    // The host decides what falls here. A roll of the guest that he knows to be the host's as well must never appear: the host
+    // publishes his, and a second one can only hang on the guest. After the first snapshot of the room that holds for every roll
+    // whose origin the guest cannot name, too. Before that, what lies in the room can still turn out to be the host's own.
+    private bool MakesWay(string? producer) => !host && PublisherOmitsProducer && (producer != null || cutDone);
+    private bool cutDone;
+    // QA evidence: rolls that made way, and whether their producer was known.
+    internal Action<bool>? MadeWay;
+
     private void SetOrigin((IntPtr,int) key,ItemDrop equipment,string producer)
     {
         long origin = OriginKey(equipment);
+        if (LootEquipment.IsTreasure(equipment.item)) return; // any gem on the floor is shared, whatever threw it out
         sourcesByActor[key] = origin;
         FloorOrigins = FloorOrigins.SetItem(origin,producer);
         recoveredFloor = recoveredFloor?.SetItem(origin,producer);
@@ -456,32 +493,44 @@ internal sealed partial class NativeLoot
         try
         {
             if (!Enabled) { RememberClosed(e,producer); return; }
-            if (LiveLevel == null || e.destroyed || !e.initDone || LiveLevel.HashlinkPointer != e._level.HashlinkPointer) return;
+            if (LiveLevel == null || e.destroyed || !e.initDone || LiveLevel.HashlinkPointer != e._level.HashlinkPointer || KeepKill(e,producer)) return;
             var key = (e.HashlinkPointer, e.__uid);
-            if (personalDepth > 0 || producer == LocalOnly) { personal.Add(key); return; }
-            if (closedSources.Remove(key,out var remembered)) { producer ??= remembered.Producer; clientFloor.Remove(key); }
-            if (personal.Contains(key) || stagedActors.Contains(key) || occurrences.ContainsKey(key) || clientFloor.Contains(key) || PairNativeDrops.OwnsActor(e)) return;
             var kind = Kind(e);
+            if (kind == SliceKind.Treasure) { if (!IsPersonal(key) && OwnTreasure(e,ref producer)) return; }
+            else if (personalDepth > 0 || producer == LocalOnly || IsCursed(producer)) { personal.Add(key); return; }
+            if (closedSources.Remove(key,out var remembered)) { producer ??= remembered.Producer; clientFloor.Remove(key); }
+            bool rolled = producer != null;
+            if (IsPersonal(key) || stagedActors.Contains(key) || occurrences.ContainsKey(key) || clientFloor.Contains(key) || PairNativeDrops.OwnsActor(e)) return;
             if (!LootWire.Ported(kind, false, e is ItemDrop drop && Stock(drop))) return;
             // Hero.pickItem creates the removed equipment with isNew=false. Only a
             // known chest/death producer can make such an item a shared world roll.
-            if (producer == null && e is ItemDrop restored && Restoring != null)
+            if (producer == null && kind == SliceKind.Equipment && e is ItemDrop restored && Restoring != null)
             {
                 if (!Restoring.TryGetValue(OriginKey(restored),out producer))
                     Restoring.TryGetValue(~OriginKey(restored.__uid,restored.isNew),out producer);
+                // The guest's copy of a saved item gives way to the host's, once.
+                if (!host && producer != null) unvisited = unvisited.Remove(OriginKey(restored)).Remove(~OriginKey(restored.__uid,restored.isNew));
             }
-            if (e is ItemDrop { isNew: false } && producer == null) return;
+            if (kind == SliceKind.Equipment && e is ItemDrop { isNew: false } && producer == null) return;
+            if (rolled && AlreadyOpened(e,producer)) { e.destroy(); return; }
+            if (!host)
+            {
+                if (rolled && StillMine(e,producer)) return;
+                if (MakesWay(producer))
+                {
+                    // Candidate SPAWN contains no native producer identity. The
+                    // host publishes this roll; never guess a binding by position.
+                    HandOver(e,producer);
+                    // A saved item has its origin from the save.
+                    MadeWay?.Invoke(producer != null && producer != Nameless);
+                    e.destroy();
+                    return;
+                }
+            }
             var spec = Describe(e) with { Producer = producer };
             if (!spec.Valid) throw new InvalidDataException("native loot outside wire bounds");
             if (!host)
             {
-                if (PublisherOmitsProducer && producer != null)
-                {
-                    // Candidate SPAWN contains no native producer identity. The
-                    // host publishes this roll; never guess a binding by position.
-                    e.destroy();
-                    return;
-                }
                 if (unmatchedHost.Take(spec) is { } replica)
                 {
                     if (waitingPickup.Remove(key,out var hero) && replica is GenericCell {destroyed:false} cell)
@@ -505,6 +554,7 @@ internal sealed partial class NativeLoot
                 ids.Add(key, id);
                 occurrences.Add(key, PublishedId(id));
                 TransactionActors?.Add(occurrences[key],e);
+                if (rolled) ReportChest(e._level,producer);
                 while (tracked.Count < id) tracked.Add(default);
                 tracked[id-1] = (key,scanVersion);
             }
@@ -527,6 +577,7 @@ internal sealed partial class NativeLoot
                 return;
             }
             personal.Remove(key);
+            own.Remove(key);
             earlyMoney?.Remove(key);
             ForgetGem(key);
             guardedCells.Remove(key);
@@ -545,6 +596,7 @@ internal sealed partial class NativeLoot
                 TransactionActors?.Remove(occurrence);
                 if (replicas.Remove(occurrence)) consumed.Add(occurrence);
             }
+            ReportTaken(key,occurrence);
         }
         orig(e);
     }
@@ -570,6 +622,7 @@ internal sealed partial class NativeLoot
         ids.Remove(key);
         replicas.Remove(id);
         TransactionActors?.Remove(id);
+        ReportTaken(key,id);
         clientFloor.Remove(key);
         if (sourcesByActor.Remove(key,out long origin)) RemoveOrigin(origin);
         // A cancelled personal grant becomes native ejected equipment. The
@@ -611,7 +664,11 @@ internal sealed partial class NativeLoot
         if (!Enabled || actor.destroyed || actor._level.HashlinkPointer != LiveLevel?.HashlinkPointer ||
             occurrences.ContainsKey((actor.HashlinkPointer,actor.__uid)) || !stagedActors.Add((actor.HashlinkPointer,actor.__uid))) return false;
         stagedChildren.Add(key,(actor,actor.__uid,image));
-        if (actor is ItemDrop) personal.Remove((actor.HashlinkPointer,actor.__uid));
+        if (actor is ItemDrop)
+        {
+            personal.Remove((actor.HashlinkPointer,actor.__uid));
+            own.Remove((actor.HashlinkPointer,actor.__uid));
+        }
         if (actor is Gem) GuardGem(actor);
         return true;
     }
@@ -656,11 +713,10 @@ internal sealed partial class NativeLoot
         occurrences.Add(key,id);
         if (host)
         {
-            // Guest menu returns use the existing independent swap offer. These
-            // non-new drops need a saved origin to survive a cold host scan.
+            // Replaced weapons and declined menu items of both players come this way. These non-new
+            // drops need a saved origin to survive a later host scan (a room change, a Continue).
             // MQ is valid in v1 and distinct from every numeric mob/chest source.
-            if (!origin && actor is ItemDrop swap && offer.Parent.StartsWith("swap:",StringComparison.Ordinal))
-                SetOrigin(key,swap,"MQ");
+            if (actor is ItemDrop swap) SetOrigin(key,swap,"MQ");
             ids.Add(key,sequence);
             TransactionActors!.Add(id,actor);
             while (tracked.Count < sequence) tracked.Add(default);
@@ -681,9 +737,11 @@ internal sealed partial class NativeLoot
     {
         bool flag = s.Flag;
         double scale = s.Scale;
+        using var wall = new SecretCell(level,s);
         Entity actor = s.Kind switch
         {
-            SliceKind.Equipment => new ItemDrop(level,s.X,s.Y,LootEquipment.Unpack(s.Item,level.game),flag,Ref<bool>.Null),
+            SliceKind.Equipment or SliceKind.Treasure =>
+                new ItemDrop(level,s.X,s.Y,LootEquipment.Unpack(s.Item,level.game,s.Kind == SliceKind.Treasure),flag,Ref<bool>.Null),
             SliceKind.Gold => new GoldOre(level,s.X,s.Y,s.Value,Ref<bool>.From(ref flag)),
             SliceKind.Gem => new Gem(level,s.X,s.Y,s.Value,Ref<bool>.From(ref flag)),
             SliceKind.Cell => new GenericCell(level,s.X,s.Y,Ref<bool>.From(ref flag),Ref<double>.From(ref scale),s.Color) { value=s.Value },
@@ -693,6 +751,7 @@ internal sealed partial class NativeLoot
         {
             actor.init();
             if (!actor.initDone || actor.destroyed) throw new InvalidDataException("native spawn failed");
+            wall.Place(actor);
             return actor;
         }
         catch { if (!actor.destroyed) actor.destroy(); throw; }
@@ -731,6 +790,9 @@ internal sealed partial class NativeLoot
             replicas.Add(occurrence,new(actor,key));
             clientFloor.Add(key);
             GuardGem(actor,true);
+            if (cutDone && actor is Loot fallen)
+                try { Drop(fallen,s); }
+                catch (Exception ex) { log("drop motion failed: " + ex.GetType().Name); } // the reward itself is there
             if (picker != null && actor is GenericCell replacement) boundPickups.Enqueue((replacement,picker));
             if (local == null) unmatchedHost.Add(s, actor);
         }

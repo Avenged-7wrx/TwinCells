@@ -18,7 +18,7 @@ one player hosts a server, another connects — and both players can **play thro
 - ✅ Local TCP or Steam P2P multiplayer  
 - ✅ Host / Client architecture  
 - ✅ Automatic game start for connected clients  
-- ✅ Camera spectate — cycle between players with `,` / `.` keys or gamepad  
+- ✅ Camera spectate — the camera follows your partner while you are down  
 - ✅ Boss HP scaling and boss rune sync  
 - ✅ Client mob attack synchronization and interruption  
 - ✅ Ghost weapon, head, and cosmetic sync  

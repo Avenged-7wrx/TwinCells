@@ -276,24 +276,12 @@ public partial class ModEntry
         }
     }
 
-    private readonly struct DiveTargetableSnapshot
-    {
-        public readonly dc.Entity Entity;
-        public readonly bool WasTargetable;
-
-        public DiveTargetableSnapshot(dc.Entity entity, bool wasTargetable)
-        {
-            Entity = entity;
-            WasTargetable = wasTargetable;
-        }
-    }
-
     private static void WithSanitizedDiveTargets(Level level, Action action)
     {
         if (action == null)
             return;
 
-        var disabled = new List<DiveTargetableSnapshot>();
+        var disabled = new List<dc.Entity>();
         try
         {
             ArrayObj? entities = null;
@@ -309,9 +297,13 @@ public partial class ModEntry
 
                     try
                     {
-                        var wasTargetable = entity._targetable;
+                        // Every landing reaches here. Entity.destroy only queues disposal.
+                        // canBeHit (#920) already rejects these bodies, and dispose (#866)
+                        // needs the true bit to remove them from Team.members and asMobs.
+                        if (entity.destroyed || !entity._targetable)
+                            continue;
+                        disabled.Add(entity);
                         entity._targetable = false;
-                        disabled.Add(new DiveTargetableSnapshot(entity, wasTargetable));
                     }
                     catch
                     {
@@ -325,11 +317,13 @@ public partial class ModEntry
         {
             for (var i = disabled.Count - 1; i >= 0; i--)
             {
-                var snapshot = disabled[i];
+                var entity = disabled[i];
                 try
                 {
-                    if (!snapshot.Entity.destroyed)
-                        snapshot.Entity._targetable = snapshot.WasTargetable;
+                    // A secondary hit can queue destruction during the dive. Undo our raw
+                    // mask until disposal clears cd. The native setter would add a duplicate.
+                    if (!entity.destroyed || entity.cd != null)
+                        entity._targetable = true;
                 }
                 catch
                 {

@@ -107,7 +107,6 @@ M3-remote-intent-applier	M3	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.Mob
 M3-remote-intent-applier	M3	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ApplyIncomingMobHits(System.Collections.Generic.IReadOnlyList`1<NetNode/MobHit>,System.Int32,System.Int32,System.Boolean)	-	-	no patch	PLAN 9.1	the second overload; touched, no M1 patch
 M3-remote-intent-applier	M3	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryReplayIncomingSpecialHitReaction(dc.en.Mob,System.Double)	24-Combo	combo-part-a	absorbed	PLAN 9.1
 M3-remote-intent-applier	M3	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryApplyHostBossFinishingHit(dc.en.Mob,System.Int32)	24-Combo	combo-part-a	absorbed	PLAN 9.1
-M3-remote-intent-applier	M3	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ReadAttackIntentDamage(dc.tool.atk.AttackData)	24-Combo	combo-part-b	must still fire	PLAN 9.1; port review 24.6	correction: part 24's postfix here is Part B (absorbed in M6 since M1 B12a, docs/retirement.tsv), not Part A
 M3-remote-intent-applier	M3	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ResolveMobFromHitLocked(NetNode/MobHit)	-	-	must still fire	PLAN 9.1; M1-DESIGN 2.4	CSF 10 (lifecycle fence) and, by correction, CSF 15; the applier resolves mobs through the legacy method
 M3-remote-intent-applier	M3	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ShouldProcessClientVisualState(dc.en.Mob)	21-BossOutro	-	absorbed	PLAN 9.1
 M3-remote-intent-applier	M3	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryQueueClientMobAttack(dc.en.Mob,System.String,System.Boolean,System.Nullable`1<System.Int32>,System.Int32,System.Int32)	21-BossOutro	-	absorbed	PLAN 9.1
@@ -181,8 +180,7 @@ M6-handshake-admission	M6	NetNode::BuildWelcomeLine()	-	-	must still fire	PLAN 9
 M6-handshake-admission	M6	NetNode::BuildWelcomeLine()	19-SyncFixes	05-late-join-capability	absorbed	PLAN 9.1
 M6-handshake-admission	M6	NetNode::TryValidateHandshakeLine(System.String,System.String,System.Int32&,System.String&,System.String&)	-	-	must still fire	PLAN 9.1; M1-DESIGN 2.4	CSF 28 and 29 patch it too
 M6-handshake-admission	M6	NetNode::TryValidateHandshakeLine(System.String,System.String,System.Int32&,System.String&,System.String&)	19-SyncFixes	05-late-join-capability	absorbed	PLAN 9.1
-M6-handshake-admission	M6	NetNode::RejectIncompatiblePeer(System.String,System.String)	-	-	must still fire	PLAN 9.1; M1-DESIGN 2.4	parts 10 (COLOR), 24 (Part B) and CSF 28, 29
-M6-handshake-admission	M6	NetNode::RejectIncompatiblePeer(System.String,System.String)	24-Combo	combo-part-b	absorbed	PLAN 9 row 24	M1 B12a (B12-pre review): CCMB1 becomes a capability in M6, so Part B's WELCOME-epoch postfix goes with it [I] (docs/retirement.tsv combo-part-b)
+M6-handshake-admission	M6	NetNode::RejectIncompatiblePeer(System.String,System.String)	-	-	must still fire	PLAN 9.1; M1-DESIGN 2.4	parts 10 (COLOR) and CSF 28, 29
 M6-handshake-admission	M6	NetNode::TryGetOrRegisterSteamClient(Steamworks.CSteamID,NetNode/SteamClientConnection&)	10-Lobby	cap	absorbed	PLAN 9.1	part 10 CAP: admission
 M6-handshake-admission	M6	NetNode::CompleteHostHandshake(System.Int32)	10-Lobby	cap	absorbed	PLAN 9 row 10	CAP admission target not named in PLAN 9.1
 M6-handshake-admission	M6	DeadCellsMultiplayerMod.LobbySession::NotifyProtocolMismatch(System.String,System.Int32,System.String,System.Int32,NetRole)	10-Lobby	cap	absorbed	PLAN 9 row 10	CAP admission target not named in PLAN 9.1 (D-M1-15: fixed in M6)
@@ -209,7 +207,7 @@ M6-handshake-admission	M6	NetNode::TrySetSteamHostRichPresence(System.UInt64)	18
 M6-handshake-admission	M6	NetNode::Dispose()	18-SteamInvite	-	re-checked	PLAN 9.1	S9
 M6-handshake-admission	M6	DeadCellsMultiplayerMod.SteamP2PWorkerBridge::Dispose()	18-SteamInvite	-	re-checked	PLAN 9.1	S10
 M6-handshake-admission	M6	DeadCellsMultiplayerMod.SteamConnect::TryOpenInviteOverlay(System.UInt64,System.String&)	18-SteamInvite	-	re-checked	PLAN 9.1	S11
-M6-handshake-admission	M6	DeadCellsMultiplayerMod.SteamConnect/<>c__DisplayClass86_0::<TryOpenInviteOverlay>b__0()	18-SteamInvite	-	re-checked	PLAN 9.1	S12 (compiler ordinal of this legacy tree)
+M6-handshake-admission	M6	DeadCellsMultiplayerMod.SteamConnect/<>c__DisplayClass88_0::<TryOpenInviteOverlay>b__0()	18-SteamInvite	-	re-checked	PLAN 9.1	S12 (compiler ordinal of this legacy tree)
 M6-handshake-admission	M6	DeadCellsMultiplayerMod.LobbySession::OpenSteamHostInviteOverlay(dc.pr.TitleScreen)	18-SteamInvite	-	re-checked	PLAN 9.1	S13
 M6-handshake-admission	M6	DeadCellsMultiplayerMod.SteamP2PWorker::HandleCommand(DeadCellsMultiplayerMod.WorkerCommand,System.IO.StreamWriter,System.String,System.UInt64,System.UInt64,System.Boolean&)	18-SteamInvite	-	re-checked	PLAN 9.1	W3 (Steam worker process)
 M6-handshake-admission	M6	DeadCellsMultiplayerMod.SteamP2PWorker::WriteEvent(System.IO.StreamWriter,DeadCellsMultiplayerMod.WorkerEvent)	18-SteamInvite	-	re-checked	PLAN 9.1	W4 (Steam worker process)

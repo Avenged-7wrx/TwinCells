@@ -11,6 +11,7 @@ using dc.en.mob.boss;
 using dc.en.mob.boss.giant;
 using dc.tool.atk;
 using DeadCellsMultiplayerMod;
+using DeadCellsMultiplayerMod.Mobs.MobsSynchronization;
 using HarmonyLib;
 using HaxeProxy.Runtime;
 using Sync = DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization;
@@ -187,6 +188,7 @@ public static class StoryDeathAuthorityChecks
         return false;
     }
     public static dc.tool.Weapon? Weapon() => weapon;
+    public static Hero? NoOwner() => null;
     public static dc.pr.Game GetGame() => game;
     public static dc.tool.GameData? NoStoryGameData() => null;
     public static dc.hl.types.ArrayObj? NoStoryAwardList() => null;
@@ -199,7 +201,7 @@ public static class StoryDeathAuthorityChecks
     public static int GetHealth(dc.Entity actor) => Hp.GetValueOrDefault(actor,100);
     public static int GetMax() => 1000;
     public static int GetDir() => 1;
-    public static object DamageInput() => 40.0;
+    public static int DamageInput() => 40;
     public static void SetHealth(dc.Entity actor,int value) => Hp[actor]=value;
     public static dc.String GetTypeText(Mob self) { actorType=self.GetType().Name; return TypeString; }
     public static bool StringValue(ref string __result) { __result=actorType; return false; }
@@ -210,21 +212,30 @@ public static class StoryDeathAuthorityChecks
     public static bool Identity(ref int __1, ref bool __result){__1=51; __result=true; return false;}
     public static bool CurrentGen(ref int __0, ref bool __result){__0=1234; __result=true; return false;}
     public static bool Signature(Mob __0,ref string __result){__result=__0.GetType().Name; return false;}
-    public static bool Capture(IReadOnlyList<NetNode.MobEventUpdate> __0)
+    public static bool Capture(ref NetNode.MobEventUpdate __0, ref bool __result)
     {
-        hostEvent = __0.Single().Events.Single();
-        var codec = typeof(Sync).Assembly.GetType("DeadCellsMultiplayerMod.MobWireCodec", true)!;
-        var line = ((string)M(codec,"BuildMobEventsLine").Invoke(null, new object[]{__0})!).TrimEnd();
-        wireEvent = line.Substring(line.IndexOf('\u00a7') + 1);
+        // The strike number runs on over all cases.
+        static string Plain(string row) => System.Text.RegularExpressions.Regex.Replace(row, @"^hit2\|\d+\|", "hit2|");
+        hostEvent = Plain(rawEvent = __0.Events.Single());
+        var line = MobWireCodec.BuildMobEventsLine([__0]).TrimEnd();
+        wireEvent = Plain(line.Substring(line.IndexOf('\u00a7') + 1));
+        return !(__result = true);
+    }
+    static string rawEvent = "";
+    static string Strike(string source = "-") => "hit2|40|0|0|0|" + source + "|0|0|0|0|0|0";
+    // The terms of a strike have their own rows in Test-HitVerdict. Only the story source matters here.
+    static bool Terms(string? __2, ref StrikeTerms __result) { __result = new(40, 0, 0, 0, 0, __2); return false; }
+    public static _AttackUtils GetAttackApi() => NativeApi;
+    public static bool Prepare(dc.Entity __0, double __1, ref AttackData __result)
+    {
+        observedSource=hitSource=__0; observedDamage=__1; calls++;
+        __result=Blank<AttackData>();
         return false;
     }
-    public static _AttackUtils GetAttackApi() => NativeApi;
-    public static HlFunc<AttackData,dc.Entity,object,int?,dc.Entity> GetHit() => Record;
-    static AttackData Record(dc.Entity attacker,object amount,int? tier,dc.Entity defender)
+    public static HlAction<AttackData,dc.Entity> GetHit() => Record;
+    static void Record(AttackData nativeAttack,dc.Entity defender)
     {
-        observedSource=attacker; observedTarget=defender; observedDamage=Convert.ToDouble(amount); calls++;
-        hitSource=attacker;
-        var nativeAttack=Blank<AttackData>();
+        observedTarget=defender;
         if(defender is Collector col)
         {
             Hook_Collector.orig_tryToPreventDeath gate=(b,a,previous)=>{Hp[b]=(int)previous;return true;};
@@ -237,7 +248,6 @@ public static class StoryDeathAuthorityChecks
         }
         if (defender is dc.en.mob.boss.death.Death or DookuBeast)
             M(typeof(Sync), "RecordWeaponFinish").Invoke(null, new object[] {defender, nativeAttack, (Func<bool>)(() => accepted)});
-        return null!;
     }
     static void Check(bool expect,string label)
     {
@@ -255,6 +265,7 @@ public static class StoryDeathAuthorityChecks
         Field(typeof(AttackData),"get_source",nameof(Source));
         Field(typeof(AttackData),"get_sourceItem",nameof(Item));
         Field(typeof(AttackData),"get_sourceWeapon",nameof(Weapon));
+        Field(typeof(dc.tool.Weapon),"get_owner",nameof(NoOwner));
         Field(typeof(dc.pr.Level),"get_game",nameof(GetGame));
         // This replay observes the grant boundary and has no native save or credits array.
         Field(typeof(dc.pr.Game),"get_data",nameof(NoStoryGameData));
@@ -278,12 +289,12 @@ public static class StoryDeathAuthorityChecks
         Field(typeof(dc.Entity),"get_destroyed",nameof(NoFlag));
         Field(typeof(dc.Entity),"get_onDieDone",nameof(NoFlag));
         Field(typeof(dc.Entity),"get_dir",nameof(GetDir));
-        Field(typeof(AttackData),"get_baseDmg",nameof(DamageInput));
+        Field(typeof(AttackData),"get_finalDmg",nameof(DamageInput));
         Field(typeof(Mob),"get_elite",nameof(NoFlag));
         Field(typeof(Mob),"get_type",nameof(GetTypeText),OpCodes.Ldarg_0);
         Patch(typeof(HaxeProxyBase),"ToString",nameof(StringValue));
         Field(typeof(AttackUtils),"get_Class",nameof(GetAttackApi));
-        Field(typeof(_AttackUtils),"get_createFromHeroAndHit",nameof(GetHit));
+        Field(typeof(_AttackUtils),"get_hit",nameof(GetHit));
         Patch(sync,"IsSyncMob",nameof(Yes));
         Patch(sync,"IsDamageFromLocalPlayer",nameof(Local));
         Patch(sync,"TryGetMobSyncId",nameof(Identity));
@@ -299,7 +310,9 @@ public static class StoryDeathAuthorityChecks
         foreach (var name in new[]{"GetSyncX","GetSyncY","MarkClientBossPresentationLease"})
             Patch(sync,name,nameof(Ignore));
         Patch(sync.Assembly.GetType(sync.Namespace+".MobSyncTrace",true)!,"get_Enabled",nameof(Ignore));
-        Patch(typeof(NetNode),"SendMobEvents",nameof(Capture));
+        Patch(typeof(NetNode),"SendCombatRow",nameof(Capture));
+        Patch(typeof(GuestStrikes),"Terms",nameof(Terms));
+        Patch(typeof(HostStrikes),"Prepare",nameof(Prepare));
         var session=sync.Assembly.GetType("DeadCellsMultiplayerMod.LobbySession",true)!.GetProperty("NetRef",Any)!;
         var node=Blank<NetNode>();
         using var alive=new CancellationTokenSource();
@@ -371,8 +384,9 @@ public static class StoryDeathAuthorityChecks
         int feedbackHP=0;
         Hook_Mob.orig_onDamage feedback=(actor,data)=>feedbackHP=actor.life;
         M(sync,"Hook_Mob_onDamage").Invoke(Blank<Sync>(),new object[]{feedback,bridgeBoss,attack});
-        Check(feedbackHP==30 && Hp[bridgeBoss]==30 && hostEvent=="hit|0|40",
-            "Concierge feedback read 30 HP, sent hit|0|40, and retained HUD-facing 30 HP before any new host message");
+        node.FlushMobHits();
+        Check(feedbackHP==30 && Hp[bridgeBoss]==30 && hostEvent==Strike(),
+            "Concierge feedback read 30 HP, sent the 40 HP strike, and retained HUD-facing 30 HP before any new host message");
         var earlyBoss = Blank<Behemoth>();
         incomingTarget=earlyBoss;
         receive(new[]{(NetNode.MobHit)recent[7]!},0,1,false);
@@ -393,28 +407,28 @@ public static class StoryDeathAuthorityChecks
         {
             SetRole("Client"); localAttack=true; buff=flask; hitSource=attacker; Hp[target]=50;
             Lethal(target); M(sync,"Hook_Mob_onDamage").Invoke(Blank<Sync>(),new object[]{feedback,target,attack});
+            node.FlushMobHits();
             Check(hostEvent==expectedEvent && wireEvent==expectedEvent,target.GetType().Name+" encodes actual source "+wireEvent);
-            object?[] fields={hostEvent,51,0.0,0.0,2,target.GetType().Name,1234,null};
-            if(!(bool)M(typeof(NetNode),"TryParseMobHitEvent").Invoke(null,fields)!)throw new Exception("parse failed");
+            if(!NetNode.TryParseCombatEvents($"51,0,0,0,1234,{target.GetType().Name}\u00A7{rawEvent}",true,2,out var strikes,out _))throw new Exception("parse failed");
             incomingTarget=target; Hp[target]=50; calls=0; observedSource=observedTarget=null;
-            SetRole("Host"); receive(new[]{(NetNode.MobHit)fields[7]!},0,1,false);
+            SetRole("Host"); receive(strikes!,0,1,false);
             Check(calls==1 && ReferenceEquals(observedSource,expected) && ReferenceEquals(observedTarget,target) && observedDamage==40,
                 target.GetType().Name+" client 2 reaches its native hit once with "+expected.GetType().Name);
         }
-        Attack(collector, clientHero,false,peer,"hit|0|40");
+        Attack(collector, clientHero,false,peer,Strike());
         Check(lastHits==0,"Collector rejects a remote Hero without flask");
-        Attack(collector, clientHero,true,peer,"hit|0|40|F");
+        Attack(collector, clientHero,true,peer,Strike("F"));
         Check(lastHits==1,"client-only flask invokes native onLastHit exactly once");
         turretsPresent=true;
-        Attack(king,turret,false,turret,"hit|0|40|T731");
+        Attack(king,turret,false,turret,Strike("T731"));
         Check(rewards==1,"Throne native closure receives the matching peer turret");
         turretsPresent=false;
-        Attack(king,turret,false,peer,"hit|0|40|T731");
+        Attack(king,turret,false,peer,Strike("T731"));
         Check(rewards==1,"missing presentation turret waits for host native completion");
         M(sync,"CompleteHostStoryReward").Invoke(null,new object?[]{51,Level});
         M(sync,"CompleteHostStoryReward").Invoke(null,new object?[]{51,Level});
         Check(rewards==2,"absent presentation turret retains the accepted native reward once");
-        Attack(king,clientHero,false,peer,"hit|0|40");
+        Attack(king,clientHero,false,peer,Strike());
         Check(rewards==2,"ordinary Hero finish grants no turret reward");
         var finish = M(sync, "StoryFinisher").CreateDelegate<Func<int,int,char>>();
         var complete = M(sync, "CompleteHostStoryReward").CreateDelegate<Action<int,dc.pr.Level>>();
@@ -437,7 +451,7 @@ public static class StoryDeathAuthorityChecks
             Check(granted.Skip(count).SequenceEqual(new[]{kind}),
                 boss.GetType().Name+" replica receives "+kind+" once across duplicated and resent terminal notices");
         }
-        Attack(king,turret,false,peer,"hit|0|40|T731");
+        Attack(king,turret,false,peer,Strike("T731"));
         Check(finish(51,1234)=='T' && finish(51,1235)=='\0',"Throne reward bound to its generation");
         complete(51,Level);
         Receipt(king,71,'T');
@@ -445,7 +459,7 @@ public static class StoryDeathAuthorityChecks
         foreach(var cat in new[]{"CatAttack","SpawnCat"})
         {
             itemKind=cat;
-            Attack(death,clientHero,false,peer,"hit|0|40|C");
+            Attack(death,clientHero,false,peer,Strike("C"));
             int count=granted.Count;
             complete(51,Level); complete(51,Level);
             Check(finish(51,1234)=='C' && granted.Skip(count).SequenceEqual(new[]{'C'}),
@@ -455,17 +469,17 @@ public static class StoryDeathAuthorityChecks
         foreach (var mode in new[]{"training","rush"})
         {
             training=mode=="training"; rush=mode=="rush";
-            Attack(death,clientHero,false,peer,"hit|0|40|C");
+            Attack(death,clientHero,false,peer,Strike("C"));
             Check(finish(51,1234)=='\0',"Death excludes "+mode+" from the cat feat");
         }
         training=rush=false; itemKind="Other";
-        Attack(death,clientHero,false,peer,"hit|0|40");
+        Attack(death,clientHero,false,peer,Strike());
         Check(finish(51,1234)=='\0',"unrelated weapon earns no cat feat");
         var beast=Blank<DookuBeast>(); weapon=Blank<dc.tool.weap.VampireKiller>(); accepted=false;
-        Attack(beast,clientHero,false,peer,"hit|0|40|V");
+        Attack(beast,clientHero,false,peer,Strike("V"));
         Check(finish(51,1234)=='\0',"rejected Vampire Killer hit records no reward");
         accepted=true;
-        Attack(beast,clientHero,false,peer,"hit|0|40|V");
+        Attack(beast,clientHero,false,peer,Strike("V"));
         int old=granted.Count; complete(51,Level); complete(51,Level);
         Check(finish(51,1234)=='V' && granted.Skip(old).SequenceEqual(new[]{'V'}),"accepted Vampire Killer earns one host feat");
         Receipt(beast,73,'V');

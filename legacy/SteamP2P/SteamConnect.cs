@@ -91,7 +91,7 @@ namespace DeadCellsMultiplayerMod
 
         internal sealed class HostLobbyResult
         {
-            public bool Success { get; init; }
+            public bool Success { get; set; } // false again when Steam has closed the lobby
             public ulong LobbyId { get; init; }
             public string HostIp { get; init; } = string.Empty;
             public int HostPort { get; init; }
@@ -1040,6 +1040,119 @@ namespace DeadCellsMultiplayerMod
             return response;
         }
 
+        // Only the two synchronous entries into the pinned lobby setup method see this scope.
+        // The worker process and direct callers keep their own callback pump.
+        [ThreadStatic] private static MenuLobby? s_menuLobby;
+
+        internal sealed class MenuLobby
+        {
+            private CallResult<LobbyCreated_t>? _call;
+            private long _start;
+            private LobbyCreated_t _created;
+            private bool _failed, _completed, _abandoned;
+
+            internal bool Waiting => !_completed && Stopwatch.GetElapsedTime(_start).TotalMilliseconds < SteamCallTimeoutMs;
+
+            internal bool Begin(int port, string ip, SteamLobbyVisibility visibility, out string error)
+            {
+                error = "SteamAPI is unavailable in the game process";
+                if (!ModEntry.EnsureSteamApiForNetworking("in-process P2P host fallback")) return false;
+                // Go through the same AppID guard on both entries. The first entry only
+                // requests a private lobby. Only a current menu poll may configure it.
+                try
+                {
+                    s_menuLobby = this;
+                    var result = ModEntry.RunSteamNetworkingSerialized(() =>
+                    {
+                        TryCreateLobbyForP2PHost(port, ip, visibility, out var pending);
+                        return pending;
+                    });
+                    error = result.Error;
+                    return _call != null;
+                }
+                catch (Exception ex) { error = ex.Message; return false; }
+                finally { s_menuLobby = null; }
+            }
+
+            internal bool Finish(int port, string ip, SteamLobbyVisibility visibility,
+                out ISteamP2PBridge? bridge, out string error)
+            {
+                bridge = null;
+                if (!_completed) { error = "Steam callback timeout"; return false; }
+                try
+                {
+                    s_menuLobby = this;
+                    return SteamP2PInProcessBridge.TryStartHost(port, ip, visibility, out bridge, out error);
+                }
+                finally { s_menuLobby = null; }
+            }
+
+            // A live host keeps its bridge and gets a new lobby on it.
+            internal bool Configure(int port, string ip, SteamLobbyVisibility visibility, out HostLobbyResult result, out string error)
+            {
+                var made = new HostLobbyResult { Error = "Steam callback timeout" };
+                try
+                {
+                    s_menuLobby = _completed ? this : null;
+                    bool ok = _completed && ModEntry.RunSteamNetworkingSerialized(() =>
+                        TryCreateLobbyForP2PHost(port, ip, visibility, out made));
+                    return ok && made.Success;
+                }
+                catch (Exception ex)
+                {
+                    made = new HostLobbyResult { Error = ex.Message };
+                    return false;
+                }
+                finally
+                {
+                    s_menuLobby = null;
+                    result = made;
+                    error = made.Error;
+                }
+            }
+
+            internal bool TryTake(out LobbyCreated_t created, out bool failed)
+            {
+                created = _created;
+                failed = _failed;
+                if (_completed)
+                {
+                    // The pinned setup finalizer and bridge constructor own failure cleanup from here.
+                    if (!failed) _created = default;
+                    return true;
+                }
+
+                _start = Stopwatch.GetTimestamp();
+                var handle = SteamMatchmaking.CreateLobby(ELobbyType.k_ELobbyTypePrivate, NetNode.MaxClientSlots + 1);
+                if (handle == SteamAPICall_t.Invalid) return false;
+                _call = CallResult<LobbyCreated_t>.Create(OnCreated);
+                _call.Set(handle);
+                return false;
+            }
+
+            private void OnCreated(LobbyCreated_t created, bool failed)
+            {
+                _created = created;
+                _failed = failed;
+                _completed = true;
+                _call?.Dispose();
+                _call = null;
+                if (_abandoned) Abandon();
+            }
+
+            internal void Abandon()
+            {
+                // Steam cannot cancel CreateLobby. Keep the registered result alive for a
+                // late ID even after timeout, without retaining a screen or game session.
+                _abandoned = true;
+                if (_completed && _created.m_eResult == EResult.k_EResultOK)
+                {
+                    LeaveLobby(_created.m_ulSteamIDLobby);
+                    _created = default;
+                }
+            }
+        }
+
         /// <summary>
         /// Creates a Steam lobby for P2P host. Used by the P2P worker when it runs as host.
         /// The caller must keep SteamAPI.RunCallbacks() running to keep the lobby visible.
@@ -1055,12 +1168,15 @@ namespace DeadCellsMultiplayerMod
             var ip = string.IsNullOrWhiteSpace(hostIp) ? "127.0.0.1" : hostIp.Trim();
             var lobbyType = ToSteamLobbyType(visibility);
 
-            var createCall = SteamMatchmaking.CreateLobby(lobbyType, NetNode.MaxClientSlots + 1);
-            if (!TryWaitForCallResult(
-                    createCall,
-                    out LobbyCreated_t created,
-                    out var ioFailure,
-                    out var waitError))
+            LobbyCreated_t created;
+            bool ioFailure;
+            if (s_menuLobby != null)
+            {
+                if (!s_menuLobby.TryTake(out created, out ioFailure)) return false;
+            }
+            else if (!TryWaitForCallResult(
+                    SteamMatchmaking.CreateLobby(lobbyType, NetNode.MaxClientSlots + 1),
+                    out created, out ioFailure, out var waitError))
             {
                 result = new HostLobbyResult { Success = false, Error = waitError };
                 return false;

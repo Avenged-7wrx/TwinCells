@@ -14,6 +14,7 @@ using DeadCellsMultiplayerMod.MultiplayerModUI.Connection.LightingInitializer;
 using ModCore.Modules;
 using DeadCellsMultiplayerMod.Tools;
 using DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI;
+using TwinCells.UI;
 
 namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
 {
@@ -75,7 +76,16 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             /// <summary>Rendered as an editable input field (bordered box), not a button plate.</summary>
             public bool FieldStyle;
             public Action? OnClick;
+            /// <summary>What Cancel does. ByLabel: the last "Back" or "Disconnect" of the page.</summary>
+            public MenuBack Back;
+            /// <summary>The lobby layer shows Help as it is, not its own text for a button of this kind.</summary>
+            public bool OwnHelp;
+            /// <summary>What the button stands for when its label is not unique or can change: two friends can have one name.</summary>
+            public string? Key;
         }
+
+        /// <summary>Leave ends the session for both players, so Cancel must be held.</summary>
+        internal enum MenuBack { ByLabel, Back, Leave }
 
         internal sealed class PendingInfo
         {
@@ -131,8 +141,8 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
         private int _lobbyCodeProbeCountdown;
         private Graphics? _hoverBorder;
         private static readonly int HoverBorderColor = 0x59D5FF;
-        /// <summary>Same callback as the screen's Back/Disconnect button; fired on Escape.</summary>
-        private Action? _menuEscapeAction;
+        /// <summary>The same buttons for the gamepad and the keyboard.</summary>
+        private readonly List<MenuItem> _menuItems = new();
 
         private static ConnectionUI? Instance;
         private HSprite? spriteui;
@@ -289,6 +299,8 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             });
         }
 
+        internal static void AddPending(PendingButton button) => PendingButtons.Add(button);
+
         /// <summary>Adds an informational line to the pending screen.</summary>
         public static void AddPendingInfo(string text, int color) => AddPendingInfo(text, color, pairHead: false);
 
@@ -338,6 +350,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             instance._menuVisible = false;
             instance._keepLobbyVisible = false;
             instance._hubLayout = false;
+            CoopMenuInput.Focus.Hide(instance);
             if (instance._menuRoot != null)
             {
                 try { instance._menuRoot.visible = false; } catch { }
@@ -385,18 +398,8 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             this._menuLabelRoot = new dc.h2d.Object(this._menuRoot);
             this._menuHitRoot = new dc.h2d.Object(this._menuRoot);
             this._menuHitRects.Clear();
+            this._menuItems.Clear();
             ClearHoverBorder();
-            this._menuEscapeAction = null;
-            // Lobby-created screens (host status / client waiting): Escape must not fire Back/Disconnect.
-            if (!this._keepLobbyVisible)
-            {
-                for (int i = 0; i < PendingButtons.Count; i++)
-                {
-                    var pending = PendingButtons[i];
-                    if (pending.Enabled && pending.OnClick != null && IsEscapeNavButton(pending))
-                        this._menuEscapeAction = pending.OnClick;
-                }
-            }
 
             double padX = 28.0 * uiScale;
             // Hub uses a centered cluster; other menus keep a left content column on the full-screen panel.
@@ -452,10 +455,13 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                 cursorY = 28.0 * uiScale;
             }
 
+            double infoScale = 0.42 * menuText;
+            var infoLines = MenuInfoLines(listW, infoScale);
+
             // Soft content card behind the button stack so the full-screen panel feels less empty.
             {
                 double cardPad = 18.0 * uiScale;
-                double contentH = EstimateMenuStackHeight(hubLayout, actions, backs, uiScale, rowGap);
+                double contentH = EstimateMenuStackHeight(hubLayout, infoLines.Count, actions, backs, uiScale, rowGap);
                 double cardX = (hubLayout ? clusterX : padX) - cardPad;
                 double cardY = cursorY - cardPad;
                 double cardW = (hubLayout ? clusterW : listW) + cardPad * 2.0;
@@ -473,14 +479,13 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                     accentColor: AccentColor);
             }
 
-            foreach (var info in PendingInfos)
+            foreach (var info in infoLines)
             {
                 var line = Assets.Class.makeText(
                     info.Text.AsHaxeString(),
                     Tools.MultiColor.ColorFromHex("#e0e0e0"),
                     false,
                     this._menuLabelRoot ?? this._menuRoot);
-                double infoScale = 0.42 * menuText;
                 line.customScale = infoScale;
                 line.onResize();
                 line.textColor = info.Color;
@@ -546,7 +551,50 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
 
             this._menuVisible = true;
             this._menuRoot.set_visible(true);
+            ShowMenuItems();
         }
+
+        /// <summary>
+        /// Gives the page to the gamepad and the keyboard. The lobby layer shows its own rectangles for the same buttons on
+        /// top (rank 1).
+        /// </summary>
+        private void ShowMenuItems()
+        {
+            var back = PendingButtons.FindLast(b => b.Enabled && b.OnClick != null &&
+                (b.Back != MenuBack.ByLabel || IsEscapeNavButton(b)));
+            // The exit of a lobby ends the session (host or client). Everywhere else Back only opens the page before.
+            CoopMenuInput.Focus.SetBack(back == null ? null : new MenuItem { Site = MenuItem.SiteOf(back.OnClick), Key = back.Label },
+                back != null && (back.Back == MenuBack.Leave || back.Back == MenuBack.ByLabel && this._keepLobbyVisible));
+
+            var items = new List<MenuItem>(this._menuItems);
+            if (this._keepLobbyVisible && this._lobbyPanelRoot != null && this._lobbyPanelHeight > 1.0)
+            {
+                double w = GetLobbyPanelWidth(UiScale.GetResolutionScale());
+                items.Add(NewMenuItem("code", string.Empty, this._lobbyPanelRoot.x, this._lobbyPanelRoot.y, w,
+                    this._lobbyPanelHeight, CopyLobbyCode, field: false));
+            }
+            CoopMenuInput.Focus.Show(this, 0, items);
+        }
+
+        private MenuItem NewMenuItem(string site, string key, double x, double y, double w, double h, Action press, bool field) => new()
+        {
+            Site = site,
+            Key = key,
+            X = x,
+            Y = y,
+            W = w,
+            H = h,
+            Press = press,
+            Mark = on =>
+            {
+                if (!on) ClearHoverBorder();
+                else if (field) SetFieldHoverBorder(x, y, w, h);
+                else SetHoverBorder(x, y, w, h);
+            }
+        };
+
+        internal static bool MenuOpen =>
+            TryGetLiveInstance() is { } instance && instance.root.visible && (instance._promptOpen || instance._menuVisible);
 
         private static bool IsBackButton(PendingButton btn)
         {
@@ -566,7 +614,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             return false;
         }
 
-        /// <summary>Buttons Escape should trigger (Back, or Disconnect on the client lobby screen).</summary>
+        /// <summary>Buttons Cancel should trigger (Back, or Disconnect on the client lobby screen).</summary>
         private static bool IsEscapeNavButton(PendingButton btn)
         {
             if (IsBackButton(btn))
@@ -588,6 +636,37 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             return false;
         }
 
+        /// <summary>The texts of a page, broken where they would leave its box. The lobby pages are drawn by the lobby layer.</summary>
+        private List<(string Text, int Color)> MenuInfoLines(double width, double scale)
+        {
+            var lines = new List<(string, int)>(PendingInfos.Count);
+            dc.ui.Text? probe = null;
+            foreach (var info in PendingInfos)
+            {
+                if (this._hubLayout || this._keepLobbyVisible || LobbyUiNative.TextWidth == null)
+                {
+                    lines.Add((info.Text, info.Color));
+                    continue;
+                }
+                if (probe == null)
+                {
+                    probe = Assets.Class.makeText(string.Empty.AsHaxeString(), Tools.MultiColor.ColorFromHex("#e0e0e0"), false,
+                        this._menuLabelRoot ?? this._menuRoot);
+                    probe.customScale = scale;
+                    probe.onResize();
+                }
+                double Measure(string part)
+                {
+                    probe.set_text(part.AsHaxeString());
+                    return LobbyUiNative.TextWidth(probe) * probe.scaleX;
+                }
+                foreach (var part in LobbyUiRules.Wrap(info.Text, Measure, width))
+                    lines.Add((part, info.Color));
+            }
+            probe?.remove();
+            return lines;
+        }
+
         private static double GetButtonHeight(PendingButton btn, bool showHelp, double uiScale, bool styled)
         {
             // Textblocks need a taller well once the value glyphs are larger.
@@ -601,15 +680,16 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
         /// <summary>Pre-measures the button/info stack so the content card can hug it.</summary>
         private static double EstimateMenuStackHeight(
             bool hubLayout,
+            int infoLines,
             List<PendingButton> actions,
             List<PendingButton> backs,
             double uiScale,
             double rowGap)
         {
             double h = 0.0;
-            if (PendingInfos.Count > 0)
+            if (infoLines > 0)
             {
-                h += PendingInfos.Count * 26.0 * uiScale;
+                h += infoLines * 26.0 * uiScale;
                 h += 10.0 * uiScale;
             }
 
@@ -820,38 +900,54 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                 caption = raw.Substring(0, idx).Trim();
                 value = raw.Substring(idx + 1).Trim();
                 if (string.IsNullOrEmpty(value))
-                    value = "—";
+                    value = "-";
                 return;
             }
 
             caption = !string.IsNullOrWhiteSpace(btn.Help) ? btn.Help.Trim() : "Value";
-            value = string.IsNullOrWhiteSpace(raw) ? "—" : raw.Trim();
+            value = string.IsNullOrWhiteSpace(raw) ? "-" : raw.Trim();
         }
 
         private void AttachMenuHit(PendingButton btn, double x, double y, double w, double h, bool fieldHover)
         {
-            if (!btn.Enabled || btn.OnClick == null || this._menuRoot == null)
+            if (btn.OnClick == null || this._menuRoot == null)
+                return;
+
+            var cb = btn.OnClick;
+            var item = NewMenuItem(MenuItem.SiteOf(cb), btn.Key ?? btn.Label, x, y, w, h, () =>
+            {
+                try { cb(); }
+                catch (Exception ex) { Log.Debug("[ConnectionUI] Button callback failed: {Message}", ex.Message); }
+            }, fieldHover);
+            item.Enabled = btn.Enabled;
+            item.First = LobbyUiRules.IsReady(btn.Label);
+            this._menuItems.Add(item);
+            if (!btn.Enabled)
                 return;
 
             var hitParent = this._menuHitRoot ?? this._menuRoot;
             var hit = new dc.h2d.Interactive(w, h, hitParent, null);
             hit.x = x;
             hit.y = y;
-            var cb = btn.OnClick;
             double hx = x, hy = y, hw = w, hh = h;
             hit.onOver = new HlAction<Event>(_ =>
             {
+                if (!CoopMenuInput.Pointer(item))
+                    return;
                 if (fieldHover)
                     SetFieldHoverBorder(hx, hy, hw, hh);
                 else
                     SetHoverBorder(hx, hy, hw, hh);
             });
-            hit.onOut = new HlAction<Event>(_ => ClearHoverBorder());
+            hit.onOut = new HlAction<Event>(_ =>
+            {
+                if (!CoopMenuInput.Focus.Shown)
+                    ClearHoverBorder();
+            });
             hit.onClick = new HlAction<Event>(_ =>
             {
                 ClearHoverBorder();
-                try { cb(); }
-                catch (Exception ex) { Log.Debug("[ConnectionUI] Button callback failed: {Message}", ex.Message); }
+                item.Press();
             });
             this._menuHitRects.Add((x, y, w, h, cb));
         }
@@ -908,7 +1004,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             this._menuVisible = false;
             this._hubLayout = false;
             this._mode = UiMode.Lobby;
-            this._menuEscapeAction = null;
+            CoopMenuInput.Focus.Hide(this);
             ClearHoverBorder();
             CloseTextPrompt(apply: false);
             this.inter?.remove();
@@ -1247,15 +1343,37 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
         private const int SideContentWidth = 560;
         private const double NavButtonClusterWidth = 780.0;
         private const double MenuTextScaleBoost = 1.15;
+
+        // ConnectionUI.root -> TitleScreen.root -> Main.root. Main.onResize (#5655) already
+        // translates this last layer, including its Interactives. Keep all child coordinates local.
+        // The parameterless scale reader uses the current menu. During attachment either parent can be absent.
+        internal static (int Width, int Height) MenuSize(dc.h2d.Object? menuRoot = null)
+        {
+            var win = dc.hxd.Window.Class.getInstance();
+            if (win == null)
+                return (0, 0);
+
+            int width = win.get_width(), height = win.get_height();
+            var layer = (menuRoot ?? Instance?.root)?.parent?.parent;
+            if (layer != null)
+            {
+                double dx = 2 * layer.x, dy = 2 * layer.y;
+                // A resize can briefly leave the old offsets on a smaller window.
+                if (dx > 0 && dx < width) width -= (int)dx;
+                if (dy > 0 && dy < height) height -= (int)dy;
+            }
+            return (width, height);
+        }
+
         public override void onResize()
         {
             base.onResize();
             if (this.rootFlow == null || base.root == null)
                 return;
 
-            var win = dc.hxd.Window.Class.getInstance();
-            double screenWidth = win.get_width();
-            double screenHeight = win.get_height();
+            var (screenWidth, screenHeight) = MenuSize(this.root);
+            if (screenWidth <= 0 || screenHeight <= 0)
+                return;
 
             ClearLobbyCodeUi();
             this.inter?.remove();
@@ -1266,7 +1384,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                 try { this.rootFlow.visible = false; } catch { }
             }
 
-            // Panel is always absolute full screen — never a short/cropped box.
+            // The panel, code card, heroes and prompt share this layer's visible bounds.
             BuildFullScreenPanel(screenWidth, screenHeight);
             this._lastLayoutUiScale = UiScale.GetResolutionScale();
             this._lastLayoutTextBoost = GetWindowedTextBoost();
@@ -1364,12 +1482,12 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                 this._layoutMetricProbeCountdown = LayoutMetricProbeIntervalFrames;
                 try
                 {
-                    var win = dc.hxd.Window.Class.getInstance();
+                    var (width, height) = MenuSize(this.root);
                     var liveUiScale = UiScale.GetResolutionScale();
                     var liveTextBoost = GetWindowedTextBoost();
-                    if (win != null &&
-                        (win.get_width() != this._layoutW ||
-                         win.get_height() != this._layoutH ||
+                    if (width > 0 && height > 0 &&
+                        (width != this._layoutW ||
+                         height != this._layoutH ||
                          double.IsNaN(this._lastLayoutUiScale) ||
                          System.Math.Abs(liveUiScale - this._lastLayoutUiScale) > 0.001 ||
                          System.Math.Abs(liveTextBoost - this._lastLayoutTextBoost) > 0.001))
@@ -1382,9 +1500,8 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                 }
             }
 
-            bool promptWasOpen = this._promptOpen;
             TickTextPrompt();
-            TickMenuEscape(promptWasOpen);
+            TickMenuInput();
 
             // Lobby head particle emitters advance on a fixed 60fps step (game baseFps).
             try { LobbyHeadFx.TickAll(1.0 / 60.0); } catch { }
@@ -1425,6 +1542,8 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
 
             try
             {
+                CoopMenuInput.Release();
+                CoopMenuInput.Focus.Hide(this);
                 clean();
             }
             catch
@@ -1434,7 +1553,12 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             {
                 _lifecycle.MarkDisposed();
                 if (ReferenceEquals(Instance, this))
+                {
                     Instance = null;
+                    // Their callbacks hold the closed title, which would then look open for the whole run.
+                    PendingButtons.Clear();
+                    PendingInfos.Clear();
+                }
                 base.onDispose();
             }
         }
@@ -1448,30 +1572,19 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                 PushLobbyBeheadedLighting();
         }
 
-        /// <summary>Escape = same as Back/Disconnect, unless the text prompt consumed Escape this frame.</summary>
-        private void TickMenuEscape(bool promptWasOpen)
+        /// <summary>Gamepad and keyboard. The keyboard belongs to the text prompt while it is open.</summary>
+        private void TickMenuInput()
         {
-            if (promptWasOpen || this._promptOpen)
-                return;
-            // Host/client lobby (session already created): never treat Escape as Back/Disconnect.
-            if (this._keepLobbyVisible)
-                return;
-            if (!this._menuVisible || this._menuEscapeAction == null)
-                return;
-            if (!set_visible)
-                return;
-
-            try
+            if (!MenuOpen)
             {
-                if (!Key.Class.isPressed(27))
-                    return;
-                var cb = this._menuEscapeAction;
-                try { cb(); }
-                catch (Exception ex) { Log.Debug("[ConnectionUI] Escape back failed: {Message}", ex.Message); }
+                CoopMenuInput.Release();
+                return;
             }
-            catch
-            {
-            }
+            var input = CoopMenuInput.Read(padOnly: this._promptOpen);
+            if (this._promptOpen)
+                TickPadPrompt(input);
+            else
+                CoopMenuInput.Tick(input);
         }
 
         private void OnClick(Event e)
@@ -1510,8 +1623,13 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             if (relX < cardX || relX > cardX + cardW || relY < cardY || relY > cardY + cardH)
                 return;
 
+            CopyLobbyCode();
+        }
+
+        private static void CopyLobbyCode()
+        {
             if (LobbySession.TryCopySteamLobbyCodeFromUi())
-                MultiplayerUI.PushSystemMessage("Lobby id copied to clipboard");
+                MultiplayerUI.PushSystemMessage(LobbyText.Get("codeCopied"));
         }
 
         public static void Initialize(ModEntry entry)

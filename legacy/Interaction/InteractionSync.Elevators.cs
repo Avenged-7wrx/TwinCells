@@ -1,6 +1,8 @@
 using dc;
 using dc.en;
 using dc.en.inter;
+using dc.en.inter.door;
+using dc.en.inter.elevator;
 using dc.hl.types;
 using dc.pr;
 using dc.tool.atk;
@@ -17,6 +19,133 @@ public partial class InteractionSync
 {
     private const int ElevatorInterSendMinIntervalMs = 100;
 
+    // The bank lift has several floors and a button can raise the top of the castle lift, so neither fits the CSFEL1 tuple.
+    // Each player runs an own copy of them. INTERELEV is sent once per ride and names its end: the column, and the height of the
+    // platform there. The partner's copy then makes the same ride natively, with whoever stands on it.
+    private readonly Dictionary<Elevator, double> _liftEnds = new(ReferenceEqualityComparer.Instance);
+
+    // Guest: its rides that the host has not answered yet, oldest first. The castle lift takes a new press in the shaft, so there can
+    // be several within one round trip.
+    private readonly List<(Elevator Lift, double End, long At)> _openLiftEnds = new();
+    private const int LiftAnswerMs = 1500;
+
+    private static bool RidesByEnd(Elevator? elevator) => elevator is MultiFloorElevator or PurpleElevator;
+
+    // The first step of a ride. The lift takes a new end from a player on it, a door, a button or the bank teleporter.
+    private void SendLiftEnd(Elevator lift, NetNode net)
+    {
+        var end = lift.ty;
+        if (_liftEnds.TryGetValue(lift, out var known) && known == end)
+            return;
+        var room = net.AddressInteraction(lift._level);
+        if (room.Wire == null)
+            return;
+        _liftEnds[lift] = end;
+        if (!net.IsHost)
+            _openLiftEnds.Add((lift, end, System.Environment.TickCount64));
+        net.SendInterElevator(net.id, (lift.cx + lift.xr) * TileSizePx, end, ++_nextElevatorSequence, room);
+    }
+
+    // An answer to a ride that this player has replaced since. It would turn the platform under him, and his newer ride gets an answer
+    // as well, also when its first step has not sent it yet. The host does not answer from another room, so an old ride counts for a
+    // short time only.
+    private bool AnswersReplacedRide(Elevator lift, double end)
+    {
+        var open = _openLiftEnds;
+        while (open.Count > 0 && System.Environment.TickCount64 - open[0].At > LiftAnswerMs)
+            open.RemoveAt(0);
+        var answered = 0;
+        while (answered < open.Count && !(ReferenceEquals(open[answered].Lift, lift) && open[answered].End == end))
+            answered++;
+        if (answered == open.Count)
+            return false;
+        var newer = _liftEnds.TryGetValue(lift, out var sent) && sent != lift.ty;
+        for (var i = open.Count - 1; i >= 0; i--)
+        {
+            if (!ReferenceEquals(open[i].Lift, lift))
+                continue;
+            if (i > answered)
+                newer = true;
+            else
+                open.RemoveAt(i);
+        }
+        return newer;
+    }
+
+    private bool TryApplyLiftEnd(Level level, in InterElevatorEvent ev, NetNode? net)
+    {
+        var elevators = GetInteractionCandidates<Elevator>(level);
+        for (var i = 0; i < (elevators?.Count ?? 0); i++)
+        {
+            var lift = elevators![i];
+            if (!RidesByEnd(lift) || System.Math.Abs((lift.cx + lift.xr) * TileSizePx - ev.X) >= 1)
+                continue;
+            if (_elevatorLastAppliedSequence.TryGetValue((lift, ev.UserId), out var last) && ev.Sequence <= last)
+                return true;
+            if (AnswersReplacedRide(lift, ev.Y))
+            {
+                _elevatorLastAppliedSequence[(lift, ev.UserId)] = ev.Sequence;
+                return true;
+            }
+            if (lift.ty != ev.Y && !StartLift(level, lift, ev.Y))
+                continue;
+            _elevatorLastAppliedSequence[(lift, ev.UserId)] = ev.Sequence;
+            _liftEnds[lift] = lift.ty;
+            // Both players can start at once. The host has the last word, so both lifts end on the same floor.
+            if (net is { IsHost: true })
+                net.SendInterElevator(net.id, ev.X, lift.ty, ++_nextElevatorSequence, net.AddressInteraction(level));
+            return true;
+        }
+        return false;
+    }
+
+    private static bool StartLift(Level level, Elevator lift, double end)
+    {
+        var row = (int)(end / TileSizePx) - 1;
+        if ((row + 1) * TileSizePx != end)
+            return false;
+        if (lift is MultiFloorElevator bank)
+        {
+            // The door's own call. It takes any rider along, closes the door the lift leaves and opens this one on arrival.
+            for (var i = 0; i < (bank.elevatorDoors?.length ?? 0); i++)
+                if (bank.elevatorDoors!.getDyn(i) is ElevatorDoor door && door.cy == row)
+                {
+                    bank.onDistantTrigger(door, ModEntry.me);
+                    return true;
+                }
+            return false;
+        }
+        if (row > lift.yBottom || row < lift.yTop && !HasLiftButton(level, row))
+            return false;
+        // What PurpleElevatorButton.onActivate does. PurpleElevator.onActivate would ask this player's own story first.
+        if (row < lift.yTop)
+            lift.setYTop(row);
+        lift.ty = end;
+        lift.moveDir = (lift.cy + lift.yr) * TileSizePx < end ? 1 : -1;
+        try { PlayLiftStart(level, lift); } catch { /* a silent ride is still a ride */ }
+        return true;
+    }
+
+    // The start sound, and the chains while the lift moves.
+    private static void PlayLiftStart(Level level, Elevator lift)
+    {
+        var audio = level.lAudio;
+        audio.playEventAt(lift.sfxElevatorStart, (lift.cx + lift.xr) * TileSizePx, (lift.cy + lift.yr) * TileSizePx, null, null, null);
+        var chains = audio.playEventOn(lift.sfxElevatorLoop, lift, null, null, null);
+        chains.fadeInTime = 1.5;
+        var loop = true;
+        chains.holdWhile(new HlFunc<bool>(lift.isMoving), Ref<bool>.From(ref loop), Ref<double>.Null, null);
+    }
+
+    private static bool HasLiftButton(Level level, int row)
+    {
+        var entities = level.entities;
+        for (var i = 0; i < (entities?.length ?? 0); i++)
+            if (entities!.getDyn(i) is PurpleElevatorButton button && button.cy == row)
+                return true;
+        return false;
+    }
+
     private void Hook_Elevator_onStep(Hook_Elevator.orig_onStep orig, Elevator self)
     {
         orig(self);
@@ -26,6 +155,11 @@ public partial class InteractionSync
             return;
         try
         {
+            if (RidesByEnd(self))
+            {
+                SendLiftEnd(self, LobbySession.NetRef!);
+                return;
+            }
             var now = System.Environment.TickCount64;
             if (_elevatorLastInterSendTickMs.TryGetValue(self, out var last) && now - last < ElevatorInterSendMinIntervalMs)
                 return;
@@ -94,7 +228,20 @@ public partial class InteractionSync
                 if (!IsInteractionEventForCurrentLevel(ev.LevelId, ev.Branch))
                     continue;
 
+                try
+                {
+                    if (TryApplyLiftEnd(level, ev, net))
+                        continue;
+                }
+                catch (Exception ex)
+                {
+                    _log.Warning(ex, "[InteractionSync] Apply lift ride failed x={X} y={Y}", ev.X, ev.Y);
+                    continue;
+                }
+
                 var elevator = FindElevatorByPos(level, ev.X, ev.Y);
+                if (RidesByEnd(elevator))
+                    continue;
                 if (elevator == null)
                 {
                     _log.Warning("[InteractionSync] No Elevator found at x={X} y={Y}", ev.X, ev.Y);
@@ -151,7 +298,7 @@ public partial class InteractionSync
                     continue;
 
                 var elevator = FindElevatorByPos(level, ev.AnchorX, ev.AnchorY);
-                if (elevator == null)
+                if (elevator == null || RidesByEnd(elevator))
                     continue;
 
                 // The activation and the position share a sequence, but arrive independently.

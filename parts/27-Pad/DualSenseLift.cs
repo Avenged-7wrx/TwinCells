@@ -261,6 +261,13 @@ internal static partial class DualSenseHooks
             try { f.ArmLift(lift, hero, true); } catch (Exception ex) { f.Fault(ex); }
     }
 
+    // The lift never left for the other floor, so its last tick back is no arrival.
+    private static void ClientLiftCancel(Elevator lift)
+    {
+        if (Active is { } f)
+            try { f.CancelLift(f.LiftId(lift)); } catch (Exception ex) { f.Fault(ex); }
+    }
+
     private static int BeginLift(DualSenseFeedback? f, Elevator lift, Hero hero)
     {
         if (f != null)

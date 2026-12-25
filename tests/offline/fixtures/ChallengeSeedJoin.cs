@@ -315,6 +315,7 @@ public static partial class ChallengeSeedJoin
         Stub(typeof(dc.cine._LevelTransition).GetProperty("goto")!.GetMethod, nameof(TransitionGoto));
         Properties(typeof(dc.libs.Process), "destroyed ftime");
         Properties(typeof(Game), "data hero curCine curLevel user");
+        foreach (var mode in new[] { "isBossRush", "isTraining", "isScoring" }) Stub(typeof(Game).GetMethod(mode), nameof(Skip)); // an ordinary run
         Properties(typeof(dc.tool.GameData), "gameSeed uniq");
         Properties(typeof(Level), "game map isSecret isSubLevel entities");
         Properties(typeof(LevelMap), "id seed rooms");
@@ -491,6 +492,12 @@ public static partial class ChallengeSeedJoin
     static void Receive(Peer to, string[] lines, object? peer, int sender)
     {
         if (lines.Length == 0) return;
+        FrameLines(to, lines, peer, sender);
+        ApplyLines(to);
+    }
+    // The transport reader alone. Its lines wait in the receive queue for the next game frame.
+    static void FrameLines(Peer to, string[] lines, object? peer, int sender)
+    {
         Use(to);
         var wire = string.Join("\n", lines) + "\n";
         Task.Run(async () =>
@@ -503,6 +510,10 @@ public static partial class ChallengeSeedJoin
                 await (Task)typeof(NetNode).GetMethod("ReadIncomingLinesLoop", Inst)!.Invoke(to.Net, new object?[] { memory, sender, peer, CancellationToken.None })!;
             }
         }).WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+    }
+    static void ApplyLines(Peer to)
+    {
+        Use(to);
         var apply = typeof(NetNode).GetMethod("RunOneReceive", Inst)!;
         while (apply.Invoke(to.Net, new object[] { false }) != null) { }
     }
@@ -713,6 +724,79 @@ public static partial class ChallengeSeedJoin
             "both seats sent LOOT_READY and settled the loot cut before changing floors");
     }
 
+    // A friend joins on the third floor or later. Afterwards both games have to count levels alike: the rift of this floor
+    // and the next floor take their seeds from the counter. The host stands on the main map, or in the rift.
+    static void LevelCounterJoin(bool steam, int walked, string tag, bool rift, bool off)
+    {
+        var codec = Mod.GetType("DeadCellsMultiplayerMod.RunLaunchWireCodec", true)!;
+        var host = NewPeer("host", host: true, steam, walked);
+        Use(host);
+        var descriptor = Call(Coordinator, "CreateOrReuseHostDescriptor", RunSeed, 1, "dc.LaunchMode+NewGame", "PrisonStart", null, 0, 0, 0UL, 0, 2, 0, 0, 0, 0, null, null, 0UL, null)!;
+        CallOn(host.Net, "SendRunLaunchCommit", descriptor, false);
+        CallOn(host.Net, "SendRunLaunchExecute", Call(Coordinator, "MarkHostExecute", descriptor), false);
+        Call(Coordinator, "MarkLocalLoading", 1, "offline_fixture_load");
+        Call(Coordinator, "MarkLocalPlaying", "PrisonStart");
+        Load(host, RootLevel, null);
+        var floor = host.Game.curLevel;
+        Rebuild(host, floor);
+        Frame(host);
+        if (rift)
+        {
+            Use(host);
+            portalHook(NativePortalActivate, Get<dc.en.inter.Portal>(floor, "portal"), host.Hero, false);
+            Rebuild(host, host.Game.curLevel);
+            Frame(host);
+        }
+
+        var client = NewPeer("joiner", host: false, steam, 1); // its own PrisonStart took id 0
+        var start = NewLevel(client.Game, Blank<LevelMap>(), secret: false);
+        start.map.id = Text("PrisonStart"); start.map.seed = RunSeed;
+        client.Game.curLevel = client.Hero._level = start;
+        Connect(host, client);
+        // The host's connect replay carries the generator pair of every level it built (server.Tcp.cs, server.NetNode.Steam.cs).
+        string[] Pairs(string level) => new[] {
+            "LSEED|" + ((IDictionary)GetField(host.Net, "_cachedHostLevelSeedsByLevelId")!)[level],
+            "LGRAPH|" + ((IDictionary)GetField(host.Net, "_cachedHostLevelGraphsByLevelId")!)[level] };
+        Receive(client, [codec.GetField("CommitTag", Static)!.GetValue(null) + "|" + GetField(host.Net, "_cachedHostRunCommitPayload"),
+            .. Pairs(RootLevel), .. Pairs(ChildLevel),
+            codec.GetField("ExecuteTag", Static)!.GetValue(null) + "|" + GetField(host.Net, "_cachedHostRunExecutePayload")], null, 1);
+        Use(client);
+        object?[] consume = { 100, null, null };
+        if ((bool)Call(Coordinator, "TryConsumeRemoteLaunch", consume)!)
+        { Call(Coordinator, "MarkLocalLoading", 1, "offline_fixture_load"); Call(Coordinator, "MarkLocalPlaying", "PrisonStart"); }
+
+        Frame(client);
+        var request = Await(() => Drain(client, "101"), "CSFJGET|");
+        Receive(host, request.Where(l => l.StartsWith("CSFJ", StringComparison.Ordinal)).ToArray(), host.Connection, 2);
+        var world = Await(() => Drain(host, "202"), "CSFJMOBPART|");
+        Check(world.Any(l => l.Contains("\"LevelCounter\":" + walked)) == !off, tag + "the header names the host's counter" + (off ? " only with the switch on" : ""));
+        Receive(client, world, null, 1);
+        Frame(client);
+        Check(Gotos.SequenceEqual(new[] { RootLevel }), tag + "joiner is routed to the host's floor");
+        Load(client, RootLevel, null);
+        string Seeds(Peer peer) => string.Join(",", peer.Seeds.Select(s => s.Level + "=" + s.Seed + "@" + s.Counter));
+        if (off)
+        {
+            Check(client.Game.data.uniq == 3 && Lines.Matching("Aligned the level counter").Length == 0,
+                tag + "COOP_SYNC_DISABLE_ROUTE_GENERATED_GRAPH keeps the joiner's own count [" + Seeds(client) + "]");
+            return;
+        }
+        Check(escaped == null && client.Seeds.Count == 2 && client.Seeds.SequenceEqual(host.Seeds),
+            tag + "same floor and same rift on both seats: host [" + Seeds(host) + "] joiner [" + Seeds(client) + "]");
+        Check(Lines.Matching("Pinned eager route seed").Length == 0 && Lines.Matching("Aligned the level counter").Length == (walked == 1 ? 0 : 1),
+            tag + "the counter is written once, and only if it differs");
+
+        // The next floor is an ordinary load on both seats.
+        const string next = "Bridge";
+        Load(host, next, null);
+        Drain(host, "202");
+        Receive(client, [.. Pairs(next), .. Pairs(ChildLevel)], null, 1);
+        Load(client, next, null);
+        Check(escaped == null && client.Seeds.Count == 4 && client.Seeds.SequenceEqual(host.Seeds) && client.Game.data.uniq == host.Game.data.uniq,
+            tag + "same next floor on both seats: host [" + Seeds(host) + "] joiner [" + Seeds(client) + "] escaped=" + escaped?.Message);
+        Check(worldExits == 0 && !Lines.Has("Aborting incomplete world join") && !Lines.Has("Rejecting world join"), tag + "no abort");
+    }
+
     // Scenario: the host walked `walked` main levels before the route root (PrisonStart, PrisonCourtyard, ...); the joiner
     // walked only its own PrisonStart. Each loadMainLevel and genSecretLevel takes one id from GameData.uniq.
     public static int Run(bool steam, string scenario, int walked)
@@ -731,6 +815,7 @@ public static partial class ChallengeSeedJoin
                 CheckpointActivation(steam,scenario == "WarmCheckpoint");
                 return failed;
             }
+            if (scenario is "MainMap" or "MainMapOff" or "RiftCounter") { LevelCounterJoin(steam, walked, tag, scenario == "RiftCounter", scenario == "MainMapOff"); return failed; }
             // ---- the host's run, in game order ----
             var host = NewPeer("host", host: true, steam, walked);
             Use(host);
@@ -780,6 +865,8 @@ public static partial class ChallengeSeedJoin
             var request = Await(() => Drain(client, "101"), "CSFJGET|");
             Receive(host, request.Where(l => l.StartsWith("CSFJ", StringComparison.Ordinal)).ToArray(), connection, 2);
             var world = Await(() => Drain(host, "202"), "CSFJMOBPART|");
+            // These rows check the eager child's own pin, which has to work without the host's level counter too.
+            world = world.Select(l => System.Text.RegularExpressions.Regex.Replace(l, ",\"LevelCounter\":-?\\d+", "")).ToArray();
             Receive(client, world, null, 1);
             var graphText = string.Concat(world.Where(l => l.StartsWith("CSFJGRAPHPART|", StringComparison.Ordinal))
                 .Select(l => Encoding.UTF8.GetString(Convert.FromBase64String((string)Newtonsoft.Json.Linq.JObject.Parse(l.Split('|', 4)[3])["data"]!))));

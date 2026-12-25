@@ -39,8 +39,12 @@ public static class PositionMotionTests
         long step = PositionProducer.Period;
         True(Send(0, pose) && Send(1, pose) && Send(2, pose) && !Send(3, pose), "exactly two trailing repeats");
         True(!Send(1 + PositionProducer.Idle, pose) && Send(2 + PositionProducer.Idle, pose), "100 ms idle refresh");
-        True(!Send(3 + PositionProducer.Idle, pose with { Dir = -1 }), "turn is dirty before deadline");
-        True(Send(5 * step, pose with { Dir = -1 }), "turn admitted at deadline");
+        var turned = pose with { Dir = -1 };
+        True(Send(3 + PositionProducer.Idle, turned), "turn sent immediately after the idle refresh");
+        True(!Send(4 + PositionProducer.Idle, turned), "no immediate duplicate of the turn");
+        True(Send(5 + PositionProducer.Idle, turned with { X = 0 }), "first movement still sent after the turn");
+        True(!Send(5 * step - 1, turned with { X = -1 }) && Send(5 * step, turned with { X = -1 }),
+             "subsequent movement resumes on the paced deadline");
         True(Send(5 * step + 1, pose with { Level = "B" }), "immediate level change");
         gate.Force();
         True(Send(5 * step + 2, pose with { Level = "B" }), "immediate force");

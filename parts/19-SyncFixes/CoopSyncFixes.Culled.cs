@@ -8,17 +8,31 @@ using HarmonyLib;
 using MS=DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization;
 public sealed partial class CoopSyncFixes
 {
-    private static readonly MethodInfo IsSnapshotBoss=typeof(DeadCellsMultiplayerMod.Mobs.Bosses.BossSyncHelpers).GetMethod("IsBossMob",BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic);// M1 NAME (D-M1-05)
     private static void InitializeSleepingTransforms(Harmony harmony)
     {
-        if(Disabled("CULLED"))return;
+        if(Disabled("CULLED") || !PrepareMobBindings(typeof(CsfGate),typeof(CsfMobs),typeof(CsfMobCalls),
+            typeof(CsfEntityCalls),typeof(CsfRun)))return;
         Patch(harmony,typeof(MS),nameof(MS.ApplyIncomingHostMobStates),null,nameof(PlaceSleepingStates));// M1 HELPER (D-M1-23 b)
         Patch(harmony,typeof(MS),nameof(MS.ApplyIncomingHostMobMoves),null,nameof(PlaceSleepingMoves));
     }
     private static void PlaceSleepingStates(IReadOnlyList<NetNode.MobStateSnapshot> states)
-    {if(states!=null)foreach(var state in states)PlaceAcceptedSleepingTarget(state.Generation,state.Index);}
+    {
+        if(states==null)return;
+        for(int i=0;i<states.Count;i++)
+        {
+            var row=states[i];
+            PlaceAcceptedSleepingTarget(row.Generation,row.Index);
+        }
+    }
     private static void PlaceSleepingMoves(IReadOnlyList<NetNode.MobMoveSnapshot> moves)
-    {if(moves!=null)foreach(var move in moves)PlaceAcceptedSleepingTarget(move.Generation,move.Index);}
+    {
+        if(moves==null)return;
+        for(int i=0;i<moves.Count;i++)
+        {
+            var row=moves[i];
+            PlaceAcceptedSleepingTarget(row.Generation,row.Index);
+        }
+    }
     private static void PlaceAcceptedSleepingTarget(int generation,int id)
     {
         if(ModEntry._net==null || ModEntry._net.IsHost)return;
@@ -38,8 +52,13 @@ public sealed partial class CoopSyncFixes
     {
         if(mob==null || mob.destroyed || mob.life<=0 || !double.IsFinite(worldX) || !double.IsFinite(worldY) ||
             CsfMobCalls.IsBossMob(mob) || !CsfMobCalls.MobCulledLocally(mob))return;
-        if(Math.Abs(CsfMobCalls.WorldX(mob)-worldX)<.01 && Math.Abs(CsfMobCalls.WorldY(mob)-worldY)<.01)return;
-        var cellSize=Convert.ToDouble(Field("PixelsPerCase"));var x=worldX/cellSize;var y=worldY/cellSize;
+        // Its own update does not run while it sleeps. When it wakes, it must not go back to where this player has stopped it.
+        MS.EndRest(mob);
+        MS.DropAmbush(mob,worldY);
+        // The feet of a standing enemy are on the edge between two cells. It belongs to the upper one.
+        if(mob.hasGravity)worldY=MS.FootY(worldY);
+        if(Math.Abs(CsfMobCalls.WorldX(mob)-worldX)<.01 && Math.Abs(CsfMobCalls.WorldY(mob)-worldY)<.02)return;
+        const double cellSize=MS.PixelsPerCase;var x=worldX/cellSize;var y=worldY/cellSize;
         var cx=(int)Math.Floor(x);var cy=(int)Math.Floor(y);
         // Coordinate placement does not unlock AI, force native visibility or run animations. The same virtual method with
         // the same four values (two non-null fractions) as the reflective call; its exception leaves inside a

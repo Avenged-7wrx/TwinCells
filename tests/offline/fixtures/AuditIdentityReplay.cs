@@ -5,7 +5,9 @@ using System.Reflection;
 using System.Threading;
 using dc.en;
 using dc.en.inter;
+using dc.en.inter.door;
 using dc.en.inter.elevator;
+using dc.hl.types;
 using HarmonyLib;
 using TwinCells.Platform;
 using dc.pr;
@@ -31,7 +33,11 @@ public static partial class PairNativeFixture
         Properties(typeof(dc.Entity),"cx cy xr yr");
         var elevator=AtFixture<MultiFloorElevator>(level);
         elevator.cx=10;elevator.cy=8;
-        Stub(typeof(Elevator),"onStep",nameof(RecordStep));
+        // INTERELEV names the floor row 7 of this lift. The counted call never moves it, so every accepted message calls again.
+        Properties(typeof(Elevator),"ty");Properties(typeof(MultiFloorElevator),"elevatorDoors");
+        elevator.elevatorDoors=VmList();
+        var door=AtFixture<ElevatorDoor>(level);door.cy=7;elevator.elevatorDoors.push(door);
+        Stub(typeof(MultiFloorElevator).GetMethod("onDistantTrigger",All|BindingFlags.DeclaredOnly),nameof(RecordStep));
         using var rows=new System.IO.StreamReader(typeof(NetNode).Assembly.GetManifestResourceStream("TwinCells.PatchMethods.tsv"));
         PatchCounters.Configure(PatchCounterLayout.Parse(rows.ReadToEnd().Split('\n')),false);
         HookHub.Begin(ModuleId.SyncFixes);
@@ -69,7 +75,7 @@ public static partial class PairNativeFixture
         var previous=Join(31);
         if (departBeforeUpdate) { CheckDepartedActivations(host,previous,apply,lift); return; }
         Pulse(7); Pulse(7);
-        Check(plateEdges==1 && liftSteps==1,"first sender activates the native plate and legacy elevator once");
+        Check(plateEdges==1 && liftSteps==1,"first sender activates the native plate and the bank lift once");
         Measure("plate-packet-and-apply",()=>{
             host.HandleLine("INTERPLATE|2|320|192|7|Castle",2,out _);
             if(host.TryConsumeInterPressurePlateEvents(out var batch))
@@ -85,7 +91,7 @@ public static partial class PairNativeFixture
         var guard=(long)Convert.ToInt64(typeof(InteractionSync).GetField("RemotePlateRetriggerGuardMs",All).GetRawConstantValue());
         Thread.Sleep((int)guard+20);
         Pulse(1);Pulse(1);
-        Check(plateEdges==2 && liftSteps==2,"replacement activates the same host plate and legacy elevator once");
+        Check(plateEdges==2 && liftSteps==2,"replacement activates the same host plate and bank lift once");
         var observer=Node(false);
         var receiveSync=new InteractionSync(Blank<ModEntry>());
         typeof(InteractionSync).GetField("_log",All).SetValue(receiveSync,Serilog.Log.Logger);

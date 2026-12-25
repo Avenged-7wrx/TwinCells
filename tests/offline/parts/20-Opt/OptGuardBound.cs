@@ -150,8 +150,9 @@ namespace TwinCells.Tests.Parts.Bound
                 // measurement); a change of the guarded set, or of the legacy or framework code a walk follows, fails here and is
                 // re-pinned after review
                 sizes.Add("union=" + union.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                // IsSyncMob now reads the host option on the current transport as well as the local menu.
-                const string pinnedSizes = "A1Guard=57,A3Guard=69,T1Guard=4,T2Chain=28,T3Proxy=30,union=111";
+                // IsSyncMob now reads the host option on the current transport as well as the local menu. NET13 B56: T3's cinematic
+                // handler asks HostStrikes.ReplayingShared first.
+                const string pinnedSizes = "A1Guard=57,A3Guard=69,T1Guard=4,T2Chain=28,T3Proxy=31,union=112";
                 run.Check("guard-sizes-pinned", string.Join(",", sizes) == pinnedSizes,
                           "guard sizes " + string.Join(",", sizes) + ", pinned " + pinnedSizes);
 

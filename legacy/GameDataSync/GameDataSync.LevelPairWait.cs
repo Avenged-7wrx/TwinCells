@@ -21,13 +21,17 @@ internal partial class GameDataSync
         internal double GeneratorSeed;
         internal LevelGraphSync? Local;
         internal PairStatus Result;
-        internal bool Current => owner.IsLiveClientOwner() && !owner.RestartPending;
+        // A whole room cut or restart can occur between two menu/cinematic ticks.
+        // Read only the published generations, never take RestartSync under the graph lock.
+        private readonly (int Run, long Admission, long Restart) scope = owner.LevelPairScope;
+        internal bool Current => owner.IsLiveClientOwner() && !owner.RestartPending &&
+            scope == owner.LevelPairScope && (Sequence == 0 || scope.Run <= Sequence);
 
         internal PairStatus Poll(long now)
         {
-            if (!Current) return PairStatus.Cancelled;
             lock (_levelGraphLock)
             {
+                if (!Current) return PairStatus.Cancelled;
                 if (TryGetLevelPairGraphLocked(Level, out _)) return PairStatus.Ready;
                 if (!graphWindow && _stagedLevelSeeds.ContainsKey(Level))
                 {

@@ -83,7 +83,7 @@ public static partial class PairNativeFixture
             if(type.GetMethod("init",All|BindingFlags.DeclaredOnly) is {} init) Stub(init,nameof(Skip));
         if(native!=null)Stub(native,"BossItem",nameof(MakeBossItem));
 
-        var game=Player(2);LinkWorld(game);game.curLevel.entities=new ArrayObj();
+        var game=Player(2);LinkWorld(game);game.curLevel.entities=VmList();
         var clean=FixtureProfile(2) with {DeathItem=null,DeathMoney=0,DeathCells=0};
         var award=FixtureProfile(5) with {DeathItem="BossBlade",DeathMoney=37,DeathCells=12};
         NativeProjection.ApplyProfile(game.user,clean);
@@ -139,7 +139,7 @@ public static partial class PairNativeFixture
             native.GetMethod("Loaded",All).Invoke(null,new object[]{session,game});
             Ready();
             Check(minted==3,"BA full world rebinds the two unclaimed currency actors and preserves A's item claim");
-            game=Player(5);LinkWorld(game);game.curLevel.entities=new ArrayObj();NativeProjection.ApplyProfile(game.user,remaining.Profile);
+            game=Player(5);LinkWorld(game);game.curLevel.entities=VmList();NativeProjection.ApplyProfile(game.user,remaining.Profile);
             Ready();Ready();
             Check(minted==5 && game.curLevel.entities.length==2 && game.curLevel.entities.getDyn(0) is GoldOre &&
                 game.curLevel.entities.getDyn(1) is GenericCell,"BA data-only world reconstructs exactly the two outstanding actors");

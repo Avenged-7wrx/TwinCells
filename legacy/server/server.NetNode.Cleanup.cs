@@ -23,6 +23,9 @@ public sealed partial class NetNode
             return;
         }
         if (Interlocked.Exchange(ref _receiveClientClosed, 1) != 0) return;
+        // A host that did not end the session still holds this seat, and its next door waits for this guest.
+        bool goodbye = _useSteamTransport && !_hostLeft && Volatile.Read(ref _hasRemote);
+        if (goodbye) SendControlAndFlush("BYE");
         RetirePair(null);
         // Keep the launch/reload guard until the main-thread restart exit consumes Failed.
         // NotifyRemoteDisconnected must see this flag before it considers saving a partial world.
@@ -64,7 +67,8 @@ public sealed partial class NetNode
         }
         if (_useSteamTransport)
         {
-            if (_steamHostId.m_SteamID != 0UL)
+            // After a goodbye the session exit closes it, once the packet had time to leave.
+            if (!goodbye && _steamHostId.m_SteamID != 0UL)
                 _steamBridge?.TryClosePeer(_steamHostId.m_SteamID);
         }
         else
@@ -77,7 +81,7 @@ public sealed partial class NetNode
             {
                 ShowUnhandledWelcomeRefusal();
                 if (Volatile.Read(ref _tcpClientHandshake) == TcpHandshakeExpired && Volatile.Read(ref _peerRefusalShown) == 0)
-                    LobbySession.NotifyClientConnectFailed();
+                    LobbySession.NotifyClientConnectFailed(LobbySession.JoinFailure.Handshake);
                 else
                     LobbySession.NotifyRemoteDisconnected(_role);
             }

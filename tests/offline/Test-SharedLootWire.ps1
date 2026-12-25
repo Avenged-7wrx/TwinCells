@@ -162,20 +162,20 @@ foreach($reason in $reasons) {
     $before=$probe::Adds
     $null=$begin.Invoke($null,@($client))
     $null=$begin.Invoke($null,@($client))
-    Need ($probe::Count -eq 25 -and $probe::Adds -eq $before+25) "installation $reason"
+    Need ($probe::Count -eq 33 -and $probe::Adds -eq $before+33) "installation $reason"
     $null=$end.Invoke($null,@($reason))
-    Need ($probe::Count -eq 25) "mutated native subscriptions inside $reason"
+    Need ($probe::Count -eq 33) "mutated native subscriptions inside $reason"
     $null=$frame.Invoke($null,$null)
     $null=$frame.Invoke($null,$null)
     Need ($probe::Count -eq 0 -and $probe::Removes -eq $probe::Adds) "teardown $reason"
-    Write-Output "PASS hooks endpoint=$reason install=25 remove=25 final=0"
+    Write-Output "PASS hooks endpoint=$reason install=33 remove=33 final=0"
 }
 $moduleRun.SetValue($null,$null)
 $null=$begin.Invoke($null,@($client))
-Need ($probe::Adds -eq 250 -and $probe::Count -eq 0) 'Ordinary after a player run installed a hook'
-Write-Output 'PASS native proxy registrations intercepted offline: player beta without COOP_PROBE=250/250 across 10 endpoints; no switch table, TC_SHARED_LOOT_DISABLE=1 and Ordinary before/after=0'
+Need ($probe::Adds -eq 330 -and $probe::Count -eq 0) 'Ordinary after a player run installed a hook'
+Write-Output 'PASS native proxy registrations intercepted offline: player beta without COOP_PROBE=330/330 across 10 endpoints; no switch table, TC_SHARED_LOOT_DISABLE=1 and Ordinary before/after=0'
 Use-Switches $player
-foreach($failAt in 1,4,17,25) {
+foreach($failAt in 1,4,17,33) {
     $client=New-Client $false
     $link=Pair $client $null $true $true
     $probe::FailAt=$failAt
@@ -192,7 +192,7 @@ foreach($failAt in 1,4,17,25) {
     for($i=1;$i -lt 60;$i++) { $null=$frame.Invoke($null,$null) }
     Need ($probe::Removes -eq $probe::Adds) 'partial install leak'
 }
-Write-Output 'PASS reverse removal on first safe frame and at 60 after failures at native hooks 1/4, choice hooks 17/25, duplicate End and OFF'
+Write-Output 'PASS reverse removal on first safe frame and at 60 after failures at native hooks 1/4, choice hooks 17/33, duplicate End and OFF'
 $gameProxy=[Reflection.Assembly]::LoadFrom("$RefDir/GameProxy.dll")
 $tested=$probe::FactoryMatrix($assembly,$gameProxy)
 Write-Output "PASS production Loot.create suppression matrix $tested/96: 12 native arms x shared client, host, off, personal, replay, unpaired, closed, missing host record"
@@ -285,9 +285,10 @@ $client=New-Client $false
 $liveLink=Pair $client $null $true $true
 Use-Switches $player
 $null=$begin.Invoke($null,@($client))
-Need ($probe::Count -eq 25) 'overflow test did not start an admitted player run'
+Need ($probe::Count -eq 33) 'overflow test did not start an admitted player run'
 $probe::UseModeReceiver=$true
 $off=$probe::OverflowRecord($assembly,$coop)
+$probe::DropNotices($assembly)
 $english=$probe::Notices($assembly,$false)
 $listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
 $sender=[Net.Sockets.TcpClient]::new()
@@ -312,8 +313,9 @@ try {
             Need ($probe::Count -eq 0 -and [object]::ReferenceEquals($liveLink,$lootLink.GetValue($client))) 'OFF closed the link or retained hooks'
             # M2 BETA1 B4: the received OFF shows the LOOT_OFF notice once; closing the faulted link again adds none.
             Need ($probe::Notices($assembly,$false) -eq $english+1) 'the received OFF did not show one notice'
+            Need ($probe::Notices($assembly,$false,'UnsavedNotice') -eq 1) 'the received OFF did not say that progress is no longer saved'
             $null=$run.GetMethod('CloseFaultedLink',$instance).Invoke($active,$null)
-            Need ($probe::Notices($assembly,$false) -eq $english+1) 'a second close of the faulted link showed another notice'
+            Need ($probe::Notices($assembly,$false) -eq $english+1 -and $probe::Notices($assembly,$false,'UnsavedNotice') -eq 1) 'a second close of the faulted link showed another notice'
         }
     }
     $readStream.WriteByte(42)
@@ -321,7 +323,7 @@ try {
     Need ($sendStream.ReadByte() -eq 42 -and !$readTask.IsCompleted) 'faulted link did not remain bidirectional'
     $sender.Client.Shutdown([Net.Sockets.SocketShutdown]::Send)
     $readTask.WaitAsync([TimeSpan]::FromSeconds(5)).GetAwaiter().GetResult() | Out-Null
-    Write-Output 'PASS delta 257 faulted shipped host; actual client handled one OFF on core drain, removed all 25 hooks, showed one notice, then carried a world event and reverse byte on the same live TCP connection'
+    Write-Output 'PASS delta 257 faulted shipped host; actual client handled one OFF on core drain, removed all 33 hooks, showed one notice, then carried a world event and reverse byte on the same live TCP connection'
 } finally {
     $cancel.Cancel();$cancel.Dispose()
     if ($recipient){$recipient.Dispose()}
@@ -335,7 +337,7 @@ $null=Pair $client $null $true $true
 $probe::Russian=$true
 try {
     $null=$begin.Invoke($null,@($client))
-    Need ($probe::Count -eq 25) 'the Russian run did not start'
+    Need ($probe::Count -eq 33) 'the Russian run did not start'
     $active=$run.GetField('current',$static).GetValue($null)
     $channel=$run.GetField('channel',$instance).GetValue($active)
     $russian=$probe::Notices($assembly,$true)
@@ -345,6 +347,7 @@ try {
     $null=$fault.Invoke($channel,@('fixture-again',$false))
     $null=$run.GetMethod('CloseFaultedLink',$instance).Invoke($active,$null)
     Need ((Read-Property $channel 'Faulted') -and $probe::Notices($assembly,$true) -eq $russian+1 -and $probe::Notices($assembly,$false) -eq $english+1) 'the local fault did not show one Russian notice'
+    Need ($probe::Notices($assembly,$true,'UnsavedNotice') -eq 1) 'the local fault did not say in Russian that progress is no longer saved'
     Write-Output 'PASS LOOT_OFF notice: one per run on each fault path (received OFF in English, local fault in Russian), repeated closes silent'
 } finally {
     $probe::Russian=$false
@@ -378,7 +381,14 @@ $hs=$states.GetOrCreateValue($hostNode)
 $cs=$states.GetOrCreateValue($clientNode)
 Put $hs 'Host' $authority
 Put $cs 'Expected' $authority
-Put $cs 'ClientTicket' ([Activator]::CreateInstance($ticketType,@($runId,[long]9,23,42,'offline-first-link')))
+function Set-MappedTicket([ulong]$index,[long]$transfer,[string]$nonce) {
+    $mapped=[Activator]::CreateInstance($ticketType,@($runId,[long]9,23,42,$nonce))
+    Put $mapped 'Index' $index
+    Put $mapped 'Transfer' $transfer
+    Put $mapped 'Restart' 7L
+    Put $cs 'ClientTicket' $mapped
+}
+Set-MappedTicket 7 11 ('a'*32)
 Need ($null -eq (WorldOf $clientSource)) 'unopened client CSF ticket accepted'
 Put $cs 'ClientOpen' $true
 Put $hostNode '_pairedPositionGeneration' ([long]7)
@@ -391,13 +401,13 @@ $expectedScope="${runId}:$coop.7.$runId.9.23.42"
 $hostWorld=WorldOf $hostSource
 $clientWorld=WorldOf $clientSource
 Need ((Read-Property $hostWorld 'Scope') -ceq $expectedScope -and (Read-Property $clientWorld 'Scope') -ceq $expectedScope) 'host/client scope did not use the published shared ticket and PT3R'
-Put $cs 'ClientTicket' ([Activator]::CreateInstance($ticketType,@($runId,[long]9,23,42,'offline-second-link')))
-Need ((Read-Property (WorldOf $clientSource) 'Scope') -ceq $expectedScope) 'physical nonce changed occurrence scope'
+Set-MappedTicket 8 12 ('b'*32)
+Need ((Read-Property (WorldOf $clientSource) 'Scope') -ceq $expectedScope) 'physical nonce, transfer or short index changed occurrence scope'
 Put $clientNode '_pairedPositionGeneration' ([long]8)
 Need ((Read-Property (WorldOf $clientSource) 'Scope') -cne $expectedScope) 'PT3R cut reused the old scope'
 Put $clientNode '_restartPending' 1
 Need ($null -eq (WorldOf $clientSource)) 'pending restart exposed a world'
-Write-Output 'PASS actual PAIR/CSF/PT3R adapter: published host/client keys equal, local epochs and physical nonce ignored, PT3R cut changes scope, closed CSF and pending restart blocked'
+Write-Output 'PASS actual PAIR/CSF/PT3R adapter: published host/client keys equal, local epochs, physical nonce, transfer and short index ignored, PT3R cut changes scope, closed CSF and pending restart blocked'
 # A new physical link can arrive before the inherited title callback. Exercise the
 # extra mode-owned end point with real pair identities and the pending title cut at Begin.
 $client=New-Client $false
@@ -412,18 +422,18 @@ $null=$frame.Invoke($null,$null)
 Need ($null -eq $run.GetField('current',$static).GetValue($null)) 'new pair retained old run past outer frame'
 Need ($run.GetField('ending',$instance).GetValue($endingRun) -ceq 'new-pair-world') 'replaced pair did not quiesce the old run'
 $null=$frame.Invoke($null,$null)
-Need ($probe::Count -eq 0 -and $probe::Adds -eq $before+25 -and $probe::Removes -eq $probe::Adds) 'replaced pair retained its hooks'
+Need ($probe::Count -eq 0 -and $probe::Adds -eq $before+33 -and $probe::Removes -eq $probe::Adds) 'replaced pair retained its hooks'
 $null=$begin.Invoke($null,@($client))
 $oldRun=$run.GetField('current',$static).GetValue($null)
 $null=$end.Invoke($null,@('title'))
 $null=$begin.Invoke($null,@($client))
-Need ($probe::Count -eq 25 -and $probe::Adds -eq $before+50 -and [object]::ReferenceEquals($oldRun,$run.GetField('current',$static).GetValue($null))) 'title callback replaced native subscriptions before the outer frame'
+Need ($probe::Count -eq 33 -and $probe::Adds -eq $before+66 -and [object]::ReferenceEquals($oldRun,$run.GetField('current',$static).GetValue($null))) 'title callback replaced native subscriptions before the outer frame'
 $null=$frame.Invoke($null,$null)
-Need ($probe::Count -eq 25 -and $probe::Adds -eq $before+75 -and ![object]::ReferenceEquals($oldRun,$run.GetField('current',$static).GetValue($null))) 'pending title cut reused the previous run'
+Need ($probe::Count -eq 33 -and $probe::Adds -eq $before+99 -and ![object]::ReferenceEquals($oldRun,$run.GetField('current',$static).GetValue($null))) 'pending title cut reused the previous run'
 $null=$end.Invoke($null,@('title'))
 $null=$frame.Invoke($null,$null)
 Need ($probe::Count -eq 0 -and $probe::Removes -eq $probe::Adds) 'pending title replacement leaked hooks'
-Write-Output 'PASS mode-owned new-pair-world end and pending title reentry: 75 adds, 75 removes, final hooks=0'
+Write-Output 'PASS mode-owned new-pair-world end and pending title reentry: 99 adds, 99 removes, final hooks=0'
 $frameBytes=$probe::ClosedFrameBytes($frame.CreateDelegate([Action]))
 Need ($frameBytes -eq 0 -and $probe::Count -eq 0) 'closed-mode frame allocated or installed a hook'
 Write-Output "PASS compiled mode-off Frame after a run: 1000000 calls, allocated=$frameBytes B, hooks=0"

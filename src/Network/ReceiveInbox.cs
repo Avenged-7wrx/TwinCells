@@ -8,19 +8,21 @@ namespace TwinCells.Network;
 
 // One FIFO per physical connection. A slot is charged for the UTF-8 line and newline.
 // None of the code under the gate calls back into the game or the transport.
-internal sealed class ReceiveInbox(int maxItems = 16_384, int maxBytes = 16 * 1024 * 1024)
+internal sealed partial class ReceiveInbox(int maxItems = 16_384, int maxBytes = 16 * 1024 * 1024)
 {
+    internal long LastLine;
     internal readonly record struct PoseStamp(long Time, long Epoch, long Segment, long SlotBase, double X, double Y, long SenderClock)
     {
         // Replaced together with the coordinates, even when the new pose overwrites a queued one.
         internal PoseFields? Parsed { get; init; }
     }
     internal sealed record PoseFields(int Id, int Direction, bool HasDirection, string? Level, long Sequence, long? Generation);
-    internal readonly record struct HistorySample(long Time, long Sequence, double X, double Y, long SenderClock);
+    internal readonly record struct HistorySample(long Time, long Sequence, double X, double Y, long SenderClock, int Dir);
 
     internal class Item(string line, int actor, string? world, long barrier, int bytes)
     {
         internal string Line = line;
+        internal long Arrival;
         internal readonly int Actor = actor;
         internal int Bytes = bytes;
         internal readonly string? World = world;
@@ -43,16 +45,19 @@ internal sealed class ReceiveInbox(int maxItems = 16_384, int maxBytes = 16 * 10
             {
                 _earlier ??= new HistorySample[EarlierCapacity];
                 int index = (_first + EarlierCount) % EarlierCapacity;
-                _earlier[index] = new(Stamp.Time, Sequence, Stamp.X, Stamp.Y, Stamp.SenderClock);
+                _earlier[index] = new(Stamp.Time, Sequence, Stamp.X, Stamp.Y, Stamp.SenderClock,
+                    Stamp.Parsed?.Direction ?? 1);
                 if (EarlierCount == EarlierCapacity) _first = (_first + 1) % EarlierCapacity;
                 else EarlierCount++;
             }
             Line = line;
+            Arrival = ReceiveLog.Arrival;
             Stamp = stamp;
             Sequence = sequence;
         }
         internal bool PublishedAuthority;
         internal bool RetiresOldWorld;
+        internal bool OrderedMob;
     }
 
     internal enum Result { Accepted, Superseded, PoseEvicted, Closed, Exhausted, QueuedRestart }
@@ -84,9 +89,16 @@ internal sealed class ReceiveInbox(int maxItems = 16_384, int maxBytes = 16 * 10
     private bool _closed, _applying, _failureReported;
     private int _readers;
     private int _keepBytes, _handshakeBytes;
+    // Writers hold _gate. Boot samples this under the decoded move lock, without
+    // nesting the two locks. Parking a row in _heldForBoss is not a removal.
+    private volatile int _orderedMobs;
+    internal int OrderedMobCount => _orderedMobs;
     private bool HasDataLocked => KeepCount != 0 || _poseCount != 0;
     private long _barrier;
-    internal int Count { get { lock (_gate) return KeepCount + _poseCount + _handshakes.Count + (_terminal == null ? 0 : 1); } }
+    private int Depth => KeepCount + _poseCount + _handshakes.Count + (_terminal == null ? 0 : 1);
+    internal int Count { get { lock (_gate) return Depth; } }
+    // The standalone queue tests compile without the diagnostics assembly.
+    partial void SampleDepth();
     internal long GameplayBoundary => Volatile.Read(ref _barrier);
 
     internal bool ApplyingThrough(long boundary)
@@ -189,11 +201,17 @@ internal sealed class ReceiveInbox(int maxItems = 16_384, int maxBytes = 16 * 10
             item.Bytes = cost;
         }
         else item = new Item(line, 0, null, _barrier, cost);
+        item.Arrival = ReceiveLog.Arrival;
         item.PublishedAuthority = published;
         item.RetiresOldWorld = retiresOldWorld;
         item.Stamp = stamp;
         item.LootTagLength = lootTagLength;
+        // The reader has already taken every raw or epoch-wrapped MOBMOVE.
+        // Keep the entire remaining MOB family, including opaque MOBEPOCH rows.
+        item.OrderedMob = line.StartsWith("MOB", StringComparison.OrdinalIgnoreCase);
         _mustKeep.Enqueue(item);
+        if (item.OrderedMob) _orderedMobs++;
+        SampleDepth();
         _keepBytes += cost;
         return retiresOldWorld ? Result.QueuedRestart : Result.Accepted;
     }
@@ -221,7 +239,8 @@ internal sealed class ReceiveInbox(int maxItems = 16_384, int maxBytes = 16 * 10
             if (_closed || _finished != null) return Result.Closed;
             if (terminal)
             {
-                _terminal = new(line, 0, null, _barrier, cost);
+                _terminal = new(line, 0, null, _barrier, cost) { Arrival = ReceiveLog.Arrival };
+                SampleDepth();
                 _finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
                 return Result.Accepted;
             }
@@ -246,7 +265,7 @@ internal sealed class ReceiveInbox(int maxItems = 16_384, int maxBytes = 16 * 10
                 }
                 // A -> B -> A is two cuts even when the name or seed repeats.
                 _latest[actor] = null;
-                var pose = new Item(line, actor, world, _barrier, cost) { Stamp = stamp, Sequence = sequence };
+                var pose = new Item(line, actor, world, _barrier, cost) { Arrival = ReceiveLog.Arrival, Stamp = stamp, Sequence = sequence };
                 bool evicted = _poseCount == _poses.Length;
                 if (evicted)
                 {
@@ -260,6 +279,7 @@ internal sealed class ReceiveInbox(int maxItems = 16_384, int maxBytes = 16 * 10
                 }
                 _poses[(_poseHead + _poseCount) % _poses.Length] = pose;
                 _poseCount++;
+                SampleDepth();
                 _latest[actor] = pose;
                 return evicted ? Result.PoseEvicted : Result.Accepted;
             }
@@ -270,7 +290,8 @@ internal sealed class ReceiveInbox(int maxItems = 16_384, int maxBytes = 16 * 10
                 bytes = _handshakeBytes;
                 if (count < 8 && cost <= 8192 - bytes)
                 {
-                    _handshakes.Enqueue(new(line, 0, null, _barrier, cost));
+                    _handshakes.Enqueue(new(line, 0, null, _barrier, cost) { Arrival = ReceiveLog.Arrival });
+                    SampleDepth();
                     _handshakeBytes += cost;
                     return Result.Accepted;
                 }
@@ -307,6 +328,14 @@ internal sealed class ReceiveInbox(int maxItems = 16_384, int maxBytes = 16 * 10
 
     internal bool TryTake(bool controlOnly, out Item? item) => TakeBeforeFence(controlOnly, false, out item);
 
+    private Item TakeKeepLocked(Queue<Item> queue)
+    {
+        var item = queue.Dequeue();
+        _keepBytes -= item.Bytes;
+        if (item.OrderedMob) _orderedMobs--;
+        return item;
+    }
+
     // Keep intervening gameplay in wire order and charged to this inbox. A boss
     // registry or the reply to an earlier cell contact still undergoes normal
     // link and world validation when dispatched. Stop at authority fences.
@@ -327,7 +356,7 @@ internal sealed class ReceiveInbox(int maxItems = 16_384, int maxBytes = 16 * 10
                     if (earnedReply?.Invoke(line)!=true) { (_heldForBoss??=new()).Enqueue(_mustKeep.Dequeue()); continue; }
                 }
                 else if (head is Control || head.RetiresOldWorld) break;
-                item=_mustKeep.Dequeue(); _keepBytes-=item.Bytes;
+                item = TakeKeepLocked(_mustKeep);
                 if (item.LootTagLength != 0) _applyingLoot = item;
                 _applying=true; return true;
             }
@@ -346,8 +375,7 @@ internal sealed class ReceiveInbox(int maxItems = 16_384, int maxBytes = 16 * 10
             if (_closed || _applying) return false;
             if (earnedReply != null && _heldForBoss != null && _heldForBoss.TryPeek(out var held) && earnedReply(held.Line))
             {
-                item = _heldForBoss.Dequeue();
-                _keepBytes -= item.Bytes;
+                item = TakeKeepLocked(_heldForBoss);
                 if (item.LootTagLength != 0) _applyingLoot = item;
                 _applying = true;
                 return true;
@@ -372,8 +400,7 @@ internal sealed class ReceiveInbox(int maxItems = 16_384, int maxBytes = 16 * 10
                          !line.StartsWith("LOOT_", StringComparison.Ordinal)) break;
                 if (needed)
                 {
-                    item = _mustKeep.Dequeue();
-                    _keepBytes -= item.Bytes;
+                    item = TakeKeepLocked(_mustKeep);
                     if (item.LootTagLength != 0) _applyingLoot = item;
                     _applying = true;
                     return true;
@@ -414,8 +441,7 @@ internal sealed class ReceiveInbox(int maxItems = 16_384, int maxBytes = 16 * 10
                             return false;
                         }
                     }
-                    item = fifo.Dequeue();
-                    _keepBytes -= item.Bytes;
+                    item = TakeKeepLocked(fifo);
                 }
             }
             else if (_terminal != null && !HasDataLocked)
@@ -441,6 +467,7 @@ internal sealed class ReceiveInbox(int maxItems = 16_384, int maxBytes = 16 * 10
                 if (!_closed && (_lootSlots ??= new(8)).Count < 8) _lootSlots.Push(loot);
             }
             _applying = false;
+            SampleDepth();
             CompleteIdleLocked();
         }
     }
@@ -460,6 +487,7 @@ internal sealed class ReceiveInbox(int maxItems = 16_384, int maxBytes = 16 * 10
             _closed = true;
             _mustKeep.Clear();
             _heldForBoss = null;
+            _orderedMobs = 0;
             Array.Clear(_poses);
             _poseHead = _poseCount = 0;
             _handshakes.Clear();
@@ -474,6 +502,10 @@ internal sealed class ReceiveInbox(int maxItems = 16_384, int maxBytes = 16 * 10
 
 internal sealed class ReceiveDrain(Func<long> clock, long frequency)
 {
+    internal bool HitCap { get; private set; }
+    internal long Now => clock();
+    internal bool CanEnterFrame => !_running && _frameDepth == 0;
+    internal bool CanRun => !_running && _frameDepth <= 1;
     private bool _running;
     private int _frameDepth;
     private int _nextTurn;
@@ -489,7 +521,7 @@ internal sealed class ReceiveDrain(Func<long> clock, long frequency)
 
     internal int Run(Func<bool, string?> runOne, Action<string, double> overrun)
     {
-        if (_running || _frameDepth > 1) return 0;
+        if (!CanRun) return 0;
         _running = true;
         try
         {
@@ -509,6 +541,7 @@ internal sealed class ReceiveDrain(Func<long> clock, long frequency)
                 }
                 before = after;
             }
+            HitCap = count == 64 || (before - start) * 1000 >= frequency;
             return count;
         }
         finally { _running = false; }

@@ -16,7 +16,7 @@ try {
     & "$repo/build/retarget-gameproxy.ps1" -In "$RefDir/GameProxy.dll" -Out "$scratch/GameProxy.dll"
     $refs = @($refs | Where-Object { [IO.Path]::GetFileName($_) -ne 'GameProxy.dll' }) + "$scratch/GameProxy.dll" + $dll
     $sources = 'GuardianChecks.cs','GuardianFix1Checks.cs','MobDrawNative.cs','MobVertexProgram.cs','MobShaderAbi.cs','MobShaderCache.cs','MobShaderCases.cs','MobShaderRecovery.cs','MobShaderBoot.cs','MobShaderBoundary.cs','MobDrawChecks.cs','MobDrawSmooth2.cs','MobDrawCost.cs' | ForEach-Object { "$PSScriptRoot/fixtures/$_" }
-    $fixture = & "$repo/build/gates/Compile-InMemory.ps1" -Sources $sources -References $refs
+    $fixture = & "$repo/build/gates/Compile-InMemory.ps1" -Sources $sources -References $refs -AsPartsFixture
     try { $fixture.GetType('GuardianChecks', $true)::Run(); $fixture.GetType('GuardianFix1Checks', $true)::Run() } catch { throw $_.Exception.ToString() }
 } finally {
     $dir = Get-Item -LiteralPath $scratch

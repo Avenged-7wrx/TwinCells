@@ -1,4 +1,5 @@
 using System.Globalization;
+using Stopwatch = System.Diagnostics.Stopwatch;
 using dc;
 using dc.en;
 using dc.hl.types;
@@ -12,38 +13,80 @@ using ModCore.Events;
 using ModCore.Events.Interfaces.Game;
 using ModCore.Utilities;
 using Serilog;
+using TwinCells.Platform;
 
 namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 {
     public partial class MobsSynchronization
     {
+        // The verdicts that this guest frame has taken. The list stays rented until their HP is applied, so the Shared
+        // Loot fence still counts them.
+        private static (bool Taken, List<NetNode.MobHit>? Rows) s_clientHits;
+
+        // One swap per frame, right after the states. Rows that arrive later wait for the next frame.
+        private static void TakeClientHits(NetNode net)
+        {
+            ReleaseClientHits();
+            s_clientHits.Taken = true;
+            s_mobHitMergeScratch.Clear();
+            GuestOrder.Hits.Clear();
+            if (!net.TryConsumeMobHits(out var incoming)) return;
+            s_clientHits.Rows = incoming;
+            s_mobHitMergeScratch.AddRange(incoming);
+            lock (Sync) GuestOrder.Begin(net);
+            if (net.GuestAdmission?.Find(incoming) is { } rows)
+                GuestOrder.Hits.AddRange(rows);
+            MobSyncTrace.LogRecvHits("hitsOnClient", s_mobHitMergeScratch);
+            GuestStrikes.Settle(net, s_mobHitMergeScratch);
+        }
+
+        private static void ReleaseClientHits()
+        {
+            var rows = s_clientHits.Rows;
+            s_clientHits = default;
+            if (rows != null) NetNode.ReleaseConsumedList(rows);
+        }
+
         private static void ConsumeIncomingMobHits(NetNode net)
         {
-            s_mobHitMergeScratch.Clear();
-            if (net.TryConsumeMobHits(out var incoming) && incoming != null && incoming.Count > 0)
+            if (net.IsHost)
             {
-                try
-                {
-                    s_mobHitMergeScratch.AddRange(incoming);
-                }
-                finally
-                {
-                    NetNode.ReleaseConsumedList(incoming);
-                }
-            }
-
-            if (s_mobHitMergeScratch.Count == 0)
+                ConsumeIncomingStrikes(net);
                 return;
-
-            MobSyncTrace.LogRecvHits(net.IsHost ? "hitsOnHost" : "hitsOnClient", s_mobHitMergeScratch);
-
-            if (IsSyncQuiescedForTransition())
+            }
+            try
+            {
+                if (!s_clientHits.Taken) TakeClientHits(net);
+                if (s_mobHitMergeScratch.Count != 0 && !IsSyncQuiescedForTransition())
+                    ApplyIncomingMobHits(s_mobHitMergeScratch, 0, s_mobHitMergeScratch.Count, false);
+            }
+            finally
             {
                 s_mobHitMergeScratch.Clear();
-                return;
+                ReleaseClientHits();
             }
+            SweepClientStrikes(Stopwatch.GetTimestamp());
+        }
 
-            ApplyIncomingMobHits(s_mobHitMergeScratch, 0, s_mobHitMergeScratch.Count, false);
+        // The predictions first: a mask that ends now shows the HP without them.
+        private static void SweepClientStrikes(long now)
+        {
+            GuestStrikes.Sweep(now);
+            if (SwitchTable.KillPending.Enabled) KillPending.Sweep(now);
+        }
+
+        private static void ConsumeIncomingStrikes(NetNode net)
+        {
+            s_mobHitMergeScratch.Clear();
+            if (!net.TryConsumeMobHits(out var incoming)) return;
+            try { s_mobHitMergeScratch.AddRange(incoming); }
+            finally { NetNode.ReleaseConsumedList(incoming); }
+            MobSyncTrace.LogRecvHits("hitsOnHost", s_mobHitMergeScratch);
+            if (IsSyncQuiescedForTransition())
+                foreach (var hit in s_mobHitMergeScratch) SendRefusal(net, hit, HitOutcome.None);
+            else
+                ApplyIncomingMobHits(s_mobHitMergeScratch, 0, s_mobHitMergeScratch.Count, false);
+            s_mobHitMergeScratch.Clear();
         }
 
         internal static void ConsumeIncomingMobDies(NetNode net)
@@ -59,10 +102,10 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 if (net.IsHost)
                     return;
 
-                if (IsSyncQuiescedForTransition())
-                    return;
-
-                ApplyIncomingMobDies(dies);
+                bool quiesced = IsSyncQuiescedForTransition();
+                lock (Sync) DeathReceipts.FilterLocked(dies, Stopwatch.GetTimestamp(), quiesced);
+                if (!quiesced && dies.Count != 0)
+                    ApplyIncomingMobDies(dies);
             }
             finally
             {
@@ -108,6 +151,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                             if (!BossPartRoster.HoldUnboundTerminal(die.MobIndex, die.Type)) BossPartRoster.Withdraw(die.MobIndex);
                             continue;
                         }
+                        ForgetUnshownDeathLocked(die.MobIndex);
                         // A dropped boss death is what strands the client boss at 0/1 HP with a
                         // locked camera and no rewards. Buffer boss-typed packets for retry and
                         // bounded escalation instead of losing them.
@@ -176,6 +220,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
             var net = LobbySession.NetRef;
             var isHost = IsHost(net);
+            var isClient = !isHost && IsClient(net);
             s_pendingMobHitAppliesScratch.Clear();
             var rejectedGeneration = 0;
             var rejectedCount = 0;
@@ -186,27 +231,55 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 for (int i = start; i < end; i++)
                 {
                     var hit = hits[i];
-                    if (!ShouldAcceptPacketGenerationLocked(hit.Generation, ref rejectedCount, ref rejectedGeneration))
+                    if (!ShouldAcceptPacketGenerationLocked(hit.Generation, ref rejectedCount, ref rejectedGeneration) ||
+                        isHost && !IsKnownRemoteHitSenderOnHost(net, hit.UserId))
+                    {
+                        Refuse(hit, HitOutcome.None);
                         continue;
-
-                    if (isHost && !IsKnownRemoteHitSenderOnHost(net, hit.UserId))
-                        continue;
+                    }
+                    // Zero HP and an answer without HP announce nothing. Only MOBDIE ends an enemy on the guest.
+                    if (!isHost && hit.Outcome != HitOutcome.Legacy && (hit.Outcome != HitOutcome.Hit || hit.Hp <= 0)) continue;
                     if (!isHost && BossPartRoster.HasPublication(hit.MobIndex) && BirthIsDead(hit.MobIndex)) continue;
+                    long ordinal = isClient ? GuestOrder.Hit(hits, i, hit.MobIndex) : 0;
+                    if (ordinal != 0 && hit.Hp > 0 && BirthIsDead(hit.MobIndex)) continue;
+                    // Before any lookup by type and place, which could find another live enemy.
+                    if (isHost && hit.Seq != 0 && s_hostDeathTombstonesBySyncId.ContainsKey(hit.MobIndex))
+                    {
+                        Refuse(hit, HitOutcome.Gone);
+                        continue;
+                    }
 
                     var mob = ResolveMobFromHitLocked(hit);
                     if (mob == null)
                     {
-                        if (!isHost && HoldUnboundPartHitLocked(net, hit)) continue;
-                        // This is where a client's damage is lost. The host already publishes an
-                        // immediate reliable keyframe after every hit it DOES apply (below), so a
-                        // client needing many times more hits than the host is this drop, not a
-                        // missing HP broadcast. Count it so the rate is visible without per-packet spam.
+                        // The host can still own the id and doubt the place. The enemy lives then.
+                        if (isHost) Refuse(hit, ResolveMobBySyncIdLocked(hit.MobIndex) == null ? HitOutcome.Gone : HitOutcome.None);
+                        if (!isHost && HoldUnboundPartHitLocked(net, hit))
+                        {
+                            GuestOrder.Hold(hit.MobIndex, ordinal);
+                            continue;
+                        }
+                        // Count only a known guest's unresolved input, at the same
+                        // boundary as the existing diagnostic. Generation rejects stay separate.
+                        if (isHost) CombatCounters.Unresolved.Add();
                         MobSyncTrace.LogDamageDropped(isHost, hit.MobIndex, hit.UserId, hit.DamageHint);
                         continue;
                     }
 
                     if (!TryGetMobLifeAndMaxSafe(mob, out var prevLife, out var maxLife))
+                    {
+                        Refuse(hit, HitOutcome.Gone);
                         continue;
+                    }
+                    // A strike that only pushes or controls. A boss has its own resistance to both, but its scenes refuse every strike,
+                    // and nothing here asks the game.
+                    if (isHost && hit.Seq != 0 && hit.Terms.Dmg == 0)
+                    {
+                        if (!CombatRules.Shared(mob) && HostStrikes.InScene(mob)) Refuse(hit, HitOutcome.None);
+                        else s_pendingMobHitAppliesScratch.Add(new PendingMobHitApply(mob, hit.UserId, prevLife, prevLife, maxLife, forceDie: false,
+                            hit.MobIndex, isBoss: false, replaySpecialHit: false, 0) { Row = hit });
+                        continue;
+                    }
 
                     var targetLife = System.Math.Clamp(hit.Hp, 0, maxLife);
                     var isBoss = BossSyncHelpers.IsBossMob(mob);
@@ -218,9 +291,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     if (replaySpecialHit)
                         targetLife = prevLife;
 
-                    // On a client, every hit in this queue came from the authoritative host, so its
-                    // absolute result is applied even when it raises a speculative local value. On the
-                    // host, an old/no-hint client packet can only lower HP and can never heal a mob.
+                    // An old/no-hint client packet can never heal a host mob.
                     if (isHost && !replaySpecialHit && targetLife >= prevLife)
                     {
                         replaySpecialHit = hit.DamageHint > 0.0 || ShouldReplayIncomingHitWithoutLifeDelta(mob);
@@ -235,12 +306,30 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                         if (s_deferredOwnedReplicas.Count != 0 && s_deferredOwnedReplicas.TryGetValue(hit.MobIndex, out var waiting))
                         {
                             waiting.Hold(hit);
+                            GuestOrder.Hold(hit.MobIndex, ordinal);
                             s_nextOwnedReplicaRetry = 0;
                             continue;
                         }
+                        // The owner binder has already restored the latest pending HP.
+                        if (targetLife > 0 && ReferenceEquals(hits, s_ownedHitsBeforeState) &&
+                            GuestOrder.SupersededBeforeBind(hit.MobIndex, ordinal))
+                        {
+                            GuestOrder.HpSkips.Add();
+                            continue;
+                        }
+                        if (!GuestOrder.AcceptHealth(hit.MobIndex, ordinal, targetLife)) continue;
+                        // Keep B17's conservative fallback for direct, unstamped calls.
+                        if (ordinal == 0 && isClient && clientStateThisPass.Contains(mob) &&
+                            clientMobTargets.TryGetValue(mob, out var current) && targetLife > current.Life)
+                            continue;
+                        if (isClient && SwitchTable.KillPending.Enabled && !KillPending.Accept(mob, targetLife, ordinal))
+                            continue;
                         RememberBirthHealth(hit.MobIndex, targetLife, maxLife);
                         if (clientMobTargets.TryGetValue(mob, out var state))
+                        {
                             clientMobTargets[mob] = state.WithHealth(targetLife, maxLife);
+                            if (isClient) ClientMobDraw.Find(mob)?.ObserveHealth(targetLife);
+                        }
                         else s_clientHitBeforeState[mob] = targetLife;
                     }
                     var forceDie = targetLife <= 0 && prevLife > 0;
@@ -261,6 +350,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                         hit.DamageHint)
                     {
                         Source = hit.Source,
+                        Row = hit,
                         // Distinguish an existing attack from a new phase started by an earlier hit in this batch.
                         IdleAtBatchStart = isHost && isBoss && count > 1 && !HasLocalQueuedOrChargingSkill(mob)
                     });
@@ -274,6 +364,11 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             for (int i = 0; i < s_pendingMobHitAppliesScratch.Count; i++)
             {
                 var update = s_pendingMobHitAppliesScratch[i];
+                if (update.Refusal != HitOutcome.Legacy)
+                {
+                    SendRefusal(net!, update.Row, update.Refusal);
+                    continue;
+                }
                 Mob? mob;
                 if (reResolveMobBySyncIdOnApply && update.SyncId >= 0)
                 {
@@ -290,38 +385,70 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 if (mob == null)
                     continue;
 
-                var pendingZero = false;
+                var lifeBeforeHit = update.PreviousLife;
                 if (isHost)
                 {
                     // This batch resolved its targets before applying any hits. Another
                     // hit (or the owner's native part cleanup) may already have finished it.
-                    if (NativeDeathCompleted(mob))
-                        continue;
-                    var live = GetMobLifeOrFallback(mob, -1);
-                    if (live <= 0)
+                    // PreviousLife was captured for the entire batch before any replay.
+                    // Only charge this hit for HP that it actually removed.
+                    lifeBeforeHit = GetMobLifeOrFallback(mob, -1);
+                    if (NativeDeathCompleted(mob) || lifeBeforeHit <= 0)
                     {
-                        // Only a still-readable, pending native death can acknowledge the second hit.
-                        if (!update.IsBoss || !update.ReplaySpecialHit || update.PreviousLife <= 0 || live != 0)
-                            continue;
-                        pendingZero = true;
+                        SendRefusal(net!, update.Row, HitOutcome.Gone);
+                        continue;
                     }
-                    else TryWakeMobForForcedSimulation(mob);
+                    TryWakeMobForForcedSimulation(mob);
+                    if (update.Row.Seq != 0 && update.Row.Terms.Dmg == 0)
+                    {
+                        if (HostStrikes.RefusesWithLast(update.Row))
+                        {
+                            SendRefusal(net!, update.Row, HitOutcome.None);
+                            continue;
+                        }
+                        HostStrikes.Push(mob, update.Row.Terms);
+                        HostStrikes.Control(mob, update.Row.Terms);
+                        SendVerdict(net!, mob, update.SourceUserId, update.Row.Seq, 0, 0, System.Math.Max(0, mob.life));
+                        HitState.Queue(mob, HitState.Signature(mob, update.SyncId), update.Row.Terms.HasControl);
+                        continue;
+                    }
                 }
 
+                // Vanilla may acquire the attacker inside the replay itself. Preserve
+                // the pre-hit aTarget so the probe can distinguish this from a repeat.
+                dc.Entity? before = null;
+                if (isHost && !update.IsBoss)
+                    TryGetCurrentHostAttackTarget(mob, out before);
                 var appliedLife = update.TargetLife;
                 if (update.ReplaySpecialHit)
                 {
-                    if (!pendingZero)
-                        ApplyIncomingDamageIntent(mob, update, isHost);
-                    appliedLife = GetMobLifeOrFallback(mob, isHost ? -1 : update.TargetLife);
-                    if (appliedLife < 0)
-                        continue;
+                    var result = ApplyIncomingDamageIntent(mob, update);
+                    appliedLife = GetMobLifeOrFallback(mob, -1);
+                    // The verdict has left with the native callback. The threat is what this strike took, and the HP that
+                    // is left tells whether the game has let the enemy die.
+                    if (result.Answered)
+                    {
+                        lifeBeforeHit = System.Math.Max(0, appliedLife) + result.Removed;
+                        // Most weapons bump after the hit. A phase can have replaced the enemy under its id.
+                        if (appliedLife > 0 && !NativeDeathCompleted(mob) && TryGetMobSyncId(mob, out int struck) && struck == update.SyncId)
+                        {
+                            HostStrikes.Push(mob, update.Row.Terms);
+                            HostStrikes.Control(mob, update.Row.Terms);
+                        }
+                    }
+                    else
+                    {
+                        // The game or a guard refused the strike, or something that it set off has killed the enemy first.
+                        SendRefusal(net!, update.Row, NativeDeathCompleted(mob) || appliedLife <= 0 ? HitOutcome.Gone : HitOutcome.None);
+                        if (appliedLife < 0) continue;
+                    }
                 }
                 else if (update.ForceDie)
                 {
                     if (isHost)
                     {
-                        if (update.IsBoss || OwnsStoryDeath(mob))
+                        // A legacy finish must still pass through #7764, including secondary hands.
+                        if (update.IsBoss || mob is dc.en.mob.boss.giant.HandBase || OwnsStoryDeath(mob))
                         {
                             ReplayPeerHit(mob, update, legacyFinish: true);
                         }
@@ -361,42 +488,24 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 }
 
                 if (isHost)
-                    TryApplyHostMobHitCombatRefresh(mob, update.SourceUserId, update.PreviousLife, appliedLife, update.ReplaySpecialHit);
+                    TryApplyHostMobHitCombatRefresh(mob, update.SourceUserId, lifeBeforeHit, appliedLife, update.ReplaySpecialHit, before);
 
-                if (isHost)
+                if (isHost && net != null)
                 {
-                    var mobStillPresent = false;
-                    try { mobStillPresent = !mob.destroyed && !mob.onDieDone; } catch { }
-                    if (mobStillPresent)
-                    {
-                        // Publish a reliable fully-typed keyframe immediately after any remote hit.
-                        // Besides HP, this carries authoritative affects/elite phase metadata and
-                        // repairs a stale binding without waiting for the periodic recovery pass.
-                        QueueHostMobDirty(mob, HostMobDirtyFlags.State | HostMobDirtyFlags.ForceState);
-                    }
-                }
-
-                if (isHost && net != null && update.SyncId >= 0)
-                {
-                    var destroyed = false;
-                    try { destroyed = mob.destroyed || mob.onDieDone; } catch { }
-                    // A lethal native replay already emitted the authoritative death/tombstone.
-                    // Do not read coordinates from a disposed proxy just to send a redundant HP=0.
-                    if (!destroyed && TryGetCurrentLevelIdentityToken(out var identityToken))
-                    {
-                        var sx = GetWorldX(mob);
-                        var sy = GetWorldY(mob);
-                        var dir = NormalizeDir(mob.dir);
-                        var hitEv = $"hit|{appliedLife.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
-                        var mobType = BuildMobStateTypeSignature(mob);
-                        var evUpdate = new NetNode.MobEventUpdate(update.SyncId, sx, sy, dir, SingleEvent(hitEv), mobType, identityToken);
-                        MobSyncTrace.LogSendMobEvents(MobSyncNetRoleForTrace(net), SingleUpdate(evUpdate));
-                        net.SendMobEvents(SingleUpdate(evUpdate));
-                    }
+                    bool present;
+                    try { present = !mob.destroyed && !mob.onDieDone; } catch { present = false; }
+                    // Native lethal replay already published the death. Do not touch a disposed proxy.
+                    if (present) HitState.Queue(mob, HitState.Signature(mob, update.SyncId), update.Row.Terms.HasControl);
                 }
             }
 
             s_pendingMobHitAppliesScratch.Clear();
+
+            // A guest never refuses, and an offline recording expects no answer.
+            void Refuse(in NetNode.MobHit hit, HitOutcome outcome)
+            {
+                if (isHost && hit.Seq != 0) s_pendingMobHitAppliesScratch.Add(new PendingMobHitApply { Row = hit, Refusal = outcome });
+            }
         }
 
         internal static void TryApplyHostBossFinishingHit(Mob mob, int targetMaxLife)

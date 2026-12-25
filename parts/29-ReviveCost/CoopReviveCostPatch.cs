@@ -19,18 +19,18 @@ using TwinCells.Platform;
 // flask charge per downed episode of the partner, a revive is impossible with 0 charges and the label over the downed
 // partner says so, a request that cannot arrive costs nothing, and every payment is logged. Reviver side only; nothing goes
 // on the wire, so a partner without this part is not affected (no capability token).
-// Patches (release member names, IL-hash pinned in CoopReviveCostRules.IlPins; harmony id CoopReviveCostRules.HarmonyId):
+// G-IL checks patched bodies. G-PATCH pins ProcessReviveHold. Only managed Test-ReviveRetry checks RetryReviveHold.
 //   1. ModEntry.ShowReviveHintFor(int)        replacing prefix (IL:22772): with 0 charges and an unpaid episode it writes our
 //      hint on the partner's corpse (null on the others) instead of "Hold to revive." and skips the original; otherwise the
 //      original runs. Not a postfix: overwriting the label every frame would rebuild the LightTip (IL:55006, 56293-56340);
 //      RemoteDownedCorpse.SetInteractionLabel returns early for an unchanged text (IL:55015-55021), so one text per frame
 //      means one LightTip per change.
-//   2. ModEntry.TryConsumeOneFlask(Hero)      prefix + postfix (IL:25264). Its only caller is ProcessReviveHold (IL:25080),
-//      which reaches it only while _reviveHoldTargetId is the nearest downed partner (IL:25044-25056), and sends the request
-//      only when it returns true (IL:25081-25088). Prefix: CoopReviveCostRules.Decide (already paid -> true without a
-//      charge, the request is resent for free; no connection / other level -> false, no charge and no request). Postfix:
-//      a real payment (true and the charge count went down) latches the partner's current episode, logs it and shows the
-//      reviver one system message.
+//   2. ModEntry.TryConsumeOneFlask(Hero)      prefix + postfix (IL:25264). ProcessReviveHold calls it after the initial
+//      hold. RetryReviveHold calls it for each automatic resend. Both require the nearest downed partner to match
+//      _reviveHoldTargetId and send only on success. For an already paid episode the prefix returns true via FreeResend
+//      without another charge, including a new hold on that episode. No connection or a different level blocks the send
+//      and the debit. When the call succeeds and the charge count drops, the postfix records the payment for that
+//      episode, logs it and shows the reviver one system message.
 //   3. ModEntry.ConsumeRemoteDownedStates(NetNode)  postfix (IL:23487): ends the latch of every partner whose episode object
 //      is gone (revived, pruned, reset, downed again) and logs the episode summary.
 // Every body runs in try/catch behind a fault breaker (CoopReviveCostRules.ShouldTrip); a tripped or disabled part passes
@@ -132,9 +132,9 @@ public static class CoopReviveCostPatch
         // M1 PIN (migration design 2.1 row 29, port review 8.3, 9.8): the IL body pin loop over CoopReviveCostRules.IlPins
         // (each row's type by its name in the base assembly, the method unique by name, its GetILAsByteArray length and SHA-256,
         // which G6 forbids; "Pinned method not unique" / "Pinned body changed") is deleted with the table. The patched bodies are
-        // TwinCells.dll's own legacy code (G-IL); the eleven relied-on bodies are rows of build/legacy-pins.tsv (G-PATCH).
+        // TwinCells.dll's own legacy code (G-IL). G-PATCH checks eleven relied-on bodies in build/legacy-pins.tsv.
+        // It skips the commented RetryReviveHold hash. Only managed Test-ReviveRetry checks it via G-PATCH -PinHash.
         // These comment lines keep the SRC line numbers (the parameter original served only this loop).
-        //
         //
         //
         //

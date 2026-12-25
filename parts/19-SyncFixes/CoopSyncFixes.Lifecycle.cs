@@ -1,16 +1,109 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
+using DeadCellsMultiplayerMod.PortableCore;
 using dc.en;
 using DeadCellsMultiplayerMod;
 using HarmonyLib;
 using MS=DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization;
 public sealed partial class CoopSyncFixes
 {
+    // A holder binds once. Run its initializer before the first patch of that feature,
+    // so a missing member leaves the feature off instead of surfacing during a frame.
+    private static bool PrepareMobBindings(params Type[] holders)
+    {
+        try
+        {
+            foreach(var holder in holders)RuntimeHelpers.RunClassConstructor(holder.TypeHandle);
+            return true;
+        }
+        catch(TypeInitializationException){return false;}
+    }
+
+    private static class CsfDeathCalls
+    {
+        // Use the entry points, not saved method bodies. Later Harmony prefixes on Run
+        // and Clear must see these calls, including the native fault and shrine fences.
+        internal static readonly Func<Mob,bool> Run=CsfStubs.Typed<Func<Mob,bool>>(typeof(MS),nameof(MS.RunAuthoritativeClientDeathNow));
+        internal static readonly Action<Mob> Clear=CsfStubs.Typed<Action<Mob>>(typeof(MS),nameof(MS.ClearPendingClientAuthoritativeDeath));
+        internal static readonly Func<RunLaunchDescriptor> Remote=CsfStubs.StaticGetter<RunLaunchDescriptor>(typeof(RunLaunchCoordinator),"_remoteDescriptor");
+        internal static readonly MobLifecycleLedger Ledger=CsfStubs.Fixed<MobLifecycleLedger>(typeof(MS),"s_clientMobLifecycle");
+        internal static readonly Func<int,NetNode.MobAttack> AttackAt=BindAttack(CsfMobExtras.ClientPendingBossAttacks);
+
+        // List<private PendingClientBossAttack>[i].Attack. IList would box both structs.
+        private static Func<int,NetNode.MobAttack> BindAttack(IList pending)
+        {
+            var list=pending.GetType();
+            if(!list.IsGenericType || list.GetGenericTypeDefinition()!=typeof(List<>) ||
+                list.GetDefaultMembers() is not [System.Reflection.PropertyInfo indexer] ||
+                indexer.GetMethod is not {} get || !get.ReturnType.IsValueType)
+                throw new InvalidOperationException("Expected a list of pending attack records");
+            var field=get.ReturnType.GetField("Attack");
+            if(field?.FieldType!=typeof(NetNode.MobAttack) || field.IsStatic)
+                throw new MissingFieldException(list.FullName,"Attack");
+            var stub=new DynamicMethod("Csf_PendingAttack",typeof(NetNode.MobAttack),new[]{list,typeof(int)},typeof(CoopSyncFixes),true);
+            var il=stub.GetILGenerator();
+            il.Emit(OpCodes.Ldarg_0);il.Emit(OpCodes.Ldarg_1);il.Emit(OpCodes.Callvirt,get);
+            il.Emit(OpCodes.Ldfld,field);il.Emit(OpCodes.Ret);
+            return (Func<int,NetNode.MobAttack>)stub.CreateDelegate(typeof(Func<int,NetNode.MobAttack>),pending);
+        }
+    }
+
+    // Only the snapshot is under Gate. Each prefix observes the set anew, including
+    // removals during the earlier prefix. A reentrant native callback gets its own lease.
+    [ThreadStatic] private static Stack<List<Mob>>? pendingBuffers;
+    private static List<Mob>? TakePendingDeaths()
+    {
+        lock(Gate)
+        {
+            var set=CsfMobExtras.PendingCulledMobDeaths;
+            if(set.Count==0)return null;
+            var buffers=pendingBuffers??=new Stack<List<Mob>>();
+            if(!buffers.TryPop(out var list))list=new List<Mob>(set.Count);
+            list.AddRange(set);
+            return list;
+        }
+    }
+    private static void ReturnPendingDeaths(List<Mob> list)
+    {
+        list.Clear();
+        pendingBuffers!.Push(list);
+    }
+
+    // Each live consume owns its source until all prefixes, the body and postfixes
+    // finish. Keep indices with that lease, never overwrite the caller's payload:
+    // GuestOrder needs the original state ordinals. Nested batches have distinct
+    // leases and the next filter can select from this view in turn.
+    private sealed class DeathSelection<T> : IReadOnlyList<T>
+    {
+        private static readonly ConditionalWeakTable<IReadOnlyList<T>,DeathSelection<T>> Views=new();
+        private readonly IReadOnlyList<T> source;
+        private readonly List<int> tail=new();
+        private int prefix;
+        private DeathSelection(IReadOnlyList<T> source){this.source=source;}
+        internal static DeathSelection<T> Begin(IReadOnlyList<T> source,int rejected)
+        {
+            var view=Views.GetValue(source,static rows=>new DeathSelection<T>(rows));
+            view.prefix=rejected;
+            view.tail.Clear();
+            return view;
+        }
+        internal void Keep(int index)=>tail.Add(index);
+        public int Count=>prefix+tail.Count;
+        public T this[int index]=>source[index<prefix?index:tail[index-prefix]];
+        public IEnumerator<T> GetEnumerator()
+        {
+            for(int i=0;i<Count;i++)yield return this[i];
+        }
+        IEnumerator IEnumerable.GetEnumerator()=>GetEnumerator();
+    }
+
     private static void InitializeLifecycleFence(Harmony harmony)
     {
-        if(Disabled("LIFECYCLE")) return;
+        if(Disabled("LIFECYCLE") || !PrepareMobBindings(typeof(CsfGate),typeof(CsfMobs),typeof(CsfMobLive),
+            typeof(CsfMobExtras),typeof(CsfMobCalls),typeof(CsfRun),typeof(CsfDeathCalls)))return;
         Patch(harmony,typeof(MS),nameof(MS.ApplyIncomingHostMobStates),nameof(FenceDeadStates));// M1 HELPER (D-M1-23 b)
         Patch(harmony,typeof(MS),nameof(MS.ApplyIncomingHostMobMoves),nameof(FenceDeadMoves));
         Patch(harmony,typeof(MS),nameof(MS.ApplyIncomingHostMobAttacks),nameof(FenceDeadAttacks));
@@ -36,6 +129,7 @@ public sealed partial class CoopSyncFixes
             Ids.Clear();Pointers.Clear();ticket=null;
             ((DeadCellsMultiplayerMod.PortableCore.MobLifecycleLedger)Field("s_clientMobLifecycle")).Clear();
             MS.ResetClientDeathEvidenceLocked();
+            MS.DeathReceipts.ResetLocked();
         }
 
         // AdoptWireManifest publishes the ticket only AFTER binding. Compare the validated incoming
@@ -72,7 +166,7 @@ public sealed partial class CoopSyncFixes
         // While the descriptor has the values Run was built from, the text below would equal Run: nothing to build or clear.
         var key=ledger.Key;
         if(key!=null && key.Same(descriptor))return ledger;
-        var run=descriptor==null?"":Property(descriptor,"SessionId")+":"+Property(descriptor,"RunId")+":"+Property(descriptor,"Sequence");
+        var run=DeathRunText(descriptor);
         if(ledger.Run!=run)
         {
             lock(Gate){ledger.Reset();ledger.Run=run;}
@@ -80,6 +174,9 @@ public sealed partial class CoopSyncFixes
         ledger.Key=CsfIntentRun.Of(descriptor);
         return ledger;
     }
+    private static string DeathRunText(object descriptor)=>descriptor==null?"":
+        CsfRun.SessionId(descriptor)+":"+CsfRun.RunId(descriptor)+":"+CsfRun.Sequence(descriptor);
+
     private static bool HasDeathIntent(int generation,int id)
     {
         var ledger=CurrentIntents();return ledger!=null && ledger.Ids.ContainsKey(((long)generation<<32)^(uint)id);
@@ -87,7 +184,7 @@ public sealed partial class CoopSyncFixes
     internal static bool HasCurrentBuildDeathIntent(int generation,int id)// M1 (migration design 2.3 R3, D-M1-21): internal, part 16 reads it typed
     {
         var ledger=CurrentIntents();return ledger!=null && ledger.Ids.TryGetValue(((long)generation<<32)^(uint)id,out var stamp) &&
-            stamp.ClientBuild==(int)Field("s_levelIdentityGeneration");
+            stamp.ClientBuild==CsfMobLive.LevelIdentityGeneration();
     }
     internal static bool DeadOnClient(int generation,int id) => ModEntry._net != null && !ModEntry._net.IsHost &&// M1 (migration design 2.3 R1, R3; D-M1-21): internal, parts 16 and 17 read it typed
         Current(generation) && (ConfirmedDead(generation,id) || HasDeathIntent(generation,id));
@@ -96,72 +193,73 @@ public sealed partial class CoopSyncFixes
         if(dies==null || ModEntry._net==null || ModEntry._net.IsHost)return;
         lock(Gate)
         {
-            var ledger=CurrentIntents();var forward=(IDictionary)Field("IdToMob");
-            foreach(var die in dies)
+            var ledger=CurrentIntents();var forward=CsfMobs.IdToMob;
+            for(int i=0;i<dies.Count;i++)
             {
+                var die=dies[i];
                 if(die.UserId!=1 || die.MobIndex<=0 || !Current(die.Generation))continue;
                 MS.AcceptClientDeathLocked(die.MobIndex);
                 var key=((long)die.Generation<<32)^(uint)die.MobIndex;
                 if(!ledger.Ids.TryGetValue(key,out var stamp))
                 {stamp=new DeathStamp {Generation=die.Generation,Id=die.MobIndex};ledger.Ids.Add(key,stamp);}
-                stamp.ClientBuild=(int)Field("s_levelIdentityGeneration");
-                if(forward.Contains(die.MobIndex) && forward[die.MobIndex] is Mob mob)
+                stamp.ClientBuild=CsfMobLive.LevelIdentityGeneration();
+                if(forward.TryGetValue(die.MobIndex,out var mob) && mob!=null)
                 {
                     ledger.Pointers[mob.HashlinkPointer]=stamp;
-                    var targets=(IDictionary)Field("clientMobTargets");
-                    if(targets.Contains(mob))
-                    {
-                        var old=targets[mob];var type=old.GetType();object Get(string name)=>type.GetField(name).GetValue(old);
-                        targets[mob]=Activator.CreateInstance(type,new object[] {Get("X"),Get("Y"),Get("Dir"),0,Get("MaxLife"),
-                            Get("AnimPayload"),Get("StatePayload"),Get("Time"),Get("Dx"),Get("Dy"),Get("ReceivedFrame"),Get("ForcePositionSnap"),Get("ForceVerticalPositionSnap")});
-                    }
-                    ((IDictionary)Field("clientLastReportedMobLife"))[mob]=0;
+                    SetDeathLifeLocked(mob);
                 }
             }
         }
     }
+
+    private static void SetDeathLifeLocked(Mob mob)
+    {
+        if(CsfMobs.TargetState(mob,out var life,out var maxLife,out _,out _) && life!=0)
+            CsfMobs.SetTargetLife(mob,0,maxLife);
+        var reported=CsfMobs.ClientLastReportedMobLife;
+        if(!reported.TryGetValue(mob,out var previous) || previous!=0)reported[mob]=0;
+    }
+
     private static bool KeepDeferredDeathUntilAwake()
     {
         if(ModEntry._net==null || ModEntry._net.IsHost)return true;
-        if((bool)Invoke("IsSyncQuiescedForTransition"))return false;
-        List<Mob> pending=null;
-        lock(Gate)
-        {
-            // An empty pending set (the usual frame) leaves the loop below with nothing to do: no copy is made then.
-            var set=CsfMobExtras.PendingCulledMobDeaths;
-            if(set.Count>0){pending=new List<Mob>();foreach(var mob in set)pending.Add(mob);}
-        }
+        if(CsfMobs.SyncQuiesced())return false;
+        var pending=TakePendingDeaths();
         if(pending==null)return false;
-        foreach(var mob in pending)
+        try
         {
-            if(mob==null)continue;
-            try
+            foreach(var mob in pending)
             {
-                if(mob.destroyed){Invoke("ClearPendingClientAuthoritativeDeath",mob);continue;}
-                // Hiding then abandoning a culled death loses native completion and loot callbacks.
-                // Keep its zero-HP intent until normal room simulation makes onDie safe.
-                if((bool)Invoke("IsMobCulledLocally",mob))
+                if(mob==null)continue;
+                try
                 {
-                    if(!mob.initDone)continue;
-                    // A zero-HP culled entity may stop receiving the vanilla update that refreshes
-                    // these cached flags. Ask the native visibility predicates, then use its normal
-                    // activation callback only when the engine now considers this room awake.
-                    var outOfGame=mob._isOutOfGame();var onScreen=mob._isOnScreen();
-                    if(outOfGame && !onScreen)continue;
-                    mob.isOnScreen=onScreen;mob.isOutOfGame=outOfGame;
-                    mob.onOutOfGameChange();mob.lastOutOfGame=outOfGame;
+                    if(mob.destroyed){CsfDeathCalls.Clear(mob);continue;}
+                    // Hiding then abandoning a culled death loses native completion and loot callbacks.
+                    // Keep its zero-HP intent until normal room simulation makes onDie safe.
+                    if(CsfMobCalls.MobCulledLocally(mob))
+                    {
+                        if(!mob.initDone)continue;
+                        // A zero-HP culled entity may stop receiving the vanilla update that refreshes
+                        // these cached flags. Ask the native visibility predicates, then use its normal
+                        // activation callback only when the engine now considers this room awake.
+                        var outOfGame=mob._isOutOfGame();var onScreen=mob._isOnScreen();
+                        if(outOfGame && !onScreen)continue;
+                        mob.isOnScreen=onScreen;mob.isOutOfGame=outOfGame;
+                        mob.onOutOfGameChange();mob.lastOutOfGame=outOfGame;
+                    }
+                    CsfDeathCalls.Run(mob);
+                    if(mob.destroyed || mob.onDieDone)CsfDeathCalls.Clear(mob);
                 }
-                Invoke("RunAuthoritativeClientDeathNow",mob);
-                if(mob.destroyed || mob.onDieDone)Invoke("ClearPendingClientAuthoritativeDeath",mob);
+                catch { /* A transient native failure must not discard the pending death. */ }
             }
-            catch { /* A transient native failure must not discard the pending death. */ }
         }
+        finally {ReturnPendingDeaths(pending);}
         return false;
     }
     private static void ObserveDeathIdentity(Mob self,out DeathStamp __state)
     {
         __state=null;
-        if(self==null || ModEntry._net==null || ModEntry._net.IsHost || (int)Field("authoritativeClientMobDieDepth")<=0)return;
+        if(self==null || ModEntry._net==null || ModEntry._net.IsHost || CsfMobLive.AuthoritativeClientMobDieDepth()<=0)return;
         lock(Gate)
         {
             var ledger=CurrentIntents();
@@ -177,7 +275,7 @@ public sealed partial class CoopSyncFixes
             lock(Gate)
             {
                 if(!Current(__state.Generation))return;
-                var ledger=Field("s_clientMobLifecycle");ledger.GetType().GetMethod("MarkDead").Invoke(ledger,new object[] {__state.Generation,__state.Id});
+                CsfDeathCalls.Ledger.MarkDead(__state.Generation,__state.Id);
             }
         }
         catch { }
@@ -187,15 +285,15 @@ public sealed partial class CoopSyncFixes
         if(input==null || ModEntry._net==null || ModEntry._net.IsHost) return input;
         lock(Gate)
         {
-            List<T> filtered=null;
+            DeathSelection<T>? filtered=null;
             for(int i=0;i<input.Count;i++)
             {
                 var item=input[i];
                 if(DeadOnClient(generation(item),id(item)))
                 {
-                    if(filtered==null) {filtered=new List<T>(input.Count-1);for(int j=0;j<i;j++)filtered.Add(input[j]);}
+                    filtered??=DeathSelection<T>.Begin(input,i);
                 }
-                else filtered?.Add(item);
+                else filtered?.Keep(i);
             }
             return filtered==null ? input : filtered.Count==0 ? Array.Empty<T>() : filtered;
         }
@@ -211,13 +309,13 @@ public sealed partial class CoopSyncFixes
         if(dies==null || ModEntry._net==null || ModEntry._net.IsHost)return;
         lock(Gate)
         {
-            List<NetNode.MobDie> filtered=null;
+            DeathSelection<NetNode.MobDie>? filtered=null;
             for(int i=0;i<dies.Count;i++)
             {
                 var item=dies[i];
                 if(Current(item.Generation) && ConfirmedDead(item.Generation,item.MobIndex))
-                {if(filtered==null){filtered=new List<NetNode.MobDie>();for(int j=0;j<i;j++)filtered.Add(dies[j]);}}
-                else filtered?.Add(item);
+                    filtered??=DeathSelection<NetNode.MobDie>.Begin(dies,i);
+                else filtered?.Keep(i);
             }
             if(filtered!=null)dies=filtered;
         }
@@ -227,11 +325,10 @@ public sealed partial class CoopSyncFixes
         if(ModEntry._net==null || ModEntry._net.IsHost)return;
         lock(Gate)
         {
-            var pending=(IList)Field("clientPendingBossAttacks");
+            var pending=CsfMobExtras.ClientPendingBossAttacks;
             for(int i=pending.Count-1;i>=0;i--)
             {
-                var item=pending[i];
-                var attack=(NetNode.MobAttack)item.GetType().GetField("Attack").GetValue(item);
+                var attack=CsfDeathCalls.AttackAt(i);
                 if(DeadOnClient(attack.Generation,attack.Index))pending.RemoveAt(i);
             }
         }
@@ -248,7 +345,7 @@ public sealed partial class CoopSyncFixes
     {
         lock(Gate)
         {
-            if(!DeadOnClient((int)Field("s_levelIdentityToken"),syncId))return true;
+            if(!DeadOnClient(CsfMobLive.LevelIdentityToken(),syncId))return true;
             recovered=null;__result=false;return false;
         }
     }

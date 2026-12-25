@@ -1,11 +1,33 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using DeadCellsMultiplayerMod.AdvancedCoop;
 using DeadCellsMultiplayerMod.Interaction;
 using DeadCellsMultiplayerMod.Mobs.MobsSynchronization;
 
 public sealed partial class NetNode
 {
+    // The guest's two reliable queues share a clock. Key the sidecar by the actual
+    // pooled list, so a swap under _sync transfers the ordinals with the rows.
+    // Nothing here changes the wire structs, public drain or loot batch lifetime.
+    internal sealed class MobAdmission
+    {
+        private readonly ConditionalWeakTable<object, List<long>> _rows = new();
+        private long _last;
+
+        internal List<long>? Find(object batch) => _rows.TryGetValue(batch, out var rows) ? rows : null;
+
+        internal void Stamp(object batch, int total, int added)
+        {
+            var rows = _rows.GetOrCreateValue(batch);
+            if (total == added) rows.Clear(); // first append after rent or cut
+            while (rows.Count < total - added) rows.Add(0); // direct, unstamped inputs
+            for (int i = 0; i < added; i++) rows.Add(++_last);
+        }
+    }
+
+    internal MobAdmission? GuestAdmission => _pendingMobStates?.Admission;
+
     internal sealed class PendingQueue<T>
     {
         private readonly int _maxCount;
@@ -18,9 +40,37 @@ public sealed partial class NetNode
             _maxCount = Math.Max(1, maxCount);
         }
 
-        internal void Clear() => _items.Clear();
+        // All world cuts (including ClearMobSyncQueues on a wire epoch) clear
+        // both queues. The next guest admission starts a new ordinal domain.
+        internal volatile MobAdmission? Admission;
+        internal void StampTail(MobAdmission admission, int added)
+        {
+            Admission = admission;
+            admission.Stamp(_items, _items.Count, added);
+        }
 
-        internal int RemoveAll(Predicate<T> match) => _items.RemoveAll(match);
+        internal void Clear()
+        {
+            _items.Clear();
+            Admission = null;
+        }
+
+        internal int RemoveAll(Predicate<T> match)
+        {
+            if (Admission?.Find(_items) is not { } rows) return _items.RemoveAll(match);
+            // RemoveRemoteLocked can compact the pending hit list.
+            int kept = 0;
+            for (int i = 0; i < _items.Count; i++)
+            {
+                if (match(_items[i])) continue;
+                _items[kept] = _items[i];
+                rows[kept++] = rows[i];
+            }
+            int removed = _items.Count - kept;
+            _items.RemoveRange(kept, removed);
+            rows.RemoveRange(kept, removed);
+            return removed;
+        }
 
         internal void AddBounded(T item, int maxCount)
         {
@@ -130,6 +180,9 @@ public sealed partial class NetNode
         private readonly int _maxCount;
         private List<TValue> _items = new();
         private readonly Dictionary<TKey, int> _slots = new();
+        // Mob moves are the sole user. The latest drained animation per mob whose MOBANIM2 definition is still on
+        // its way. Every cut and an overflow retire it with the poses.
+        internal readonly Dictionary<TKey, TValue> LateAnims = new();
         internal long DroppedCount { get; private set; }
 
         internal LatestValueQueue(int maxCount)
@@ -141,6 +194,19 @@ public sealed partial class NetNode
         {
             _items.Clear();
             _slots.Clear();
+            LateAnims.Clear();
+        }
+
+        internal bool TryGetPending(TKey key, out TValue value)
+        {
+            if (_slots.TryGetValue(key, out var slot))
+            {
+                value = _items[slot];
+                return true;
+            }
+
+            value = default!;
+            return false;
         }
 
         internal void Upsert(TKey key, TValue value)
@@ -154,8 +220,7 @@ public sealed partial class NetNode
             if (_items.Count >= _maxCount)
             {
                 DroppedCount += _items.Count;
-                _items.Clear();
-                _slots.Clear();
+                Clear();
             }
 
             _slots[key] = _items.Count;
@@ -241,6 +306,29 @@ public sealed partial class NetNode
                 _pendingInterPortalEvents.Count != 0;
     }
 
+    // The world that these lines speak about is over. The hero update that reads them went with it, so the last of them
+    // would wait for the next world and count there, on the same map even at the same place.
+    internal void ForgetEndedWorld()
+    {
+        lock (_sync)
+        {
+            // Between two runs the host can be ahead, and his guest may already hold lines of the new world. A restart marker
+            // has cut the old ones. Who lies down is reported again and again, so those two kinds can always go.
+            if (!IsHost && PairWorldOpen)
+            {
+                _pendingPlayerDownStates.Clear();
+                _pendingPlayerReviveRequests.Clear();
+                return;
+            }
+            ClearOrderedWorldReceiveLocked();
+            _pendingMobMoves.Clear();
+            // In the lobby: the partner has no health bar until his hero of the next world has reported.
+            if (!PairWorldOpen)
+                foreach (var peer in _remotes.Values)
+                    peer.Life = peer.MaxLife = 0;
+        }
+    }
+
     // Drop decoded ordered work at the FIFO marker. Moves start their new window
     // on the reader when it admits that marker. The caller holds _sync.
     private void ClearOrderedWorldReceiveLocked()
@@ -248,6 +336,7 @@ public sealed partial class NetNode
         TrackedMobAliasCache.Reset(); // Retire any lookup warmed before this FIFO marker or disconnect.
         _pendingAttacks.Clear();
         _pendingMobStates.Clear();
+        // The reader has already cut the move window. Preserve post-marker poses.
         _pendingMobHits.Clear();
         _pendingMobDies.Clear();
         _pendingMobAttacks.Clear();

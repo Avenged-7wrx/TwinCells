@@ -15,6 +15,7 @@ public static class ManualRestartLoad
     public static Level Current;
     public static Delegate Handler;
     public static int Loads;
+    public static bool Destroyed;
 
     public static bool SkipPatch() => false;
     public static bool CaptureEvent(EventInfo __1, Delegate __2)
@@ -26,7 +27,7 @@ public static class ManualRestartLoad
     }
 
     public static bool Parent(ref Process __result) { __result = World; return false; }
-    public static bool Live(ref bool __result) { __result = false; return false; }
+    public static bool Live(ref bool __result) { __result = Destroyed; return false; }
     public static bool CurLevel(ref Level __result) { __result = Current; return false; }
     public static bool NativePointer(object __instance, ref IntPtr __result)
     {

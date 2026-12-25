@@ -55,8 +55,7 @@ public static class GuardianFix1Checks
     static string Hit(Mob mob)
     {
         int count = Sent.Count;
-        Field<Action<Hook_Mob.orig_onDamage,Mob,dc.tool.atk.AttackData>>(Fixture,"Damage")(
-            Field<Hook_Mob.orig_onDamage>(Fixture,"Vanilla"), mob, Field<dc.tool.atk.AttackData>(Fixture,"Attack"));
+        F("Strike", mob);
         return Sent.Count > count ? Sent[^1].Index.ToString() : "none";
     }
 
@@ -419,7 +418,7 @@ public static class GuardianFix1Checks
         var old=new NetNode.MobEventUpdate(outgoing.Index,outgoing.X,outgoing.Y,outgoing.Dir,
             new[]{outgoing.Events[0]},outgoing.Type,outgoing.Generation);
         var expected=(string)Invoke(codec,"BuildMobEventsLine",(object)new[]{old})!;
-        Check(text==expected && text.Contains("hit|") && text.Contains("|28"),"typed hit serializes byte-for-byte as protocol 102 text");
+        Check(text==expected && text.Contains("\u00A7hit2|") && text.Contains("|28|"),"typed strike serializes byte-for-byte as its text");
 
         Reset(); F("GateWire",true);F("SetWireOpen",false); Hit(Intended);
         var join=F("New","WorldJoin")!;

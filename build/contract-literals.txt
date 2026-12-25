@@ -62,7 +62,7 @@ check	switch	exact	main	9	09-Load	CoopLoadFix.switches	CoopLoadFix/CoopLoadFix.c
 check	logPrefix	prefix	main	9	09-Load	CoopLoadFix.logPrefix	CoopLoadFix/ChainCache.cs,CoopLoadFix/CoopLoadFix.cs	-	[CoopLoadFix]
 check	partSwitch	exact	main	9	platform	CoopLoadFix.switch	pack/PartTable.g.cs	-	COOP_PACK_LOAD_DISABLE
 check	harmonyId	exact	main	10	10-Lobby	CoopLobby.harmonyIds	CoopLobby/LobbyUi.cs	-	CoopLobby.Ui.20261110
-check	harmonyId	exact	main	10	10-Lobby,24-Combo	CoopLobby.harmonyIds	CoopComboFix/ComboFixWire.cs,CoopLobby/LobbyCap.cs,CoopLobby/LobbyVersion.cs	-	CoopLobby.Cap.20261110
+check	harmonyId	exact	main	10	10-Lobby	CoopLobby.harmonyIds	CoopComboFix/ComboFixWire.cs,CoopLobby/LobbyCap.cs,CoopLobby/LobbyVersion.cs	not required in 24-Combo: NET13 B56: ComboFixWire.cs, which named it in HarmonyMethod.after, is deleted	CoopLobby.Cap.20261110
 check	harmonyId	exact	main	10	10-Lobby	CoopLobby.harmonyIds	CoopLobby/LobbyCap.cs,CoopLobby/LobbyColor.cs	-	CoopLobby.Color.20261110
 check	harmonyId	exact	main	10	10-Lobby	CoopLobby.harmonyIds	CoopLobby/LobbyRefresh.cs	-	CoopLobby.Refresh.20261112
 excluded	harmonyId	exact	main	10	10-Lobby	CoopLobby.harmonyIds	CoopLobby/LobbyVersion.cs	D-M1-13: the Harmony id of LobbyVersion.cs, which M1 does not compile	CoopLobby.Version.20261112
@@ -196,7 +196,7 @@ check	logPrefix	prefix	main	23	23-BranchVisibility	CoopBranchVisibilityFix.logPr
 check	partSwitch	exact	main	23	platform	CoopBranchVisibilityFix.switch	pack/PartTable.g.cs	-	COOP_PACK_BRANCH_VISIBILITY_DISABLE
 check	harmonyId	exact	main	24	24-Combo	CoopComboFix.harmonyIds	CoopComboFix/ComboFixPatch.cs	-	CoopComboFix.20261112
 check	switch	exact	main	24	24-Combo	CoopComboFix.switches	CoopComboFix/ComboFixRules.cs	-	COOP_COMBO_DISABLE
-check	switch	exact	main	24	24-Combo	CoopComboFix.switches	CoopComboFix/ComboFixRules.cs	-	COOP_COMBO_PARTB_DISABLE
+check	switch	exact	main	24	platform	CoopComboFix.switches	CoopComboFix/ComboFixRules.cs	not required in 24-Combo: NET13 B56: Part B is deleted; SwitchTable reports it "ignored (retired)"; platform: SwitchTable reads it at install (retired)	COOP_COMBO_PARTB_DISABLE
 check	logPrefix	prefix	main	24	24-Combo	CoopComboFix.logPrefix	CoopComboFix/ComboFixPatch.cs,CoopComboFix/ComboProxyFingerprint.cs,CoopComboFix/CoopComboFix.cs	-	[CoopComboFix]
 check	partSwitch	exact	main	24	platform	CoopComboFix.switch	pack/PartTable.g.cs	-	COOP_PACK_COMBO_DISABLE
 check	harmonyId	exact	main	25	25-DeathSound	CoopDeathSoundFix.harmonyIds	CoopDeathSoundFix/DeathSoundPatch.cs	-	CoopDeathSoundFix.NetworkDeathSound.20261112
@@ -241,7 +241,7 @@ check	wireToken	substring	main	-	19-SyncFixes	wireTokens	CoopSyncFixes/CoopSyncF
 check	wireToken	substring	main	-	10-Lobby	wireTokens	CoopLobby/LobbyColorRules.cs	-	CPCOL1|
 check	wireToken	substring	main	-	10-Lobby	wireTokens	CoopLobby/LobbyCapRules.cs,CoopLobby/LobbyVersionRules.cs	-	[dccoop-cap2]
 excluded	wireToken	substring	main	-	10-Lobby	wireTokens	CoopLobby/LobbyVersionRules.cs	D-M1-13: the VERSION token of LobbyVersion.cs and LobbyVersionRules.cs	+TwinCells-Alpha2
-check	wireToken	substring	main	-	24-Combo	wireTokens	CoopComboFix/ComboFixRules.cs	-	CCMB1|
+excluded	wireToken	substring	main	-	24-Combo	wireTokens	CoopComboFix/ComboFixRules.cs	NET13 B56: protocol 113 carries the damage of the guest's own hit, so Part B of part 24 and its capability exchange are deleted	CCMB1|
 check	wireToken	substring	main	-	30-TransitionGate	wireTokens	CoopTransitionGate/CoopTransitionGateRules.cs	-	CPTG1|
 check	wireToken	substring	main	-	28-PartyHud	wireTokens	CoopPartyHud/CoopPartyHudRules.cs	-	CPHUD1|
 check	configName	exact	main	-	10-Lobby	configNames	CoopLobby/LobbyColor.cs	-	CoopLobbyColor

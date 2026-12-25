@@ -15,6 +15,11 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         {
             private static partial class MaterialCache
             {
+                // Behind a collection of the game's memory the same native object can come under another managed wrapper for good (KnownReplica).
+                // Compared by reference, the file cache or the driver would then be a new one on every floor, and all materials would start again.
+                private static bool Same(HaxeProxyBase? a, HaxeProxyBase? b) => ReferenceEquals(a, b) ||
+                    a != null && b != null && a.HashlinkPointer != 0 && a.HashlinkPointer == b.HashlinkPointer;
+
                 // Cache.link on the pinned x64 VM takes two object pointers and returns one.
                 // MonoMod binds the original once. Ordinary links never marshal an HL proxy.
                 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -115,7 +120,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                             if ((applied != null || chain == bootCheck) && cache == owner?.HashlinkPointer)
                             {
                                 if (ReadKey(chain, out var key) && prepared.TryGetValue(key, out var ready) &&
-                                    ReferenceEquals(dc.h3d.Engine.Class.CURRENT.driver, ownerDriver))
+                                    Same(dc.h3d.Engine.Class.CURRENT.driver, ownerDriver))
                                 {
                                     try
                                     {
@@ -204,7 +209,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                             if (draw.materialOwner is { } sprite)
                             {
                                 sprite.removeShader(material.s);
-                                Allows(sprite.shaders); // A priority can change during native scene sync.
+                                // A priority can change during native scene sync, and what is prepared for these effects can belong
+                                // to another pass only. So ask for them, whether they are known or not.
+                                if (Guarding && tails.Count != 0 && ReadKey(sprite.shaders?.HashlinkPointer ?? 0, out var key)) Met(key);
                             }
                         }
                         catch { }

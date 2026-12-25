@@ -218,6 +218,8 @@ namespace DeadCellsMultiplayerMod
                 var staged = _stagedLevelSeeds.GetValueOrDefault(graph.LevelId);
                 // Older cached payloads have no embedded version. Their FIFO seed precedes the graph.
                 var seed = graph.GenerationSeed ?? staged;
+                _newestGraph = Math.Max(_newestGraph, graph.Seq);
+                _newestSeed = Math.Max(_newestSeed, seed?.Seq ?? -1);
                 var previous = _remoteLevelGraphs.GetValueOrDefault(graph.LevelId);
                 if (seed != null && (seed.Seq <= _restartSeedFloor || !double.IsFinite(seed.Seed) ||
                     (staged?.Seq == seed.Seq && staged.Seed != seed.Seed) ||
@@ -615,10 +617,11 @@ namespace DeadCellsMultiplayerMod
             lock (_levelGraphLock)
             {
                 ClearRemoteRoomAuthorityLocked();
-                _restartSeedFloor = -1;
+                _restartSeedFloor = _newestSeed = -1;
                 _lastReceivedLevelSeedSequenceByLevelId.Clear();
                 _lastAppliedLevelSeedSequenceByLevelId.Clear();
-                _restartGraphFloor = -1;
+                _restartGraphFloor = _newestGraph = -1;
+                _bossRushFloor = (-1, -1);
                 _lastReceivedLevelGraphSequenceByLevelId.Clear();
                 _lastAppliedLevelGraphSequenceByLevelId.Clear();
             }

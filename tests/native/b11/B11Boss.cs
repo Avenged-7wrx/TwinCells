@@ -121,7 +121,7 @@ public sealed partial class CoreQaExtras
             }
             dead = null; // a live phase successor takes precedence over a retired actor
             int hp = boss.life;
-            // Behemoth.bossLevel deliberately isn't written on the replica.
+            // Only some replicas follow the host's bossLevel (FollowBossLevel), and a scene can hold that up.
             // Read the last consumed host phase when there is one.
             object[] args = { boss,0 };
             int stage = !Host && (bool)lastPhase.Invoke(null,args)

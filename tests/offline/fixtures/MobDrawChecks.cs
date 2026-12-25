@@ -61,6 +61,7 @@ public static partial class MobDrawChecks
     {
         foreach (string name in new[] {"clientMobTargets","clientLastAcceptedHostPositionFrameBySyncId","IdToMob","MobToId",
             "trackedMobIndices","hostLastSentMobStatesBySyncId","hostMobTypeBySyncId"}) Map(name).Clear();
+        (ms.GetField("clientAnimEdges", Any)?.GetValue(null) as IDictionary)?.Clear(); // since B55
         ((IList)Field("trackedMobs").GetValue(null)!).Clear();
         if (ms.GetNestedType("ClientMobDraw", Any) is {} bindingType) Call(bindingType, "Reset", null);
         ((HashSet<Mob>)Field("clientActiveNetworkAttackMobs").GetValue(null)!).Clear();
@@ -122,10 +123,13 @@ public static partial class MobDrawChecks
         Assert(net.TryConsumeMobStates(out var list), "state dequeue");
         M("ApplyIncomingHostMobStates",list);
     }
+    // The text row of protocols up to 113 B54. A node without the epoch gate still replays it.
+    private static string MoveText(NetNode.MobMoveSnapshot m) => FormattableString.Invariant(
+        $"MOBMOVE|{m.Index},{m.X},{m.Y},{m.Dir},{m.Generation},{m.AnimPayload},{m.Time},{m.Dx},{m.Dy}\n");
     private static void Move(double frame, double x, double y, int generation = 7, string anim = "walk", bool drain = true)
     {
         var moves = new[] {new NetNode.MobMoveSnapshot(3,x,y,1,anim,generation,frame,0,0)};
-        Wire((string)Call(codec,"BuildMobMovesLine",null,(object)moves)!);
+        Wire(MoveText(moves[0]));
         if (!drain) return;
         Assert(net.TryConsumeMobMoves(out var list), "move dequeue");
         M("ApplyIncomingHostMobMoves",list);
@@ -202,7 +206,7 @@ public static partial class MobDrawChecks
             else
             {
                 var moves = new[]{(NetNode.MobMoveSnapshot)delta[5]!};
-                deltaWire = (string)Call(codec, "BuildMobMovesLine", null, (object)moves)!;
+                deltaWire = MoveText(moves[0]);
                 moveSnapshots++;
             }
         }
@@ -673,8 +677,13 @@ public static partial class MobDrawChecks
         foreach (var (frame, x, y) in new[] { (double.NaN,700,600), (double.PositiveInfinity,800,700) })
         {
             var invalid = new NetNode.MobStateSnapshot(3,x,y,1,100,100,"walk","","",7,frame,0,0);
-            Wire(BinaryLine(invalid));
-            Assert(!net.TryConsumeMobStates(out _), "nonfinite host frame entered the wire queue");
+            object?[] source = { new[] { invalid }, null };
+            Assert(!(bool)Call(binary, "TryBuildMobStatesBinary", null, source)!, "nonfinite frame encoded");
+            var corrupt = Convert.FromBase64String(BinaryLine(new NetNode.MobStateSnapshot(
+                3,x,y,1,100,100,"walk","","",7,56,0,0))[10..]);
+            BitConverter.GetBytes(ulong.MaxValue).CopyTo(corrupt,3+25);
+            Wire("MOBSTATE2|" + Convert.ToBase64String(corrupt));
+            Assert(!net.TryConsumeMobStates(out _), "out-of-range host frame entered the wire queue");
             // HOST-04 filters the wire. Keep exercising the independent application guard too.
             M("ApplyIncomingHostMobStates", (object)new[] { invalid });
         }

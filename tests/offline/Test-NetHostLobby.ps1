@@ -1,12 +1,12 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Build, [Parameter(Mandatory)][string]$RefDir,
-    [ValidateSet('Cache','TcpActivation','SteamActivation','Custom','Pair','Health','Negotiation','LaunchTraffic')][string]$Case)
+    [ValidateSet('Cache','TcpActivation','SteamActivation','Custom','Pair','Health','Negotiation','LaunchTraffic','Ready','SteamReady')][string]$Case)
 # B16A. No game process, socket, Steam client or player files. Each group owns its Harmony hooks.
 $ErrorActionPreference = 'Stop'
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 if (!$Case) {
     $failures = 0
-    foreach ($group in 'Cache','TcpActivation','SteamActivation','Custom','Pair','Health','Negotiation','LaunchTraffic') {
+    foreach ($group in 'Cache','TcpActivation','SteamActivation','Custom','Pair','Health','Negotiation','LaunchTraffic','Ready','SteamReady') {
         & "$PSHOME/pwsh.exe" -NoProfile -File $PSCommandPath -Build $Build -RefDir $RefDir -Case $group
         Write-Output "CASE $group exit=$LASTEXITCODE"
         if ($LASTEXITCODE -ne 0) { $failures++ }
@@ -25,7 +25,7 @@ try {
     $null = [Reflection.Assembly]::LoadFrom($dll)
     $proxy = Join-Path $private 'GameProxy.dll'
     & "$repo/build/retarget-gameproxy.ps1" -In "$RefDir/GameProxy.dll" -Out $proxy
-    $sources = 'ChallengeSeedJoin.cs','NetHostLobby.cs','TcpFixtureStream.cs','RestartRecordingBridge.cs' |
+    $sources = 'ChallengeSeedJoin.cs','NetHostLobby.cs','LobbyReady.cs','TcpFixtureStream.cs','RestartRecordingBridge.cs' |
         ForEach-Object { Join-Path $PSScriptRoot "fixtures/$_" }
     $checks = & "$repo/build/gates/Compile-InMemory.ps1" -Sources $sources -References ($refs + $proxy + $dll) -AsPartsFixture
     $failed = $checks.GetType('ChallengeSeedJoin', $true)::RunHostLobby($Case, $private)

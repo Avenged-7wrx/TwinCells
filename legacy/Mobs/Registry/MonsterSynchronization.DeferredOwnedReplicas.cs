@@ -64,6 +64,7 @@ public partial class MobsSynchronization
             mob = BossPartRoster.Find(entry.NetId);
             return BossPartRoster.HasPublication(entry.NetId);
         }
+        if (!CanBuildReplica(entry.NetId)) return false;
         mob = CreateClientMobReplica(entry.Type, x, y, out var waitingForOwner);
         if (mob != null)
         {
@@ -71,13 +72,19 @@ public partial class MobsSynchronization
             return true;
         }
         // Giant hands and Eye can only be supplied by the native Giant factory.
-        if (!waitingForOwner && !IsNativeGiantPart(ExtractRuntimeClassKey(entry.Type))) return false;
+        if (!waitingForOwner && !IsNativeGiantPart(ExtractRuntimeClassKey(entry.Type)))
+        {
+            ReplicaFailed(entry.NetId);
+            return false;
+        }
 
         return TryDeferOwnedReplicaLocked(net, entry, durable: true);
     }
 
     private static bool TryDeferOwnedReplicaLocked(NetNode net, NetNode.MobRegistryEntry entry, bool durable = false)
     {
+        if (s_replicaFailures.TryGetValue(entry.NetId, out var failure) && failure.Failures >= ClientMobTombstoneMaxRecreateFails)
+            return false;
         var kind = ExtractRuntimeClassKey(entry.Type);
         if (ReplicaOwnerKind(kind) == ClientReplicaOwner.None && !IsNativeGiantPart(kind)) return false;
         hostMobTypeBySyncId[entry.NetId] = entry.Type;
@@ -132,7 +139,8 @@ public partial class MobsSynchronization
 
     private static bool HoldUnboundPartHitLocked(NetNode? net, NetNode.MobHit hit)
     {
-        if (net == null || hit.UserId != 1 || BirthIsDead(hit.MobIndex) ||
+        // The caller has dropped every row without positive HP. Any player's strike can be the newest value.
+        if (net == null || BirthIsDead(hit.MobIndex) ||
             !WaitingForPublishedOwner(hit.MobIndex, hit.Type)) return false;
         if (!s_deferredOwnedReplicas.TryGetValue(hit.MobIndex, out var pending))
         {

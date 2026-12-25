@@ -1,6 +1,7 @@
 using dc;
 using dc.en;
 using dc.en.inter;
+using dc.en.inter.door;
 using dc.hl.types;
 using dc.pr;
 using dc.tool.atk;
@@ -29,8 +30,6 @@ public partial class InteractionSync :
 
     private const double TeleportPosTolerance = 48.0;
 
-    private const double BreakableGroundPosTolerance = 24.0;
-
     private const double SwitchBossRunePosTolerance = 32.0;
 
     private const double ElevatorPosTolerance = 48.0;
@@ -58,6 +57,11 @@ public partial class InteractionSync :
         internal readonly Dictionary<Door, (double X, double Y)> Anchors = new(ReferenceEqualityComparer.Instance);
         internal readonly HashSet<VineLadder> Ladders = new(ReferenceEqualityComparer.Instance);
         internal readonly HashSet<Teleport> Teleports = new(ReferenceEqualityComparer.Instance);
+        internal readonly Dictionary<TriggeredDoor, ScriptedDoor> Scripted = new(ReferenceEqualityComparer.Instance);
+        // The plates that the partner stepped on.
+        internal readonly HashSet<PressurePlate> PartnerPlates = new(ReferenceEqualityComparer.Instance);
+        // The hero cell of every blow that broke a floor here, whoever struck it.
+        internal readonly HashSet<(int X, int Y)> BrokenFloors = new();
     }
 
     private readonly Dictionary<Level, LevelLatches> _latches = new(ReferenceEqualityComparer.Instance);
@@ -70,8 +74,6 @@ public partial class InteractionSync :
 
     private readonly HashSet<Elevator> _scratchAppliedElevators = new();
 
-    private readonly List<(double X, double Y)> _scratchAppliedBreakableGround = new();
-
     private static readonly PropertyInfo? LevelTriggersProperty = typeof(Level).GetProperty("triggers", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
 
     private static readonly FieldInfo? LevelTriggersField = typeof(Level).GetField("triggers", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
@@ -80,7 +82,10 @@ public partial class InteractionSync :
 
     private static Level? _cachedInteractionLevel;
 
-    private static int _cachedInteractionEntityCount = -1;
+    private const int FixtureRepairMs = 2000;
+    private static long _fixtureRevision;
+    private static long _cachedFixtureRevision;
+    private static long _fixtureScanMs;
 
     private static int _cachedInteractionTriggerCount = -1;
 
@@ -121,9 +126,15 @@ public partial class InteractionSync :
     /// </summary>
     private readonly Dictionary<(Entity Activator, int UserId), long> _pressurePlateLastAppliedSequence = new();
 
-    private readonly Dictionary<Door, string> _lastAuthoritativeDoorState = new();
+    private readonly Dictionary<Door, string> _lastAuthoritativeDoorState = new(ReferenceEqualityComparer.Instance);
 
-    private readonly Dictionary<Door, long> _lastDoorStateSentTickMs = new();
+    private readonly Dictionary<Door, long> _lastDoorStateSentTickMs = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<Door> _dirtyDoors = new(ReferenceEqualityComparer.Instance);
+    private int _doorCursor;
+    private string? _doorRoom;
+    private int _doorToken;
+    private int _doorPeers;
+    private int _activeButtonCount;
 
     private Level? _interactionRuntimeLevel;
 
@@ -176,26 +187,67 @@ public partial class InteractionSync :
     {
         entry.Logger.Information("\x1b[32m[[InteractionSync] Initializing InteractionSync...]\x1b[0m ");
 
+        // Same native events as LevelExitSync and MonsterSynchronization.
+        Hook_Level.registerEntity += RegisterFixture;
+        Hook_Level.unregisterEntity += UnregisterFixture;
         Hook_Door.init += Hook_Door_init;
         Hook_Door.open += Hook_Door_open;
         Hook_Door.close += Hook_Door_close;
         Hook_Door.onDamage += Hook_Door_onDamage;
         Hook_Door.onDie += Hook_Door_onDie;
-        Hook_Elevator.onStep += Hook_Elevator_onStep;
-        Hook_PressurePlate.trigger += Hook_PressurePlate_trigger;
+        // These existing story hooks also cover scripts which write _closed directly.
+        Hook_Door.unserialize += (orig, door, data) =>
+        {
+            orig(door, data);
+            DoorChanged(door._level, door);
+        };
+        dc.en.inter.door.Hook_BossDoor.closeAndLock += (orig, door, complete) =>
+        {
+            orig(door, complete);
+            DoorChanged(door._level, door);
+        };
+        dc.en.inter.door.Hook_BossDoor.openAndUnlock += (orig, door, duration) =>
+        {
+            orig(door, duration);
+            DoorChanged(door._level, door);
+        };
+        Hook_Elevator.onStep += ObserveElevatorStep;
+        Hook_PressurePlate.trigger += ObservePlateTrigger;
         // Button/ATSwitch generated hook classes are not present in every GameProxy build. Their
         // activation edges are detected in PollLocalButtonActivations from IOnHeroUpdate instead.
         // Don't hook executeOn - it fires every frame when standing, causing infinite event flood
-        Hook_TreasureChest.open += Hook_TreasureChest_open;
+        Hook_TreasureChest.open += (orig, chest, by) =>
+        {
+            var level = chest._level;
+            Hook_TreasureChest_open(orig, chest, by);
+            FixtureChanged(level);
+        };
         RegisterChestLayoutHooks();
         Hook_VineLadder.activate += Hook_VineLadder_activate;
         Hook_Teleport.open += Hook_Teleport_open;
-        Hook_Portal.show += Hook_Portal_show;
-        Hook_Portal.close += Hook_Portal_close;
+        Hook_Portal.show += (orig, portal) =>
+        {
+            var level = portal._level;
+            Hook_Portal_show(orig, portal);
+            FixtureChanged(level);
+        };
+        Hook_Portal.close += (orig, portal) =>
+        {
+            var level = portal._level;
+            Hook_Portal_close(orig, portal);
+            FixtureChanged(level);
+        };
         Hook_Hero.breakBreakableGround += Hook_Hero_breakBreakableGround;
+        Hook_Hero.curse += Hook_Hero_curse;
+        Hook_TriggeredDoor.onDistantTrigger += Hook_TriggeredDoor_onDistantTrigger;
         Hook_SwitchBossRune.canBeActivated += Hook_SwitchBossRune_canBeActivated;
         Hook_SwitchBossRune.close += Hook_SwitchBossRune_close;
-        Hook_SwitchBossRune.updateCells += Hook_SwitchBossRune_updateCells;
+        Hook_SwitchBossRune.updateCells += (orig, rune, add) =>
+        {
+            var level = rune._level;
+            Hook_SwitchBossRune_updateCells(orig, rune, add);
+            FixtureChanged(level);
+        };
     }
 
     private static (double x, double y) GetEntityPixelPos(Entity e)
@@ -259,6 +311,8 @@ public partial class InteractionSync :
     [ThreadStatic] internal static bool InRemoteHapticAction;
     // In a negotiated session the client sends ACT instead of calling the native activation.
     internal static Action<Elevator, dc.en.Hero>? LocalLiftRequested;
+    // A lift this player started itself lands on the floor it left again, because the host refused or stayed silent (NET13 B59).
+    internal static Action<Elevator>? LocalLiftCancelled;
 
     private static void ApplyAndRelease<T>(List<T> events, Action<List<T>> apply)
     {
@@ -320,6 +374,18 @@ public partial class InteractionSync :
 
         if (net.TryConsumeInterPressurePlateEvents(out var plateEvents))
             ApplyAndRelease(plateEvents, ApplyRemotePressurePlateEvents);
+        SettleScriptedDoors();
+
+        // Buttons latch once. Use the already polled values, including remote presses,
+        // without invoking isActivated again or counting the periodic wire repeats.
+        int active = 0;
+        foreach (bool pressed in _buttonActivationState.Values)
+            if (pressed) active++;
+        if (active != _activeButtonCount)
+        {
+            _activeButtonCount = active;
+            FixtureChanged(_interactionRuntimeLevel);
+        }
 
         if (net.TryConsumeInterTreasureChestEvents(out var chestEvents))
             ApplyAndRelease(chestEvents, ApplyRemoteTreasureChestEvents);
@@ -342,6 +408,7 @@ public partial class InteractionSync :
             // or a late joiner all converge instead of staying permanently out of sync.
             BroadcastAuthoritativePersistentInteractions(net);
         }
+        else RepeatToReturningHost(net);
         if (net.TryConsumeInterBreakableGroundEvents(out var breakableGroundEvents))
             ApplyAndRelease(breakableGroundEvents, ApplyRemoteBreakableGroundEvents);
 
@@ -398,6 +465,9 @@ public partial class InteractionSync :
 
         _interactionRuntimeLevel = level;
         _openedDoors = level != null && net != null ? Latches(level, net).Open : new(ReferenceEqualityComparer.Instance);
+        if (level != null && _latches.TryGetValue(level, out var latches))
+            foreach (var door in latches.Scripted.Values)
+                door.ForgetReport();
         try
         {
             if (level != null) LobbySession.NetRef?.AddressChest(level);
@@ -417,11 +487,20 @@ public partial class InteractionSync :
         _scratchAppliedElevators.Clear();
         _lastAuthoritativeDoorState.Clear();
         _lastDoorStateSentTickMs.Clear();
+        _dirtyDoors.Clear();
+        _doorSends.Clear();
+        _doorCursor = _doorPeers = 0;
+        _doorRoom = null;
+        _nextMeetingCheckMs = 0;
+        _remoteDoorMutation = false;
         _elevatorLastInterSendTickMs.Clear();
+        _liftEnds.Clear();
+        _openLiftEnds.Clear();
         _elevatorLastAppliedSequence.Clear();
         _elevatorLastStateSequence.Clear();
         _pressurePlateLastAppliedSequence.Clear();
         _buttonActivationState.Clear();
+        _activeButtonCount = 0;
         ClearInteractionCache();
         ClearPersistentInteractionStateForLevel();
     }
@@ -430,7 +509,6 @@ public partial class InteractionSync :
     {
         CachedInteractionLevelData.Clear();
         _cachedInteractionLevel = null;
-        _cachedInteractionEntityCount = -1;
         _cachedInteractionTriggerCount = -1;
     }
 

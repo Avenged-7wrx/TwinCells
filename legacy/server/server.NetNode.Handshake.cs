@@ -16,32 +16,61 @@ public sealed partial class NetNode
         receiveCancellation.Cancel();
     }
 
+    // Each retry arms a new wake on its own NetNode. The same lock publishes the
+    // accepted ID, so a response between HELLO and arming the wait is not lost.
+    private TaskCompletionSource? _clientHandshakeWake;
+
     private async Task<bool> WaitForClientHandshake(long welcomeTimeoutMs, CancellationToken token)
     {
+        var wake = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var deadline = Environment.TickCount64 + welcomeTimeoutMs;
-        bool sawWelcome = false, sawBaseline = false;
-        while (!token.IsCancellationRequested)
+        bool sawWelcome = false, sawBaseline = false, sawId = false;
+        lock (_sync) _clientHandshakeWake = wake;
+        try
+        {
+            while (true)
+            {
+                lock (_sync)
+                {
+                    // WhenAny does not propagate cancellation of its delay.
+                    token.ThrowIfCancellationRequested();
+                    // Steam may start before NetRef is published. Only its current owner can finish.
+                    bool ready = _hasRemote && ID > 0;
+                    if (!ReferenceEquals(_clientHandshakeWake, wake) || Volatile.Read(ref _receiveClientClosed) != 0 ||
+                        IsSupersededNetworkSession() || (ready && !IsCurrentNetworkSession()))
+                        throw new OperationCanceledException();
+                    if (ready) return true;
+                }
+                var now = Environment.TickCount64;
+                if (!sawWelcome && Volatile.Read(ref _firstWelcomeLine) != null)
+                {
+                    // A replacement may join while the host is still building its PT3R world.
+                    sawWelcome = true;
+                    deadline = now + TwinCells.Restart.RestartMachine<GameDataSync.LevelGraphSync>.ClaimToLiveMs
+                        + (long)(HandshakeTimeoutSeconds * 1000);
+                }
+                if (!sawBaseline && Volatile.Read(ref _clientBaselineReceived) != 0)
+                {
+                    // ACK delivery and the resulting ID get one window, even on repeated baselines. LAN has no second
+                    // attempt, and a host that is loading a level reads the HELLO only after the load.
+                    sawBaseline = true;
+                    deadline = now + (long)((_useSteamTransport ? HandshakeTimeoutSeconds : SlowHostJoinSeconds) * 1000);
+                }
+                if (!sawId && Volatile.Read(ref _clientIdFramed) != 0)
+                {
+                    sawId = true;
+                    deadline = now + (long)(HandshakeTimeoutSeconds * 1000);
+                }
+                var remaining = deadline - now;
+                if (remaining <= 0) return false;
+                await Task.WhenAny(wake.Task, Task.Delay((int)Math.Min(150, remaining), token)).ConfigureAwait(false);
+            }
+        }
+        finally
         {
             lock (_sync)
-                if (_hasRemote && ID > 0) return true;
-            var now = Environment.TickCount64;
-            if (!sawWelcome && Volatile.Read(ref _firstWelcomeLine) != null)
-            {
-                // A replacement may join while the host is still building its PT3R world.
-                sawWelcome = true;
-                deadline = now + TwinCells.Restart.RestartMachine<GameDataSync.LevelGraphSync>.ClaimToLiveMs
-                    + (long)(HandshakeTimeoutSeconds * 1000);
-            }
-            if (!sawBaseline && Volatile.Read(ref _clientBaselineReceived) != 0)
-            {
-                // ACK delivery and the resulting ID get one window, even on repeated baselines.
-                sawBaseline = true;
-                deadline = now + (long)(HandshakeTimeoutSeconds * 1000);
-            }
-            if (now >= deadline) break;
-            await Task.Delay(150, token).ConfigureAwait(false);
+                if (ReferenceEquals(_clientHandshakeWake, wake)) _clientHandshakeWake = null;
         }
-        return false;
     }
 
     internal static string BuildHelloLine() => string.Create(
@@ -102,10 +131,20 @@ public sealed partial class NetNode
         return true;
     }
 
+    // The transport belongs to this connection, even if an invite has changed the menu selection.
+    internal string RefusalStage => !_useSteamTransport ? "tcp" :
+        _role == NetRole.Host ? "steam-hello-host" : "steam-welcome-guest";
+
     internal bool RejectIncompatiblePeer(string line, string expectedTag)
     {
-        if (TryValidateHandshakeLine(line, expectedTag, out var remoteProtocol, out var remoteBuild, out var failure))
+        if (TryAcceptHandshake(line, expectedTag, out var remoteProtocol, out var remoteBuild, out var failure))
             return false;
+
+        // A missing capability can reject an older build before the protocol parser runs.
+        // Recover its advertised number for the refusal only. CAP's protocol 0 stays 0.
+        if (remoteProtocol == 0 && line?.Split('|') is [var tag, var number, _] &&
+            string.Equals(tag, expectedTag, StringComparison.OrdinalIgnoreCase))
+            int.TryParse(number, NumberStyles.Integer, CultureInfo.InvariantCulture, out remoteProtocol);
 
         Interlocked.Exchange(ref _peerRefusalShown, 1);
         _log.Warning(
@@ -126,6 +165,7 @@ public sealed partial class NetNode
     // that was not handled yet goes through the same RejectIncompatiblePeer path (log, popup) once.
     private string? _firstWelcomeLine;
     private int _peerRefusalShown;
+    private int _clientIdFramed;
 
     private void NoteIncomingHandshakeLine(string line)
     {
@@ -143,6 +183,7 @@ public sealed partial class NetNode
         if (_useSteamTransport || Volatile.Read(ref _tcpClientHandshake) != 0 ||
             !line.StartsWith("ID|", StringComparison.Ordinal) || Volatile.Read(ref _clientBaselineReceived) == 0)
             return;
+        Volatile.Write(ref _clientIdFramed, 1);
         var assigned = line.AsSpan(3);
         int end = assigned.IndexOf('|');
         if (end >= 0) assigned = assigned[..end];
@@ -216,6 +257,9 @@ public sealed partial class NetNode
                 _primaryRemoteId = senderId;
         }
 
+        // HELLO runs on the main thread. Retire only earlier refusals here, before
+        // another peer can be refused while the connected callback is queued.
+        if (IsCurrentNetworkSession()) LobbySession.RetireHostRefusal();
         MainThreadPump.EnqueueCriticalMainThreadCoalesced("net:remote-connected", () =>
         {
             if (!IsCurrentNetworkSession())
@@ -259,12 +303,13 @@ public sealed partial class NetNode
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
         while (!cancellationToken.IsCancellationRequested && !connection.HandshakeComplete)
         {
-            if (System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds >= HandshakeTimeoutSeconds)
+            double limit = connection.HelloFramed ? SlowHostJoinSeconds : HandshakeTimeoutSeconds;
+            if (System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds >= limit)
             {
                 _log.Warning(
                     "[NetNode] Closing TCP peer {RemoteEndPoint}: compatible HELLO not received within {TimeoutSeconds:F0}s",
                     connection.RemoteEndPoint,
-                    HandshakeTimeoutSeconds);
+                    limit);
                 try { receiveCancellation.Cancel(); } catch { }
                 return;
             }

@@ -22,27 +22,14 @@ internal static class DualSenseNativeRouteCases
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int RouteCall(int value);
 
-    private static bool StandInFunctionIndex(ref int __result)
-    {
-        __result = 42;
-        return false;
-    }
-
     internal static void Run(Sc sc)
     {
         if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
             return;
 
         NativeHookRoutes.Prepare();
-        var index = AccessTools.PropertyGetter(typeof(HashlinkFunction), nameof(HashlinkFunction.FunctionIndex));
-        var standIn = new Harmony("TwinCells.Tests.G10.RouteStandIn");
-        standIn.Patch(index, prefix: new HarmonyMethod(typeof(DualSenseNativeRouteCases), nameof(StandInFunctionIndex)));
-        try
-        {
-            CheckHeldRoute(sc);
-            CheckBowRoutes(sc);
-        }
-        finally { standIn.Unpatch(index, HarmonyPatchType.All, standIn.Id); }
+        CheckHeldRoute(sc);
+        CheckBowRoutes(sc);
     }
 
     private static void CheckHeldRoute(Sc sc)
@@ -66,9 +53,7 @@ internal static class DualSenseNativeRouteCases
         Task<int>? held = null;
         try
         {
-            NativeHookRoutes.Track(first);
-            try { leaf.Add(first); }
-            finally { NativeHookRoutes.Track(null); }
+            leaf.Add(first);
             nint original = leaf.Original;
             sc.Equal(8, invoke(1), "native detour routes to its trampoline");
             held = Task.Run(() => invoke(42));
@@ -80,13 +65,13 @@ internal static class DualSenseNativeRouteCases
             Console.WriteLine($"DS route held={!held.IsCompleted} trampolineStable={stable} redirectSet={leaf.RedirectTarget == original}");
             if (!stable)
                 return; // The old build freed the trampoline. Do not call it again.
-            sc.Equal(original, leaf.RedirectTarget, "an empty route takes the direct redirect");
+            sc.Equal((nint)0, leaf.RedirectTarget, "an empty route never takes the direct redirect");
             sc.Equal(9, invoke(2), "parked route calls the original");
             sc.Equal(2, leaf.SubscriberCalls, "parked route skips the subscriber dispatch");
 
             RouteCall next = value => leaf.CallOriginal(value) + 1;
             Task.Run(() => leaf.Add(next)).GetAwaiter().GetResult();
-            sc.Equal((nint)0, leaf.RedirectTarget, "a new subscriber clears the redirect");
+            sc.Equal((nint)0, leaf.RedirectTarget, "a new subscriber keeps the managed route");
             sc.Equal(11, invoke(3), "next subscriber runs while the old callback is still in flight");
             sc.Equal(original, leaf.Original, "next subscriber uses the same trampoline");
 
@@ -97,14 +82,14 @@ internal static class DualSenseNativeRouteCases
                 another = Task.Run(() => { subscribing.Set(); leaf.Add(first); });
                 sc.True(subscribing.Wait(5000) && !another.Wait(30), "a competing subscription waits for the route mutation");
                 leaf.Remove(next);
-                sc.Equal(original, leaf.RedirectTarget, "last release parks the route before the competing add");
+                sc.Equal((nint)0, leaf.RedirectTarget, "last release leaves the managed route before the competing add");
             }
             another.GetAwaiter().GetResult();
             sc.Equal(12, invoke(5), "competing subscriber sees the original route enabled");
             allowReturn.Set();
             sc.Equal(49, held.GetAwaiter().GetResult(), "held callback completes");
             leaf.Remove(first);
-            sc.Equal(original, leaf.RedirectTarget, "repeat release uses the direct redirect");
+            sc.Equal((nint)0, leaf.RedirectTarget, "repeat release leaves the managed route");
         }
         finally
         {
@@ -303,6 +288,8 @@ internal static class DualSenseNativeRouteCases
                 Interlocked.Increment(ref _redirectCalls);
                 return CallOriginal(value);
             }
+            if (_handlers.Count == 0) // DCCM's HookEntry without handlers
+                return CallOriginal(value);
             Interlocked.Increment(ref _subscriberCalls);
             return ((RouteCall)_handlers[0])(value);
         }

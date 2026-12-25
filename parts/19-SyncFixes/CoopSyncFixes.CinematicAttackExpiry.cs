@@ -75,7 +75,7 @@ public sealed partial class CoopSyncFixes
         if(CineRun(net)==null || ghost?.inventory==null){CineAttackGhostRejected++;return null;}
         var equipped=ghost.inventory.getEquippedWeaponOn(attack.Slot);
         if(!(bool)typeof(ModEntry).GetMethod("IsWeaponKindMatch",Flags).Invoke(null,new object[]{equipped,attack.Kind}) ||
-            attack.PermanentId>0 && equipped.permanentId!=attack.PermanentId){CineAttackWeaponRejected++;return null;}
+            attack.PermanentId>0 && equipped.permanentId!=DeadCellsMultiplayerMod.Ghost.KingWeaponSupport.AvatarItemNumber(attack.PermanentId)){CineAttackWeaponRejected++;return null;}
         CineAttackPreparedScopes++;return new CineAttackAppendScope {Queue=typeof(NetNode).GetField("_pendingAttacks",CineInstance).GetValue(net),Attack=attack};
     }
     static void BeginCineAttackAppend(NetNode __instance,string line,int? senderId,ref CineAttackPreviousScope __state)

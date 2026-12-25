@@ -158,6 +158,11 @@ namespace dc.en.mob
 namespace dc.en.mob.boss
 {
     public sealed class GardenerBoss : Boss { }
+    namespace giant
+    {
+        public sealed class Eye : Mob { }
+        public sealed class Hand : Mob { }
+    }
     public sealed class Behemoth : Boss { }
 }
 

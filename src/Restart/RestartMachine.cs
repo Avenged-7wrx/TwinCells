@@ -10,7 +10,9 @@ internal sealed class RestartMachine<TGraph> where TGraph : class
 {
     internal const long CollectionMs = 10_000;
     internal const long RequestMs = 1_000;
-    internal const long ClaimToLiveMs = 25_000;
+    // Load through the first initialized hero. The opening itself can wait for input forever.
+    // A joining seat uses the same budget while this world replaces the previous one.
+    internal const long ClaimToLiveMs = 60_000;
 
     internal RestartPhase Phase { get; private set; }
     internal long Generation { get; private set; }

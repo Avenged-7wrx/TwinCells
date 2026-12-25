@@ -7,8 +7,13 @@ using Serilog;
 
 namespace TwinCells.Network;
 
-internal static class ReceiveLog
+internal static partial class ReceiveLog
 {
+    // Admission is synchronous, including nested story controls and restart markers.
+    // Keep the framing tick independent of the PDOWN/LEVEL sentinel in PoseStamp.
+    [ThreadStatic] internal static long? ReaderArrival;
+    internal static long Arrival => ReaderArrival ?? Stopwatch.GetTimestamp();
+
     private static long _waits, _waitTicks, _coalesced, _poseDrops, _keepDrops;
     internal static void Coalesced() => Interlocked.Increment(ref _coalesced);
     internal static void PoseDrop() => Interlocked.Increment(ref _poseDrops);

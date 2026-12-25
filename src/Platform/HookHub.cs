@@ -241,8 +241,8 @@ namespace TwinCells.Platform
             AfterUnpatch(module, original, null, patch, "*", "Unpatch");
         }
 
-        /// <summary>EventInfo.RemoveEventHandler(null, handler). Removing a handler that is not there is a no-op, as in
-        /// Alpha2 (LobbyUi.cs:285).</summary>
+        /// <summary>EventInfo.RemoveEventHandler(null, handler). Only for an event that had an add, also one that threw: the
+        /// first removal on a function that nobody has hooked leaves DCCM's redirect on (see NativeHookRoutes).</summary>
         public static void Remove(ModuleId module, EventInfo ev, Delegate handler)
         {
             Need(ev, nameof(ev));

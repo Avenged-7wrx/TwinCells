@@ -40,11 +40,37 @@ public static class SessionTeardown
         Console.WriteLine((ok ? "PASS " : "FAIL ") + detail);
         if (!ok) failures++;
     }
+    sealed class SlowSink : Serilog.Core.ILogEventSink
+    {
+        internal volatile int Written;
+        public void Emit(Serilog.Events.LogEvent e)
+        {
+            if (!e.MessageTemplate.Text.StartsWith("[NetTraffic] PERF")) return;
+            System.Threading.Thread.Sleep(400);
+            Written++;
+        }
+    }
     static object Call(Type t, object target, string name, params object[] args) =>
         t.GetMethod(name, All).Invoke(target, args);
     static void Patch(Type t, string method, string prefix) =>
         Hooks.Patch(AccessTools.GetDeclaredMember(t.GetMethod(method, All)), new HarmonyMethod(typeof(SessionTeardown), prefix));
     static bool Skip() => false;
+    // A save is refused while u.mainGame.hero.focused cannot be read, so give the saved user a hero of its own.
+    internal static readonly User SaveUser = Blank<User>();
+    static readonly Game saveGame = Blank<Game>();
+    static readonly Hero saveHero = Blank<Hero>();
+    static bool ReadSaveGame(User __instance, ref Game __result)
+    {
+        if (!ReferenceEquals(__instance, SaveUser)) return true;
+        __result = saveGame;
+        return false;
+    }
+    static bool ReadSaveHero(Game __instance, ref Hero __result)
+    {
+        if (!ReferenceEquals(__instance, saveGame)) return true;
+        __result = saveHero;
+        return false;
+    }
     static bool AddReadAheadHook(Delegate __0)
     {
         if (PrivateRole != NetRole.Client || ModEntry._net == null ||
@@ -104,6 +130,9 @@ public static class SessionTeardown
         Patch(typeof(User), "get_itemMeta", nameof(ReadItemMeta));
         Patch(typeof(User), "set_itemMeta", nameof(WriteItemMeta));
         Patch(typeof(User), "get_mainGameData", nameof(Skip));
+        Patch(typeof(User), "get_mainGame", nameof(ReadSaveGame));
+        Patch(typeof(Game), "get_hero", nameof(ReadSaveHero));
+        Patch(typeof(Hero), "get_focused", nameof(Skip));
         Hooks.Patch(typeof(ItemMetaManager).GetConstructor(new[] { typeof(User) }), new HarmonyMethod(typeof(SessionTeardown), nameof(Skip)));
         Patch(typeof(ItemMetaManager), "set__user", nameof(Skip));
         Patch(typeof(ItemMetaManager), "onReload", nameof(Skip));
@@ -154,7 +183,7 @@ public static class SessionTeardown
             if (flag != onlyGameData) throw new Exception("Changed save mode");
             System.IO.File.AppendAllText(System.IO.Path.Combine(folder, "slot"), (++saves).ToString() + "\n");
         };
-        Call(Entry, mod, "Hook__Save_save", write, null, onlyGameData);
+        Call(Entry, mod, "Hook__Save_save", write, SaveUser, onlyGameData);
         return saves - before;
     }
     static void Play(string label, bool newGame, bool measure)
@@ -223,7 +252,7 @@ public static class SessionTeardown
         if (countdown)
         {
             Check(InvokeSave(false) == 0, "departing client world cannot write during countdown");
-            LobbySession._hostDisconnectCountdownGameRef = new WeakReference<Game>(null);
+            Lobby.GetField("_hostDisconnectCountdownGame", BindingFlags.Static | BindingFlags.NonPublic)?.SetValue(null, Blank<Game>());
             LobbySession.UpdateHostDisconnectCountdown();
             Check(!LobbySession._hostDisconnectCountdownActive && InvokeSave(false) == 1,
                 "countdown cancels and save resumes if the old world disappears before title");
@@ -389,7 +418,13 @@ public static class SessionTeardown
             LobbySession.NetRef == null && LobbySession.CurrentRole == NetRole.None, "failed replacement factory releases both owners");
         client = Start(NetRole.Client);
         Prime(client);
+        // The last frame has claimed a counter window, and a pool thread still writes it.
+        var sink = new SlowSink();
+        using var slow = new LoggerConfiguration().WriteTo.Sink(sink).CreateLogger();
+        AccessTools.Field(typeof(DeadCellsMultiplayerMod.Network.NetTrafficDiagnostics), "_lastFlushTicks").SetValue(null, 0L);
+        DeadCellsMultiplayerMod.Network.NetTrafficDiagnostics.TryFlush(slow, "Client");
         ModEntry.ShutdownMultiplayerForProcessExit("fixture");
+        Check(sink.Written == 1, "process quit waits for the claimed counter window");
         Check(PrivateRole == NetRole.None && !client.IsAlive && ModEntry._net == null && LobbySession.NetRef == null &&
             LobbySession.CurrentRole == NetRole.None && !GameDataSync.HasPendingRemoteLevelGraph("PrisonStart") &&
             !LobbySession.TryGetAuthoritativePendingNewGameLaunch(out _, out _), "process quit releases managed session");

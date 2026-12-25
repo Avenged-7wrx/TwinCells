@@ -1,5 +1,5 @@
 using System;
-using dc.hxd;
+using DeadCellsMultiplayerMod.MultiplayerModUI.Connection;
 
 namespace DeadCellsMultiplayerMod.Tools
 {
@@ -20,11 +20,7 @@ namespace DeadCellsMultiplayerMod.Tools
         /// </summary>
         public static double GetResolutionScale()
         {
-            var win = Window.Class.getInstance();
-            if (win == null)
-                return s_lastGoodScale;
-
-            double width = win.get_width();
+            double width = ConnectionUI.MenuSize().Width;
             if (width <= 0)
                 return s_lastGoodScale;
 

@@ -117,6 +117,72 @@ namespace DeadCellsMultiplayerMod
         }
 
 
+        // These optional proxy operations are bound once, only on the experimental path.
+        // On the pinned VM disableAllPhysics also changes collisionMode. Keep the shell's
+        // mode, team and targeting intact, and restore the actual pre-pose values on exit.
+        internal sealed class PosedBody
+        {
+            private delegate void DisablePhysics(Entity body, ref bool touch);
+            private static readonly DisablePhysics? Disable = typeof(Entity)
+                .GetMethod("disableAllPhysics", new[] { typeof(bool).MakeByRefType() })?.CreateDelegate<DisablePhysics>();
+            private static readonly System.Reflection.PropertyInfo? Weight = typeof(Entity).GetProperty("baseWeight");
+            private static readonly System.Reflection.PropertyInfo? Touch = typeof(Entity).GetProperty("hasEntityTouchChecks");
+            private static readonly System.Reflection.PropertyInfo? Repel = typeof(Entity).GetProperty("hasRepelling");
+            private static readonly System.Reflection.PropertyInfo? Mode = typeof(Entity).GetProperty("collisionMode");
+
+            internal readonly GhostKing Shell;
+            private readonly bool _touch, _repel, _gravity;
+            private readonly double _weight;
+
+            private PosedBody(GhostKing shell)
+            {
+                Shell = shell;
+                _touch = (bool)Touch!.GetValue(shell)!;
+                _repel = (bool)Repel!.GetValue(shell)!;
+                _gravity = shell.hasGravity;
+                _weight = (double)Weight!.GetValue(shell)!;
+            }
+
+            internal static bool CanDisable => Disable != null;
+
+            internal static void DisableMotion(GhostKing body)
+            {
+                bool touch = false;
+                Disable!(body, ref touch);
+                body.hasRepelling = false;
+                body.hasEntityTouchChecks = false;
+            }
+
+            internal static PosedBody? Begin(GhostKing shell)
+            {
+                if (Disable == null || Weight?.CanWrite != true || Touch == null || Repel == null || Mode == null)
+                    return null;
+                var before = new PosedBody(shell);
+                var mode = Mode.GetValue(shell);
+                try
+                {
+                    DisableMotion(shell);
+                    Mode.SetValue(shell, mode);
+                    return before;
+                }
+                catch
+                {
+                    Mode.SetValue(shell, mode);
+                    before.Restore();
+                    throw;
+                }
+            }
+
+            internal void Restore()
+            {
+                if (Shell.destroyed || Shell._level == null || Shell._level.destroyed) return;
+                Weight!.SetValue(Shell, _weight);
+                Shell.hasGravity = _gravity;
+                Shell.hasRepelling = _repel;
+                Shell.hasEntityTouchChecks = _touch;
+            }
+        }
+
         public GhostKing CreateGhostKing(Level level, string? label = null)
         {
 
@@ -273,6 +339,10 @@ namespace DeadCellsMultiplayerMod
 
         public static int PurgeGhostKingsFromCurrentGame()
         {
+            // Non-PAIR saves write viewport.tracked directly. Do this before the best-effort
+            // purge so a failed detach reaches SaveWorld instead of serializing a camera proxy.
+            if (ModEntry.Instance?.ReleaseCameraFollower() == false)
+                throw new InvalidOperationException("Could not detach the spectate camera before save");
             try
             {
                 Level? level = null;
@@ -308,7 +378,8 @@ namespace DeadCellsMultiplayerMod
             var normalizedText = string.IsNullOrWhiteSpace(text) ? "Guest" : text;
             if (_labels.TryGetValue(entity, out var existing))
             {
-                if (existing.Label.parent != null)
+                // An outfit change leaves the label under the removed sprite.
+                if (existing.Label.parent is { } parent && parent.HashlinkPointer == entity.spr?.HashlinkPointer)
                 {
                     if (!string.Equals(existing.TextValue, normalizedText, StringComparison.Ordinal))
                     {
@@ -361,7 +432,9 @@ namespace DeadCellsMultiplayerMod
                     continue;
                 }
 
-                bool left = entity.dir < 0;
+                // Presence writes dir after the native sprite update. Follow the sprite
+                // that is drawn, or the text is mirrored for the first frame of a turn.
+                bool left = sprite.scaleX < 0;
                 var fontChoice = label.customFont?.font?.HashlinkPointer ?? font;
                 if (state.LayoutCurrent(sprite.HashlinkPointer, parent.HashlinkPointer, left, targetScale, pixels, fontChoice))
                     continue;

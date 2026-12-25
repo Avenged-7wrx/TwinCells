@@ -5,7 +5,7 @@ param(
     [Parameter(Mandatory)][ValidateSet('Pair','Manual','NonPair')][string]$LobbyType,
     [Parameter(Mandatory)][ValidateSet('New','Continue')][string]$Action,
     [switch]$FixedIdentities,
-    [ValidateSet(105,106,110,111,112)][int]$CandidateProtocol=105
+    [ValidateSet(105,106,110,111,112,113)][int]$CandidateProtocol=105
 )
 
 # One capture is one host/client connection: "H> " host to client, "C> " client to host.
@@ -234,6 +234,7 @@ function Read-Wire([string]$path, [int]$protocol, [string]$buildId) {
 
 $left = Read-Wire $Reference 103 'TwinCells-0.3.0-alpha.3'
 $candidateBuild = switch ($CandidateProtocol) {
+    113 { 'TwinCells-0.5.3-beta.1' }
     112 { 'TwinCells-0.5.2-beta.1' }
     111 { 'TwinCells-0.5.1-beta.1' }
     110 { 'TwinCells-0.5.0-beta.1' }

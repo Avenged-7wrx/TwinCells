@@ -4,6 +4,7 @@ using System.Diagnostics;
 using DeadCellsMultiplayerMod.MultiplayerModUI.Connection;
 using HaxeProxy.Runtime;
 using ModCore.Utilities;
+using TwinCells.UI;
 
 // One Multiplayer page drawn in the lobby's look (same 640x384 stage, palette, measured text, header, bottom row and
 // hint line as LobbyUiView). A child of ConnectionUI.root at the bottom of its layer 0, below the hidden _panelRoot
@@ -18,7 +19,7 @@ sealed class LobbyUiPageView
     {
         public int Index=-1,Kind,Dir,Drawn=-1;public UiRect R;public double Radius,MarkW,MarkH;
         public dc.h2d.Graphics G,Mark;public dc.h2d.Interactive I;
-        public bool Hover,Accent,Enabled=true;public string Help="";
+        public bool Hover,Focus,Accent,Enabled=true;public string Help="";public MenuItem Item;
     }
 
     public readonly ConnectionUI Ui;
@@ -30,7 +31,7 @@ sealed class LobbyUiPageView
     // Delegates handed to native Interactives stay referenced while their Interactive can still call them (same rule
     // as LobbyUiView): one list per section; a cleared section retires its list, dropped at the next Tick (P3).
     readonly List<HlAction<dc.hxd.Event>> _keepBg=new(),_keepBody=new(),_keepList=new(),_keepBar=new(),_retired=new();
-    object _hoverOwner;string _hoverText,_hintShown;bool _listDirty;
+    object _hoverOwner;string _hoverText,_focusText,_hintShown;bool _listDirty;
 
     static double Now=>Stopwatch.GetTimestamp()/(double)Stopwatch.Frequency;
 
@@ -51,9 +52,22 @@ sealed class LobbyUiPageView
         catch{try{_layer.remove();}catch{}throw;}   // never leave a half-built layer attached
     }
     public bool Valid(ConnectionUI ui)=>ReferenceEquals(ui,Ui)&&ui.root!=null&&ui.root.HashlinkPointer==_root.HashlinkPointer&&_layer.parent!=null;
-    public void Show(){if(!_layer.visible)_layer.set_visible(true);}
-    public void HideNow(){if(_layer.visible)_layer.set_visible(false);}
-    public void Dispose(){try{_layer.remove();}catch{}_btns.Clear();}
+    public void Show(){if(!_layer.visible){_layer.set_visible(true);Publish();}}
+    public void HideNow(){CoopMenuInput.Focus.Hide(this);if(_layer.visible)_layer.set_visible(false);}
+    public void Dispose(){CoopMenuInput.Focus.Hide(this);try{_layer.remove();}catch{}_btns.Clear();}
+    // Gamepad and keyboard: the buttons as drawn, after every rebuild of the page or of the friend list.
+    void Publish()
+    {
+        var items=new List<MenuItem>(_btns.Count);
+        foreach(var b in _btns)items.Add(b.Item);
+        CoopMenuInput.Focus.Show(this,1,items);
+    }
+    MenuItem Item(Btn b,string site,string key,Action press)=>new MenuItem{Site=site,Key=key,X=b.R.X,Y=b.R.Y,W=b.R.W,H=b.R.H,Enabled=b.Enabled,
+        Press=()=>Safe(press),Mark=on=>Safe(()=>
+        {
+            if(_layer.parent==null)return;    // this view was replaced
+            b.Hover=false;b.Focus=on;Draw(b);ClearHover(b);_focusText=on?b.Help:null;
+        })};
     // The same page committed again (same strings, new closures): clicks resolve the model through _p at click time.
     public void Rebind(UiPageSnap page){if(page!=null&&page.Kind==_p.Kind&&page.Buttons.Length==_p.Buttons.Length)_p=page;}
 
@@ -61,8 +75,7 @@ sealed class LobbyUiPageView
     public void Tick(double dt)
     {
         _retired.Clear();
-        var win=dc.hxd.Window.Class.getInstance();
-        int w=win.get_width(),h=win.get_height();
+        var (w,h)=ConnectionUI.MenuSize(_root);
         double now=Now;
         bool rebuild=w!=_w||h!=_h;
         if(!rebuild&&now-_lastProbe>0.5)
@@ -72,25 +85,26 @@ sealed class LobbyUiPageView
             rebuild=Math.Abs(MeasureUnit()-_unit)>_unit*0.01||LobbyText.Lang!=_lang;
         }
         if(rebuild){Rebuild();return;}
-        if(_listDirty){_listDirty=false;BuildList();}
-        SetHint(_hoverText??"");
+        if(_listDirty){_listDirty=false;BuildList();Publish();}
+        SetHint(_hoverText??_focusText??"");
     }
 
     // ---- build -----------------------------------------------------------------------------------------------------
     void Rebuild(){try{RebuildAll();}catch{_w=-1;throw;}}
     void RebuildAll()
     {
-        var win=dc.hxd.Window.Class.getInstance();
-        _w=win.get_width();_h=win.get_height();_lang=LobbyText.Lang;_own=LobbyUiPageRules.UseOwnText(_lang);
+        (_w,_h)=ConnectionUI.MenuSize(_root);
+        _lang=LobbyText.Lang;_own=LobbyUiPageRules.UseOwnText(_lang);
         _unit=MeasureUnit();_lastProbe=Now;
         _l=Layout();
-        _hoverOwner=null;_hoverText=null;_btns.Clear();
+        _hoverOwner=null;_hoverText=_focusText=null;_btns.Clear();
         _bgRoot.removeChildren();Retire(_keepBg);
-        var bg=new dc.h2d.Graphics(_bgRoot);Fill(bg,0,0,_w,_h,LobbyUiView.BgColor,0.94);   // the original panel's full-window cover
+        var bg=new dc.h2d.Graphics(_bgRoot);Fill(bg,0,0,_w,_h,LobbyUiView.BgColor,0.94);
         var block=new dc.h2d.Interactive(_w,_h,_bgRoot,null);                               // swallows clicks like the original's inter
         Keep(_keepBg,block,null,null,e=>{});
         BuildHeader();BuildBody();BuildBar();BuildList();
         _hintRoot.removeChildren();_hintShown=null;
+        Publish();
     }
     UiPageLayout Layout()
     {
@@ -135,13 +149,26 @@ sealed class LobbyUiPageView
         string label=Say(LobbyUiPageRules.LabelKey(_p.Kind,host,UiItemRole.Choice,it.Slot),mdl.Label);
         string help=Say(LobbyUiPageRules.HelpKey(_p.Kind,host,UiItemRole.Choice,it.Slot),mdl.Help);
         double pad=_l.L(10),maxW=b.R.W-2*pad;
-        var lt=Text(_bodyRoot,label,!b.Enabled?LobbyUiView.BtnOffText:b.Accent?LobbyUiView.Accent:LobbyUiView.Fg,big?UiPageLayout.SizeBig:UiPageLayout.SizeSmall,maxW);
-        dc.ui.Text ht=null;
-        if(help.Length>0)ht=Text(_bodyRoot,help,!b.Enabled?LobbyUiView.BtnOffText:LobbyUiView.Muted,big?UiPageLayout.SizeBigHelp:UiPageLayout.SizeSmallHelp,maxW);
-        double gap=_l.L(big?6:3),total=TH(lt)+(ht!=null?gap+TH(ht):0),y=b.R.Y+(b.R.H-total)/2;
-        Put(lt,b.R.X+(b.R.W-TW(lt))/2,y);
-        if(ht!=null)Put(ht,b.R.X+(b.R.W-TW(ht))/2,y+TH(lt)+gap);
+        var lines=Lines(label,!b.Enabled?LobbyUiView.BtnOffText:b.Accent?LobbyUiView.Accent:LobbyUiView.Fg,big?UiPageLayout.SizeBig:UiPageLayout.SizeSmall,maxW);
+        int first=lines.Count;
+        if(help.Length>0)lines.AddRange(Lines(help,!b.Enabled?LobbyUiView.BtnOffText:LobbyUiView.Muted,big?UiPageLayout.SizeBigHelp:UiPageLayout.SizeSmallHelp,maxW));
+        double gap=_l.L(big?6:3),total=lines.Count>first?gap:0;
+        foreach(var t in lines)total+=TH(t);
+        double y=b.R.Y+(b.R.H-total)/2;
+        for(int i=0;i<lines.Count;i++)
+        {
+            if(i==first)y+=gap;
+            Put(lines[i],b.R.X+(b.R.W-TW(lines[i]))/2,y);y+=TH(lines[i]);
+        }
         Hit(b,_bodyRoot,_keepBody,"");      // the help is on the tile itself
+    }
+    // Our own words fit the tile. A text of the packaged Spanish or Chinese file can need two lines.
+    List<dc.ui.Text> Lines(string s,int color,double size,double maxW)
+    {
+        var whole=Text(_bodyRoot,s,color,size*0.8,0);
+        var parts=TW(whole)<=maxW+0.5?null:LobbyUiRules.Wrap(s,c=>{whole.set_text(c.AsHaxeString());return TW(whole);},maxW);
+        whole.remove();
+        return parts==null?new List<dc.ui.Text>{Text(_bodyRoot,s,color,size,maxW)}:parts.ConvertAll(p=>Text(_bodyRoot,p,color,size*0.8,maxW));
     }
     // LAN field block (the original's field style): caption above, a well with the current value, an edit mark; the
     // click opens the mod's own text prompt (original, above this layer).
@@ -230,11 +257,12 @@ sealed class LobbyUiPageView
         b.MarkW=_l.L(7);b.MarkH=_l.L(10);
         b.Mark=new dc.h2d.Graphics(_listRoot);Put(b.Mark,b.R.X+(b.R.W-b.MarkW)/2,b.R.Y+(b.R.H-b.MarkH)/2);
         b.Help=LobbyText.Get(dir<0?"pagePrev":"pageNext");
+        b.Item=Item(b,"page",dir<0?"prev":"next",()=>{if(!b.Enabled)return;LobbyUiPages.FriendPage=_l.Page+b.Dir;_listDirty=true;});
         _btns.Add(b);Draw(b);
         b.I=new dc.h2d.Interactive(b.R.W,b.R.H,_listRoot,null);Put(b.I,b.R.X,b.R.Y);
         var bb=b;
-        Keep(_keepList,b.I,e=>Safe(()=>{bb.Hover=true;Draw(bb);SetHover(bb,bb.Help);}),e=>Safe(()=>{bb.Hover=false;Draw(bb);ClearHover(bb);}),
-            e=>Safe(()=>{if(!bb.Enabled)return;LobbyUiPages.FriendPage=_l.Page+bb.Dir;_listDirty=true;}));
+        Keep(_keepList,b.I,e=>Safe(()=>{if(!CoopMenuInput.Pointer(bb.Item))return;bb.Hover=true;Draw(bb);SetHover(bb,bb.Help);}),e=>Safe(()=>{bb.Hover=false;Draw(bb);ClearHover(bb);}),
+            e=>bb.Item.Press());
     }
 
     // ---- buttons ---------------------------------------------------------------------------------------------------
@@ -243,6 +271,8 @@ sealed class LobbyUiPageView
     {
         var b=new Btn{Index=index,Kind=kind,R=px,Radius=radius,Enabled=mdl.Enabled,Accent=mdl.Color!=0xFFFFFF};
         b.G=new dc.h2d.Graphics(parent);Put(b.G,b.R.X,b.R.Y);
+        // clicks resolve the model at click time (Rebind)
+        b.Item=Item(b,MenuItem.SiteOf(mdl.OnClick),mdl.Key??mdl.Label,()=>{var m=Model(b);if(m!=null&&m.Enabled)LobbyUiPages.Click(m);});
         _btns.Add(b);Draw(b);
         return b;
     }
@@ -252,24 +282,24 @@ sealed class LobbyUiPageView
         b.I=new dc.h2d.Interactive(b.R.W,b.R.H,parent,null);Put(b.I,b.R.X,b.R.Y);
         var bb=b;
         Keep(keep,b.I,
-            e=>Safe(()=>{bb.Hover=true;Draw(bb);if(bb.Help.Length>0)SetHover(bb,bb.Help);}),
+            e=>Safe(()=>{if(!CoopMenuInput.Pointer(bb.Item))return;bb.Hover=true;Draw(bb);if(bb.Help.Length>0)SetHover(bb,bb.Help);}),
             e=>Safe(()=>{bb.Hover=false;Draw(bb);ClearHover(bb);}),
-            e=>Safe(()=>{var m=Model(bb);if(m!=null&&m.Enabled)LobbyUiPages.Click(m);}));
+            e=>bb.Item.Press());
     }
     void Draw(Btn b)
     {
-        int state=(b.Hover?1:0)|(b.Enabled?2:0);
+        int state=(b.Hover?1:0)|(b.Enabled?2:0)|(b.Focus?4:0);
         if(state==b.Drawn)return;
         b.Drawn=state;
         int rest=b.Kind==KindWell?WellEdge:b.Accent?LobbyUiRules.Mix(LobbyUiView.Accent,LobbyUiView.BtnEdge,0.45):LobbyUiView.BtnEdge;
-        int edge=!b.Enabled?LobbyUiView.BtnOffEdge:b.Hover?LobbyUiView.Accent:rest;
-        int face=b.Kind==KindWell?WellFace:b.Kind==KindTile?LobbyUiView.CardFace:LobbyUiView.BtnFace;
+        int edge=!b.Enabled?b.Focus?LobbyUiView.FocusOffEdge:LobbyUiView.BtnOffEdge:b.Hover||b.Focus?LobbyUiView.Accent:rest;
+        int face=b.Focus&&b.Enabled?LobbyUiView.FocusFace:b.Kind==KindWell?WellFace:b.Kind==KindTile?LobbyUiView.CardFace:LobbyUiView.BtnFace;
         b.G.clear();
-        Frame(b.G,0,0,b.R.W,b.R.H,b.Radius,edge,face,Math.Max(1,Math.Round(_l.L(b.Kind==KindTile?2:1.5))));
+        Frame(b.G,0,0,b.R.W,b.R.H,b.Radius,edge,face,Math.Max(1,Math.Round(_l.L(b.Kind==KindTile||b.Focus?2:1.5))));
         if(b.Mark!=null)
         {
             b.Mark.clear();
-            int ink=!b.Enabled?LobbyUiView.BtnOffText:b.Hover?LobbyUiView.Accent:LobbyUiView.Muted;
+            int ink=!b.Enabled?LobbyUiView.BtnOffText:b.Hover||b.Focus?LobbyUiView.Accent:LobbyUiView.Muted;
             int cols=Math.Max(3,(int)Math.Round(b.MarkW/Math.Max(1,_l.L(1.2))));
             foreach(var r in LobbyUiRules.Arrow(0,0,b.MarkW,b.MarkH,b.Dir>=0,cols))Fill(b.Mark,r.X,r.Y,r.W,r.H,ink,1);
         }
@@ -304,7 +334,7 @@ sealed class LobbyUiPageView
         if(maxW>0&&TW(t)>maxW)
         {
             if(!nick){double f=LobbyUiRules.FitFactor(TW(t),maxW,0.8);if(f<1){t.customScale=cs*f;t.onResize();}}
-            if(TW(t)>maxW){var fit=LobbyUiRules.Ellipsize(s,c=>{t.set_text(c.AsHaxeString());return TW(t);},maxW);t.set_text(fit.AsHaxeString());}
+            if(TW(t)>maxW+0.5){var fit=LobbyUiRules.Ellipsize(s,c=>{t.set_text(c.AsHaxeString());return TW(t);},maxW);t.set_text(fit.AsHaxeString());}
         }
         return t;
     }

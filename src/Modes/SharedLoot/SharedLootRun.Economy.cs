@@ -13,8 +13,8 @@ internal sealed partial class SharedLootRun
 {
     private int moneyDepth;
 
-    // The normal loot slice precedes the network drain. Close the batch once,
-    // while this frame still owns the live hero and the same physical writer.
+    // EarlyDrain runs before SharedLootRun.Frame. The regular frame can drain afterwards if unclaimed.
+    // Close each nonempty batch once on the same live link, whichever path handled it.
     internal static void FinishReceive()
     {
         if (current is not { ending: null, connection: { } link } run || !run.net.IsHost ||
@@ -34,7 +34,8 @@ internal sealed partial class SharedLootRun
     bool ILootEffects.ProjectMoney(int bank)
     {
         var game = Game.Class.ME;
-        if (game?.hero is not { } hero || hero._level is not { } floor || !SameLevel(floor,level) ||
+        // The loot world is the room of the host. A guest alone in another one has the same bank.
+        if (game?.hero is not { } hero || hero._level is not { } floor || !SameLevel(floor,net.IsHost || !native.PartnerAway ? level : game.curLevel) ||
             game.data is not { } data) return false;
         int previous = data.money;
         if (previous != bank) Project(hero,data,previous,bank);
@@ -66,7 +67,10 @@ internal sealed partial class SharedLootRun
             // Hero callbacks can precede CSF publication on a normal floor change. Keep
             // that attempt's journal during the gap. A replacement attempt needs its opening hero.
             SyncWorld();
-            if (!world.Valid || world.Restart != net.LootRestartGeneration || ending != null || channel.Faulted) return null;
+            if (ending != null || channel.Faulted) return null;
+            // A guest who is alone here before his first ticket has a journal already (SyncRooms).
+            if ((!world.Valid || world.Restart != net.LootRestartGeneration) &&
+                !(native.PartnerAway && !net.IsHost && channel.Runs(net.LootRestartGeneration))) return null;
         }
         return game.data;
     }
@@ -95,28 +99,51 @@ internal sealed partial class SharedLootRun
         channel.ObserveMoney((long)data.money-before);
     }
 
-    // These destructibles call the same native currency factory as shared world loot.
-    // Mark just their coins and gems as local through the synchronous factory/init call.
+    // Level.generateBreakableProps #2333 gives every prop the value 0. A coin would belong to the player who broke it.
     private void PropMoney(Hook_BreakableProp.orig_onDie orig,BreakableProp prop)
     { using var scope=new NativeLoot.MoneyDropScope(native); orig(prop); }
+    // Both PCs have these. One copy pays into the one bank, the other one goes (NativeLoot.Fixtures.cs).
     private void NuggetMoney(Hook_GoldNugget.orig_onDie orig,GoldNugget nugget)
-    { using var scope=new NativeLoot.MoneyDropScope(native); orig(nugget); }
+    { using var source=Breaks(nugget,LootFixture.Nugget); orig(nugget); }
     private void PileMoney(Hook_PileOfGold.orig_drop orig,PileOfGold pile,int amount,double angle)
-    { using var scope=new NativeLoot.MoneyDropScope(native); orig(pile,amount,angle); }
+    { using var source=Breaks(pile,LootFixture.Pile); orig(pile,amount,angle); }
+    private SharedSource Breaks(dc.Entity fixture,char kind) =>
+        ending != null || channel.Faulted || candidate == null ? default : native.Breaks(fixture,kind);
+
+    // A piggy bank gives back only what the player has put into his own copy.
     private void PiggyMoney(Hook_PiggyBank.orig_drop orig,PiggyBank piggy,int amount,double angle)
     { using var scope=new NativeLoot.MoneyDropScope(native); orig(piggy,amount,angle); }
-    private void TorchMoney(Hook_VaniaTorch.orig_onDamage orig,VaniaTorch torch,AttackData hit)
-    { using var scope=new NativeLoot.MoneyDropScope(native); orig(torch,hit); }
+    // The candles of Richter's castle hold hearts, food and his weapons, never money. Each player breaks his own.
+    private void TorchLoot(Hook_VaniaTorch.orig_onDamage orig,VaniaTorch torch,AttackData hit)
+    { using var source=new SharedSource(native,NativeLoot.LocalOnly); orig(torch,hit); }
 
-    internal void CollectPairGold(Hook_GoldOre.orig_pickUp orig,GoldOre drop,Hero hero)
-    {
-        moneyDepth++;
-        try { orig(drop,hero); }
-        finally { moneyDepth--; }
-    }
+    // Selling the item of an altar or a timed pedestal pays its coins the same way. The scope must not cover the whole
+    // source: the same call also takes the item, and the weapon it replaces is still offered to both players.
+    private void AltarSale(Hook_ItemAltar.orig_onActivate orig,ItemAltar altar,Hero by,bool longPress)
+    { using var scope=new NativeLoot.MoneyDropScope(native); orig(altar,by,longPress); }
+    private void LegendarySale(Hook_LegendaryAltar.orig_onActivate orig,LegendaryAltar altar,Hero by,bool longPress)
+    { using var scope=new NativeLoot.MoneyDropScope(native); orig(altar,by,longPress); }
+    private void TimedSale(Hook_TimedItem.orig_onActivate orig,TimedItem pedestal,Hero by,bool longPress)
+    { using var scope=new NativeLoot.MoneyDropScope(native); orig(pedestal,by,longPress); }
 
-    // Both operations have already consumed their frame budget. Share an envelope
-    // only with the immediately preceding COMMIT on this same physical link and floor.
+    // These fixtures are not synchronized: each player opens or breaks his own copy and gets his own reward (Ordinary
+    // rules, DECISIONS O8). Without the mark the guest would wait for a host copy that never comes. Money is the exception,
+    // it goes into the one bank once: a wall with a gem breaks for both, and a cursed chest keeps everything but its gems.
+    private void CursedReward(Hook_CursedChest.orig_onCooldownEnd orig,CursedChest chest,dc.String key,int subIndex)
+    { using var source=new SharedSource(native,NativeLoot.CursedSource(chest)); orig(chest,key,subIndex); }
+    private void BossRushReward(Hook_BossRushChest.orig_onCooldownEnd orig,BossRushChest chest,dc.String key,int subIndex)
+    { using var source=new SharedSource(native,NativeLoot.LocalOnly); orig(chest,key,subIndex); }
+    private void WallReward(Hook_HiddenBlock.orig_onDie orig,HiddenBlock block)
+    { using var source=Wall(block,block.item,LootFixture.Wall); orig(block); }
+    private void GroundReward(Hook_HiddenGroundBlock.orig_onDie orig,HiddenGroundBlock block)
+    { using var source=Wall(block,block.item,LootFixture.Ground); orig(block); }
+    private SharedSource Wall(dc.Entity block,InventItem? item,char kind) => LootEquipment.IsTreasure(item)
+        ? Breaks(block,kind) : new(native,NativeLoot.LocalOnly);
+    private void ShrineReward(Hook_CellShrine.orig_fixedUpdate orig,CellShrine shrine)
+    { using var source=new SharedSource(native,NativeLoot.LocalOnly); orig(shrine); }
+
+    // A wallet sent during early receive also counts against the frame budget.
+    // Reuse the scope only for the preceding COMMIT on the same link and floor.
     private void WriteWallet(string scope,LootWallet wallet)
     {
         if (ending != null || connection == null) return;

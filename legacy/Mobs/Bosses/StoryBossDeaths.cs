@@ -42,7 +42,7 @@ public partial class MobsSynchronization
         dc.en.mob.boss.Hook_TimeKeeper.onDie += (orig, self) => RunStoryDeath(self, () => orig(self));
         dc.en.mob.boss.Hook_MamaTick.onDie += (orig, self) => RunStoryDeath(self, () => orig(self));
         dc.en.mob.boss.Hook_GardenerBoss.onDie += (orig, self) => RunStoryDeath(self, () => orig(self));
-        dc.en.mob.boss.Hook_Queen.onDie += (orig, self) => RunStoryDeath(self, () => orig(self));
+        dc.en.mob.boss.Hook_Queen.onDie += (orig, self) => RunStoryDeath(self, () => { Bosses.QueenRevival.End(self); orig(self); });
         dc.en.mob.boss.Hook_Collector.onDie += (orig, self) => RunStoryDeath(self, () => orig(self));
         dc.en.mob.boss.Hook_Dooku.onDie += (orig, self) => RunStoryDeath(self, () => orig(self));
         dc.en.mob.boss.Hook_DookuBeast.onDie += (orig, self) => RunStoryDeath(self, () => orig(self));
@@ -95,16 +95,16 @@ public partial class MobsSynchronization
     // Keep orig(self) in the base hook as a direct argument load for the shrine and
     // native-fault transpilers. Only deferred publications need to capture that actor.
     private static void PublishCompletedMobDeath(Mob self, NetNode? net, int id, double x, double y,
-        string type, int generation, bool boss)
+        string type, int generation, bool boss, long killTicks)
     {
         if (s_storyDeathPublications is { } pending)
-            pending.Add(() => CompleteMobDeath(self, net, id, x, y, type, generation, boss));
+            pending.Add(() => CompleteMobDeath(self, net, id, x, y, type, generation, boss, killTicks));
         else
-            CompleteMobDeath(self, net, id, x, y, type, generation, boss);
+            CompleteMobDeath(self, net, id, x, y, type, generation, boss, killTicks);
     }
 
     private static void CompleteMobDeath(Mob self, NetNode? dieNet, int dieSyncId, double dieX, double dieY,
-        string dieType, int identityToken, bool isBossDeathCandidate)
+        string dieType, int identityToken, bool isBossDeathCandidate, long killTicks)
     {
         // Some multi-phase bosses route a depleted phase through onDie(), then rebuild the
         // same encounter with positive life.  That is not a victory.  Keep its authoritative
@@ -143,6 +143,7 @@ public partial class MobsSynchronization
                     s_hasWatchedBossParts = s_hostBossPartWatch.Count != 0;
                     CompleteHostStoryReward(dieSyncId, currentLevel);
                     RememberHostDeathTombstoneLocked(self, dieSyncId, dieX, dieY, identityToken);
+                    MobCounters.RememberDeath(currentLevel, dieSyncId, identityToken, killTicks);
                     if (dieType.Length != 0 && s_hostDeathTombstonesBySyncId.TryGetValue(dieSyncId, out var tombstone))
                         tombstone.Type = dieType;
                 }
@@ -158,7 +159,7 @@ public partial class MobsSynchronization
         }
     }
 
-    private readonly record struct PeerHit(Mob Target, Entity? Actor, string? Source);
+    private readonly record struct PeerHit(Mob Target, Entity? Actor, string? Source, StrikeTerms Terms);
     [ThreadStatic] private static PeerHit s_peerHit;
 
     private static InventItem? SourceItem(Entity source) =>
@@ -221,16 +222,22 @@ public partial class MobsSynchronization
             int.TryParse(source.AsSpan(1), NumberStyles.Integer, CultureInfo.InvariantCulture, out itemId);
     }
 
-    private static void ReplayPeerHit(Mob mob, PendingMobHitApply update, bool legacyFinish)
+    private static HostStrikes.Result ReplayPeerHit(Mob mob, in PendingMobHitApply update, bool legacyFinish)
     {
         var previous = s_peerHit;
-        s_peerHit = new(mob, ResolvePeerHitSource(mob, update.SourceUserId, update.Source), update.Source);
+        s_peerHit = new(mob, ResolvePeerHitSource(mob, update.SourceUserId, update.Source), update.Source, update.Row.Terms);
+        var replay = HostStrikes.Begin(mob, update.SourceUserId, update.Row.Seq, update.Row.Terms.Side);
         try
         {
             if (legacyFinish) TryApplyHostBossFinishingHit(mob, update.TargetMaxLife);
             else TryReplayIncomingSpecialHitReaction(mob, update.DamageHint);
+            return HostStrikes.Outcome;
         }
-        finally { s_peerHit = previous; }
+        finally
+        {
+            HostStrikes.End(replay);
+            s_peerHit = previous;
+        }
     }
 
     private static bool CollectorPreventDeath(Hook_Collector.orig_tryToPreventDeath orig, Collector boss,

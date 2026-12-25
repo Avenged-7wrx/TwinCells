@@ -221,12 +221,13 @@ public static class RestartTests
         var justInTime = CompletePair();
         True(justInTime.TryClaim(9999, 0, 0, true), "claim just inside collection budget");
         True(justInTime.StartLoading(3, 29000), "claim to native load does not reset budget");
-        True(justInTime.RecordSeed(3, 11, 34998) && justInTime.RecordGraph(3, 22, 34998), "last live receipts in time");
-        True(!justInTime.TryCommit(3, true, 34999), "deadline wins tie on live world");
+        long due = 9999 + RestartMachine<string>.ClaimToLiveMs;
+        True(justInTime.RecordSeed(3, 11, due - 1) && justInTime.RecordGraph(3, 22, due - 1), "last live receipts in time");
+        True(!justInTime.TryCommit(3, true, due), "deadline wins tie on live world");
         Equal("live-timeout", justInTime.Failure, "load deadline");
         var claimed = CompletePair();
         claimed.TryClaim(0, 0, 0, true);
-        True(!claimed.StartLoading(3, 25000), "delayed native launch expires");
+        True(!claimed.StartLoading(3, RestartMachine<string>.ClaimToLiveMs), "delayed native launch expires");
     }
 
     public static void TestSupersededConnection(TestContext t)

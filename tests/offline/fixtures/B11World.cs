@@ -183,6 +183,8 @@ public static class B11World
 
     static void Launch()
     {
+        // The blank game objects have no native body, and the exit of a world compares them by pointer.
+        Patch(typeof(HaxeProxy.Runtime.HaxeProxyBase),"get_HashlinkPointer",nameof(Pointer));
         Patch(typeof(TitleScreen),"startNewGame",nameof(StartGame));
         Patch(typeof(TwinCells.Story.ManualStoryRuntime),"Barrier",nameof(Story));
         Patch(typeof(TwinCells.Difficulty.CoopDifficultyHooks),"BeginClientRun");
@@ -263,6 +265,7 @@ public static class B11World
         Patch(typeof(NetNode),"SendRunLaunchCommit",nameof(Commit));
         Patch(typeof(Lobby),"StartHostRunLaunchBeacon");
         Patch(typeof(TwinCells.Difficulty.CoopDifficultyHooks),"BeginHostRun");
+        Patch(typeof(Lobby),"IsConfirmedPauseRestart"); // reads the pause menu of the running game
         if (!MUser.SetCoopId("old-world")) throw new Exception("fixture identity");
         Session("Start",NetRole.Host);
         bool title = false;
@@ -309,7 +312,11 @@ public static class B11World
         var started = typeof(ModEntry).GetField("_watchedBossIntroCineStartTick",Any);
         void Poll() => tick.Invoke(entry,null);
         // Advance the observation without sleeping.
-        void Advance(int seconds = 31) => started.SetValue(entry,Stopwatch.GetTimestamp() - Stopwatch.Frequency * seconds);
+        // One frame counts for at most a second, so advance second by second.
+        void Advance(int seconds = 31)
+        {
+            for (int i = 0; i < seconds; i++) { started.SetValue(entry,Stopwatch.GetTimestamp() - Stopwatch.Frequency); Poll(); }
+        }
         Game.curCine = Blank<dc.GameCinematic>();
         Poll(); Advance(); Poll();
         Check(skips == 0,$"P05 solo skips={skips}");
@@ -331,23 +338,37 @@ public static class B11World
 
     static void Mobs()
     {
-        Patch(typeof(HaxeProxy.Runtime.HaxeProxyBase),"get_HashlinkPointer",nameof(Pointer));
         Fields(typeof(dc.Entity),"destroyed","life","onDieDone","dir");
         Fields(typeof(Collector),"phase");
         Patch(typeof(Sync),"IsMobCulledLocally");
         Patch(typeof(Sync),"TryWakeMobForForcedSimulation");
         Patch(typeof(Sync),"MarkClientBossPresentationLease");
         Patch(typeof(ModEntry),"IsLocalBossIntroCineActive",nameof(Intro));
-        var boss = Blank<Collector>();
+        // W09 needs a phase driven by snapshots. The Collector now moves by skill.
+        Fields(typeof(GardenerBoss),"phase");
+        var gardener = Blank<GardenerBoss>();
         intro = true;
-        MobCall("ApplyAuthoritativeAffectState",77,boss,"bp:2");
-        Check(boss.phase == 0,"W09 cinematic owns phase");
+        MobCall("ApplyAuthoritativeAffectState",77,gardener,"bp:2");
+        Check(gardener.phase == 0,"W09 cinematic owns phase");
         intro = false;
-        MobCall("ApplyAuthoritativeAffectState",77,boss,"bp:2");
-        Check(boss.phase == 2,$"W09 identical keyframe after intro phase={boss.phase}");
-        boss.phase = 3;
-        MobCall("ApplyAuthoritativeAffectState",77,boss,"bp:2");
-        Check(boss.phase == 3,"W09 applied repeats still deduplicate");
+        MobCall("ApplyAuthoritativeAffectState",77,gardener,"bp:2");
+        Check(gardener.phase == 2,$"W09 identical keyframe after intro phase={gardener.phase}");
+        gardener.phase = 3;
+        MobCall("ApplyAuthoritativeAffectState",77,gardener,"bp:2");
+        Check(gardener.phase == 3,"W09 applied repeats still deduplicate");
+
+        var boss = Blank<Collector>();
+        boss.phase = 1;
+        MobCall("ApplyAuthoritativeAffectState",78,boss,"bp:2");
+        Check(boss.phase == 1,"W09 Collector keeps the native switch input after intro");
+        var applied = (Dictionary<int,string>)typeof(Sync).GetField("clientLastAppliedHostAffectPayloadBySyncId",Any).GetValue(null);
+        const string wave = "bb:1.bp:2.bcs:1:1";
+        intro = true;
+        MobCall("ApplyAuthoritativeAffectState",78,boss,wave);
+        Check(applied[78] == "bp:2" && boss.phase == 1,"W09 Collector scene defers the complete wave payload");
+        intro = false;
+        MobCall("ApplyAuthoritativeAffectState",78,boss,wave);
+        Check(applied[78] == wave && boss.phase == 1,"W09 identical wave after the scene leaves placement to execute");
 
         Patch(typeof(Sync),"IsMobHostileToPlayers",nameof(Yes));
         Patch(typeof(Sync),"TryResolveClientDirectPlayerCombatTarget");
@@ -407,7 +428,7 @@ public static class B11World
             var line = tag + "|HI|1|0123456789abcdef\n";
             bool read = !(bool)blocked.Invoke(node,new object[]{null,line});
             bool write = (bool)allowed.Invoke(node,new object[]{0L,null,line});
-            Check(read == (tag != "MOBDRAW") && write == read,$"NET-05 closed world {tag} read={read} write={write}");
+            Check(read == (tag == "CPCOL1") && write == read,$"NET-05 closed world {tag} read={read} write={write}");
         }
     }
 

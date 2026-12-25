@@ -1,11 +1,14 @@
 using System;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using dc;
 using dc.en;
 using dc.hl.types;
 using dc.libs.heaps.slib;
 using dc.pr;
 using DeadCellsMultiplayerMod.Ghost.GhostBase;
+using DeadCellsMultiplayerMod.Tools;
+using Hashlink.Proxy;
 using Hashlink.Virtuals;
 using HaxeProxy.Runtime;
 using ModCore.Utilities;
@@ -46,6 +49,7 @@ namespace DeadCellsMultiplayerMod
             var callFailed = false;
             LevelLoad? load = null;
 
+            if (outermost) TwinCells.UI.WorldWindows.LeaveFloor(self, null);
             try
             {
                 if (outermost && ObservedLevelLoadConnection() is { } observedNet)
@@ -108,9 +112,72 @@ namespace DeadCellsMultiplayerMod
             GuardRemoteKingSprites(reason, detachForTransition: false);
         }
 
+        // One sample per transition, including sparse lobby slots. Flush an
+        // incomplete sample on the next guard or teardown instead of inventing a time.
+        private sealed class EntryTiming(string reason, long start)
+        {
+            private readonly long[] _visible = new long[clientIds.Length];
+            private int _waiting;
+            private long _finish;
+
+            internal void Finish()
+            {
+                if (_finish != 0) return;
+                _finish = Stopwatch.GetTimestamp();
+                for (int i = 0; i < clientIds.Length; ++i)
+                    if (clientIds[i] > 0) _waiting |= 1 << i;
+                if (_waiting == 0 && _net is { } net)
+                {
+                    // A restart has cleared the seats by now. The partner is still connected and gets his
+                    // avatar with his first pose in the new world.
+                    var peers = new HashSet<int>();
+                    net.CopyRemoteUserIdsTo(peers);
+                    foreach (var id in peers)
+                        if (TryGetClientIndex(net.id, id, out int slot)) _waiting |= 1 << slot;
+                }
+                SpriteFade.FirstVisible = Visible;
+            }
+
+            private void Visible(int id)
+            {
+                if (TryGetClientIndex(_net?.id ?? 0, id, out int slot))
+                    CompleteSlot(slot, visible: true);
+            }
+
+            internal void Departed(int slot) => CompleteSlot(slot, visible: false);
+
+            private void CompleteSlot(int slot, bool visible)
+            {
+                // Only Finish arms a slot. A replacement cannot supply the departed peer's time.
+                int bit = 1 << slot;
+                if ((_waiting & bit) == 0) return;
+                if (visible) _visible[slot] = Stopwatch.GetTimestamp();
+                _waiting &= ~bit;
+                if (_waiting == 0) Write();
+            }
+
+            internal void Write()
+            {
+                SpriteFade.FirstVisible = null;
+                s_entryTiming = null;
+                string Elapsed(long tick) => tick == 0 ? "-" :
+                    Stopwatch.GetElapsedTime(start, tick).TotalMilliseconds.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+                Instance?.Logger.Information(TwinCells.Platform.SwitchTable.Partner.Entry,
+                    reason, Elapsed(_finish), string.Join(",", Array.ConvertAll(_visible, Elapsed)));
+            }
+        }
+
+        private static EntryTiming? s_entryTiming;
+
         internal static void PrepareRemoteKingsForLevelTransition(string reason)
         {
             var instance = Instance;
+            if (!s_remoteKingRenderDetachedForTransition && _net != null)
+            {
+                s_entryTiming?.Write();
+                s_entryTiming = new EntryTiming(reason, s_subLevelRenderGuardArmed
+                    ? s_subLevelRenderGuardStartedTicks : Stopwatch.GetTimestamp());
+            }
             var retiredCombatRuntimes = 0;
             for (var slot = 0; slot < clients.Length; slot++)
             {
@@ -146,6 +213,7 @@ namespace DeadCellsMultiplayerMod
         internal static void FinishRemoteKingLevelTransition()
         {
             s_remoteKingRenderDetachedForTransition = false;
+            s_entryTiming?.Finish();
         }
 
         private static void DelayRemoteKingCreationAfterNativeRender()
@@ -236,7 +304,7 @@ namespace DeadCellsMultiplayerMod
 
             try
             {
-                targetLevelId = self?.map?.id?.ToString() ?? "<unknown>";
+                targetLevelId = LevelIdCache.Get(self) ?? "<unknown>";
                 if (self != null)
                     activationKind = self.isSubLevel ? "sublevel" : "parent-or-main";
             }
@@ -353,7 +421,11 @@ namespace DeadCellsMultiplayerMod
             if (king == null)
                 return true;
 
-            var bodyOk = EnsureSpriteAnimationGroup(king.spr, "idle", out var bodyBefore, out var bodyAfter);
+            // Validate both sides of a transition, even if the engine reuses the shell.
+            if (detachForTransition)
+                king.InvalidateRenderCaches();
+            var groups = detachForTransition ? null : king.ValidatedGroups();
+            var bodyOk = EnsureSpriteAnimationGroup(groups, king.spr, "idle", out var bodyBefore, out var bodyAfter, out _);
             var invalidCloneCount = 0;
             var repairedCloneCount = 0;
 
@@ -368,10 +440,11 @@ namespace DeadCellsMultiplayerMod
                     if (clone == null)
                         continue;
 
-                    if (!HasValidAnimationGroup(clone))
+                    var cloneOk = EnsureSpriteAnimationGroup(groups, clone, "idle", out _, out _, out var initiallyValid);
+                    if (!initiallyValid)
                         invalidCloneCount++;
 
-                    if (EnsureSpriteAnimationGroup(clone, "idle", out _, out _))
+                    if (cloneOk)
                         repairedCloneCount++;
                     else
                         HideAndDetachSprite(clone, detach: true);
@@ -379,8 +452,8 @@ namespace DeadCellsMultiplayerMod
             }
 
             var head = king.head;
-            var headFrontOk = EnsureSpriteAnimationGroup(head?.customHeadSpr, "idle", out _, out _);
-            var headBackOk = EnsureSpriteAnimationGroup(head?.customBackSpr, "idle", out _, out _);
+            var headFrontOk = EnsureSpriteAnimationGroup(groups, head?.customHeadSpr, "idle", out _, out _, out _);
+            var headBackOk = EnsureSpriteAnimationGroup(groups, head?.customBackSpr, "idle", out _, out _, out _);
 
             if (!bodyOk)
                 HideAndDetachSprite(king.spr, detach: true);
@@ -421,14 +494,22 @@ namespace DeadCellsMultiplayerMod
             return bodyOk && headFrontOk && headBackOk && invalidCloneCount == 0;
         }
 
-        private static bool EnsureSpriteAnimationGroup(HSprite? sprite, string fallbackGroup, out string before, out string after)
+        private static bool EnsureSpriteAnimationGroup(
+            ConditionalWeakTable<HashlinkObj, GhostKing.ValidatedGroup>? groups, HSprite? sprite,
+            string fallbackGroup, out string before, out string after, out bool initiallyValid)
         {
-            before = ReadGroupName(sprite);
-            after = before;
             if (sprite == null)
+            {
+                before = after = "<no-sprite>";
+                initiallyValid = true;
                 return true;
+            }
 
-            if (HasValidAnimationGroup(sprite))
+            var stamp = groups != null && GhostKing.LiveIdentity(sprite) is { } key
+                ? groups.GetOrCreateValue(key) : null;
+            initiallyValid = HasValidAnimationGroup(sprite, stamp, out before);
+            after = before;
+            if (initiallyValid)
                 return true;
 
             try
@@ -441,8 +522,7 @@ namespace DeadCellsMultiplayerMod
             {
             }
 
-            after = ReadGroupName(sprite);
-            if (HasValidAnimationGroup(sprite))
+            if (HasValidAnimationGroup(sprite, stamp, out after))
                 return true;
 
             try
@@ -463,39 +543,42 @@ namespace DeadCellsMultiplayerMod
             {
             }
 
-            after = ReadGroupName(sprite);
-            return HasValidAnimationGroup(sprite);
+            return HasValidAnimationGroup(sprite, stamp, out after);
         }
 
-        private static bool HasValidAnimationGroup(HSprite? sprite)
+        private static bool HasValidAnimationGroup(HSprite sprite, GhostKing.ValidatedGroup? stamp, out string name)
         {
-            if (sprite == null)
-                return true;
-
             try
             {
                 var group = sprite.groupName;
-                return group != null && !string.IsNullOrWhiteSpace(group.ToString());
+                var identity = GhostKing.LiveIdentity(group);
+                if (stamp != null && identity != null && ReferenceEquals(stamp.Group, identity))
+                {
+                    name = stamp.Name;
+                    return true;
+                }
+
+                var text = group?.ToString();
+                name = text ?? "<null>";
+                if (!string.IsNullOrWhiteSpace(text))
+                {
+                    if (stamp != null)
+                    {
+                        stamp.Group = identity;
+                        stamp.Name = text;
+                    }
+                    return true;
+                }
             }
             catch
             {
-                return false;
+                name = "<read-failed>";
             }
-        }
 
-        private static string ReadGroupName(HSprite? sprite)
-        {
-            if (sprite == null)
-                return "<no-sprite>";
-
-            try
-            {
-                return sprite.groupName?.ToString() ?? "<null>";
-            }
-            catch
-            {
-                return "<read-failed>";
-            }
+            // Never let an invalid or unreadable group skip repair on the next attempt.
+            if (stamp != null)
+                stamp.Group = null;
+            return false;
         }
 
         private static void HideAndDetachSprite(HSprite? sprite, bool detach)

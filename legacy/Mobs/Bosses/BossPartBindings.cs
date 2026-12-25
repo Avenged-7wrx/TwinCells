@@ -8,6 +8,7 @@ using dc.en.mob.boss.giant;
 using dc.hl.types;
 using dc.libs.heaps.slib;
 using dc.pr;
+using ModCore.Utilities;
 
 namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization;
 
@@ -20,7 +21,7 @@ public partial class MobsSynchronization
     // spawns have no promised counterpart: their bound replica owns native completion.
     private static bool WaitForPlannedNativeDeathLocked(int id) =>
         s_birthById.TryGetValue(id, out var birth) && (birth.Spawn.Flags & NetNode.MobSpawn.Planned) != 0 &&
-        DeferProvisionalDeathLocked(id);
+        !IsPlanUsedLocked(birth.Spawn) && DeferProvisionalDeathLocked(id);
 
     private static ClientBirth? RuntimeDeathOwner(Mob mob)
     {
@@ -86,7 +87,7 @@ public partial class MobsSynchronization
     };
 
     // Entries are immutable host births. The only lookup shared by peers is the owner:
-    // a mob NetId, or a stationary manager's authored marker in the admitted level.
+    // a mob NetId, the Lighthouse's manager by his class, or Dracula's manager by his cells.
     internal static class BossPartRoster
     {
         private sealed class Publication(NetNode session, NetNode.MobRegistryEntry row)
@@ -126,7 +127,12 @@ public partial class MobsSynchronization
             };
         }
 
-        private static long Marker(Entity manager) => ~(((long)manager.cx << 32) | (uint)manager.cy);
+        // A Lighthouse has one AmazonManager: only #2394:718 makes one, for the marker that each of the three start rooms holds once.
+        // He falls with collisions disabled, and he is the source of the chase fire: a hero with a force field (affect 28) pushes the source
+        // of a hit aside, on each seat by another amount. So neither coordinate names him. The class does.
+        // DookuManager disables physics (#9364), so both of its authored coordinates are stable.
+        private static long Marker(Entity manager) =>
+            manager is AmazonManager ? -1 : ~(((long)manager.cx << 32) | (uint)manager.cy);
 
         internal static long ServantMarker(AmazonBase sister) => sister.manager is { } manager ? Marker(manager) : 0;
 
@@ -179,7 +185,7 @@ public partial class MobsSynchronization
                     !MobToId.TryGetValue(mob, out var id) || id != row.BossOwner) return null;
                 return ExtractRuntimeClassKey(row.Type) == nameof(BeholderTtcl) ? mob is Beholder { isDying: false } ? mob : null : mob is Giant ? mob : null;
             }
-            int classId = ServantKind(row.Type) != null ? AmazonManager.Class.__clid : DookuManager.Class.__clid;
+            int classId = ServantKind(row.Type) != null ? AmazonIndex : DookuIndex;
             if (level.entitiesByClass?.get(classId) is not ArrayObj candidates) return null;
             Entity? result = null;
             for (int i = 0, count = candidates.length; i < count; i++)
@@ -339,6 +345,7 @@ public partial class MobsSynchronization
         {
             var row = p.Row;
             if (!ReferenceEquals(p.Session, LobbySession.NetRef) || row.Generation != s_levelIdentityToken) return false;
+            if (p.Actor == null && !CanBuildReplica(row.NetId)) return false;
             var owner = Owner(row);
             if (p.Actor is { } old)
             {
@@ -363,10 +370,16 @@ public partial class MobsSynchronization
             }
             catch (Exception ex)
             {
+                ReplicaFailed(row.NetId);
                 MobSyncTrace.LogClientSpawn(row.Type, false, ex.GetType().Name);
                 return false;
             }
-            if (actor == null) return false;
+            if (actor == null)
+            {
+                // A missing scene slot or a late manager is a wait, not a failed constructor.
+                if (owner is Beholder) ReplicaFailed(row.NetId);
+                return false;
+            }
             p.Actor = actor;
             BindSpawnedRegistryMobLocked(row, actor);
             if (s_birthById.TryGetValue(row.NetId, out var birth))
@@ -417,8 +430,52 @@ public partial class MobsSynchronization
             sister.chainRight?.chainSpriteBatch?.set_visible(visible);
         }
 
+        // #1504 writes chargeF before calling into charge start. Even a
+        // failed prepare can therefore leave a live native charge callback.
+        internal static bool ReadyForSecondFight(AmazonBase sister, string? skill)
+        {
+            if (Live.Count == 0 || sister.destroyed || sister.life <= 0 ||
+                !MobToId.TryGetValue(sister, out int key) || !Live.TryGetValue(key, out var owner) ||
+                !SameActor(sister, owner.Actor) || !IsClient(LobbySession.NetRef)) return true;
+
+            var tactic = sister as AmazonTactic;
+            if (sister.inSecondBossFight)
+            {
+                // #7009 can find no spot. Do not overwrite any real destination.
+                sister.lastStablePt ??= new dc.tool.CPoint(sister.cx, sister.cy);
+                sister.teleportTo ??= new dc.tool.CPoint(sister.cx, sister.cy);
+                if (sister is AmazonSurvival)
+                    return skill != "teleportJump" || sister.aTarget is { destroyed: false }; // #7065:226/449
+                if (tactic != null) tactic.currentSpot ??= new dc.tool.CPoint(sister.cx, sister.cy);
+            }
+            if (tactic == null) return true;
+            // The guest gets that flag only at the end of HIS scene (#15905), and #15668 clears it for the
+            // third fight. A host who walked in first has his Euterpe shoot before that, so the pair that
+            // #27274 and #27275 read may not wait for it.
+            if (skill == null && tactic.curTargetEntity == null && tactic.oldSkills is { } skills)
+            {
+                // A charge can cross the intro boundary before #15905.
+                for (int i = 0; i < skills.length; i++)
+                    if (skills.getDyn(i) is dc.tool.skill.OldSkill { chargeF: > 0 } active &&
+                        active.id?.ToString() == "shoot") { skill = "shoot"; break; }
+            }
+            if (skill != "shoot") return true;
+            // Replaying shoot bypasses #7264 -> #7260. #27274 returns on
+            // null curTarget but #27275:6 still reads curTargetEntity.cx.
+            var level = tactic._level;
+            if (level?.game?.hero is not { destroyed: false } hero || !OnReplicaLevel(hero, level)) return false;
+            if (tactic.curTargetEntity is not { destroyed: false } target || !OnReplicaLevel(target, level))
+            {
+                target = tactic.aTarget is { destroyed: false } aim && OnReplicaLevel(aim, level) ? aim : hero;
+                tactic.curTargetEntity = target;
+            }
+            tactic.curTarget ??= new dc.tool.CPoint(target.cx, target.cy);
+            return true;
+        }
+
         internal static void FixedUpdateCalliope(Hook_AmazonSurvival.orig_fixedUpdate orig, AmazonSurvival sister)
         {
+            ReadyForSecondFight(sister, null);
             orig(sister);
             // Native fixedUpdate sets both scroller batches visible on every retracted
             // tick. Native postUpdate may then show the segments inside those batches.
@@ -436,23 +493,25 @@ public partial class MobsSynchronization
         private static BeholderTtcl? SpawnTentacle(Beholder body, NetNode.MobRegistryEntry row)
         {
             var index = body._level.entitiesByClass;
-            int key = BeholderTtcl.Class.__clid;
+            const int key = TentacleIndex;
             var original = index.get(key) as ArrayObj;
-            var batch = new ArrayObj();
+            var batch = (ArrayObj)ArrayUtils.CreateDyn().array;
             var prior = requestedWave;
             var priorActivation = waveActivation;
             bool complete = false;
-            s_constructingClientReplica++;
+            using var build = new ReplicaBuild();
             try
             {
                 index.set(key, batch);
                 requestedWave = body;
                 waveActivation = row.Activation;
                 body.createTentacles(1, row.BossSlot == 1);
-                if (batch.length != 1 || batch.getDyn(0) is not BeholderTtcl part || !SameActor(body, part.bldr)) return null;
+                if (batch.length != 1 || batch.getDyn(0) is not BeholderTtcl part ||
+                    !IsInitializedReplica(part, body._level) || !SameActor(body, part.bldr)) return null;
                 part.hurtParent = row.HurtParent;
-                part.setPosPixel(row.X, row.Y);
+                part.setPosPixel(row.X, FootY(row.Y));
                 TryLockClientMobAiAuthority(part);
+                original?.push(part);
                 complete = true;
                 return part;
             }
@@ -461,13 +520,7 @@ public partial class MobsSynchronization
                 requestedWave = prior;
                 waveActivation = priorActivation;
                 if (original != null) index.set(key, original);
-                s_constructingClientReplica--;
-                for (int i = 0; i < batch.length; i++)
-                    if (batch.getDyn(i) is Mob actor)
-                    {
-                        original?.push(actor);
-                        if (!complete) DiscardFailedOwnedReplica(actor);
-                    }
+                if (!complete) DiscardFailedTentacles(batch);
             }
         }
 
@@ -504,7 +557,8 @@ public partial class MobsSynchronization
             if (!terminal && actor != null && IsLiveReplicaOwner(actor, giant._level) && SameActor(giant, PartOwner(actor))) return actor;
             // A constructor slot can have gone away during GC, a retained-level reconnect,
             // or a local unregister. Rebuild that exact side for this owner only.
-            s_constructingClientReplica++;
+            using var build = new ReplicaBuild();
+            actor = null;
             try
             {
                 int damage = state?.AttackTier ?? AttackTier(giant);
@@ -518,6 +572,7 @@ public partial class MobsSynchronization
                 };
                 if (actor == null) return null;
                 actor.init();
+                RequireReplicaInit(actor, giant._level);
                 if (terminal) return actor;
                 if (actor is Eye eye) giant.eye = eye;
                 if (actor is Hand hand)
@@ -532,8 +587,7 @@ public partial class MobsSynchronization
                 TryLockClientMobAiAuthority(actor);
                 return actor;
             }
-            catch { if (actor != null && !actor.destroyed) DiscardFailedOwnedReplica(actor); throw; }
-            finally { s_constructingClientReplica--; }
+            catch { if ((actor ?? s_registeredReplica) is { } failed) DiscardFailedOwnedReplica(failed); throw; }
         }
 
         private static Mob? SpawnManaged(Entity manager, Publication publication)
@@ -546,10 +600,14 @@ public partial class MobsSynchronization
             bool constructed = false;
             bool sceneOwned = false;
             var prior = initializingPart;
-            s_constructingClientReplica++;
+            var kind = ServantKind(row.Type) ?? ExtractRuntimeClassKey(row.Type);
+            // #7061/#7189/#7235 can publish a slot inside init, before the
+            // position and init checks complete. Undo only this build's write.
+            Mob? saved = manager is AmazonManager am ? ServantInSlot(am, kind) :
+                manager is DookuManager dm ? dm.dookuBeast : null;
+            using var build = new ReplicaBuild();
             try
             {
-                var kind = ServantKind(row.Type) ?? ExtractRuntimeClassKey(row.Type);
                 if (manager is AmazonManager lighthouse && ServantInSlot(lighthouse, kind) is { } sister &&
                     IsLiveReplicaOwner(sister, level) && SameActor(manager, sister.manager) && !MobToId.ContainsKey(sister))
                 {
@@ -557,7 +615,7 @@ public partial class MobsSynchronization
                     RestoreHeld(sister);
                     if (!terminal)
                     {
-                        sister.setPosPixel(row.X, row.Y);
+                        sister.setPosPixel(row.X, FootY(row.Y));
                         TryLockClientMobAiAuthority(sister);
                     }
                     return sister;
@@ -591,6 +649,7 @@ public partial class MobsSynchronization
                     if (!row.Activation.HasValue && level.map == null) return null;
                     int damage = row.Activation?.AttackTier ?? level.map.mobDmgTier;
                     int life = row.Activation?.LifeTier ?? level.map.mobLifeTier;
+                    constructed = true;
                     actor = kind switch
                     {
                         nameof(AmazonBrutal) => new AmazonBrutal(level, x, y, damage, life, false),
@@ -600,7 +659,6 @@ public partial class MobsSynchronization
                         nameof(DookuBeast) => new DookuBeast(level, x, y, damage, life),
                         _ => null
                     };
-                    constructed = actor != null;
                 }
                 if (actor == null) return null;
                 publication.SceneOwned = sceneOwned;
@@ -610,6 +668,7 @@ public partial class MobsSynchronization
                 LinkClientReplicaOwner(actor, manager);
                 initializingPart = actor;
                 if (!actor.initDone) actor.init();
+                if (constructed) RequireReplicaInit(actor, level);
                 if (manager is AmazonManager m)
                 {
                     if (actor is AmazonBrutal b) m.amazonBrutal = b;
@@ -619,19 +678,33 @@ public partial class MobsSynchronization
                 else if (actor is DookuBeast beast) ((DookuManager)manager).dookuBeast = beast;
                 if (!terminal)
                 {
-                    actor.setPosPixel(row.X, row.Y);
+                    actor.setPosPixel(row.X, FootY(row.Y));
                     TryLockClientMobAiAuthority(actor);
                 }
                 return actor;
             }
-            catch { if (constructed && actor != null) DiscardFailedOwnedReplica(actor); throw; }
-            finally { initializingPart = prior; s_constructingClientReplica--; }
+            catch
+            {
+                if (constructed && (actor ?? s_registeredReplica) is { } failed)
+                {
+                    if (manager is AmazonManager m && SameActor(failed, ServantInSlot(m, kind)))
+                    {
+                        if (failed is AmazonBrutal) m.amazonBrutal = saved as AmazonBrutal;
+                        if (failed is AmazonTactic) m.amazonTactic = saved as AmazonTactic;
+                        if (failed is AmazonSurvival) m.amazonSurvival = saved as AmazonSurvival;
+                    }
+                    if (manager is DookuManager d && SameActor(failed, d.dookuBeast)) d.dookuBeast = saved as DookuBeast;
+                    DiscardFailedOwnedReplica(failed);
+                }
+                throw;
+            }
+            finally { initializingPart = prior; }
         }
 
         // These factories are retained by the level/scene. Native init looks up the
         // first manager in its class bucket when the constructor has no manager link.
         private static Entity? NativeManager(Level level, bool lighthouse) =>
-            level.entitiesByClass?.get(lighthouse ? AmazonManager.Class.__clid : DookuManager.Class.__clid)
+            level.entitiesByClass?.get(lighthouse ? AmazonIndex : DookuIndex)
                 is ArrayObj { length: > 0 } entries ? entries.getDyn(0) as Entity : null;
 
         internal static T? AdmittedFactoryPart<T>(Level level, bool lighthouse) where T : Mob

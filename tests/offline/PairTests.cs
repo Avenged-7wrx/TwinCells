@@ -343,8 +343,9 @@ public static partial class PairTests
             retry.ArmLoad();
         }
         using var reopened=f.Store("a",A,B);
-        Equal(old,reopened.Head!.Hash,"native parse crash quarantines exact revision");
-        Equal(1,Directory.GetFiles(Path.Combine(reopened.Root,"rejected")).Length,"quarantine evidence retained");
+        Equal((byte)3,reopened.Head!.Files[PairStore.World][0],"a second interruption does not retire a verified save");
+        Equal(0,Directory.GetFiles(Path.Combine(reopened.Root,"rejected")).Length,"and rejects nothing");
+        Equal(old,reopened.EarlierRun()?.Hash,"the save before it is offered instead");
     }
 
     public static void TestPairAutosaveRetriesAfterDiskFailure(TestContext ctx)
@@ -527,11 +528,18 @@ public static partial class PairTests
     {
         using var f=new Fixture(ctx); PairRevision one;
         using(var peer=f.Store("b",B,A)) { one=Commit(peer,1); }
-        using(var s=f.Store("a",A,B)) { Copy(s,one); s.Reconcile(one.Hash); s.ArmLoad(); }
+        string world;
+        using(var s=f.Store("a",A,B)) { Copy(s,one); s.Reconcile(one.Hash); s.ArmLoad(); world=Path.Combine(s.Root,"generations",one.Hash,PairStore.World); }
         using(var retry=f.Store("a",A,B)) { Equal(one.Hash,retry.Head?.Hash,"one retry at G1"); retry.ArmLoad(); }
+        using(var intact=new PairSession(f.Store("a",B,A),true))
+        {
+            intact.Reconcile(one.Hash);
+            True(intact.CanContinue(out _),"the only save stays launchable after two interrupted loads");
+        }
+        File.WriteAllBytes(world,[99]);
         using(var disk=f.Store("a",B,A))
         using(var recovering=new PairSession(disk,true))
-            True(!recovering.CanContinue(out _),"only failed load is not launchable");
+            True(!recovering.CanContinue(out _),"only a damaged copy is not launchable");
         using var restarted=new PairSession(f.Store("a",B,A),true);
         restarted.Import(one); restarted.Reconcile(one.Hash); restarted.Reconcile(one.Hash);
         True(restarted.CanContinue(out _),"explicit verified reimport recovered only generation");

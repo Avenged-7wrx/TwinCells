@@ -122,7 +122,7 @@ public static partial class OptHost
     static bool ShadowAll,Stats;
     static int GameThread;                      // DCCM's main thread (ModCore.Core.MainThread), resolved on the first call
     static string GameThreadError;
-    static Timer Ticker;static long TickCount;
+    static Timer Ticker;static long TickCount,HostSeconds;
     static Type Sync;
     static Harmony Owner;
     static HostItem[] Items=Array.Empty<HostItem>();
@@ -510,7 +510,8 @@ public static partial class OptHost
             long n=Interlocked.Increment(ref TickCount);
             if(R.Due(n,R.VerifyPeriodSeconds))Verify();
             if(Stats&&R.Due(n,R.StatsPeriodSeconds))Report();
-            if(n==R.QuietHintSeconds)QuietHint();
+            // Three minutes of hosting a run. On a guest these paths are never called, and that says nothing about them.
+            if(ModEntry._net is {IsHost:true}&&LobbySession._inActualRun&&++HostSeconds==R.QuietHintSeconds)QuietHint();
         }
         catch{}
     }

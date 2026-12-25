@@ -7,6 +7,8 @@ namespace DeadCellsMultiplayerMod
     internal static partial class LobbySession
     {
         internal const string ContinueReasonOk = "OK";
+        // The host lobby shows this one with the way out: pair progress.
+        internal const string ContinueReasonGuest = "Client has no continue save";
         internal static readonly Dictionary<int, RemoteCoopState> _remoteCoopStates = new();
         internal static bool _receivedLaunchPayload;
         internal static bool _receivedNewCoopWorldPrepared;
@@ -182,62 +184,23 @@ namespace DeadCellsMultiplayerMod
         internal static bool IsHostContinueCompatible(out string reason)
         {
             if (TwinCells.Pairs.PairMode.Enabled) return TwinCells.Pairs.PairMode.CanContinue(out reason);
-            if (!TryGetLocalContinueReadiness(out var localCoopId, out reason))
+            if (!TryGetLocalContinueReadiness(out _, out reason))
                 return false;
 
+            // A guest never writes a run file. A file in its slot is another run, whatever its co-op id says,
+            // and the restored floor could not be synchronized either. Only a host alone continues a manual slot.
             var net = NetRef;
-            if (net == null || !net.IsAlive)
-            {
-                reason = ContinueReasonOk;
+            if (net == null || !net.IsAlive || !net.TryGetRemoteUserSnapshots(out var snapshots))
                 return true;
-            }
-
-            if (!net.TryGetRemoteUserSnapshots(out var snapshots))
-            {
-                reason = ContinueReasonOk;
-                return true;
-            }
 
             try
             {
-                if (snapshots.Count == 0)
+                foreach (var remote in snapshots)
                 {
-                    reason = ContinueReasonOk;
-                    return true;
-                }
-
-                lock (Sync)
-                {
-                    for (var i = 0; i < snapshots.Count; i++)
-                    {
-                        var remoteId = snapshots[i].Id;
-                        if (remoteId <= 0)
-                            continue;
-
-                        if (!_remoteCoopStates.TryGetValue(remoteId, out var remoteState))
-                        {
-                            reason = "Client coop id not received";
-                            return false;
-                        }
-
-                        if (!remoteState.HasContinueSave)
-                        {
-                            reason = "Client has no continue save";
-                            return false;
-                        }
-
-                        if (string.IsNullOrWhiteSpace(remoteState.CoopId))
-                        {
-                            reason = "Client has no local coop id";
-                            return false;
-                        }
-
-                        if (!string.Equals(localCoopId, remoteState.CoopId, StringComparison.Ordinal))
-                        {
-                            reason = "Coop world mismatch";
-                            return false;
-                        }
-                    }
+                    if (remote.Id <= 0)
+                        continue;
+                    reason = ContinueReasonGuest;
+                    return false;
                 }
             }
             finally
@@ -245,42 +208,15 @@ namespace DeadCellsMultiplayerMod
                 NetNode.ReleaseConsumedList(snapshots);
             }
 
-            reason = ContinueReasonOk;
             return true;
         }
 
         internal static bool CanClientAcceptContinueLaunchLocked(out string reason)
         {
             if (TwinCells.Pairs.PairMode.Enabled) return TwinCells.Pairs.PairMode.CanContinue(out reason);
-            if (!TryGetLocalContinueReadiness(out var localCoopId, out reason))
-                return false;
-
-            if (!_remoteCoopStates.TryGetValue(1, out var hostState))
-            {
-                reason = "Host coop id not received";
-                return false;
-            }
-
-            if (!hostState.HasContinueSave)
-            {
-                reason = "Host has no continue save";
-                return false;
-            }
-
-            if (string.IsNullOrWhiteSpace(hostState.CoopId))
-            {
-                reason = "Host has no coop id";
-                return false;
-            }
-
-            if (!string.Equals(localCoopId, hostState.CoopId, StringComparison.Ordinal))
-            {
-                reason = "Coop world mismatch";
-                return false;
-            }
-
-            reason = ContinueReasonOk;
-            return true;
+            // The guest's own slot file is never the host's run (see IsHostContinueCompatible).
+            reason = "The host continues a manual slot save";
+            return false;
         }
 
         internal static bool TryGetLocalContinueReadiness(out string localCoopId, out string reason)
@@ -301,6 +237,18 @@ namespace DeadCellsMultiplayerMod
             reason = ContinueReasonOk;
             return true;
         }
+
+        // The reasons above are for the log. The disabled Continue button says what to do instead.
+        private static string ContinueReasonText(string reason) => reason switch
+        {
+            "No local coop id" => PairText("Start a new run first. An imported save cannot be continued in co-op.",
+                "Сначала начните новый забег. Импортированное сохранение нельзя продолжить вдвоём."),
+            "No continue save" => PairText("This slot has no saved run. Start a new one.",
+                "В этом слоте нет сохранённого забега. Начните новый."),
+            "This co-op campaign has ended" => PairText("This co-op campaign is over. Start a new run.",
+                "Эта совместная кампания завершена. Начните новый забег."),
+            _ => reason
+        };
 
         internal static bool HasLocalContinueSaveState(out string reason)
         {

@@ -18,7 +18,7 @@ public static partial class SteamLifecycleProbe
     {
         var assembly = host.GetType().Assembly;
         var stats = assembly.GetType("DeadCellsMultiplayerMod.Network.NetTrafficDiagnostics", true)!;
-        var fields = new[] { "_sentLines", "_sentBytes", "_receivedLines", "_receivedBytes" }
+        var fields = new[] { "_sentLines", "_sentBytes", "_receivedLines", "_receivedBytes", "_sentPackets" }
             .Select(name => stats.GetField(name, Static)!).ToArray();
         int failed = 0;
         void Reset()
@@ -30,7 +30,7 @@ public static partial class SteamLifecycleProbe
         {
             var actual = fields.Select(f => (long)f.GetValue(null)!).ToArray();
             bool ok = expected.SequenceEqual(actual);
-            Console.WriteLine($"{(ok ? "PASS" : "FAIL")} NET-08 {name} sent/received lines,bytes={string.Join(",", actual)} expected={string.Join(",", expected)}");
+            Console.WriteLine($"{(ok ? "PASS" : "FAIL")} NET-08 {name} sent/received lines,bytes,sent packets={string.Join(",", actual)} expected={string.Join(",", expected)}");
             if (!ok) failed++;
         }
         const string text = "USER|2|ёж\nPING\n";
@@ -51,7 +51,7 @@ public static partial class SteamLifecycleProbe
         Check(Write(text) && stream.LastLine==text.TrimEnd(), "wrong TCP payload");
         using (var input=new MemoryStream(bytes))
             ((Task)Call(client,"ReadIncomingLinesLoop",input,1,null,CancellationToken.None)!).GetAwaiter().GetResult();
-        Expect("TCP UTF8 batch, busy, retired, failed", 2,bytes.Length,2,bytes.Length);
+        Expect("TCP UTF8 batch, busy, retired, failed", 2,bytes.Length,2,bytes.Length,1);
 
         Reset();
         var native=Native4(host);
@@ -70,7 +70,7 @@ public static partial class SteamLifecycleProbe
         Set(native,"_receiveBuffer",new byte[65536]);
         incomingControl=bytes;
         Check((bool)Call(native,"TryReadPacket",new object?[]{null})!,"missing Steam input");
-        Expect("Steam two recipients, retry, tracked, rejected",6,3*bytes.Length,2,bytes.Length);
+        Expect("Steam two recipients, retry, tracked, rejected",6,3*bytes.Length,2,bytes.Length,3);
 
         Reset();
         var bridge=EmptyBridge(host,"SteamP2PWorkerBridge");
@@ -111,12 +111,12 @@ public static partial class SteamLifecycleProbe
             using var packets=new StreamWriter(Stream.Null);
             Check((bool)worker.GetMethod("DrainIncomingPackets",Static)!.Invoke(null,
                 new object[]{packets,new byte[65536],false})!,"missing worker input");
-            Expect("worker before receipt",0,0,0,0);
+            Expect("worker before receipt",0,0,0,0,0);
             Process("confirmWrites");
             sdkSend=(_,_,_)=>false;
             Process("send");
             Process("confirmWrites");
-            Expect("worker accepted once, rejected retries and empty receipt",2,bytes.Length,2,bytes.Length);
+            Expect("worker accepted once, rejected retries and empty receipt",2,bytes.Length,2,bytes.Length,1);
         }
         finally
         {

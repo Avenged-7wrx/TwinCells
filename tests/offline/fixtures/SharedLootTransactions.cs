@@ -17,6 +17,7 @@ using TwinCells.Pairs;
 using HaxeProxy.Runtime;
 using Serializable = Hashlink.Virtuals.virtual___uid_getCLID_getSerializeSchema_serialize_unserialize_unserializeInit_;
 using DeadCellsMultiplayerMod;
+using DeadCellsMultiplayerMod.Mobs.MobsSynchronization;
 
 public static partial class SharedLootFix1
 {
@@ -96,7 +97,10 @@ public static partial class SharedLootFix1
                 Hooks.Patch(type.GetMethod(op+name),prefix:new HarmonyMethod(typeof(SharedLootFix1),nameof(RecordPlayHook)));
         }
         foreach(var (type,name) in new[]{(typeof(Hook_BreakableProp),"onDie"),(typeof(Hook_GoldNugget),"onDie"),
-            (typeof(Hook_PileOfGold),"drop"),(typeof(Hook_PiggyBank),"drop"),(typeof(Hook_VaniaTorch),"onDamage")})
+            (typeof(Hook_PileOfGold),"drop"),(typeof(Hook_PiggyBank),"drop"),(typeof(Hook_VaniaTorch),"onDamage"),
+            (typeof(Hook_ItemAltar),"onActivate"),(typeof(Hook_LegendaryAltar),"onActivate"),(typeof(Hook_TimedItem),"onActivate"),
+            (typeof(Hook_CursedChest),"onCooldownEnd"),(typeof(Hook_BossRushChest),"onCooldownEnd"),(typeof(Hook_HiddenBlock),"onDie"),
+            (typeof(Hook_HiddenGroundBlock),"onDie"),(typeof(Hook_CellShrine),"fixedUpdate")})
             foreach(var op in new[]{"add_","remove_"})
                 Hooks.Patch(type.GetMethod(op+name),prefix:new HarmonyMethod(typeof(SharedLootFix1),nameof(RecordPlayHook)));
         foreach (var name in new[]{"addMoney","substractMoney"})
@@ -138,12 +142,12 @@ public static partial class SharedLootFix1
         SharedLootRun.End("title");
         SharedLootRun.End("title");
         var extra=Get<LootSubscriptions>(seat.Run,"ChoiceHooks");
-        Want(extra.Count==11,"nested choice removal");
+        Want(extra.Count==19,"nested choice removal");
         SharedLootRun.Frame();
         Want(seat.Native.Hooks.Count==0 && extra.Count==0 && live.GetValue(null)==null,"deferred unsubscribe");
         for(int i=1;i<60;i++) SharedLootRun.Frame();
         Want(seat.Hooks.Count==0 && SharedLootRun.Gate==null,"post-run subscription");
-        Console.WriteLine($"PASS pre-hero host={host} titleFirst={titleFirst} RetirePair + PairReturnToTitle 25 -> 0 frame1 and frame60");
+        Console.WriteLine($"PASS pre-hero host={host} titleFirst={titleFirst} RetirePair + PairReturnToTitle 33 -> 0 frame1 and frame60");
     }
 
     public static void AfterCancel(bool host)
@@ -180,7 +184,7 @@ public static partial class SharedLootFix1
         return false;
     }
 
-    static void SaveCut()
+    static dc.User SaveStandIns()
     {
         Props(typeof(dc.User),"mainGame mainGameData");
         Props(typeof(GameData),"gameSeed curRunId");
@@ -193,6 +197,12 @@ public static partial class SharedLootFix1
         Me(server);
         Stub(typeof(SharedLootRun),"RetrySave",typeof(SharedLootFix1),nameof(RetrySaveEdge));
         Stub(typeof(NativeHero),"Capture",typeof(SharedLootFix1),nameof(CaptureStandIn));
+        return user;
+    }
+
+    static void SaveCut()
+    {
+        var user=SaveStandIns();
         var pair=server.Pair;
         Set(server.Net,"_restartPending",1);
         PairNativeIO.Save((u,d)=>throw new Exception("synchronous data save"),user,true);
@@ -203,10 +213,17 @@ public static partial class SharedLootFix1
         for(int n=0;n<64 && retries==0;n++) WireTurn();
         for(int n=0;n<5;n++) WireTurn();
         Want(retries==1 && !Get<bool>(server.Run,"saveRequested"),"one fresh save after drain");
+        ConfirmCut(pair);
+    }
+
+    static void ConfirmCut(PairSession pair)
+    {
         pair.Flush();
         var question=pair.Confirmation();
         var partner=peer.Pair.FrozenHero(question);
-        Want(partner!=null && peer.Pair.FrozenHero(question)==null,"bound frozen hero");
+        Want(partner!=null && peer.Pair.FrozenHero(question with { LootCut=Guid.NewGuid() })==null,"bound frozen hero");
+        peer.Pair.AnsweredLootCut=question.LootCut; // PairExchange.RecordAnswer: the answer is on the disk
+        Want(peer.Pair.FrozenHero(question)==null,"answered twice");
         pair.ConfirmPeer(pair.Players.Peer,pair.CoopId,9,123,question.Challenge,partner.Encode());
         pair.Flush();
         Want(PairStore.Playable(pair.Store.Head,out var saved) && saved.Bank==70 && saved.Rev==pair.LootRevision,
@@ -224,10 +241,11 @@ public static partial class SharedLootFix1
         Me(peer);
         var hostData = Blank<GameData>();
         var peerData = Blank<GameData>();
-        if (row.StartsWith("TxWallet") || row=="TxRestart") { hostData.money=20; peerData.money=73; }
+        if (row.StartsWith("TxWallet") || row.StartsWith("TxAlone") || row.StartsWith("TxRoom") || row=="TxRestart") { hostData.money=20; peerData.money=73; }
         switchNativeSeat = seat => {
             PairNativeFixture.Set(game,seat==server ? hostData : peerData,"data");
             PairNativeFixture.Set(game,heroes[seat],"hero");
+            PairNativeFixture.Set(game,seat.Rooms,"subLevels");
         };
         switchNativeSeat(peer);
         SetClock(server); SetClock(peer);
@@ -240,7 +258,8 @@ public static partial class SharedLootFix1
         if(row is "TxPickerDoorOrder" or "TxPickerDoorLateDone"){CrossDoor(row.EndsWith("LateDone"));return;}
         if(row=="TxPickerCellDoor"){DoorReceipts();return;}
         if(row.StartsWith("TxPicker",StringComparison.Ordinal)){PickerRace(row);return;}
-        PumpGame();
+        if(row is "TxWalletGuestGold" or "TxWalletGuestFault") { GuestGoldBeforeTicket(row=="TxWalletGuestFault"); return; }
+        if(row!="TxRoomFirstFloor") PumpGame(); // there the guest has no ticket yet
         if(row=="TxAfter")
         {
             foreach(var seat in new[]{peer,server})
@@ -258,6 +277,9 @@ public static partial class SharedLootFix1
         if(row=="TxSave"){SaveCut();return;}
         if(row.StartsWith("TxDepart")){DepartureCase(row);return;}
         if(row.StartsWith("TxWallet")){WalletCase(row);return;}
+        if(row.StartsWith("TxAlone")){AloneCase(row);return;}
+        if(row.StartsWith("TxRoom")){RoomCase(row);return;}
+        if(row.StartsWith("TxQuit")){QuitCase(row);return;}
         if(row=="TxRestart"){WalletRestart();return;}
         if(row=="TxDoor"){WalletDoor();return;}
         if(row is "TxBounds" or "TxRecut" or "TxTimeout"){BoundedTransactions(row);return;}
@@ -342,7 +364,16 @@ public static partial class SharedLootFix1
         Want(grants.Length==2 && grants.All(l=>l.StartsWith("LOOT_GRANT|")),"two gem grants");
         foreach(var g in grants) Ingress(peer,g);
         var death=Get<NetNode.PendingQueue<NetNode.MobDie>>(peer.Net,"_pendingMobDies");
+        // B56: the host answers the killing strike before it sends the death. Neither the queued answer nor the frame
+        // that has settled it lets the reward pass; only the death does.
+        var verdicts=Get<NetNode.PendingQueue<NetNode.MobHit>>(peer.Net,"_pendingMobHits");
+        var kill=new NetNode.MobHit(peer.Net.id,43,0,96,120,"fixture",23,15) { Outcome=HitOutcome.Hit,Seq=1,Time=10240 };
+        verdicts.AddBounded(kill,64);
+        Want(peer.Net.RunOneReceive(false)==null && clientCalls==0,"pickup overtook the verdict of a kill");
+        MobCall("TakeClientHits",peer.Net);
+        Want(verdicts.Count==0 && peer.Net.RunOneReceive(false)==null && clientCalls==0,"a settled verdict released the pickup before the frame applied it");
         death.AddBounded(new NetNode.MobDie(1,43,4,5,23,"fixture"),64);
+        MobCall("ReleaseClientHits");
         Want(peer.Net.RunOneReceive(false)==null && clientCalls==0,"pickup overtook a queued death");
         Want(peer.Net.TryConsumeMobDies(out var dies),"queued death disappeared");
         NetNode.ReleaseConsumedList(dies);
@@ -363,7 +394,6 @@ public static partial class SharedLootFix1
         Stub(typeof(LevelExitSync),"TriggerExitTransition",typeof(SharedLootFix1),nameof(Transition));
         var exits=Blank<LevelExitSync>();
         Set(exits,"_log",Serilog.Log.Logger);
-        Set(exits,"_pairDoor",new PairDoorWindow());
         Set(exits,"_localDoorKey","fixture-door");
         NativeFixtureExit();
         PumpGame();
@@ -568,6 +598,42 @@ public static partial class SharedLootFix1
         return false;
     }
 
+    // NET13 SAVES2. No hero is saved while he chooses what to replace, because the new weapon is on nobody then. The save waits
+    // for the end of the choice, however long that takes, and does not keep both players from their loot for as long.
+    // falls: his old weapon falls to the floor and is offered to both, as the game does it. Without that the host only looks in from time to time.
+    static void SaveUnderMenu(ItemDrop drop,Hero hero,InventItem replaced,bool falls)
+    {
+        for(int i=0;i<12;i++)WireTurn();
+        var user=SaveStandIns();
+        // Without the old weapon it is the save of the way into this floor. That one has no floor in it: Continue builds it anew, with
+        // everything that the two have taken since. So late it must be a full save (RetrySaveEdge).
+        PairNativeIO.Save((_,_)=>throw new Exception("unsettled native save"),user,!falls);
+        var cut=Get<object>(server.Run,"candidate");
+        void Pass(int ms) { for(int t=0;t<ms;t+=100) { clockMs+=100; WireTurn(); } }
+        Pass(30500);
+        int shut=0; const int later=70000;
+        for(int t=0;t<later;t+=100) { Pass(100); if(Get<bool>(cut,"closingSave")) shut+=100; }
+        bool asked=Get<bool>(server.Run,"saveRequested") && Get<bool>(server.Run,"fullSave");
+        Console.WriteLine($"OBSERVED menu open 100.5 s: saves={retries} still asked for={asked} pickups held {shut} of the last {later} ms");
+        Want(retries==0,"a hero was saved in the middle of his choice");
+        Me(peer);
+        Remove(hero,replaced);
+        if(falls)
+        {
+            var old=Weapon("Shield",false); old.destroy(); // the slot has held a real weapon
+            Append(hero.inventory.items,old.item); ReadyItem(Eject(peer,hero,old.item));
+        }
+        CompletePick(peer,drop,hero,drop.item);
+
+        int waited=0; for(;waited<70000 && retries==0;waited+=100) Pass(100);
+        Console.WriteLine($"OBSERVED chosen, old weapon falls={falls}: saves={retries} after {waited} ms");
+        Want(!Holds(hero,replaced) && drop.destroyed && retries==1,"the save that the game asked for never followed");
+        Want(falls ? waited<=2000 : waited is >2000 and <=63000,"the save came at the wrong time");
+        Pass(70000);
+        Want(retries==1 && !Get<bool>(server.Run,"saveRequested") && !Get<bool>(cut,"closingSave") && !server.Channel.Faulted && !peer.Channel.Faulted,"one request, one save");
+        Want(shut*10<=later,"an open window kept both players from their loot");
+    }
+
     // Both seats enter through the shipped PAIR menu. Use the real gate on the
     // initial contact and on the deferred VM call. Never inject the preview channel.
     static void PickerRace(string row)
@@ -611,6 +677,12 @@ public static partial class SharedLootFix1
             source._level.map.rooms=One(root);
             root.children=One(branch);branch.children=One(Blank<dc.level.Room>());Append(branch.children,leaf);
             template=Blank<dc.level.RoomLoot.FreeItem>();PairNativeFixture.Set(template,source.item,"item");leaf.loots=One(template);
+            if(row.Contains("Chest"))
+            {
+                // Level.attachRoomLoots #2368 op 740..924: a chest hands out the items of its record.
+                var chest=Blank<dc.level.RoomLoot.Chest>();PairNativeFixture.Set(chest,One(source.item),"Param0");
+                leaf.loots=One(chest);template=null;
+            }
         }
         if(kind==SliceKind.Equipment)
             foreach(var e in new[]{original,replica}) {
@@ -651,9 +723,33 @@ public static partial class SharedLootFix1
             Want(outboundFrames==0 && visible,"contact/grant batching or missing pending visual");
         }
         var hostOutput=guestFirst?Array.Empty<string>():Outbound(server);
+        if(row=="TxPickerMenuQuitHost")
+        {
+            Incoming(peer,hostOutput);
+            Want(ReferenceEquals(pickerMenu.source,original) && !pickerMenu.destroyed,"host holds the published weapon");
+            QuitCase(row);
+            return;
+        }
         if(row=="TxPickerMenuCancel")
         {
             for(int i=0;i<8;i++)WireTurn();
+            SaveStandIns();
+            quitEntry=Blank<ModEntry>();
+            Set(quitEntry,"<Logger>k__BackingField",Serilog.Log.Logger);
+            AccessTools.Field(typeof(ModEntry),"<Instance>k__BackingField").SetValue(null,quitEntry);
+            Stub(typeof(LobbySession),"ForceExitToMainMenu",typeof(SharedLootFix1),nameof(ReturnToMenu));
+            Stand(server,"fixture",0); Stand(peer,"fixture",0);
+            QuietQuit();
+            server.Channel.ObserveMoney(70);
+            Stub(typeof(dc.pr.Game),"resume",typeof(SharedLootFix1),nameof(ResumeGame));
+            game.wasModalPause=true;
+            bool left=Quit(server);
+            Want(!game.wasModalPause,"F2 held host quit left the game blurred");
+            for(int i=0;i<8;i++) WireTurn();
+            clockMs+=2100;
+            for(int i=0;i<4;i++) WireTurn();
+            Console.WriteLine($"REST3 with swap open left={left} exits={hostExits} told={Told("CutNotice")} captures={server.Pair.Captures}");
+            Want(!left && hostExits==0 && Told("CutNotice")==1 && retries==0 && !pickerMenu.destroyed,"host quit lost floor under open guest swap");
             clockMs+=31000;
             var drop=(ItemDrop)replica;
             var image=LootEquipment.Pack(drop.item);
@@ -673,8 +769,12 @@ public static partial class SharedLootFix1
             Want(server.Native.TryOccurrence(restored,out var next) && next!=id &&
                 peer.Native.TryOccurrence(drop,out var same) && same==next && !peer.Native.IsPersonal((drop.HashlinkPointer,drop.__uid)) &&
                 LootEquipment.Pack(restored.item)==image && !Holds(guestHero,drop.item),"returned item must have one shared identity");
-            // Read the confirmed PAIR from disk. Only the native world codec is a stand-in.
-            SaveCut();
+            // The held host save must settle only after the actual choice. No delayed exit.
+            if (retries==0) clockMs+=61000; // the original cut can expire while the menu is up
+            for(int n=0;n<64 && retries==0;n++) WireTurn();
+            Console.WriteLine($"REST3 after return retries={retries} exits={hostExits} fault={server.Channel.Faulted}/{peer.Channel.Faulted}");
+            Want(retries==1 && hostExits==0 && !Get<bool>(server.Run,"saveRequested"),"save after return");
+            ConfirmCut(server.Pair);
             Me(server);
             var store=server.Pair.Store;
             var head=store.Read(store.Head.Hash);
@@ -720,10 +820,12 @@ public static partial class SharedLootFix1
             Console.WriteLine("PASS personal menu validate before COMMIT, native=1, one guest item");
             return;
         }
+        if(row.StartsWith("TxPickerMenuSave")) { SaveUnderMenu((ItemDrop)replica,guestHero,replaced,falls:row=="TxPickerMenuSave"); return; }
         Contact(guestFirst?server:peer,guestFirst?original:replica);
         if(!guestFirst)Incoming(peer,hostOutput);
         for(int i=0;i<12;i++)WireTurn();
-        if (template!=null)
+        bool keeps=row.Contains("Continue"); // these rows meet the guard in a whole save
+        if (template!=null && !keeps)
         {
             var winner=(ItemDrop)(guestFirst?replica:original);
             var equipped=hold ? winner.item : (InventItem)(guestFirst?guestHero:hostHero).inventory.items.getDyn(0);
@@ -742,6 +844,21 @@ public static partial class SharedLootFix1
                 "room template shared its native item with the picker or changed its equipment data");
             Console.WriteLine("B12 rooms[0].children[0].children[1].loots[0].FreeItem[2] private guard PASS; winner has independent equipment");
         }
+        if(keeps)
+        {
+            // NET13 SAVEFIX: what the claim, the grant and the commit have left in the hand and in the record, through the save and a Continue.
+            bool chest=template==null;
+            Me(server);
+            var hand=(InventItem)hostHero.inventory.items.getDyn(0);
+            var leaf=(dc.level.Room)((dc.level.Room)((dc.level.Room)original._level.map.rooms.getDyn(0)).children.getDyn(0)).children.getDyn(1);
+            var record=chest ? (InventItem)PairNativeFixture.Get<ArrayObj>(leaf.loots.getDyn(0),"Param0").getDyn(0) : ((dc.level.RoomLoot.FreeItem)leaf.loots.getDyn(0)).Param2;
+            Want(original.destroyed && replica.destroyed && hostHero.inventory.items.length==1 && guestHero.inventory.items.length==0 &&
+                server.Channel.Ledger.TryGet(id,out var taken) && taken.State==LootState.Claimed && ReferenceEquals(hand,record)==chest,
+                "the host was not granted the shared item");
+            Hooks.UnpatchSelf(); // the pair world brings its own stand-ins
+            PairNativeFixture.ContinueGranted(System.IO.Path.Combine(System.IO.Path.GetTempPath(),"granted"),row,hand,record,chest);
+            return;
+        }
         if(hold)
         {
             var winner=(ItemDrop)(guestFirst?replica:original);var loser=guestFirst?original:replica;
@@ -756,10 +873,26 @@ public static partial class SharedLootFix1
                 bool removed=false;PairNativeFixture.RemoveElement(hero.inventory.items,replaced,ref removed);
                 Want(removed,"selected occupied slot missing");CompletePick(picker,winner,hero,winner.item);
             }
-            else PairNativeFixture.Set(pickerMenu,true,"destroyed");
+            else
+            {
+                // The host declines too: his item is shared again, once, and with an origin for the next save or room change.
+                PairNativeFixture.Set(pickerMenu,true,"destroyed");
+                var image=LootEquipment.Pack(winner.item);
+                for(int i=0;i<12;i++)WireTurn();
+                Me(server);
+                bool offered=server.Native.TryOccurrence(winner,out var next);
+                Want(!winner.destroyed && offered && next!=id,"the declined host item is not shared again");
+                Me(peer);
+                var copy=Living().OfType<ItemDrop>().Single();
+                Want(peer.Native.TryOccurrence(copy,out var same) && same==next && LootEquipment.Pack(copy.item)==image,
+                    "the guest has no copy of the declined host item");
+                Me(server);
+                Want(SharedLootRun.SaveOrigins(level.map.id.ToString())?.Count==1,"no origin for the declined host item");
+                hero=Me(picker);
+            }
             Want(hero.inventory.items.length==2 && (guestFirst ? winner.destroyed : !winner.destroyed),
                 "late selection or cancelled personal item");
-            Console.WriteLine("B11 menu hold=31000ms settled=true publicCopies=0 choice="+(guestFirst?"replace":"cancel"));
+            Console.WriteLine("B11 menu hold=31000ms settled=true publicCopies="+(guestFirst?0:1)+" choice="+(guestFirst?"replace":"cancel"));
             return;
         }
         Me(server);int hostMoney=Money-before;
@@ -908,12 +1041,17 @@ public static partial class SharedLootFix1
             if(expires)clockMs+=30000;
             string terminal;
             if(expires){
-                var sealedRow=Outbound(server).Single();
-                Want(sealedRow.EndsWith("|cells|timeout"),"expired partner not quarantined");
-                Deliver(peer,new[]{sealedRow,commit});
+                // The delivery is closed for good. The total that follows it pays the late partner, once.
+                var rows=Outbound(server);
+                Want(rows.Length==2&&rows[0].EndsWith("|cells|timeout")&&rows[1].StartsWith("LOOT_SHARE|"),"expired partner not quarantined");
+                Deliver(peer,new[]{rows[0],commit});
                 Me(peer);
-                Want(FrameLines(peer).Length==0&&partners==awards&&p.cells==before,"quarantined partner retried");
-                terminal=sealedRow.Split('|')[0];
+                Want(FrameLines(peer).Length==0&&partners==awards&&p.cells==before,"quarantined delivery retried");
+                Deliver(peer,new[]{rows[1],rows[1]});
+                Want(FrameLines(peer).Length==0&&FrameLines(peer).Length==0&&partners==awards+1&&p.cells==before+5,"late partner not paid once");
+                Deliver(peer,new[]{commit,rows[1]});FrameLines(peer);
+                Want(partners==awards+1&&p.cells==before+5,"late partner paid again");
+                terminal=rows[0].Split('|')[0]+"+"+rows[1].Split('|')[0];
             }else{
                 Me(peer);var ack=FrameLines(peer).Single();Incoming(server,ack,ack);
                 Incoming(peer,commit);var replay=Outbound(peer).Single();
@@ -1003,6 +1141,8 @@ public static partial class SharedLootFix1
     public static bool DestroyMenu(dc.libs.Process __instance){PairNativeFixture.Set(__instance,true,"destroyed");return false;}
 
     public static bool SaleAmount(InventItem __instance,ref int __result){__result=PairNativeFixture.Get<int>(__instance,"sellValue");return false;}
+
+    public static bool ResumeGame(dc.pr.Game __instance) { __instance.wasModalPause=false; return false; }
 
     static void SetupEquipment()
     {

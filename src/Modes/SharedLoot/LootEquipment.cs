@@ -20,6 +20,10 @@ internal static class LootEquipment
         item?.kind is InventItemKind.Weapon or InventItemKind.Active or InventItemKind.Talisman &&
         !item.overridedMoneyValue.HasValue && !item.hasAffix(startItem ??= "StartItem".AsHaxeString());
 
+    // Gems from MinorGem to LegendGem, gold bars and the cursed artefact (data.cdb group PreciousLoot). Hero.pickItem never puts
+    // one into the inventory: Hero.applyItemPickEffect pays its price at once.
+    internal static bool IsTreasure(InventItem? item) => item?.kind is InventItemKind.PreciousLoot;
+
     // Level.attachRoomLoots passes FreeItem's item straight to the native ItemDrop
     // constructor. Keep the generation descriptor on the map when native pickItem
     // transfers the physical drop into a slot (possibly via a replacement menu).
@@ -81,6 +85,8 @@ internal static class LootEquipment
 
     internal static string Pack(InventItem root)
     {
+        // A gem is worth the price of its kind. Nothing else about it can differ.
+        if (IsTreasure(root)) return Write([new(root.getItemKind().ToString(), 0, 0, -1, [], [], -1, -1)]);
         var items = ItemRoots.Walk(new ReadOnlySpan<InventItem>(in root), MaxNodes, "item graph bound");
         var nodes = new Node[items.Count];
         for (int i = 0; i < nodes.Length; i++)
@@ -89,6 +95,11 @@ internal static class LootEquipment
             nodes[i] = new(n.getItemKind().ToString(), n._itemLevel, n.ammo, n.posID,
                 Affixes(n.affixes), Affixes(n.inactiveAffixes), Index(items, n.pairedItem), Index(items, n.altItem));
         }
+        return Write(nodes);
+    }
+
+    private static string Write(Node[] nodes)
+    {
         Validate(nodes);
         output.ResetWrittenCount();
         json.Reset(output);
@@ -124,7 +135,7 @@ internal static class LootEquipment
         json.WriteEndArray();
     }
 
-    internal static InventItem Unpack(string image, dc.pr.Game game)
+    internal static InventItem Unpack(string image, dc.pr.Game game, bool treasure = false)
     {
         if (!LootWire.IsItem(image)) throw new InvalidDataException("item image");
         Span<byte> bytes = stackalloc byte[LootWire.ItemBytes];
@@ -132,6 +143,14 @@ internal static class LootEquipment
         var nodes = Read(bytes[..size]);
         Validate(nodes);
         var items = new InventItem[nodes.Length];
+        if (treasure)
+        {
+            var gem = InventItem.Class.fromItem.Invoke(nodes[0].Kind.AsHaxeString(), null);
+            if (nodes.Length != 1 || !IsTreasure(gem) || gem.getItemKind().ToString() != nodes[0].Kind)
+                throw new InvalidDataException("unknown treasure kind");
+            ItemRoots.Fresh(gem, game.data);
+            return gem;
+        }
         for (int i = 0; i < nodes.Length; i++)
         {
             var n = nodes[i];

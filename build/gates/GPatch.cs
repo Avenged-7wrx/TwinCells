@@ -289,7 +289,7 @@ namespace TwinCells.Gates
         // 41 distinct bodies of SRC's 45 run-time IL pins that M1 deletes (OptHostRules.ModPins 17 and EntryPins 4, OptClient.Bind's
         // 20 Pin calls, OptMinimapRules.ModPins 4; IsSyncMob, IsSyncMobByType, IsMobHostileToPlayers and
         // DoesLevelMatchCurrentIdentityLocked are pinned twice), CoopSyncFixes' MatchTrackedNativeLevel (T1 replicates it, the only
-        // build-time link between T1 and CSF's body, port review risk 4) and the <IsSyncMobByType>b__656_0 closure OptClient.Bind
+        // build-time link between T1 and CSF's body, port review risk 4) and the <IsSyncMobByType>b__660_0 closure OptClient.Bind
         // looks up by its compiler name (risk 10). The reason column is the row's note.
         static readonly (string Kind, string Part, string Member, string Why)[] RequiredPins =
         {
@@ -332,10 +332,10 @@ namespace TwinCells.Gates
             ("replica", "20-Opt", "DeadCellsMultiplayerMod.ModEntry::IsModFakeDeathCine|Boolean(dc.GameCinematic)", "SRC OptHostRules.cs:201 EntryPins (T3: the handler's fake-death cine test)"),
             ("replica", "20-Opt", "DeadCellsMultiplayerMod.MultiplayerModUI.Minimap.Minimapreveal::Hook_MiniMap_initContainers|Void(dc.ui.hud.Hook_MiniMap/orig_initContainers,dc.ui.hud.MiniMap,dc.haxe.io.Bytes)", "SRC OptMinimapRules.cs:420 ModPins (pinned only: it creates the king markers OptMinimap writes)"),
             ("replica", "20-Opt", "DeadCellsMultiplayerMod.MultiplayerModUI.Minimap.Minimapreveal::Hook_MiniMap_postUpdate|Void(dc.ui.hud.Hook_MiniMap/orig_postUpdate,dc.ui.hud.MiniMap)", "SRC OptMinimapRules.cs:417 ModPins (OptMinimap replicates the marker loop, 420 bytes)"),
-            ("replica", "20-Opt", "DeadCellsMultiplayerMod.MultiplayerSettingsStorage::EnsureDataNormalizedUnsafe|DeadCellsMultiplayerMod.MultiplayerSettingsData()", "SRC OptClient.cs:227 (OptClient item 2 skips its write-back; M0b changed it: 264 IL bytes, the SRC pin had 259, port review risk 9)"),
-            ("replica", "20-Opt", "DeadCellsMultiplayerMod.MultiplayerSettingsStorage::get_EnableMobsSync|Boolean()", "SRC OptClient.cs:226 (OptClient item 2 reads the same value under the same lock)"),
+            ("replica", "20-Opt", "DeadCellsMultiplayerMod.MultiplayerSettingsStorage::EnsureDataNormalizedUnsafe|DeadCellsMultiplayerMod.MultiplayerSettingsData()", "NET13 B26 OptClient.Bind guards the normalized cold load and the one-time import."),
+            ("replica", "20-Opt", "DeadCellsMultiplayerMod.MultiplayerSettingsStorage::get_EnableMobsSync|Boolean()", "NET13 B26 OptClient and OptHost use MobSyncActive with the same volatile settings snapshot."),
             ("replica", "20-Opt", "CoopSyncFixes::MatchTrackedNativeLevel|Boolean(dc.pr.Level,Boolean&)", "SRC CoopSyncFixes.Branches.cs:48-53, OptHostTargets.cs:23-34, OptClient.cs:311-328 (T1 replicates it; OptClient's guard accepts it; its IL was pinned by OptClient's length 74 and OptHostRules.OwnerPins)"),
-            ("relied-on", "20-Opt", "DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization/<>c::<IsSyncMobByType>b__656_0|Boolean(System.Type)", "SRC OptClient.cs:192, 271 (OptClient's guard list, by the compiler-made name; risk 10 of port review)"),
+            ("relied-on", "20-Opt", "DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization/<>c::<IsSyncMobByType>b__660_0|Boolean(System.Type)", "SRC OptClient.cs:192, 271 (OptClient's guard list, by the compiler-made name; risk 10 of port review)"),
             // M1 B12a (gaps G7-B12-1 and G11-B12-8 of offline verification and engineering review: the relied-on rows of parts 21, 22, 24, 28, 29
             // and 30 had no completeness rule; deleting one passed every gate): every relied-on row of build/legacy-pins.tsv at the M1
             // exit, its note as the reason
@@ -360,10 +360,7 @@ namespace TwinCells.Gates
             ("relied-on", "29-ReviveCost", "NetNode::SendPlayerReviveRequest|Void(Int32)", "SRC CoopReviveCostRules.cs:124 (the request whose two silent drops CoopReviveCostRules.Decide mirrors)"),
             ("relied-on", "29-ReviveCost", "DeadCellsMultiplayerMod.RemoteDownedCorpse::SetInteractionLabel|Void(String)", "SRC CoopReviveCostRules.cs:125 (the label sink of the hint prefix; returns early for an unchanged text)"),
             ("relied-on", "29-ReviveCost", "DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI::PushSystemMessage|Void(String,Double,Double)", "SRC CoopReviveCostRules.cs:126 (the message sink of a payment)"),
-            ("relied-on", "24-Combo", "DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::Hook_Mob_onDamage|Void(dc.en.Hook_Mob/orig_onDamage,dc.en.Mob,dc.tool.atk.AttackData)", "SRC ComboFixPatch.cs:155, 164 (reads the attack intent before orig and sends it as the hit hint; IL pin only)"),
-            ("relied-on", "24-Combo", "DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::EstimateClientAttackDamageHint|Double(Double,Int32,Int32,Boolean)", "SRC ComboFixPatch.cs:156, 165 (passes the intent through into the hint; IL pin only)"),
-            ("relied-on", "24-Combo", "DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::RunWithSuppressedMobHitSend|Void(System.Action)", "SRC ComboFixPatch.cs:157, 166 (runs the replay synchronously; IL pin only)"),
-            ("relied-on", "24-Combo", "DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization/<>c__DisplayClass200_0::<TryReplayIncomingSpecialHitReaction>b__0|Void()", "SRC ComboFixPatch.cs:158-159, 161 (the replay closure: synchronous createFromHeroAndHit with the local hero; IL pin only)"),
+            ("relied-on", "24-Combo", "DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::Hook_Mob_onDamage|Void(dc.en.Hook_Mob/orig_onDamage,dc.en.Mob,dc.tool.atk.AttackData)", "NET13 B56 (records the guest's strike before orig and answers the host's; Part A's replays end here; IL pin only)"),
             ("relied-on", "28-PartyHud", "DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI::DrawPartyChip|Void(DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI/LifeSlot,Int32,Int32,Int32)", "SRC CoopPartyHudPins.cs:29, CoopPartyHudPatch.cs:118 (the base plate geometry under the panel layer; not patched)"),
             ("relied-on", "28-PartyHud", "DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI::KingLifeUpdate|Void(dc.en.Hero)", "SRC CoopPartyHudPins.cs:30, CoopPartyHudPatch.cs:119 (the per-frame call order of the plate updates; not patched)"),
             ("relied-on", "28-PartyHud", "DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI/LifeSlot::get_SlotIndex|Int32()", "SRC CoopPartyHudPins.cs:31, CoopPartyHudPatch.cs:120 (read by the SlotIndex DynamicMethod getter)"),
@@ -867,7 +864,10 @@ namespace TwinCells.Gates
                     "dc.ui.Hook_ReplaceItemWithDual::onValidate", "dc.en.Hook_Hero::onItemRecycling",
                     "dc.en.Hook_Hero::addMoney", "dc.en.Hook_Hero::substractMoney",
                     "dc.en.inter.Hook_BreakableProp::onDie", "dc.en.inter.Hook_GoldNugget::onDie",
-                    "dc.en.inter.Hook_PileOfGold::drop", "dc.en.inter.Hook_PiggyBank::drop", "dc.en.Hook_VaniaTorch::onDamage" })
+                    "dc.en.inter.Hook_PileOfGold::drop", "dc.en.inter.Hook_PiggyBank::drop", "dc.en.Hook_VaniaTorch::onDamage",
+                    "dc.en.inter.Hook_ItemAltar::onActivate", "dc.en.inter.Hook_LegendaryAltar::onActivate", "dc.en.inter.Hook_TimedItem::onActivate",
+                    "dc.en.inter.Hook_CursedChest::onCooldownEnd", "dc.en.inter.Hook_BossRushChest::onCooldownEnd",
+                    "dc.en.inter.Hook_HiddenBlock::onDie", "dc.en.inter.Hook_HiddenGroundBlock::onDie", "dc.en.inter.Hook_CellShrine::fixedUpdate" })
                     foreach (string op in new[] { "add_", "remove_" })
                         modeAccessors.Add((lootRun,target.Replace("::", "::" + op)));
             }

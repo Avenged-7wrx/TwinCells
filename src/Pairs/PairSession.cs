@@ -22,6 +22,12 @@ internal sealed partial class PairSession : IDisposable
     internal readonly string Prefix;
     private readonly object gate = new();
     private Task writer = Task.CompletedTask;
+    // Refresh can consume a failure and reset writer before native writeSave returns.
+    // Keep the exact ordinary write's failure until a later draft/publication.
+    // Shared Loot instead revalidates the cut on disk, including recovered WAITING.
+    private Task? failedWrite;
+    internal Task ExitWriter { get { lock (gate) return LootRevision > 0 ? writer : failedWrite ?? writer; } }
+    internal volatile bool ExitPending;
     internal long Captures { get; private set; } // incremented by the authoritative game-thread save
     private int queued;
     private bool closed;
@@ -29,11 +35,21 @@ internal sealed partial class PairSession : IDisposable
     private string? coop, agreed;
     private Dictionary<string,byte[]> rules = new(StringComparer.Ordinal);
     private readonly PairDrops drops = new();
+    private bool personalDrops;
+    private string? openedProfile;
+    private int? restartMoney;
     private bool placing;
     // Issued after capture and consumed exactly once, including across world/role changes.
     private Task<PairRevision>? pending;
     private Guid? challenge;
     private bool peerPresent = true, recovered, reopened;
+    // The newest own save that the partner reported to hold his answer for (PAIR_HERO).
+    private string? answeredDraft;
+    internal void PartnerAnswered(string draft) { lock (gate) answeredDraft = draft; }
+    // The floor of the last save he was connected for. A save made alone on a later floor is one he can never confirm:
+    // it must not push the last confirmable save out of the store.
+    private (string Level,int Seed,int Run)? partnerFloor;
+    private static (string Level,int Seed,int Run) FloorOf(PairSummary s) => (s.Level,s.Seed,s.Run);
     private int previewThread;
     private bool preview => previewThread != 0;
     internal Action? RewardsChanged;
@@ -57,11 +73,14 @@ internal sealed partial class PairSession : IDisposable
         }
     }
     internal bool HasPending { get { lock(gate) return pending != null; } }
+    // A queued capture is not evidence that a later save succeeded.
+    internal PairManifest? SavedDraft { get { lock(gate) return pending is { IsCompletedSuccessfully:true } done ? done.Result.Manifest : null; } }
     internal const string WaitingEnglish = "Saved locally, waiting for the partner's confirmation.";
     internal static string WaitingText(bool russian) => russian
         ? "Сохранено локально, ожидается подтверждение напарника." : WaitingEnglish;
     private PairRevision? loading;
     internal WorldDrop[]? LoadingDrops { get { lock (gate) return loading?.Manifest.Drops; } }
+    internal bool LoadExitQueued; // main thread, one title fade for the lifetime of a refused session
     internal volatile bool NativeLoadFailed; // game thread, blocks saves and world admission until this session is released
     private bool profileLaunch;
     private (Guid Cut, string World, int Seed, int Run, byte[] Bytes)? frozen;
@@ -69,15 +88,37 @@ internal sealed partial class PairSession : IDisposable
     internal Guid? AnsweredLootCut
     {
         get { lock (gate) return answeredLootCut; }
-        set { lock (gate) answeredLootCut = value; }
+        set
+        {
+            lock (gate)
+            {
+                answeredLootCut = value;
+                if (frozen?.Cut == value) frozen = null; // his answer is on the disk now
+            }
+        }
+    }
+
+    // Main-thread preflight: DepartureSaved also retires stale departures. Only
+    // a structurally valid departure reaches HasSavedLootCut and can be pending.
+    private (Guid Cut, bool Pending) checkedDeparture;
+    internal Guid CheckDeparture(Func<PairSession, bool> validate)
+    {
+        checkedDeparture = default;
+        return validate(this) || checkedDeparture.Pending ? checkedDeparture.Cut : Guid.Empty;
     }
 
     // Flush may already have reported a failed write to the exchange worker.
     // Require this exact draft on disk or its confirmed successor, even then.
     internal bool HasSavedLootCut(Guid cut)
     {
-        lock (gate) return cut != Guid.Empty && (pending is { IsCompletedSuccessfully:true } draft
-            ? draft.Result.Proof?.Cut == cut : publishedLootCut == cut);
+        lock (gate)
+        {
+            // Keep the accepted departure's identity even if its physical link
+            // disappears while SaveDraft is still writing the proof.
+            checkedDeparture = (cut, pending is { IsCompletedSuccessfully:false });
+            return cut != Guid.Empty && (pending is { IsCompletedSuccessfully:true } draft
+                ? draft.Result.Proof?.Cut == cut : publishedLootCut == cut);
+        }
     }
     private volatile bool awaitingHero;
     internal bool AwaitingLootHero => awaitingHero;
@@ -92,6 +133,7 @@ internal sealed partial class PairSession : IDisposable
 
     // One immutable, addressed answer. Once ASK names a draft the normal worker
     // persists local-confirmation.json for that digest, including across a reconnect.
+    // It stays here until that file is written: the write can fail.
     internal string FreezeHero(Guid cut, int seed, int run, HeroRecord record)
     {
         var bytes = record.Encode();
@@ -106,6 +148,18 @@ internal sealed partial class PairSession : IDisposable
         }
     }
 
+    // The same answer while the question is not here yet.
+    internal HeroRecord? FrozenHero(Guid cut, out string world, out int seed, out int run)
+    {
+        lock (gate)
+        {
+            (world,seed,run) = ("",0,0);
+            if (frozen is not { } saved || saved.Cut != cut) return null;
+            (world,seed,run) = (saved.World,saved.Seed,saved.Run);
+            return HeroRecord.Read(saved.Bytes,Players.Local);
+        }
+    }
+
     internal HeroRecord? FrozenHero(PairConfirmation question)
     {
         lock (gate)
@@ -113,7 +167,6 @@ internal sealed partial class PairSession : IDisposable
             if (frozen is not { } saved || question.LootCut != saved.Cut || question.World != saved.World ||
                 question.Summary.Seed != saved.Seed || question.Summary.Run != saved.Run ||
                 question.Summary.CoopMode != 1 || !question.HasRun || question.Author != Players.Peer.Value) return null;
-            frozen = null;
             return HeroRecord.Read(saved.Bytes,Players.Local);
         }
     }
@@ -164,7 +217,9 @@ internal sealed partial class PairSession : IDisposable
     private void AdoptHead()
     {
         bool changed = committed?.Hash != Store.Head?.Hash;
-        if (changed) drops.Adopt(Store.Head,Players);
+        // A new checkpoint of the live game is not a load. Its world receipts
+        // describe the host's actors, never the guest's pending pickups.
+        if (changed && (Host || !personalDrops)) drops.Adopt(Store.Head,Players);
         committed = Store.Head;
         coop = committed?.Manifest.CoopId;
         rules = committed?.Files.Where(f => PairStore.IsRules(f.Key)).ToDictionary() ?? new(StringComparer.Ordinal);
@@ -264,6 +319,7 @@ internal sealed partial class PairSession : IDisposable
             answeredLootCut = publishedLootCut = null;
             coop = storyPlayWorld = world;
             storyPlayParent = committed?.Hash;
+            partnerLoading = true;
         }
     }
 
@@ -278,6 +334,43 @@ internal sealed partial class PairSession : IDisposable
             storyPlayWorld = null;
             Store.Merge(remote, chosen);
             AdoptHead();
+        }
+    }
+
+    // One interrupted Continue can report its refusal from several native callbacks. Count it once per session.
+    private bool refusalCounted;
+    internal void CountLoadRefusal()
+    {
+        partnerLoading = false;
+        if (refusalCounted) return;
+        refusalCounted = true;
+        CountLoad(interrupted:false);
+    }
+    private void CountLoad(bool interrupted)
+    {
+        try { Store.RememberLoadRefusal(1,interrupted); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
+
+    // From PLAY until the partner stands in the world or has left it by himself. A game that crashes or is closed in its
+    // loader cannot say so, only its connection ends. Its own store counts that load (RecoverInterruptedLoad), and this one
+    // has to as well: the way back is offered to the host, whichever of the two he is.
+    private volatile bool partnerLoading;
+    internal bool PartnerLoading => partnerLoading;
+    internal void PartnerLoadEnded() => partnerLoading = false;
+
+    // Host only, in the lobby: a confirmed save that both PCs keep refusing gives way to the one before it.
+    internal bool StepBack()
+    {
+        Flush();
+        lock (gate)
+        {
+            Open();
+            if (!Host || NativeLoadFailed || pending != null || queued != 0 || loading != null || preview || profileLaunch)
+                throw new InvalidOperationException("Pair checkpoint busy");
+            if (!Store.StepBack()) return false;
+            storyPlayWorld = null;
+            AdoptHead();
+            return true;
         }
     }
 
@@ -322,6 +415,7 @@ internal sealed partial class PairSession : IDisposable
             if (queued != 0 || loading != null || profileLaunch || preview) throw new InvalidOperationException("Pair checkpoint busy");
             if (!CanContinue(out var reason)) throw new InvalidOperationException(reason);
             if (Store.Head?.Hash != committed!.Hash) throw new InvalidOperationException("Pair revision changed");
+            restartMoney = null;
             drops.Adopt(committed,Players);
             Store.ArmLoad();
             loadedLootFloor = null;
@@ -330,7 +424,7 @@ internal sealed partial class PairSession : IDisposable
         }
     }
 
-    internal void BeginNewGame()
+    internal void BeginNewGame(int? keptMoney = null)
     {
         Flush();
         lock (gate)
@@ -339,13 +433,32 @@ internal sealed partial class PairSession : IDisposable
             if (queued != 0 || pending != null || loading != null || profileLaunch || preview ||
                 committed?.Hash != agreed || Store.NeedsRepair || HasUnpublishedStory())
                 throw new InvalidOperationException("Pair profile unavailable for new game");
-            drops.Adopt(committed,Players);
-            drops.NewWorld();
+            // A guest follows both a pause/death restart and the first launch after
+            // credits through RESTART. A newly confirmed ending takes precedence.
+            var reserve = personalDrops && (committed?.Manifest.HasRun != false || committed.Hash == openedProfile)
+                ? keptMoney : null;
+            if (reserve == null) drops.Adopt(committed,Players);
+            drops.NewWorld(reserve != null);
             awaitingHero = false;
             loadedLootFloor = null;
             if (committed != null) Store.ArmLoad();
+            restartMoney = reserve;
             loading=committed;
             profileLaunch=true;
+        }
+    }
+
+    // Called by the native factory on both PCs, before an entry checkpoint or Ready.
+    internal int? BindRewardOwner()
+    {
+        lock (gate)
+        {
+            personalDrops = true;
+            openedProfile = loading?.Hash;
+            if (!Host && restartMoney == null) drops.GuestWorld();
+            int? money = restartMoney;
+            restartMoney = null;
+            return money;
         }
     }
 
@@ -376,6 +489,7 @@ internal sealed partial class PairSession : IDisposable
         {
             if (record.Player != Players.Local.Value) return record;
             var tagged = drops.Identify(record);
+            if (!Host && personalDrops) return drops.Pending(tagged);
             // Retain the reward identity and the binding at capture, never the inventory/body.
             if (!Host) guestCapture = tagged.Tickets != null && GuestRewardsReduced is { } post
                 ? (tagged with { Fields=null },post) : null;
@@ -388,12 +502,12 @@ internal sealed partial class PairSession : IDisposable
         lock (gate)
         {
             Open();
-            if (!Host || placing || preview || profileLaunch || loading != null || recovered || coop == null) return profile;
+            if (!Host && !personalDrops || placing || preview || profileLaunch || loading != null || recovered || coop == null) return profile;
             placing = true;
             try
             {
                 var live = HeroRecord.Starter(Players.Local) with {Profile=profile};
-                var result = drops.Deliver(Players.Local,peerPresent ? Players.Peer : null,live,level,materialize);
+                var result = drops.Deliver(Players.Local,!personalDrops && peerPresent ? Players.Peer : null,live,level,materialize);
                 drops.Identify(result);
                 return result.Profile!;
             }
@@ -429,14 +543,21 @@ internal sealed partial class PairSession : IDisposable
             agreed = null;
             challenge = null;
             if (pending != null) recovered = true;
+            if (!partnerLoading || closed) return;
+            partnerLoading = false;
+            CountLoad(interrupted:true);
         }
     }
+
+    // A refused factory or a return to the title can bypass FinishProfile.
+    internal void DiscardRestartMoney() { lock (gate) restartMoney = null; }
 
     internal void FinishProfile()
     {
         lock (gate)
         {
             if (!profileLaunch) throw new InvalidOperationException("No pair profile launch");
+            restartMoney = null;
             if (loading != null) Store.FinishLoad();
             loading=null; profileLaunch=false;
         }
@@ -470,6 +591,7 @@ internal sealed partial class PairSession : IDisposable
                 LootRevision = saved.Rev;
             }
             Store.FinishLoad();
+            partnerFloor = FloorOf(loading.Manifest.Summary);
             loading = null;
             awaitingHero = false;
         }
@@ -614,6 +736,8 @@ internal sealed partial class PairSession : IDisposable
             var story = CaptureStoryDraft(files[PairStore.World],coop,hasRun);
             var before = writer;
             var worldId = coop;
+            bool alone = !peerPresent && partnerFloor is { } last && last != FloorOf(summary);
+            if (peerPresent) partnerFloor = FloorOf(summary);
             pending = Task.Run(async () => {
                 // The draft follows the earlier write on completion, not on success: a failed publication or draft write
                 // never drops this newer save. It builds on whatever HEAD that failure left, and the failure is still
@@ -625,13 +749,16 @@ internal sealed partial class PairSession : IDisposable
                 try
                 {
                     if (story is { } cut) files.Add(PairStore.Story,PairStoryData.Encode(Players,worldId,cut.Basis,cut.Lane));
-                    draft=Store.SaveDraft(worldId,hasRun,summary,files,receipts,proof);
+                    string? answered;
+                    lock (gate) answered = answeredDraft;
+                    draft=Store.SaveDraft(worldId,hasRun,summary,files,receipts,proof,answered,alone);
                 }
                 catch(Exception ex) { WriterFailed?.Invoke(ex); throw; }
                 lock (gate) { if (!peerPresent && !closed) SavedWhileDisconnected?.Invoke(); }
                 if (earlier != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(earlier).Throw();
                 return draft;
             });
+            failedWrite = null;
             writer = pending;
             Captures++;
             recovered = !peerPresent;
@@ -642,6 +769,7 @@ internal sealed partial class PairSession : IDisposable
     private void Publish(PairRevision draft, Dictionary<string,byte[]> files, Task<PairRevision> confirmed)
     {
         queued++;
+        failedWrite = null;
         writer = Task.Run(() => {
             try
             {
@@ -675,42 +803,50 @@ internal sealed partial class PairSession : IDisposable
         if (closed) throw new ObjectDisposedException(nameof(PairSession));
     }
 
+    // The failed-write recovery reads WAITING, so even an already faulted
+    // task must resume on the pool, never inline on the game thread.
+    internal async Task WaitForExitWriter(Task latest)
+    {
+        try { await latest.ConfigureAwait(ConfigureAwaitOptions.ForceYielding); }
+        catch { RecoverWriter(latest); throw; }
+    }
+
     internal void Flush()
     {
         Task latest;
         lock (gate) latest = writer;
         try { latest.GetAwaiter().GetResult(); }
-        catch
+        catch { RecoverWriter(latest); throw; }
+    }
+
+    private void RecoverWriter(Task latest)
+    {
+        lock (gate)
         {
-            lock (gate)
+            if (latest != writer) return;
+            // A failed publish keeps the verified draft, its role and its parent agreement.
+            // Consult WAITING for a failed capture or if HEAD already records the publication.
+            if (pending is not { IsCompletedSuccessfully: true } || Store.Head?.Manifest.ConfirmedDraft == pending.Result.Hash)
             {
-                if (latest == writer)
+                var disk = Store.Waiting();
+                if (committed?.Hash != Store.Head?.Hash) AdoptHead();
+                pending = disk == null ? null : Task.FromResult(disk);
+                if (disk != null) coop = disk.Manifest.CoopId;
+                else
                 {
-                    // A failed publish keeps the verified draft, its role and its parent agreement.
-                    // Consult WAITING for a failed capture or if HEAD already records the publication.
-                    if (pending is not { IsCompletedSuccessfully: true } || Store.Head?.Manifest.ConfirmedDraft == pending.Result.Hash)
-                    {
-                        var disk = Store.Waiting();
-                        if (committed?.Hash != Store.Head?.Hash) AdoptHead();
-                        pending = disk == null ? null : Task.FromResult(disk);
-                        if (disk != null) coop = disk.Manifest.CoopId;
-                        else
-                        {
-                            agreed = null;
-                            recovered = reopened = false;
-                        }
-                    }
-                    challenge = pending != null && peerPresent ? Guid.NewGuid() : null;
-                    writer = Task.CompletedTask;
+                    agreed = null;
+                    recovered = reopened = false;
                 }
             }
-            throw;
+            challenge = pending != null && peerPresent ? Guid.NewGuid() : null;
+            failedWrite = latest;
+            writer = Task.CompletedTask;
         }
     }
 
     public void Dispose()
     {
-        try { lock (gate) { closed = true; RetireStory(); } Flush(); }
+        try { lock (gate) { closed = true; restartMoney = null; RetireStory(); } Flush(); }
         // Leaving never throws: a failed draft write or publication has already left HEAD and WAITING consistent.
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException) { }
         finally { Store.Dispose(); }
@@ -785,7 +921,7 @@ internal static class PairMode
             if (session == null) return;
             lock (chain)
             {
-                if (!retiring.IsCompleted)
+                if (!retiring.IsCompleted || session.ExitPending)
                 {
                     Volatile.Write(ref retiring, retiring.ContinueWith(_ => session.Dispose(),
                         CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default));

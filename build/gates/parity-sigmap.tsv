@@ -48,3 +48,6 @@
 # 17 ShrineReplicaPatch::DeadOnClient (their methods are hash-pinned MANUAL rows of parity-allowlist.txt, B10b-5). Kept: 07 OwnerTints, 16 NativeFault.
 07	REFL	PlayerTint::OwnerTints:System.Reflection.FieldInfo	CoopSyncFixes::BodyTints	SRC CoopFrameFix/PlayerTint.cs:54, 121 (OwnerTints=OwnerType.GetField("BodyTints",Any)), 186 (GetValue(null) as Dictionary<IntPtr,int>); migration design 2.3 R4
 16	REFL	ShrineLateDeathPatch::NativeFault:System.Reflection.MethodInfo	CoopSyncFixes::EliteHasNativeFault	SRC CoopShrineDeathFix/ShrineLateDeathPatch.cs:33, 126 (NativeFault=Method(F,"EliteHasNativeFault",typeof(bool),typeof(Mob))), 224, 238, 255, 287 (Invoke(null,{mob})); migration design 2.3 R3; gap G-B9-1
+# NET13 B54, protocol 113. WireState.StoryJoin is now guarded by FINISH validation.
+# The former field and its accessors are not equivalent signatures. Pin the change as
+# MANUAL in parity-allowlist.txt. The classifier and receive hook signatures are unchanged.

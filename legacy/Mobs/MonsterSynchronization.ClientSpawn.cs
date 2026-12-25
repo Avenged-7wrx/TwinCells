@@ -4,6 +4,7 @@ using System.Reflection;
 using dc;
 using dc.en;
 using dc.pr;
+using ModCore.Utilities;
 
 // The dc namespace exposes a Haxe `Type` class, which collides with System.Type on every
 // reflection declaration in this file. An alias binds the name explicitly and takes precedence
@@ -27,8 +28,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
     /// already constructs a GhostKing: (Level, int x, int y) then init().
     ///
     /// The spawned replica is a puppet like every other client mob — client AI stays locked and the
-    /// host remains authoritative for position, HP, state and death. If construction fails for a
-    /// type, that type is cached as unsupported so the failure costs one attempt, not one per packet.
+    /// host remains authoritative for position, HP, state and death. Resolution is cached per type.
+    /// The registry, manifest and tombstone share a construction failure budget per host ID.
     /// </remarks>
     public partial class MobsSynchronization
     {
@@ -36,38 +37,19 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         private static long s_clientSpawnAttempts;
         private static long s_clientSpawnSucceeded;
 
-        private static void TryInvokeNoArgMember(object target, string methodName)
+        // Keep both helpers here. OptClient binds the later IsSyncMobByType lambda by its ordinal.
+        // Propagate init and attachment errors to the factory that owns the partial actor.
+        private static void InitClientReplica(Mob actor, Level level)
         {
-            try
-            {
-                var method = target.GetType().GetMethod(
-                    methodName,
-                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
-                    null,
-                    Type.EmptyTypes,
-                    null);
-                method?.Invoke(target, null);
-            }
-            catch
-            {
-            }
+            actor.GetType().GetMethod("init", Type.EmptyTypes)!.Invoke(actor, null);
+            actor.set_level(level); // #790 is a no-op if the constructor already attached it.
+            RequireReplicaInit(actor, level);
         }
 
-        private static void TryInvokeLevelMember(object target, string methodName, Level level)
+        private static void RequireReplicaInit(Mob actor, Level level)
         {
-            try
-            {
-                var method = target.GetType().GetMethod(
-                    methodName,
-                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
-                    null,
-                    new[] { typeof(Level) },
-                    null);
-                method?.Invoke(target, new object[] { level });
-            }
-            catch
-            {
-            }
+            if (!IsInitializedReplica(actor, level))
+                throw new InvalidOperationException("Incomplete replica");
         }
 
         /// <summary>
@@ -150,7 +132,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         /// three-argument form, so demanding it matched essentially no real mob type and every
         /// dynamic spawn failed with "no_ctor" - which is why malaise/summoned enemies existed on the
         /// host only. Accept any constructor that begins with (Level, int, int) and whose remaining
-        /// parameters can be defaulted, preferring the one with fewest extras.
+        /// parameters can be defaulted, preferring the one with fewest extras. A Haxe string among them is the kind
+        /// (the worms of a WormZombie, #20897). An owner or an item is refused: such an actor belongs to somebody.
         /// </remarks>
         private static ConstructorInfo? ResolveMobReplicaConstructor(Type mobType)
         {
@@ -181,7 +164,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 for (var i = 3; i < parameters.Length; i++)
                 {
                     var parameterType = parameters[i].ParameterType;
-                    if (parameterType.IsValueType || parameterType == typeof(string))
+                    if (parameterType.IsValueType || parameterType == typeof(string) || parameterType == typeof(dc.String))
                         continue;
 
                     usable = false;
@@ -202,19 +185,27 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             return best;
         }
 
-        private static object?[] BuildMobReplicaConstructorArgs(ConstructorInfo ctor, Level level, int cx, int cy)
+        private static object?[] BuildMobReplicaConstructorArgs(ConstructorInfo ctor, Level level, int cx, int cy, string kind)
         {
             var parameters = ctor.GetParameters();
             var args = new object?[parameters.Length];
             args[0] = level;
             args[1] = cx;
             args[2] = cy;
+            // Every constructor asks for the damage tier and the life tier, in this order, and for no other integer
+            // behind the cell. The replica's own blow hurts the guest's hero, and it counts with the damage tier
+            // (AttackData.init #1802, Const.scaleMobValueToTier #5962): with tier 1 it is a tenth of the real one in a
+            // late level. The row does not name the tiers. The game bears its enemies with those of the level or of
+            // the parent, so take the level's, as BossPartBindings does.
+            var tiers = level.map is { } map ? new[] { map.mobDmgTier, map.mobLifeTier } : new int[2];
+            var tier = 0;
 
             for (var i = 3; i < parameters.Length; i++)
             {
-                // Tier/kind arguments only seed local stats and visuals. The replica's AI is locked
+                // The flags only seed local visuals. The replica's AI is locked
                 // and the host overwrites life/maxLife on the first authoritative state, so defaults
-                // never decide anything the second player can observe.
+                // never decide anything the second player can observe. The kind is the entry of the mob
+                // table: Mob.init reads the skills and the sprite of the enemy there.
                 var parameter = parameters[i];
                 if (parameter.HasDefaultValue)
                 {
@@ -223,7 +214,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 }
 
                 var parameterType = parameter.ParameterType;
-                args[i] = parameterType.IsValueType ? Activator.CreateInstance(parameterType) : null;
+                args[i] = parameterType == typeof(int) && tier < tiers.Length ? tiers[tier++] :
+                    parameterType.IsValueType ? Activator.CreateInstance(parameterType) :
+                    parameterType == typeof(dc.String) ? kind.AsHaxeString() : null;
             }
 
             return args;

@@ -107,13 +107,70 @@ public partial class InteractionSync
         }
     }
 
+    // The lookup cache has one owner at a time. Mutations of suspended levels cannot
+    // invalidate this one, and returning to a suspended level always builds a fresh list.
+    private static void FixtureChanged(Level? level)
+    {
+        if (level != null && ReferenceEquals(level, _cachedInteractionLevel))
+            _fixtureRevision++;
+    }
+
+    private static bool IsFixture(Entity entity) =>
+        entity is Door or Elevator or VineLadder or Teleport or Portal or PressurePlate or
+            dc.en.inter.button.Button or TreasureChest or SwitchBossRune or BreakableGround;
+
+    private void RegisterFixture(Hook_Level.orig_registerEntity orig, Level level, Entity entity)
+    {
+        // Entity.set_level registers before assigning _level. Trust the event owner.
+        try { orig(level, entity); }
+        finally
+        {
+            if (ReferenceEquals(level, _cachedInteractionLevel) && IsFixture(entity)) _fixtureRevision++;
+        }
+    }
+
+    private void UnregisterFixture(Hook_Level.orig_unregisterEntity orig, Level level, Entity entity)
+    {
+        try { orig(level, entity); }
+        finally
+        {
+            if (ReferenceEquals(level, _cachedInteractionLevel) && IsFixture(entity)) _fixtureRevision++;
+            if (entity is Door door && ReferenceEquals(level, _interactionRuntimeLevel))
+            {
+                _dirtyDoors.Remove(door);
+                _lastAuthoritativeDoorState.Remove(door);
+                _lastDoorStateSentTickMs.Remove(door);
+            }
+        }
+    }
+
+    private void ObserveElevatorStep(Hook_Elevator.orig_onStep orig, Elevator elevator)
+    {
+        // Standing on a platform can call onStep every frame. Only a motion edge matters.
+        static int Direction(Elevator e)
+        {
+            try { return System.Math.Abs(e.speed) > 0.01 ? System.Math.Sign(e.speed) : 0; }
+            catch { return 0; }
+        }
+        var before = Direction(elevator);
+        Hook_Elevator_onStep(orig, elevator);
+        if (Direction(elevator) != before) FixtureChanged(elevator._level);
+    }
+
+    private void ObservePlateTrigger(Hook_PressurePlate.orig_trigger orig, PressurePlate plate, Entity by)
+    {
+        var level = plate._level;
+        Hook_PressurePlate_trigger(orig, plate, by);
+        FixtureChanged(level);
+    }
+
     private static LevelInteractionCache GetInteractionCache(Level level)
     {
-        var entityCount = level.entities?.length ?? 0;
         var triggerCount = GetTriggerArrayLength(TryGetLevelTriggers(level));
         if (!ReferenceEquals(_cachedInteractionLevel, level) ||
-            entityCount != _cachedInteractionEntityCount ||
-            triggerCount != _cachedInteractionTriggerCount)
+            _cachedFixtureRevision != _fixtureRevision ||
+            triggerCount != _cachedInteractionTriggerCount ||
+            Environment.TickCount64 - _fixtureScanMs >= FixtureRepairMs)
         {
             RebuildInteractionCache(level);
         }
@@ -125,14 +182,15 @@ public partial class InteractionSync
     {
         CachedInteractionLevelData.Clear();
         _cachedInteractionLevel = level;
-        _cachedInteractionEntityCount = -1;
         _cachedInteractionTriggerCount = -1;
 
         if (level == null)
             return;
 
+        // Capture before the scan so a nested mutation requests another pass. A failed
+        // scan leaves the trigger count invalid and cannot publish a partial cache hit.
+        var revision = _fixtureRevision;
         var entities = level.entities;
-        _cachedInteractionEntityCount = entities?.length ?? 0;
         if (entities != null)
         {
             for (var i = 0; i < entities.length; i++)
@@ -157,6 +215,9 @@ public partial class InteractionSync
                     case PressurePlate pressurePlate:
                         CachedInteractionLevelData.PressurePlates.Add(pressurePlate);
                         break;
+                    // Not synchronized: each player picks his own Boss Rush upgrade, and one press marks all three buttons.
+                    case dc.en.inter.button.BossRushTierButton:
+                        break;
                     case dc.en.inter.button.Button button:
                         CachedInteractionLevelData.Buttons.Add(button);
                         break;
@@ -166,13 +227,15 @@ public partial class InteractionSync
                     case SwitchBossRune switchBossRune:
                         CachedInteractionLevelData.SwitchBossRunes.Add(switchBossRune);
                         break;
+                    case BreakableGround ground:
+                        CachedInteractionLevelData.BreakableGrounds.Add(ground);
+                        break;
                 }
             }
         }
 
         var triggers = TryGetLevelTriggers(level);
         var triggerCount = GetTriggerArrayLength(triggers);
-        _cachedInteractionTriggerCount = triggerCount;
         for (var i = 0; i < triggerCount; i++)
         {
             switch (GetTriggerAt<Entity>(triggers, i))
@@ -183,14 +246,16 @@ public partial class InteractionSync
                 case Teleport teleport:
                     CachedInteractionLevelData.TriggerTeleports.Add(teleport);
                     break;
-                case Portal portal:
-                    CachedInteractionLevelData.TriggerPortals.Add(portal);
+                case dc.en.inter.button.BossRushTierButton:
                     break;
                 case dc.en.inter.button.Button button:
                     CachedInteractionLevelData.TriggerButtons.Add(button);
                     break;
             }
         }
+        _cachedInteractionTriggerCount = triggerCount;
+        _cachedFixtureRevision = revision;
+        _fixtureScanMs = Environment.TickCount64;
     }
 
     private static IReadOnlyList<T>? GetInteractionCandidates<T>(Level level) where T : Entity
@@ -204,8 +269,6 @@ public partial class InteractionSync
             return (IReadOnlyList<T>)(object)cache.VineLadders;
         if (typeof(T) == typeof(Teleport))
             return (IReadOnlyList<T>)(object)cache.Teleports;
-        if (typeof(T) == typeof(Portal))
-            return (IReadOnlyList<T>)(object)cache.Portals;
         if (typeof(T) == typeof(PressurePlate))
             return (IReadOnlyList<T>)(object)cache.PressurePlates;
         if (typeof(T) == typeof(dc.en.inter.button.Button))
@@ -224,8 +287,6 @@ public partial class InteractionSync
             return (IReadOnlyList<T>)(object)cache.TriggerElevators;
         if (typeof(T) == typeof(Teleport))
             return (IReadOnlyList<T>)(object)cache.TriggerTeleports;
-        if (typeof(T) == typeof(Portal))
-            return (IReadOnlyList<T>)(object)cache.TriggerPortals;
         if (typeof(T) == typeof(dc.en.inter.button.Button))
             return (IReadOnlyList<T>)(object)cache.TriggerButtons;
         return null;

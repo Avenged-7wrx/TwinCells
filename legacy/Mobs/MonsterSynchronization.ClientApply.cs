@@ -5,6 +5,7 @@ using dc.en;
 using dc.libs.heaps.slib._AnimManager;
 using DeadCellsMultiplayerMod.Mobs.Bosses;
 using ModCore.Utilities;
+using TwinCells.Platform;
 
 namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 {
@@ -14,26 +15,48 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         {
             ClientMobState target;
             ClientMobDraw? draw;
+            double attackStart;
             lock (Sync)
             {
                 if (!clientMobTargets.TryGetValue(self, out target))
                     return;
                 draw = ClientMobDraw.Find(self);
+                if (!clientNetworkAttackStartFrame.TryGetValue(self, out attackStart)) attackStart = double.NaN;
             }
 
             // Life/death must sync even when the mob is far/off-screen (visual interpolation stays gated below).
             ApplyAuthoritativeLifeState(self, target.Life, target.MaxLife);
+            bool returned = false;
+            if (SwitchTable.KillPending.Enabled)
+            {
+                if (KillPending.Freeze(self))
+                {
+                    draw?.Cut();
+                    draw?.EndPushes(CombatCounters.PushCut);
+                    return;
+                }
+                // It stood still while the host's enemy went on. Show it where that one is now.
+                returned = KillPending.TakeReturned(self);
+                if (returned)
+                    target = target.WithSnap(System.Math.Abs(target.Y - GetWorldY(self)) > PixelsPerCase / 2);
+            }
 
             if (!ShouldProcessClientVisualState(self))
             {
+                draw?.ObserveCorrection(0);
                 draw?.Cut();
+                draw?.EndPushes(CombatCounters.PushCut);
+                draw?.EndRest();
                 return;
             }
 
             if (BossSyncHelpers.IsBossMob(self))
             {
+                // The correction of a boss works sideways at any height, so the recovery from below reaches it everywhere.
+                if (draw?.LeftOnAnotherFloor(HasGravity(self) && target.Y > GetWorldY(self), target.Y - GetWorldY(self), target.Dy, GetWorldY(self)) == true)
+                    target = target.WithSnap(true);
                 var start = draw?.Snapshot(GetWorldX(self), GetWorldY(self)) ?? default;
-                bool positioned = ApplyAuthoritativeBossTransform(self, target, out bool placed, out bool safeLanding);
+                bool positioned = ApplyAuthoritativeBossTransform(self, target, draw?.Hops == true, out bool placed, out bool safeLanding);
                 if (positioned)
                     draw?.FinishStep(in start, GetWorldX(self), GetWorldY(self), placed,
                         IsClientNetworkAttackActive(self), safeLanding, boss: true);
@@ -48,6 +71,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             bool hasGravity;
             try
             {
+                DropAmbush(self, target.Y);
                 hasGravity = self.hasGravity;
             }
             catch
@@ -56,13 +80,29 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             }
 
             var networkAttackActive = IsClientNetworkAttackActive(self);
+            // The boss path above also uses attack leases for non-attack presentation.
+            draw?.ObserveAttack(attackStart);
+            // An enemy that the guest has just thrown up during its attack is not leaping.
+            bool pushed = draw?.Pushed == true;
             var jumpLikeMotion =
                 hasGravity &&
                 (IsJumpLikeAnimPayload(target.AnimPayload) ||
-                 (networkAttackActive &&
+                 (networkAttackActive && !pushed &&
                   double.IsFinite(target.Dy) &&
                   System.Math.Abs(target.Dy) > ClientJumpVelocityEpsilon));
             var preserveLocalMotion = HasLocalQueuedOrChargingSkill(self) || networkAttackActive;
+            // The player has frozen, stunned or rooted it, and the host's enemy walks or leaps on until it hears of that.
+            bool rests = draw != null && !forcePositionSnap && !forceVerticalPositionSnap &&
+                draw.Holds(GuestStrikes.Rests(self), target.Dx != 0 || target.Dy != 0);
+            bool climbs = !forcePositionSnap && !forceVerticalPositionSnap &&
+                draw?.Climbs(rests, hasGravity, target.Y - GetWorldY(self), target.Dy, GetWorldY(self)) == true;
+            // Beside the host's enemy because the player has stopped it there. The height in the host's pose belongs to another place.
+            bool aside = rests || climbs || hasGravity && !forcePositionSnap && !forceVerticalPositionSnap && draw?.StandsAside == true;
+            if (aside) jumpLikeMotion = false;
+            // A jump that is forced in X alone keeps the height of the replica, and nine cells below it every pose forces one again.
+            if (draw?.LeftOnAnotherFloor(hasGravity && !aside && !pushed && !jumpLikeMotion && !forceVerticalPositionSnap,
+                target.Y - GetWorldY(self), target.Dy, GetWorldY(self)) == true)
+                forcePositionSnap = forceVerticalPositionSnap = true;
 
             // The host position remains authoritative even while a native attack animation/action is
             // running on the replica. Previously those attack windows skipped position convergence,
@@ -73,6 +113,21 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 var currentY = GetWorldY(self);
                 var start = draw?.Snapshot(currentX, currentY) ?? default;
                 var interpolationAlpha = GetClientInterpolationAlpha();
+                if (!hasGravity && networkAttackActive) AimDash(self, target.Dx, target.Dy);
+                if (!hasGravity && TwinCells.Platform.SwitchTable.MobPrediction.FlyerAlpha)
+                    interpolationAlpha = System.Math.Max(interpolationAlpha, MobConvergence.FlyerAlpha);
+
+                // A short, horizontal knockback can trip the unlabelled teleport heuristic.
+                // Never mask a labelled warp, a landing or the large-discontinuity backstop.
+                bool impulse = hasGravity && !forceVerticalPositionSnap && draw?.InImpulseWindow() == true;
+                if (impulse && forcePositionSnap && !returned &&
+                    draw!.CanSoftenSnap(currentX - draw.Away(target.Time).X, currentY))
+                    forcePositionSnap = false;
+                if (pushed && (forcePositionSnap || forceVerticalPositionSnap || jumpLikeMotion))
+                {
+                    draw!.EndPushes(CombatCounters.PushCut);
+                    pushed = false;
+                }
 
                 // Predict from the LOCAL receive frame, not by subtracting host/client ftime values.
                 double predictedX = target.X;
@@ -81,20 +136,41 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 var velocityYPx = ToPredictionPixelsPerFrame(target.Dy);
                 var receiveFrame = target.ReceivedFrame > 0.0 ? target.ReceivedFrame : GetCurrentFrame(self);
                 var elapsed = GetCurrentFrame(self) - receiveFrame;
-                if (!forcePositionSnap &&
+                double ahead = 0;
+                // Without the B21 rules the 200 ms after a hit aim at the pose itself, as before B57.
+                if (!forcePositionSnap && (!impulse || SwitchTable.MobPrediction.Enabled) &&
                     elapsed > 0.0 &&
                     (System.Math.Abs(velocityXPx) > 0.001 || System.Math.Abs(velocityYPx) > 0.001))
                 {
                     var maxPrediction = hasGravity
                         ? ClientGroundedMaxPredictionFrames
                         : ClientMaxPredictionFrames;
-                    elapsed = System.Math.Min(elapsed, maxPrediction);
+                    ahead = elapsed = System.Math.Min(elapsed, maxPrediction);
                     predictedX = target.X + velocityXPx * elapsed;
 
                     // Flyers always predict Y. Gravity mobs predict Y only during a real jump/leap;
                     // ordinary grounded movement remains controlled by local vanilla collision.
                     if (!hasGravity || jumpLikeMotion)
                         predictedY = target.Y + velocityYPx * elapsed;
+                }
+
+                if (forcePositionSnap) draw?.EndRest();
+                else if (draw != null && !climbs)
+                {
+                    var stays = draw.Rest(rests, !hasGravity, currentX - predictedX, currentY - predictedY, target.Time, ahead);
+                    predictedX += stays.X;
+                    predictedY += stays.Y;
+                }
+
+                // The guest's own pushes are on the way to the host, or their first steps are on the way back.
+                double ownWay = 0;
+                if (pushed)
+                {
+                    var own = draw!.FollowPushes(target.Time, ahead, predictedX - currentX, predictedY - currentY, target.Dx);
+                    predictedX += own.X;
+                    predictedY += own.Y;
+                    pushed = draw.Pushed;
+                    if (networkAttackActive) ownWay = draw.GoesOnWith(target.Dx, target.Time);
                 }
 
                 var deltaX = predictedX - currentX;
@@ -105,7 +181,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                      distSq >= ClientAuthoritativeHardSnapDistancePx * ClientAuthoritativeHardSnapDistancePx);
 
                 var recoverGroundedMobFromBelowFloor =
-                    hasGravity &&
+                    hasGravity && !aside && draw?.Hops != true &&
                     !forceVerticalPositionSnap &&
                     !IsClientVerticalSyncEnabled() &&
                     ShouldRecoverGroundedMobFromBelowHost(
@@ -125,7 +201,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
                 var syncY = !hasGravity ||
                             jumpLikeMotion ||
-                            IsClientVerticalSyncEnabled() ||
+                            !aside && IsClientVerticalSyncEnabled() ||
                             safeGroundedLanding;
                 var hardSnapY = (!hasGravity && hardSnapX) || safeGroundedLanding;
 
@@ -154,16 +230,12 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                         var absDeltaX = System.Math.Abs(deltaX);
                         if (absDeltaX <= ClientGroundedMaxDirectCorrectionDistancePx)
                         {
-                            var groundedAlphaCeiling = System.Math.Max(0.35, interpolationAlpha);
+                            var groundedAlphaCeiling = System.Math.Max(MobConvergence.GroundAlphaCeiling, interpolationAlpha);
                             var distanceAlpha = System.Math.Min(
                                 0.35 + absDeltaX / (PixelsPerCase * 8.0),
                                 groundedAlphaCeiling);
-                            var maxStep = System.Math.Clamp(
-                                ClientGroundedBaseCorrectionPxPerFrame + System.Math.Abs(velocityXPx) * 0.35,
-                                ClientGroundedBaseCorrectionPxPerFrame,
-                                jumpLikeMotion || preserveLocalMotion
-                                    ? ClientGroundedLargeDriftCorrectionPxPerFrame
-                                    : ClientGroundedMaxCorrectionPxPerFrame);
+                            var maxStep = ClientMobDraw.GroundStepLimit(absDeltaX, velocityXPx, impulse,
+                                jumpLikeMotion || preserveLocalMotion);
                             desiredStep = absDeltaX < 0.20
                                 ? 0.0
                                 : System.Math.Clamp(deltaX * distanceAlpha, -maxStep, maxStep);
@@ -192,6 +264,13 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     lerpedY = safeGroundedLanding
                         ? predictedY - ClientGroundedSafeLandingLiftPx
                         : (hardSnapY ? predictedY : currentY + deltaY * interpolationAlpha);
+                    if (hasGravity) lerpedY = FootY(StopAtFloor(self, lerpedX, lerpedY, target.Y));
+                }
+                if (climbs)
+                {
+                    (lerpedX, lerpedY) = draw!.ClimbTo(currentX, currentY, predictedX, target.Y);
+                    lerpedY = FootY(lerpedY);
+                    syncY = true;
                 }
 
                 bool positioned = false;
@@ -219,7 +298,16 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 {
                     TryAlignClientJumpMotion(self, target, predictedY);
                 }
-                else
+                else if (climbs)
+                {
+                    try
+                    {
+                        self.dx = self.dy = self.bdx = self.bdy = 0;
+                        self.fallStartY = lerpedY;
+                    }
+                    catch (Exception) { /* a proxy build without one of them */ }
+                }
+                else if (!rests)
                 {
                     ApplyClientReplicaVelocityHints(
                         self,
@@ -228,6 +316,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                         syncY,
                         preserveLocalMotion,
                         safeGroundedLanding,
+                        pushed,
+                        ownWay,
                         deltaX,
                         deltaY,
                         lerpedY);
@@ -242,7 +332,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 }
             }
 
-            if (forcePositionSnap || forceVerticalPositionSnap)
+            if (target.ForcePositionSnap || forceVerticalPositionSnap)
                 ClearClientForcePositionSnapAfterApply(self, target);
 
             var responsiveDir = ComputeResponsiveFacingDir(self, target);
@@ -250,7 +340,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 self.dir = responsiveDir;
         }
 
-        private static bool ApplyAuthoritativeBossTransform(Mob boss, ClientMobState target, out bool placed, out bool safeGroundedLanding)
+        private static bool ApplyAuthoritativeBossTransform(Mob boss, ClientMobState target, bool hops, out bool placed, out bool safeGroundedLanding)
         {
             placed = safeGroundedLanding = false;
             if (boss == null)
@@ -293,10 +383,11 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             // collision. Unlike regular mobs, however, it previously had no recovery when that
             // local replica lost floor contact. Concierge could therefore continue falling forever
             // while the host remained safely landed. Recover upward only after the host is stable;
-            // never push a boss down or interrupt a real host jump/fall.
+            // never push a boss down or interrupt a real host jump/fall. A boss that has stood a floor
+            // above the host's standing one comes in with both snap flags instead (LeftOnAnotherFloor).
             var recoverGroundedBossFromBelowFloor =
                 hasGravity &&
-                !jumpLikeMotion &&
+                !jumpLikeMotion && !hops &&
                 !target.ForceVerticalPositionSnap &&
                 ShouldRecoverGroundedMobFromBelowHost(
                     target,
@@ -326,6 +417,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 nextY = predictedY - ClientGroundedSafeLandingLiftPx;
             else if (syncVerticalPosition)
                 nextY = hardSnap ? predictedY : currentY + deltaY * alpha;
+            if (hasGravity && syncVerticalPosition) nextY = FootY(StopAtFloor(boss, nextX, nextY, target.Y));
 
             bool positioned = false;
             try
@@ -413,6 +505,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             bool syncY,
             bool preserveLocalMotion,
             bool safeGroundedLanding,
+            bool pushed,
+            double ownWay,
             double deltaX,
             double deltaY,
             double appliedY)
@@ -427,9 +521,19 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     : 0.0;
                 var localDx = mob.dx + mob.bdx;
 
+                // An own push plays by itself. The host's velocity can already contain it, so only the correction brings
+                // what the host's enemy does besides. A leap that has withstood the strike is faster than any correction, and it goes on.
+                if (pushed && System.Math.Abs(ownWay) > ClientJumpVelocityEpsilon)
+                {
+                    if (!(System.Math.Abs(mob.dx - ownWay) <= 0.15)) mob.dx = ownWay;
+                }
+                else if (pushed)
+                {
+                    if (!preserveLocalMotion || System.Math.Abs(deltaX) >= ClientGroundedMaxCorrectionPxPerFrame) mob.dx = 0;
+                }
                 // During a host-selected native action, keep small local phase differences so the
                 // animation/skill can finish naturally. Correct meaningful divergence immediately.
-                if (!preserveLocalMotion ||
+                else if (!preserveLocalMotion ||
                     System.Math.Abs(deltaX) >= ClientGroundedMaxCorrectionPxPerFrame ||
                     System.Math.Abs(localDx - hostDx) > 0.50)
                 {
@@ -443,7 +547,11 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                         ? System.Math.Clamp(target.Dy, -ClientReplicaVelocityMaxRawMagnitude, ClientReplicaVelocityMaxRawMagnitude)
                         : 0.0;
                     var localDy = mob.dy + mob.bdy;
-                    if (!preserveLocalMotion ||
+                    if (pushed)
+                    {
+                        if (!preserveLocalMotion || System.Math.Abs(deltaY) >= ClientGroundedMaxCorrectionPxPerFrame) mob.dy = 0;
+                    }
+                    else if (!preserveLocalMotion ||
                         System.Math.Abs(deltaY) >= ClientGroundedMaxCorrectionPxPerFrame ||
                         System.Math.Abs(localDy - hostDy) > 0.50)
                     {
@@ -587,7 +695,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
             // Wait until the host has effectively landed. This avoids fighting legitimate vanilla
             // falls, jumps, drop attacks, and knock-backs.
-            return System.Math.Abs(hostVelocityYPx) <= ClientGroundedBelowHostRecoveryMaxHostVerticalSpeedPx;
+            return System.Math.Abs(hostVelocityYPx) <= ClientGroundedBelowHostRecoveryMaxHostVerticalSpeedPx * MobConvergence.SpeedScale;
         }
 
         private static double ToPredictionPixelsPerFrame(double velocity)
@@ -595,9 +703,13 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (!double.IsFinite(velocity))
                 return 0.0;
 
-            // Dead Cells entity velocity is normally expressed in case fractions per frame. A few
-            // proxy/game revisions expose already-scaled values, so avoid multiplying obvious pixel
-            // velocities a second time.
+            // HostSend transmits dx + bdx and dy + bdy in cases per fixed step, and the prediction counts ftime units.
+            // Magnitude does not select a different unit on this build.
+            if (TwinCells.Platform.SwitchTable.MobPrediction.Enabled)
+                return System.Math.Clamp(velocity, -ClientReplicaVelocityMaxRawMagnitude, ClientReplicaVelocityMaxRawMagnitude) *
+                    (PixelsPerCase / MobConvergence.FtimePerFixedStep);
+
+            // Keep the entire old path for the campaign control.
             return System.Math.Abs(velocity) <= 1.5
                 ? velocity * PixelsPerCase
                 : velocity;
@@ -685,6 +797,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (!IsMobCulledLocally(mob))
                 return false;
 
+            if (SwitchTable.KillPending.Enabled) KillPending.Defer(mob);
+            NativeChildren.Leaving(mob);
             try { mob.life = 0; } catch { }
             lock (Sync)
             {
@@ -760,8 +874,18 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
         private static void ApplyAuthoritativeLifeState(Mob mob, int targetLife, int targetMaxLife)
         {
-            if (mob == null || (targetLife <= 0 && NativeDeathCompleted(mob)))
-                return;
+            if (mob == null) return;
+            if (SwitchTable.KillPending.Enabled && KillPending.Hold(mob)) return;
+            // B19 can accept HP while keeping an older pose. Start the window
+            // during the live STATE drain, even if the next fixed step is late.
+            if (consumingLiveClientStates)
+                lock (Sync) ClientMobDraw.Find(mob)?.ObserveHealth(targetLife);
+            if (targetLife <= 0)
+            {
+                if (IsClient(LobbySession.NetRef))
+                    lock (Sync) ForgetClientHitStateLocked(mob);
+                if (NativeDeathCompleted(mob)) return;
+            }
 
             if (targetMaxLife > 0 && mob.maxLife != targetMaxLife)
             {
@@ -775,7 +899,13 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             else if (clampedLife < 0)
                 clampedLife = 0;
 
-            if (mob.life == clampedLife)
+            var currentLife = mob.life;
+            if (mob is dc.en.mob.boss.giant.HandBase hand && IsClient(LobbySession.NetRef))
+                GiantHands.Observe(hand, targetLife, targetMaxLife);
+            if (clampedLife > 0 && IsClient(LobbySession.NetRef))
+                clampedLife = ClientLifeForWrite(mob, clampedLife);
+
+            if (currentLife == clampedLife)
             {
                 // Host may report life=0 after the local client already lost the HP bar but never ran
                 // the death/despawn branch. Force that branch once for non-boss mobs so rune elites and
@@ -787,7 +917,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 return;
             }
 
-            var wasAlive = mob.life > 0;
+            var wasAlive = currentLife > 0;
             mob.life = clampedLife;
 
             if (mob.life > 0 && BossSyncHelpers.IsBossMob(mob))
@@ -883,6 +1013,10 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
         private static void ApplyClientAnimationStateBeforeUpdate(Mob self)
         {
+            // Mob.postUpdate has just recomputed native bar and sprite visibility.
+            if (SwitchTable.KillPending.Enabled && KillPending.Hold(self)) return;
+            // The host's enemy has begun this animation, an attack for example, before it could know of the guest's stun or freeze.
+            if (GuestStrikes.Controls(self)) return;
             ClientMobState target;
             var shouldApplyAnimThisFrame = true;
             lock (Sync)
@@ -898,7 +1032,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             // intro from ever reaching its end conditions — letterbox and control lock held
             // forever for the second player into the arena (reported on Death). Sync resumes
             // on the first frame after the cine ends.
-            if (BossSyncHelpers.IsBossMob(self) && ModEntry.IsLocalBossIntroCineActive())
+            bool boss = BossSyncHelpers.IsBossMob(self);
+            if (boss && ModEntry.IsLocalBossIntroCineActive())
                 return;
 
             if (!ShouldProcessClientVisualState(self))
@@ -914,14 +1049,21 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             // Ordinary mobs keep their local queued attack animation until it completes. Bosses
             // continue accepting host animation transitions during the presentation lease so
             // multi-stage attacks and phase-specific telegraphs do not freeze on an earlier frame.
-            if (IsClientNetworkAttackActive(self) && !BossSyncHelpers.IsBossMob(self))
+            if (!boss && IsClientNetworkAttackActive(self))
                 return;
 
             if (!shouldApplyAnimThisFrame)
                 return;
 
-            if (ApplyAnimPayload(self, target.AnimPayload) && BossSyncHelpers.IsBossMob(self))
-                MarkClientBossSkillCallbackLease(self);
+            if (boss)
+            {
+                // Native phase changes can replace the sprite under an identical payload.
+                // Always reconcile the live animation, even when no lease renewal is due.
+                var result = ApplyBossAnimPayloadForce(self, target.AnimPayload);
+                BossCallbacks.Observe(self, in target, result);
+            }
+            else
+                ApplyAnimPayload(self, target.AnimPayload);
         }
 
         private static bool ShouldApplyClientAnimationForFrameLocked(Mob mob)
@@ -958,12 +1100,6 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
             var safePayload = payload ?? string.Empty;
             
-            // For bosses, force animation sync even if the payload is the same
-            // This ensures boss transformations and phase changes are visually synced
-            if (BossSyncHelpers.IsBossMob(mob) && !string.IsNullOrWhiteSpace(safePayload))
-            {
-                return ApplyBossAnimPayloadForce(mob, safePayload);
-            }
             lock (Sync)
             {
                 if (clientLastAppliedAnimPayloadByMob.TryGetValue(mob, out var lastApplied) &&
@@ -998,8 +1134,13 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     if (!SpriteHasAnimGroup(spr, parsed.Group))
                         return false;
 
-                    animManager.play(parsed.Group.AsHaxeString(), null, null).loop(null);
-                    top = GetTopAnimInstance(animManager);
+                    var cue = ReadClientAnimCue(mob, safePayload);
+                    var played = animManager.play(parsed.Group.AsHaxeString(), null, null);
+                    if (cue.Loops)
+                        played.loop(null);
+                    top = GetPlayedAnimInstance(animManager);
+                    HostClipPlayed(mob, top);
+                    SeekClientAnim(top, in cue);
                 }
 
                 if (top != null)

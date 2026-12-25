@@ -6,7 +6,8 @@ param(
     [string]$Capture106Dir,
     [string]$Capture110Dir,
     [string]$Capture111Dir,
-    [string]$Capture112Dir
+    [string]$Capture112Dir,
+    [string]$Capture113Dir
 )
 
 $ErrorActionPreference = 'Stop'
@@ -30,6 +31,7 @@ function New-Fixture([int]$protocol, [string]$lobby, [string]$action, [string]$c
     $actionCode = if ($resume) { 1 } else { 2 }
     $otherCode = 3 - $actionCode
     $build = switch ($protocol) {
+        113 { 'TwinCells-0.5.3-beta.1' }
         112 { 'TwinCells-0.5.2-beta.1' }
         111 { 'TwinCells-0.5.1-beta.1' }
         110 { 'TwinCells-0.5.0-beta.1' }
@@ -216,6 +218,9 @@ foreach ($test in @(@{Lobby='Pair'; Case='title-launchmode'}, @{Lobby='Manual'; 
     Test-Comparison "$($test.Lobby) New protocol-112-refuses-111" $reference $candidate $test.Lobby New $false $false 112
     [IO.File]::WriteAllLines($candidate, [string[]]@(New-Fixture 112 $test.Lobby New $test.Case))
     Test-Comparison "$($test.Lobby) New protocol-112" $reference $candidate $test.Lobby New $true $false 112
+    Test-Comparison "$($test.Lobby) New protocol-113-refuses-112" $reference $candidate $test.Lobby New $false $false 113
+    [IO.File]::WriteAllLines($candidate, [string[]]@(New-Fixture 113 $test.Lobby New $test.Case))
+    Test-Comparison "$($test.Lobby) New protocol-113" $reference $candidate $test.Lobby New $true $false 113
 }
 $fixtureCount = $passed + $failed
 Write-Output "wire fixtures passed=$passed failed=$failed total=$fixtureCount"
@@ -286,12 +291,13 @@ foreach ($transport in 'TCP','Steam') {
 $captureCount = $passed + $failed - $capturePassed - $captureFailed
 Write-Output "capture fixtures passed=$($passed - $capturePassed) failed=$($failed - $captureFailed) total=$captureCount"
 
-foreach ($wireVersion in 106,110,111,112) {
+foreach ($wireVersion in 106,110,111,112,113) {
     $directory = switch ($wireVersion) {
         106 { $Capture106Dir }
         110 { $Capture110Dir }
         111 { $Capture111Dir }
         112 { $Capture112Dir }
+        113 { $Capture113Dir }
     }
     if (!$directory) { continue }
     foreach ($transport in 'TCP','Steam') {

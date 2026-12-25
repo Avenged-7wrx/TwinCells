@@ -26,7 +26,7 @@ using TwinCells.Platform;using MS=DeadCellsMultiplayerMod.Mobs.MobsSynchronizati
 //     (The generic Hook_Boss.tryToPreventDeath, f@4451, exists but cannot see the scene: Behemoth calls it first, op 1,
 //     before it builds the scene, op 139, and Boss.tryToPreventDeath itself builds none; it is therefore not hooked.)
 //  2. A Harmony prefix on the base mod's private static MobsSynchronization.ShouldProcessClientVisualState(Mob)
-//     (release IL 124083; its only callers are ApplyInterpolatedState IL 122950 and ApplyClientAnimationStateBeforeUpdate
+//     (release IL 124083; original callers ApplyInterpolatedState IL 122950 and ApplyClientAnimationStateBeforeUpdate
 //     IL 124552, both pinned) answers false for the recorded boss while its scene is the live current scene - the base
 //     mod's own rule for a dying boss. The host's cached animation is then not replayed over "lethalHit", its onEnd sends
 //     the scene's signal, and the native queue ends the scene as on the host (about 4 s): kill() -> onDie (swallowed by
@@ -78,14 +78,14 @@ public static class BossOutroPatch
     // 378BE6B0; lengths equal the release IL dump headers; the same hashes as CoopOpt's pins where both pin a method).
     // M1 PIN (migration design 2.1 row 21, port review 2.4): the IL pin table IlPins (14 bodies: 3 patched, 6 called,
     // 5 relied on; GetILAsByteArray, which G6 forbids) is deleted with its check in Bind. The patched and called methods are
-    // TwinCells.dll' own legacy bodies now (G-IL pins them against the release). The 5 relied-on bodies (the two callers of
+    // TwinCells.dll's own legacy bodies now (G-IL pins them against the release). The 5 relied-on bodies (the original callers of
     // the visual-state guard ApplyClientAnimationStateBeforeUpdate and ApplyInterpolatedState, the two callers of the attack
     // guard ApplyIncomingHostMobAttacks and RetryPendingClientBossAttacks, and RunClientAuthoritativeBossDeath) are
     // relied-on rows of build/legacy-pins.tsv: a changed body fails the build (G-PATCH) instead of the part at run time.
     // These comment lines keep the SRC line numbers.
-    //
-    //
-    //
+    // NET13 B44 added two visual-state callers outside the part's pin list. BossCallbacks.MaintainLocked checks
+    // whether to maintain the lease. RefreshClientNetworkAttackState checks whether to interrupt on expiry.
+    // GuardCalls includes rejected checks from both in "host animation held back" and "held=animation".
     //
     //
     //
@@ -395,7 +395,7 @@ public static class BossOutroPatch
             long mob=Ptr(__0);
             if(mob!=_guardBossPtr)return true;
             if(!BossOutroRules.GuardApplies(_guardArmed,_guardBossPtr,mob,SceneCurrent(a)))return true;
-            __result=false;a.GuardCalls++;Interlocked.Increment(ref _guardCalls);
+            __result=false;a.GuardCalls++;Interlocked.Increment(ref _guardCalls); // All four callers, possibly several checks per frame.
             return false;
         }
         catch(Exception error){Fault("visual-state guard",error);return true;}

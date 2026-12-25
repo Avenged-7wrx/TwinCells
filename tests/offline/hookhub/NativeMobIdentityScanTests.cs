@@ -443,13 +443,13 @@ namespace TwinCells.Tests.Offline
                 throw new InvalidOperationException("injected first pointer read failure");
         }
 
-        private static void PatchOnWorker(Action action)
-        {
-            // The native getter waits for this foreign patch before it returns. Give
-            // it its own worker, independent of the test host's available pool slots.
-            Task.Factory.StartNew(action, System.Threading.CancellationToken.None,
-                TaskCreationOptions.LongRunning, TaskScheduler.Default)
-                .WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
-        }
+        // Give a foreign patch its own worker, independent of the test host's available pool
+        // slots. Join it only outside the method it patches: MonoMod waits for every other
+        // thread to leave that method, and NativeIdentity turns a timeout there into "false".
+        private static Task StartPatch(Action action) => Task.Factory.StartNew(action,
+            System.Threading.CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        private static void JoinPatch(Task writer) =>
+            writer.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+        private static void PatchOnWorker(Action action) => JoinPatch(StartPatch(action));
     }
 }

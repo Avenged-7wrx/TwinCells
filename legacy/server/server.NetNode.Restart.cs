@@ -93,6 +93,14 @@ public sealed partial class NetNode
         (checked((_hostRestart?.Generation ?? 0) + 1), Interlocked.Read(ref _nextHostLevelSeedSequence),
             GameDataSync.LastIssuedGraphSequence);
 
+    // The guest can still be choosing in the prison after the host has entered the rush.
+    internal bool IsDisplacedBossRushRun(long sequence)
+    {
+        lock (_hostCacheSync)
+            return sequence > 0 && sequence == _displacedHostRun.Sequence &&
+                _cachedHostRunLaunchSequence == _cachedHostRunSeedSequence && GameDataSync.IsBossRushLaunchKind(_cachedHostLaunchKind);
+    }
+
     internal long BeginHostRestart(int runSeed)
     {
         if (_role != NetRole.Host || !IsCurrentNetworkSession())
@@ -108,7 +116,8 @@ public sealed partial class NetNode
             foreach (var peer in _clients.Values)
             {
                 if (!_worldReplayed.Contains(peer) || _replayingWorld.ContainsKey(peer) || !peer.HandshakeComplete ||
-                    peer.ReadyGeneration != (_hostRestart?.Generation ?? 0) || peer.ReadyRunSequence != _cachedHostRunLaunchSequence)
+                    peer.ReadyGeneration != (_hostRestart?.Generation ?? 0) ||
+                    (peer.ReadyRunSequence != _cachedHostRunLaunchSequence && !IsDisplacedBossRushRun(peer.ReadyRunSequence)))
                     racing.Add(peer);
                 else
                     peers.Add(peer);
@@ -116,7 +125,8 @@ public sealed partial class NetNode
             foreach (var peer in _steamClients.Values)
             {
                 if (!_worldReplayed.Contains(peer) || _replayingWorld.ContainsKey(peer) || !peer.HandshakeComplete ||
-                    peer.ReadyGeneration != (_hostRestart?.Generation ?? 0) || peer.ReadyRunSequence != _cachedHostRunLaunchSequence)
+                    peer.ReadyGeneration != (_hostRestart?.Generation ?? 0) ||
+                    (peer.ReadyRunSequence != _cachedHostRunLaunchSequence && !IsDisplacedBossRushRun(peer.ReadyRunSequence)))
                     racing.Add(peer);
                 else
                     peers.Add(peer);
@@ -137,6 +147,21 @@ public sealed partial class NetNode
             CloseReplayPeer(peer);
         SendToBoundary(restart, restart.Begin);
         return restart.Generation;
+    }
+
+    // Only a later join reads these entries. The connected peers get the seed with the restart boundary.
+    internal void CacheHostRunSeed(RunLaunchDescriptor run)
+    {
+        lock (_hostCacheSync)
+        {
+            if (_cachedHostRunCommitPayload != null && _cachedHostRunLaunchSequence == run.Sequence)
+                _cachedHostRunCommitPayload = RunLaunchWireCodec.EncodeCommitPayload(run);
+            if (_cachedHostRunSeedSequence == run.Sequence)
+            {
+                _cachedHostSeed = run.RunSeed;
+                _cachedHostLaunchKind = run.LaunchKind;
+            }
+        }
     }
 
     internal bool FinishHostRestart(long g, string? failure = null, RunLevelReady? ready = null)
@@ -478,7 +503,7 @@ public sealed partial class NetNode
             LogRestartReject(packet.Generation, 2, "wrong-role");
         else
         {
-            if (!IsCurrentNetworkSession() || !TryValidateHandshakeLine(_firstWelcomeLine ?? "", "WELCOME", out _, out _, out _))
+            if (!IsCurrentNetworkSession() || !TryAcceptHandshake(_firstWelcomeLine ?? "", "WELCOME", out _, out _, out _))
                 return true;
             if (packet.Kind == RestartKind.WorldReadyAck)
             {
@@ -629,7 +654,7 @@ public sealed partial class NetNode
                 else if (peer is SteamClientConnection { HandshakeComplete: true })
                     replay.AcceptBaseline();
             }
-            else if (_cachedHostRunLaunchSequence == packet.Sequence &&
+            else if ((_cachedHostRunLaunchSequence == packet.Sequence || IsDisplacedBossRushRun(packet.Sequence)) &&
                 _worldReplayed.Contains(peer) && !_replayingWorld.ContainsKey(peer))
             {
                 if (peer is ClientConnection tcp)
@@ -677,7 +702,10 @@ public sealed partial class NetNode
         lock (_hostCacheSync)
         {
             if (!IsCurrentPeerLocked(peer)) return false;
-            send = QueuePeerWriteLocked(peer, BuildWelcomeLine());
+            // The guest judges the first line it gets. An ordinary WELCOME from a host without part 19
+            // has no capability tokens and would read as another version of the same build.
+            var welcome = WireCoreMissing ? TwinCells.Compat.PeerCompat.CoreRejectLine(BuildWelcomeLine()) : WelcomeOffer();
+            send = QueuePeerWriteLocked(peer, welcome);
         }
         try
         {
@@ -694,17 +722,25 @@ public sealed partial class NetNode
     private async Task<bool> AwaitBaselineReceipt(object peer, long generation, string baseline, CancellationToken token)
     {
         Task<bool> acknowledged;
+        WorldReplay waiting;
         lock (_hostCacheSync)
         {
             if (!_replayingWorld.TryGetValue(peer, out var replay) || replay.Generation != generation)
                 return false;
+            waiting = replay;
             acknowledged = replay.BaselineAck.Task;
         }
         var deadline = Environment.TickCount64 + (long)(HandshakeTimeoutSeconds * 1000);
+        var slowHost = Environment.TickCount64 + (long)(SlowHostJoinSeconds * 1000);
         while (!token.IsCancellationRequested)
         {
             lock (_clientsLock)
                 if (!IsCurrentPeerLocked(peer)) return false;
+            if (HelloWaits(peer) && Environment.TickCount64 < slowHost)
+            {
+                deadline = WorldReplay.NextDeadline();
+                Volatile.Write(ref waiting.Deadline, deadline);
+            }
             var remaining = deadline - Environment.TickCount64;
             if (remaining <= 0) break;
             // Bound the queued write itself as well as the receipt. A stalled bridge cannot
@@ -738,7 +774,7 @@ public sealed partial class NetNode
         }
         try
         {
-            if (await ready.WaitAsync(TimeSpan.FromSeconds(25), token).ConfigureAwait(false))
+            if (await ready.WaitAsync(TimeSpan.FromMilliseconds(RestartMachine<GameDataSync.LevelGraphSync>.ClaimToLiveMs), token).ConfigureAwait(false))
                 return true;
         }
         catch (TimeoutException) { }

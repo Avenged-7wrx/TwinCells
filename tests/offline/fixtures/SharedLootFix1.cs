@@ -33,7 +33,7 @@ public static partial class SharedLootFix1
     static Level level;
     static Game game;
     static _Game gameClass;
-    static T Blank<T>() where T:class => (T)RuntimeHelpers.GetUninitializedObject(typeof(T));
+    static T Blank<T>() where T:class => typeof(T)==typeof(ArrayObj) ? (T)(object)PairNativeFixture.VmList() : (T)RuntimeHelpers.GetUninitializedObject(typeof(T));
     static object Blank(Type t)=>RuntimeHelpers.GetUninitializedObject(t);
     static void Set(object o,string f,object v)=>AccessTools.Field(o.GetType(),f).SetValue(o,v);
     static T Get<T>(object o,string f)=>(T)AccessTools.Field(o.GetType(),f).GetValue(o);
@@ -53,7 +53,7 @@ public static partial class SharedLootFix1
         Props(typeof(ArrayDyn),"array");
         Stub(typeof(ModCore.Utilities.ArrayUtils),"CreateDyn",typeof(PairNativeFixture),nameof(PairNativeFixture.VmArray));
         Props(typeof(dc.h2d.Object),"alpha");
-        Props(typeof(Entity),"spr _level __uid cx cy"); Props(typeof(Level),"game"); Props(typeof(Game),"hero curLevel");
+        Props(typeof(Entity),"spr _level __uid cx cy xr yr dx dy"); Props(typeof(Level),"game isSubLevel isSecret newLoots"); Props(typeof(Game),"hero curLevel subLevels wasModalPause");
         Props(typeof(GoldOre),"value fromCombo"); Props(typeof(ItemDrop),"item inArmory isNew");
         Props(typeof(Loot),"magnetedTo");
         Props(typeof(InventItem),"kind overridedMoneyValue __uid");
@@ -88,6 +88,10 @@ public static partial class SharedLootFix1
         if(net.IsHost)Set(state,"Host",a);
         else {
             var ticket=Activator.CreateInstance(AccessTools.Inner(typeof(CoopSyncFixes),"WireTicket"),RunId,9L,23,42,Nonce);
+            Set(ticket,"Index",7UL);Set(ticket,"Transfer",5L);Set(ticket,"Restart",7L);Set(ticket,"Admission",net.WireAdmission);
+            var links=AccessTools.Field(typeof(CoopSyncFixes),"ClientConnections").GetValue(null);
+            var context=links.GetType().GetMethod("GetOrCreateValue").Invoke(links,new object[]{net});
+            Set(context,"Nonce",Nonce);
             Set(state,"Expected",a);Set(state,"ClientTicket",ticket);Set(state,"ClientOpen",true);Set(net,"_clientBaselineReceived",1);
         }
         Set(net,"_pairedPositionGeneration",7L);return state;
@@ -135,6 +139,10 @@ public static partial class SharedLootFix1
         processSwitches=TwinCells.Platform.SwitchTable.ReadProcess();
         Want(processSwitches.SharedLootLobby,"this process has Shared Loot off (" + processSwitches.SharedLootOffBy + "=1)");
         UseSwitches(processSwitches);
+        // This synthetic ModuleHost never initializes the game parts. Publish the
+        // real 113 core switch predicate only if the harness has no installed CSF.
+        NetNode.WireOperational ??= AccessTools.PropertyGetter(typeof(CoopSyncFixes),"WireCoreReady")
+            .CreateDelegate<Func<bool>>();
         root.SetValue(null,runState);
         Stub(typeof(TwinCells.UI.GameLanguage),"IsRussian",typeof(SharedLootFix1),nameof(NoticeLanguage));
     }
@@ -322,7 +330,7 @@ public static partial class SharedLootFix1
         var cs=typeof(CoopSyncFixes);
         Hooks.Patch(AccessTools.Method(typeof(NetNode),"TryHandleMobTrafficLineCore"),
             prefix:new HarmonyMethod(cs,"ValidateWireReceive"),postfix:new HarmonyMethod(cs,"PreserveWireRelay"),finalizer:new HarmonyMethod(cs,"ReleaseWireReceive"));
-        string death="MOBEPOCH|"+RunId+",9,23,42,"+Nonce+"|MOBDIE|1|43|4|5|23|";
+        string death="MOBEPOCH|0000000000000007|MOBDIE|1|43|4|5|23|";
         string exit="EXITCOMMIT|5|4|5|fixture|next";
         string spawn="LOOT_SPAWN|"+World.Scope+":8|"+Gold.Encode();
         foreach(var line in new[]{death,exit,spawn})Framed(client,line);
@@ -374,9 +382,7 @@ public static partial class SharedLootFix1
     {
         var c=Open(client);
         Set(client,"_hostCacheSync",new object());
-        var sync=Blank<DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync>();
-        Set(sync,"_pairDoor",new PairDoorWindow());
-        AccessTools.Method(sync.GetType(),"CommitPairDoor").Invoke(sync,new object[]{client,5L,level});
+        SharedLootRun.CommitExit(client,5L);
         lastReplica=null;
         SharedLootRun.Receive(client,c.Link,1,"LOOT_SPAWN|"+World.Scope+":11|"+Gold.Encode());
         Check(lastReplica==null,$"accepted exit commit, old native level still installed, late actor created={lastReplica!=null}");

@@ -1192,21 +1192,39 @@ namespace TwinCells.Tests.Offline
                 ReplayLevels[address + 8] = active;
                 Check("duplicate becomes eligible", 3, duplicate);
 
-                World(current, map);
-                Check("before worker repatch", 3, canonical);
-                // Ensure checks the incoming level first. Repatch on the canonical's left level
-                // read. A speculative lookup restarts at zero under the new postfix.
-                // Freeze-2 is already in its live walk and continues to the last slot.
-                int reads = 0;
-                s_foreignCalls = 0;
-                s_onReplayLevel = field =>
+                // MonoMod lets no writer change the comparator while this thread is inside it, and HarmonyX
+                // removes the old wrapper before it installs the new one. Start the worker inside the
+                // comparison and join it where the comparison has returned, before its result is used.
+                // Otherwise the next slots can run on the unpatched body between those two steps.
+                var boundary = new Harmony("test.twincells.alias-worker");
+                Task? writer = null;
+                try
                 {
-                    if (field != address + 8 || ++reads != (optimized ? 2 : 3)) return;
-                    s_onReplayLevel = null;
-                    PatchOnWorker(() => foreign.Patch(compare, postfix: Patch(nameof(ForeignPostfix))));
-                };
-                Check("worker repatches in retained comparison", optimized ? 4 : 3, optimized ? different : other);
-                TestContext.Equal(optimized ? 3 : 1, s_foreignCalls, "worker postfix on live scan slots");
+                    boundary.Patch(ms.GetMethod(optimized ? "TryUseCachedMobLocked" : "FindTrackedMobIndexLocked", Static)!,
+                        transpiler: Patch(nameof(ObserveComparisons)));
+                    World(current, map);
+                    Check("before worker repatch", 3, canonical);
+                    // Ensure checks the incoming level first. Repatch on the canonical's left level
+                    // read. A speculative lookup restarts at zero under the new postfix.
+                    // Freeze-2 is already in its live walk and continues to the last slot.
+                    int reads = 0;
+                    s_foreignCalls = 0;
+                    s_onReplayLevel = field =>
+                    {
+                        if (field != address + 8 || ++reads != (optimized ? 2 : 3)) return;
+                        s_onReplayLevel = null;
+                        s_afterComparison = () => { s_afterComparison = null; JoinPatch(writer!); };
+                        writer = StartPatch(() => foreign.Patch(compare, postfix: Patch(nameof(ForeignPostfix))));
+                    };
+                    long levels = counts().Level;
+                    Check("worker repatches in retained comparison", optimized ? 4 : 3, optimized ? different : other);
+                    TestContext.True(writer?.IsCompletedSuccessfully == true && s_afterComparison == null,
+                        "worker joined after the comparison it overlaps");
+                    // The retained comparison itself succeeds. Only the new patch may reject it.
+                    TestContext.Equal(optimized ? 9L : 7L, counts().Level - levels, "worker row reads both levels of every pair");
+                    TestContext.Equal(optimized ? 3 : 1, s_foreignCalls, "worker postfix on live scan slots");
+                }
+                finally { s_onReplayLevel = null; s_afterComparison = null; boundary.UnpatchSelf(); }
                 foreign.UnpatchSelf();
 
                 Check("before CSF repatch", 3, canonical);

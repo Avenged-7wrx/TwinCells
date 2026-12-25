@@ -93,8 +93,13 @@ namespace DeadCellsMultiplayerMod
             if (_pendingOverlayJoinLobbyId is not { } lobbyId)
                 return;
             _pendingOverlayJoinLobbyId = null;
+            if (Environment.TickCount64 > _pendingOverlayJoinUntil)
+            {
+                _log?.Information("[NetMod][Steam] Dropped an old overlay join request (lobbyId={LobbyId})", lobbyId);
+                return;
+            }
             _log?.Information("[NetMod][Steam] Processing queued overlay join request (lobbyId={LobbyId})", lobbyId);
-            HandleSteamOverlayJoinRequest(lobbyId);
+            JoinInvitedLobby(lobbyId);
         }
 
         internal static void TryDisconnectWhenReturningToMainMenu()

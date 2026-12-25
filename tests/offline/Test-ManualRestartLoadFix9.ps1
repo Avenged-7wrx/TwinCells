@@ -28,46 +28,66 @@ try {
     $peer = New-TestPeer 55 2
     $nodeType.GetField('_steamClients', $instance).GetValue($server).Add([uint64]55, $peer)
     $slot = [Activator]::CreateInstance($part.GetNestedType('WorldTransferSlot', 'NonPublic'), $true)
-    $part.GetMethod('BeginHostJoinLease', $static).Invoke($null, @($server,$peer,$slot))
     $lease = $part.GetMethod('HostJoinLeasePending', $static)
-    Assert-Value ($lease.Invoke($null, @($server))) 'expected a live, unacknowledged transfer'
     $queue = $part.GetField('NativeTransitionGates', $static).GetValue($null)
     $drain = $part.GetMethod('TickNativeTransitionGates', $static)
     $manual = $nodeType.GetField('ManualRestartDepartingWorld', $instance)
     $generation = $nodeType.GetField('HostLoadingGeneration', $instance)
-    $generation.SetValue($server, [long]1)
+    $pending = $nodeType.GetField('_restartPending', $instance)
+    $begin = $part.GetMethod('BeginHostJoinLease', $static)
+    $departing = [Runtime.CompilerServices.RuntimeHelpers]::GetUninitializedObject([dc.pr.Game])
     function Invoke-Load { $fake::Handler.DynamicInvoke(@($load, $fake::Cine)) }
 
-    # Death has a generation but no confirmed pause restart. A lease still owns its callback.
-    Invoke-Load
-    Assert-Value ($fake::Loads -eq 0 -and $queue.Count -eq 1) 'death restart bypassed its lease'
-    $queue.Clear()
-    $departing = [Runtime.CompilerServices.RuntimeHelpers]::GetUninitializedObject([dc.pr.Game])
-    $manual.SetValue($server, $departing)
-    $fake::Current = $fake::Level
-    Invoke-Load
-    Assert-Value ($fake::Loads -eq 0 -and $queue.Count -eq 1) 'populated level bypassed its lease'
-    $queue.Clear()
+    # The host restarts while the join of its old world is still open. A restart after a death or at the guest's
+    # request has a generation only. The host's own pause Restart also names the departing world. Native LevelTransition
+    # calls loadNewLevel synchronously when the new Game has no level, and Game.update reads that level on the same tick.
+    foreach ($restart in 'death', 'pause') {
+        $begin.Invoke($null, @($server,$peer,$slot))
+        Assert-Value ($lease.Invoke($null, @($server))) "$restart restart has no open join to end"
+        $fake::Loads = 0
+        $fake::Current = $fake::Level
+        Invoke-Load
+        $generation.SetValue($server, [long]1)
+        $pending.SetValue($server, 1)
+        if ($restart -eq 'pause') { $manual.SetValue($server, $departing) }
 
-    # Native LevelTransition calls loadNewLevel synchronously when the replacement has no level.
-    $fake::Current = $null
-    Invoke-Load
-    $fake::FirstGameUpdate()
-    Assert-Value ($fake::Loads -eq 1 -and $queue.Count -eq 0) 'first load queued a second call'
-    $drain.Invoke($null, $null)
-    Assert-Value ($lease.Invoke($null, @($server)) -and $fake::Loads -eq 1) 'first load consumed the peer lease'
-    Write-Host 'PASS manual first level is installed before Game.update, exactly once, with the peer lease still active'
+        # The old world may be in a transition itself. The restart destroys that cinematic. Its load must never run.
+        $drain.Invoke($null, $null)
+        Invoke-Load
+        Assert-Value ($fake::Loads -eq 0 -and $queue.Count -eq 1) "$restart restart let the departing world load its next level"
+        $queue.Clear()
+        Invoke-Load
+        Assert-Value ($fake::Loads -eq 0 -and $queue.Count -eq 1) "$restart restart let a late transition of the departing world load"
+        $fake::Destroyed = $true
+        $drain.Invoke($null, $null)
+        $fake::Destroyed = $false
+        Assert-Value ($fake::Loads -eq 0 -and $queue.Count -eq 0) "$restart restart kept a destroyed transition"
 
-    # Later ordinary transitions still wait for the same peer and replay exactly once after ACK.
-    $manual.SetValue($server, $null)
-    $generation.SetValue($server, [long]0)
+        $fake::Current = $null
+        Invoke-Load
+        $fake::FirstGameUpdate()
+        $drain.Invoke($null, $null)
+        Assert-Value ($fake::Loads -eq 1 -and $queue.Count -eq 0) "$restart restart queued its first load"
+        Assert-Value (!$lease.Invoke($null, @($server)) -and $slot.LeaseUntil -eq 0) "$restart restart kept the old join deadline"
+        # A control that the guest sent before it learned of the restart may still reach the host.
+        $begin.Invoke($null, @($server,$peer,$slot))
+        Assert-Value (!$lease.Invoke($null, @($server)) -and $slot.LeaseUntil -eq 0) "$restart restart renewed the old join"
+        $manual.SetValue($server, $null)
+        $pending.SetValue($server, 0)
+        $generation.SetValue($server, [long]0)
+        Write-Host "PASS $restart restart ends the old join and installs its first level before Game.update, exactly once"
+    }
+
+    # Outside a restart, a transition waits for the joining peer and replays exactly once after its ACK. The deadline is new.
+    $begin.Invoke($null, @($server,$peer,$slot))
+    Assert-Value ($slot.LeaseUntil - [Environment]::TickCount64 -gt 29000) 'the next join inherited the old deadline'
     Invoke-Load
     Assert-Value ($fake::Loads -eq 1 -and $queue.Count -eq 1) 'ordinary transition escaped the gate'
     $slot.FinishAcknowledged = $true
     $drain.Invoke($null, $null)
     $drain.Invoke($null, $null)
     Assert-Value ($queue.Count -eq 0 -and $fake::Loads -eq 2) 'ordinary load replay count'
-    Write-Host 'PASS death and populated-world holds preserved, ordinary queued load replays once on ACK'
+    Write-Host 'PASS ordinary queued load replays once on ACK'
 
     # R5: the courtyard join is finalizing as the client claims the PrisonStart pair.
     $client = New-Client $false

@@ -38,6 +38,7 @@ function New-Client([bool]$steam) {
     }
     $nodeType.GetField('_useSteamTransport', $instance).SetValue($node, $steam)
     $nodeType.GetField('RestartSync', $instance).SetValue($node, [object]::new())
+    $nodeType.GetField('_clientsLock', $instance).SetValue($node, [object]::new()) # a guest's goodbye is ordered under it
     $nodeType.GetField('_sync', $instance).SetValue($node, [object]::new())
     foreach ($f in $nodeType.GetFields($instance)) {
         if ($f.Name -eq '_remotes') { $f.SetValue($node, [Activator]::CreateInstance($f.FieldType)) }

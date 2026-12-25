@@ -56,6 +56,22 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     "shader.NormalMap" => 10, "shader.Outline" => -1, "shader.Reflected" => 2, _ => 0
                 };
 
+                // The effects of a recipe as the list of a sprite shows them (ReadKey). This builds and links nothing.
+                private static readonly Dictionary<Effect, long> stages = new();
+                private static Key TailOf(Recipe recipe)
+                {
+                    long At(int i)
+                    {
+                        if (i >= recipe.Effects.Length) return -1;
+                        var effect = recipe.Effects[i];
+                        if (stages.TryGetValue(effect, out long stage)) return stage;
+                        var stock = effect.Name == "shader.Fallback" ? null : owner!.resolveShader(effect.Name.AsHaxeString());
+                        return stages[effect] = stock?.shader.instanceCache.get(effect.Bits) is ShaderInstance known ?
+                            Stage(known.id, Priority(effect.Name)) : -2;
+                    }
+                    return new Key(At(0), At(1), At(2), At(3), At(4), At(5), At(6), At(7), At(8), At(9), At(10));
+                }
+
                 private static readonly Dictionary<Effect, Variant?> variants = new();
                 private static readonly Dictionary<string, SharedShader> sources = new();
                 private static readonly Dictionary<string, Shader> outputs = new();

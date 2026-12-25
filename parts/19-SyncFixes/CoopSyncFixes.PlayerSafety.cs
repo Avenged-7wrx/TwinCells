@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using HarmonyLib;
 using DeadCellsMultiplayerMod;
 using TwinCells.Platform;
@@ -28,11 +27,11 @@ public sealed partial class CoopSyncFixes
     {
         __result=false;
         if(net==null || !net.IsAlive || reviverId<=0 || reviverId==net.id)return false;
-        if((bool)typeof(ModEntry).GetMethod("IsRemotePlayerDowned",Flags).Invoke(null,new object[] {reviverId}))return false;
-        var active=new HashSet<int>();net.CopyRemoteUserIdsTo(active,includePrimary:true);
-        if(!active.Contains(reviverId) || !net.TryGetRemotePosition(reviverId,out var x,out var y,out var level) ||
+        if(ModEntry.IsRemotePlayerDowned(reviverId))return false;
+        // TryGetRemotePosition already requires an active (HasRemote) entry for this id.
+        if(!net.TryGetRemotePosition(reviverId,out var x,out var y,out var level) ||
             !double.IsFinite(x) || !double.IsFinite(y))return false;
-        var local=(string)typeof(ModEntry).GetMethod("GetCurrentLevelId",InstanceFlags).Invoke(__instance,null);
+        var local=__instance.ReviveValidationLevel;
         if(string.IsNullOrEmpty(local) || !string.Equals(local,level,StringComparison.Ordinal))return false;
         return true;
     }

@@ -9,6 +9,8 @@ using dc.en;
 using dc.en.mob.boss;
 using dc.en.mob.boss.giant;
 using dc.tool.atk;
+using DeadCellsMultiplayerMod;
+using DeadCellsMultiplayerMod.Mobs.MobsSynchronization;
 using HarmonyLib;
 using Mono.Cecil;
 using Sync = DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization;
@@ -59,12 +61,16 @@ public static partial class BossCombatReplayChecks
         return false;
     }
     static bool MobType(Mob __0, ref string __result) { __result = __0.GetType().Name; return false; }
-    static bool Capture(IReadOnlyList<NetNode.MobEventUpdate> __0)
+    static bool Capture(ref NetNode.MobEventUpdate __0, ref bool __result)
     {
-        sent = __0.Single();
-        packet = sent.Events.Single(); // SendMobEvents consumes reusable one-element buffers.
-        return false;
+        sent = __0;
+        packet = sent.Events.Single(); // SendCombatRow consumes a reusable one-element buffer.
+        return !(__result = true);
     }
+    // The terms of a strike have their own rows in Test-HitVerdict.
+    static bool Terms(ref StrikeTerms __result) { __result = new(23284, 0, 0, 0, 0); return false; }
+    static bool Suppressed(Mob mob) => new[]{"clientPendingSuppressedMobDies","clientPendingSuppressedBossDies"}
+        .Any(name => ((HashSet<Mob>)typeof(Sync).GetField(name, Any)!.GetValue(null)!).Contains(mob));
     static bool Skip() => false;
     static bool Pointer(object __instance, ref nint __result) { __result = RuntimeHelpers.GetHashCode(__instance); return false; }
     static bool Dispatched() { dispatches++; return false; }
@@ -116,13 +122,13 @@ public static partial class BossCombatReplayChecks
     public static bool Destroyed() => false;
     public static bool Done(dc.Entity self) => encounter == null ? done : self is Mob mob && retiredParts.Contains(mob);
     public static bool Elite() => elite;
-    public static object BaseDamage() => 23284.0;
+    public static int FinalDamage() => 23284;
     static IEnumerable<CodeInstruction> ProxyField(MethodBase __originalMethod)
     {
         string replacement = __originalMethod.Name switch
         {
             "set_life" => nameof(SetLife), "get_life" => nameof(GetLife), "get_maxLife" => nameof(MaxLife),
-            "get_destroyed" => nameof(Destroyed), "get_dir" => nameof(Direction), "get_baseDmg" => nameof(BaseDamage),
+            "get_destroyed" => nameof(Destroyed), "get_dir" => nameof(Direction), "get_finalDmg" => nameof(FinalDamage),
             "get_onDieDone" => nameof(Done), "get_elite" => nameof(Elite),
             "set_shootGrid" => nameof(SetGrid), "get_shootGridPatterns" => nameof(EmptyDeck),
             "get_giant" => nameof(PartOwner), "get_shootGrid" => nameof(ReadGrid), _ => throw new MissingMethodException(__originalMethod.Name)
@@ -147,7 +153,7 @@ public static partial class BossCombatReplayChecks
         var sync = typeof(Sync);
         var properties = new[]{"set_life","get_life","get_maxLife","get_destroyed","get_dir","get_onDieDone"}.Select(n => Method(typeof(dc.Entity), n))
             .Append(Method(typeof(Mob), "get_elite"));
-        foreach (var method in properties.Append(Method(typeof(HandBase), "get_shootGrid")).Append(Method(typeof(AttackData), "get_baseDmg")))
+        foreach (var method in properties.Append(Method(typeof(HandBase), "get_shootGrid")).Append(Method(typeof(AttackData), "get_finalDmg")))
             Hooks.Patch(method, transpiler: new HarmonyMethod(typeof(BossCombatReplayChecks), nameof(ProxyField)));
         foreach (var method in new[]{Method(typeof(HandBase),"set_shootGrid"),Method(typeof(HandBase),"get_shootGridPatterns"),
             Method(typeof(HandBase),"get_giant"),Method(typeof(Eye),"get_giant")})
@@ -190,25 +196,24 @@ public static partial class BossCombatReplayChecks
 
         var pending = sync.GetNestedType("PendingMobHitApply", Any)!;
         var replay = Method(sync, "ApplyIncomingDamageIntent");
-        void Receive(Mob target, bool isBoss, bool isHost, double hint, bool expectNative)
+        void Receive(Mob target, bool isBoss, double hint, bool expectNative)
         {
             stateWrites = nativeHits = 0;
             damage = -1;
             var hit = Activator.CreateInstance(pending, target, 2, 3829, 3829, 66525, false, 39, isBoss, true, hint);
-            replay.Invoke(null, new[]{target, hit, (object)isHost});
+            replay.Invoke(null, new[]{target, hit});
             Check(expectNative ? nativeHits == 1 && damage == hint && stateWrites == 0 : nativeHits == 0 && stateWrites == 0,
-                $"damage {target.GetType().Name} host={isHost} isBoss={isBoss} queued={queued} hint={hint}");
+                $"damage {target.GetType().Name} isBoss={isBoss} queued={queued} hint={hint}");
         }
-        Receive(boss, true, true, 23284, true);
-        Receive(boss, true, true, 0, false);
-        Receive(giant, true, true, 23284, true);
-        Receive(hand, false, true, 931, true);
-        Receive(giant, true, false, 931, true);
+        Receive(boss, true, 23284, true);
+        Receive(boss, true, 0, false);
+        Receive(giant, true, 23284, true);
+        Receive(hand, false, 931, true);
         queued = false;
-        Receive(giant, true, true, 931, true);
+        Receive(giant, true, 931, true);
 
         var death = Method(sync, "Hook_Mob_beforeTryToPreventDeath");
-        var suppressed = Method(sync, "WasClientMobDeathSuppressed");
+
         var clear = Method(sync, "ClearSuppressedClientBossDie");
         var scope = Method(sync, "RunWithAuthoritativeClientMobDie").CreateDelegate<Action<Mob,Action>>();
         var handler = Blank<Sync>();
@@ -221,7 +226,7 @@ public static partial class BossCombatReplayChecks
             life = -3156;
             death.Invoke(handler, new object[]{original,target,attack,3829.0});
             Check(originalDeaths == 1 && life == (defer ? 3829 : -3156) &&
-                (bool)suppressed.Invoke(null, new object[]{target})! == (defer && localHit), name);
+                Suppressed(target) == (defer && localHit), name);
             if (!retain) clear.Invoke(null, new object[]{target});
         }
         Stub(sync, "IsSyncMob", nameof(Yes));
@@ -251,7 +256,11 @@ public static partial class BossCombatReplayChecks
         Lethal("Beholder cannot enter a private dying phase", true, target: beholder);
         Lethal("Throne keeps native KingsHand outro on the host", true, target: king);
         elite = true;
-        Lethal("unbound rune guardian waits for its published identity", true, target: archer);
+        originalDeaths = 0;
+        life = -3156;
+        death.Invoke(handler, new object[]{original,archer,attack,3829.0});
+        Check(originalDeaths == 1 && life == 1 && !Suppressed(archer),
+            "unbound rune guardian waits at one HP for its published identity, life=" + life);
         elite = false;
         Lethal("ordinary Archer keeps native hit feedback", false, target: archer);
 
@@ -267,24 +276,26 @@ public static partial class BossCombatReplayChecks
         Stub(sync, "TryGetCurrentLevelIdentityToken", nameof(Generation));
         Stub(sync, "ResolveMobFromHitLocked", nameof(BindHit));
         Stub(sync, "BuildMobStateTypeSignature", nameof(MobType));
-        Stub(typeof(NetNode), "SendMobEvents", nameof(Capture));
+        Stub(typeof(NetNode), "SendCombatRow", nameof(Capture));
+        Stub(typeof(GuestStrikes), "Terms", nameof(Terms));
         Lethal("Bridge 13 pre-death callback defers to host", true, retain: true);
         Hook_Mob.orig_onDamage feedback = (mob, hit) => {};
         Method(sync, "Hook_Mob_onDamage").Invoke(handler, new object[]{feedback, boss, attack});
-        Check(sent.Index == 39 && sent.Generation == 1880977072 && packet == "hit|0|23284" && life == 3829 &&
-            !(bool)suppressed.Invoke(null, new object[]{boss})!, "real onDamage sends one lethal intent and restores the replica");
-        object?[] fields = {packet, sent.Index, sent.X, sent.Y, 2, sent.Type, sent.Generation, null};
-        Check((bool)Method(typeof(NetNode), "TryParseMobHitEvent").Invoke(null, fields)!, "wire parser accepts the reported damage intent");
-        var decoded = (NetNode.MobHit)fields[7]!;
+        node.FlushMobHits();
+        Check(sent.Index == 39 && sent.Generation == 1880977072 && packet == "hit2|1|23284|0|0|0|-|0|0|0|0|0|0" && life == 3829 &&
+            !Suppressed(boss), "real onDamage sends one strike and restores the replica");
+        string line = $"{sent.Index},{sent.X},{sent.Y},{sent.Dir},{sent.Generation},{sent.Type}\u00A7{packet}";
+        Check(NetNode.TryParseCombatEvents(line, true, 2, out var strikes, out _), "wire parser accepts the reported strike");
+        var decoded = strikes!.Single();
         role.SetValue(node, Enum.Parse(role.FieldType, "Host"));
         stateWrites = nativeHits = 0;
         var receive = sync.GetMethod("ApplyIncomingMobHits", Any, null,
             new[]{typeof(IReadOnlyList<NetNode.MobHit>), typeof(int), typeof(int), typeof(bool)}, null)!;
         receive.Invoke(null, new object[]{new[]{decoded}, 0, 1, false});
-        // The native damage endpoint in this fixture rejects this hit. Its positive HP reply
-        // must supersede the speculative lethal report; a later native hit can still succeed.
-        Check(nativeHits == 1 && damage == 23284 && stateWrites == 0 && sent.Index == 39 && packet == "hit|3829",
-            "queued host processes the hint once and publishes its own surviving HP");
+        // The native damage endpoint in this fixture rejects this hit. The guest gets a refusal for
+        // his strike and the boss keeps its HP; a later native hit can still succeed.
+        Check(nativeHits == 1 && damage == 23284 && stateWrites == 0 && sent.Index == 39 && packet.StartsWith("hitres|2|1|none|0|0|-|"),
+            "queued host processes the strike once and refuses it, " + packet);
         Stub(sync, "TryGetHostBossPhaseSuccessor", nameof(Skip));
         Stub(sync, "RememberHostDeathTombstoneLocked", nameof(Skip));
         Stub(sync, "RemoveTrackedMobLocked", nameof(Skip));
@@ -299,7 +310,7 @@ public static partial class BossCombatReplayChecks
         life = eyeLife;
         finishHit = true;
         // Feed the recorded Eye amount into the real parser and batched host receiver.
-        fields = new object?[]{FormattableString.Invariant($"hit|0|{eyeHint:R}"),42,0d,0d,2,"Eye",sent.Generation,null};
+        object?[] fields = {FormattableString.Invariant($"hit|0|{eyeHint:R}"),42,0d,0d,2,"Eye",sent.Generation,null};
         Check((bool)Method(typeof(NetNode), "TryParseMobHitEvent").Invoke(null, fields)!, "Giant Eye packet parses");
         var eyeHit = (NetNode.MobHit)fields[7]!;
         receive.Invoke(null, new object[]{new[]{eyeHit,eyeHit},0,2,false});

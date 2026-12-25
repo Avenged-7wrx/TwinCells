@@ -138,7 +138,7 @@ public static partial class PairNativeFixture
         {
             var pendingGuest = SaveLaunchCoordinator();
             restoreHost(); host.Focus(independentProcess: true); LobbySession._role = NetRole.Host;
-            LobbySession.ReleaseHostDoorLaunch("bossrush_precommit_expired");
+            LobbySession.ReleaseHostDoorLaunch("boss rush launch sync timed out (waiting for friend to queue the same Boss Rush launch)");
             string cancelled = Body(wire.Read(true, "RUNCANCEL"));
             pendingGuest(); guest.Focus(independentProcess: true); LobbySession._role = NetRole.Client;
             LobbySession.ReceiveRunLaunchCancelPayload(cancelled);

@@ -37,13 +37,13 @@ using Type = System.Type;
 //   unbound local enemy in its frame consume (RunClientIncomingFrameConsume);
 // - a hit is AttackUtils.hit(attack, target) ending in the target's native Mob.onDamage, which the game routes through the
 //   installed hook (Hook_Mob_onDamage) and, at zero life, through Mob.onDie's hook (Hook_Mob_onDie);
-// - the client's report goes out through NetNode.SendMobEvents -> SendLineSafe; the host reads it through the same receive
+// - the client's report goes out through NetNode.FlushMobHits -> SendLineSafe; the host reads it through the same receive
 //   entry points and applies it in its frame consume (RunHostIncomingFrameConsume -> ApplyIncomingMobHits), whose native replay
-//   is AttackUtils.createFromHeroAndHit(sending avatar, hint, null, mob) -> hit -> the host mob's Mob.onDamage hook; the host's
-//   answer goes back the same way.
-// The fixture supplies only what needs the HashLink VM: proxy fields as managed tables, the native bodies of Mob.onDamage
-// (life -= the attack's damage, then onDie at zero), Mob.onDie, AttackUtils.createFromHeroItem / createFromHero /
-// createFromHeroAndHit / hit (the field writes the pinned bytecode makes), Level.entities' getDyn, the boss test, and the
+//   is AttackUtils.createFromHero(sending avatar, damage, 1) -> hit -> the host mob's Mob.onDamage hook; the host's answer goes
+//   back the same way.
+// The fixture supplies only what needs the HashLink VM: proxy fields as managed tables, the native bodies of
+// Entity.applyAttackResult (its write and callback order, pinned below), Mob.onDie, AttackUtils.createFromHeroItem /
+// createFromHero / updateHitResult / updateDamages / hit (the field writes the bytecode makes), Level.entities' getDyn, the boss test, and the
 // transport below SendLineSafe (the line is handed to the other peer's receive entry points). Both peers share the process, so
 // the mob registry's static state (MobsSynchronization and TrackedMobAliasCache) and the session statics (LobbySession.NetRef,
 // ModEntry.me, clients, clientIds) are kept per peer. Parts are not installed (the legacy code paths alone). No game or socket.
@@ -96,7 +96,8 @@ public static class PetDamageChecks
     static void Replace(MethodBase? target, string prefix)
     {
         if (target == null) throw new MissingMethodException(prefix);
-        patches.Patch(target, new HarmonyMethod(typeof(PetDamageChecks), prefix));
+        try { patches.Patch(target, new HarmonyMethod(typeof(PetDamageChecks), prefix)); }
+        catch (Exception error) { throw new InvalidOperationException(target.DeclaringType + "::" + target, error); }
     }
     static T Blank<T>() where T : class => (T)RuntimeHelpers.GetUninitializedObject(typeof(T));
     static object Blank(Type type) => RuntimeHelpers.GetUninitializedObject(type);
@@ -124,25 +125,160 @@ public static class PetDamageChecks
     static readonly List<NativeHit> nativeHits = new();
     static readonly List<(Entity Hero, double Damage, Entity Target)> replays = new();
     static readonly List<Mob> nativeDies = new();
-    static readonly Hook_Mob.orig_onDie NativeOnDie = m => nativeDies.Add(m);
-    // Mob.onDamage: the attack's damage leaves the target's life (no armour in these fixtures), then onDie at zero (through
-    // its installed hook, as the VM dispatches it). The mod's comment at Damage.cs:51 relies on the same order.
+    static readonly Hook_Mob.orig_onDie NativeOnDie = m => { nativeDies.Add(m); m.onDieDone = true; };
     static readonly Hook_Mob.orig_onDamage NativeOnDamage = (m, a) =>
     {
-        int damage = (int)Math.Round(Convert.ToDouble(a.baseDmg, System.Globalization.CultureInfo.InvariantCulture));
-        m.life = Math.Max(0, m.life - damage);
-        nativeHits.Add(new NativeHit(m, a.source, damage, m.life));
-        if (m.life <= 0) Invoke(ms.GetMethod("Hook_Mob_onDie", Any)!, null, NativeOnDie, m);
+        nativeHits.Add(new NativeHit(m, a.source, a.inflictedDmg, m.life));
+        popNumber?.Invoke(m, a);
+        insideDamage?.Invoke(m);
     };
-    // AttackUtils.hit (#6976) resolves the hit and ends in the target's Mob.onDamage, which the game routes through the hook.
-    static void Hit(AttackData attack, Mob target) => Invoke(ms.GetMethod("Hook_Mob_onDamage", Any)!, receiver, NativeOnDamage, target, attack);
+    static readonly Hook_Mob.orig_beforeTryToPreventDeath NativeBefore = (m, _, _) => insideBefore?.Invoke(m);
+    // Stand-ins for a class that survives a killing blow (tryToPreventDeath) and for affect 125, a damage shield.
+    static Action<Mob>? preventDeath = null;
+    static int shield = 0;
+    // What the game does inside Mob.beforeTryToPreventDeath (class overrides), inside Mob.onDamage and after the target
+    // has taken the hit (AttackData.onHit, extra damage).
+    static Action<Mob>? insideBefore = null, insideDamage = null, afterApply = null;
+    // Entity.popDamage (#818), called by Entity.onDamage.
+    static Action<Mob, AttackData>? popNumber = null;
+    static readonly MethodInfo? HitHook = Mod.GetType("DeadCellsMultiplayerMod.Ghost.KingWeaponHooks", true)!.GetMethod("Hook__AttackUtils_hit", Any);
+    // Popup or cinematic of the running seat (AttackTargetImpl.shouldMissEarly, #6802).
+    static Func<bool>? cinematic = null;
+    // The hooks of the target object, once a fixture routes them.
+    static Func<AttackData, Mob, Func<bool>, bool>? facingHook = null;
+    static Action<AttackData, Mob, double>? reduceHook = null;
+    static Action<AttackData, Mob, Action>? applyHook = null;
+    // DamageType of an attack, once a fixture has the native objects. What a hit sets off after it, and what breaks the ice does.
+    static Func<AttackData, int>? kindOf = null;
+    static Action<AttackData, Mob>? networkHook = null;
+    static Action<Mob>? shatter = null;
+    static Action<Mob>? iceBroken = null;
+    // AttackUtils.hit (#6976), through the mod's hook if the build has one, as the VM dispatches it.
+    static void Hit(AttackData attack, Mob target)
+    {
+        dc.tool.atk.Hook__AttackUtils.orig_hit native = (a, e) =>
+        {
+            var m = (Mob)e;
+            a.lastHitTarget = m;
+            if (cinematic?.Invoke() == true) { results.Add("missEarly"); return; }
+            // MobAttackTarget.updateAffixes (#21275): electricity on a wet enemy (affect 137) is a critical.
+            if (kindOf?.Invoke(a) == 6 && AffectsOf(m).Contains(137)) TagsOf(a).Add(2);
+            Damages(a, m, HitResultOf(a, m));
+            // MobAttackTarget.preHitResultUpdate (#21278) breaks the ice first. The Shatter aspect strikes from there.
+            if (!TagsOf(a).Contains(13) && AffectsOf(m).Remove(23)) { iceBroken?.Invoke(m); shatter?.Invoke(m); }
+            // AttackTargetImpl.applyHit (#6812) calls the applyAttackResult of the enemy's class, and AttackData.onHit runs after it.
+            if (applyHook == null) ApplyAttackResult(a, m); else applyHook(a, m, () => ApplyAttackResult(a, m));
+            // postHitResultUpdate (#21279)
+            if (a.finalDmg > 0) networkHook?.Invoke(a, m);
+            afterApply?.Invoke(m);
+        };
+        if (HitHook == null) native(attack, target); else Invoke(HitHook, null, native, attack, target);
+    }
+
+    // Tags, affixes and the attack's own damage factors, as the native fields hold them.
+    static HashSet<int> TagsOf(AttackData a) => Fields<HashSet<int>>.Get(a, "tagSet") ?? NewSet(a, "tagSet");
+    static HashSet<int> AffectsOf(object owner) => Fields<HashSet<int>>.Get(owner, "affectSet") ?? NewSet(owner, "affectSet");
+    static HashSet<int> NewSet(object owner, string name) { var set = new HashSet<int>(); Fields<HashSet<int>>.Set(owner, set, name); return set; }
+    public static bool HasTag(AttackData __instance, int __0, ref bool __result) { __result = TagsOf(__instance).Contains(__0); return false; }
+    public static bool AddTag(AttackData __instance, int __0) { TagsOf(__instance).Add(__0); return false; }
+    // Only the affix IgnoreGlobalShield is asked for.
+    public static bool HasAffix(AttackData __instance, ref bool __result) { __result = __instance.affixes != null; return false; }
+    // #1819: the carrier's place before the source's.
+    public static bool GetFromX(AttackData __instance, ref double? __result)
+    {
+        var from = __instance.carrier ?? __instance.source;
+        __result = from == null ? null : (from.cx + from.xr) * 24;
+        return false;
+    }
+
+    // Protections of a target, by affect id as in AttackTargetImpl.updateHitResult (#6805): 96 blocks every facing strike, 100 one
+    // without carrier, tag 14 and tag 29. 99 halves a facing strike with a carrier, 98 a facing one, 101 every one. 28 is the
+    // global shield.
+    static readonly List<string> results = new();
+    static string HitResultOf(AttackData a, Mob m)
+    {
+        var tags = TagsOf(a);
+        var affects = AffectsOf(m);
+        string result = Fields<string>.Get(a, "roll") ?? "normal";
+        bool Facing()
+        {
+            // #6817: a bullet is judged by its flight and at most 0.4 * PI from the horizontal, everything else by its place.
+            // Compared with the target's direction. A strike without carrier and source never faces it.
+            bool Native()
+            {
+                var from = a.carrier ?? a.source;
+                if (from is Bullet { } shot)
+                {
+                    double off = Math.Atan2(Fields<double>.Get(shot, "dy") + Fields<double>.Get(shot, "bdy"),
+                        Fields<double>.Get(shot, "dx") + Fields<double>.Get(shot, "bdx")) - (m.dir == 1 ? Math.PI : 0);
+                    return Math.Abs(off < -Math.PI ? off + 2 * Math.PI : off) <= .4 * Math.PI;
+                }
+                return from != null && (from.cx + from.xr < m.cx + m.xr ? -1 : 1) == m.dir;
+            }
+            return facingHook != null ? facingHook(a, m, Native) : Native();
+        }
+        if (!tags.Contains(7))
+        {
+            if (affects.Contains(96) && Facing()) result = "block";
+            else if (affects.Contains(100) && a.carrier == null && !tags.Contains(14) && !tags.Contains(29) && Facing()) result = "block";
+            else if (affects.Contains(99) && a.carrier != null && Facing() || affects.Contains(98) && Facing() || affects.Contains(101)) result = "partial";
+        }
+        if (affects.Contains(28) && !tags.Contains(8) && a.affixes == null) result = "block";
+        if (tags.Contains(2) && result == "normal") result = "critical";
+        if (tags.Contains(3) && result is "miss" or "block") result = "normal";
+        results.Add(result);
+        return result;
+    }
+    // AttackUtils.updateDamages (#36019). The target's share (#6808) holds the partial block and what a test adds.
+    static void Damages(AttackData a, Mob m, string result)
+    {
+        // The bonuses come before the target's share. Oil (affect 94) adds 12% to fire (#6806).
+        double bonus = (a.dmgBonusMul > 0 ? a.dmgBonusMul : 1) + (kindOf?.Invoke(a) == 5 && AffectsOf(m).Contains(94) ? .12 : 0);
+        double share = (result == "partial" ? .5 : 1) * (Fields<object>.Get(m, "share") is double own ? own : 1);
+        reduceHook?.Invoke(a, m, share);
+        double raw = Convert.ToDouble(a.baseDmg, System.Globalization.CultureInfo.InvariantCulture) * a.dmgMultiplier * share *
+            bonus * (result == "critical" ? a.critMul : 1);
+        if (raw > 0 && raw < 1) raw = 1;
+        a.rawFinalDmg = raw;
+        double cap = Fields<object>.Get(m, "cap") is double limit ? limit : -1;
+        a.finalDmg = result is "miss" or "block" ? 0 : FinalDmg(a, raw, cap) - (Fields<object>.Get(m, "negation") is int less ? less : 0);
+    }
+    // AttackUtils.computeFinalDmg (#36023): Const.scaleHeroValueToTier, plus dmgScaledAdd, cut to an integer. Tier 1 is no scale.
+    static int FinalDmg(AttackData a, double raw, double cap)
+    {
+        double value = raw * (a.sourceTier > 1 ? Math.Pow(1.15, a.sourceTier - 1) : 1) + a.dmgScaledAdd;
+        return (int)(cap >= 0 ? Math.Min(value, cap) : value);
+    }
+    // Entity.applyAttackResult (#852): life is written first and can go below zero, then inflictedDmg, beforeTryToPreventDeath,
+    // tryToPreventDeath at zero, onDamage, and onDie if the target is still at zero.
+    static void ApplyAttackResult(AttackData a, Mob m)
+    {
+        int life = m.life, damage = a.finalDmg;
+        if (life <= 0 || damage <= 0) return;
+        // A boss takes less of a strong strike than the number says (dmgSoftCapMin, dmgSoftCapMax, #854).
+        if (Fields<object>.Get(m, "softcap") is double kept) damage = (int)(damage * kept);
+        int absorbed = Math.Min(shield, damage);
+        shield -= absorbed;
+        if (damage > absorbed) m.life = life - (damage - absorbed);
+        a.inflictedDmg = absorbed + Math.Min(life, damage - absorbed);
+        Invoke(ms.GetMethod("Hook_Mob_beforeTryToPreventDeath", Any)!, receiver, NativeBefore, m, a, (double)life);
+        if (m.life <= 0) preventDeath?.Invoke(m);
+        if (!skipsOnDamage) Invoke(ms.GetMethod("Hook_Mob_onDamage", Any)!, receiver, NativeOnDamage, m, a);
+        if (m.life <= 0 && !m.onDieDone)
+        {
+            if (m is dc.en.mob.S_ZombieFly or dc.en.mob.FlyZombie) m.onDie(); // #852 dispatches the subclass before #1061
+            else Invoke(ms.GetMethod("Hook_Mob_onDie", Any)!, null, NativeOnDie, m);
+        }
+    }
+    // A class whose onDamage returns before the base method, as a hidden Tick does (#8859).
+    static bool skipsOnDamage = false;
     // AttackUtils.createFromHero (#18523) -> AttackData._create (#4905) -> AttackData.init(source, dmg) (#1802): source is the
     // first argument; carrier, sourceWeapon and sourceItem are null; baseDmg is the damage.
     static AttackData CreateFromHero(Entity source, double damage)
     {
         var a = Blank<AttackData>();
         a.source = source; a.carrier = null!; a.sourceWeapon = null!; a.sourceItem = null!;
-        a.baseDmg = damage; a.rawFinalDmg = 1;
+        a.baseDmg = a.rawFinalDmg = damage; a.dmgMultiplier = 1; a.critMul = 2; a.finalDmg = (int)Math.Round(damage);
         return a;
     }
     // AttackUtils.createFromHeroItem (#18437): createFromHero(actor, dmg), then sourceItem = item.
@@ -152,8 +288,33 @@ public static class PetDamageChecks
         a.sourceItem = item;
         return a;
     }
-    // AttackUtils.createFromHeroAndHit (#18439): createFromHero(e, dmg, tier), then hit(attack, target).
     public static bool AttackUtilsClass(ref dc.tool.atk._AttackUtils __result) { __result = Blank<dc.tool.atk._AttackUtils>(); return false; }
+    // The tier of the infection that a replay must not add.
+    static double infection = 1;
+    public static bool CreateFromHeroStatic(ref HlFunc<AttackData, Entity, object, int?> __result)
+    {
+        __result = (hero, dmg, tier) =>
+        {
+            var a = CreateFromHero(hero, Convert.ToDouble(dmg, System.Globalization.CultureInfo.InvariantCulture));
+            a.dmgMultiplier = infection;
+            a.sourceTier = tier ?? 1;
+            return a;
+        };
+        return false;
+    }
+    public static bool HitStatic(ref HlAction<AttackData, Entity> __result)
+    {
+        __result = (a, target) =>
+        {
+            replays.Add((a.source, Convert.ToDouble(a.baseDmg, System.Globalization.CultureInfo.InvariantCulture), target));
+            replayed = a;
+            Hit(a, (Mob)target);
+        };
+        return false;
+    }
+    static AttackData? replayed;
+    public static bool ComputeFinalDmg(ref HlFunc<int, AttackData, double, double> __result) { __result = (a, raw, cap) => FinalDmg(a, raw, cap); return false; }
+    // AttackUtils.createFromHeroAndHit (#18439): createFromHero(e, dmg, tier), then hit(attack, target).
     public static bool CreateFromHeroAndHit(ref HlFunc<AttackData, Entity, object, int?, Entity> __result)
     {
         __result = (hero, dmg, tier, target) =>
@@ -166,9 +327,25 @@ public static class PetDamageChecks
         };
         return false;
     }
+
+    // ---- the wire records ----
+    // The guest's strikes wait for the frame's flush. Reads any line of either build: "D" for a strike of D damage, "D>L" for
+    // what the host answered or announced, "none" and "gone" for a refusal. A number of a sender other than 1 stands in front.
+    static void FlushStrikes(Peer peer) { Use(peer); Invoke(typeof(NetNode).GetMethod("FlushMobHits", Inst)!, peer.Net); }
+    static IEnumerable<string> Records(IEnumerable<string> lines) => lines.Select(l => l.Trim()).Where(l => l.StartsWith("MOBEVENT|", StringComparison.Ordinal))
+        .SelectMany(l => l.Substring("MOBEVENT|".Length).Split(';')).Select(e => e.Substring(e.IndexOf('\u00A7') + 1)).Where(e => e.StartsWith("hit", StringComparison.Ordinal));
+    static string Plain(string record)
+    {
+        var f = record.Split('|');
+        if (f[0] == "hit2") return f[2];
+        if (f[0] != "hitres") return record;
+        return (f[1] == "1" ? "" : f[1] + ":") + (f[3] == "hit" ? f[4] + ">" + f[6] : f[3]);
+    }
+    static string[] Plain(IEnumerable<string> lines) => Records(lines).Select(Plain).ToArray();
     public static bool Pointer(object __instance, ref nint __result) { __result = RuntimeHelpers.GetHashCode(__instance); return false; }
     public static bool ReadRoom(ref dc.level.Room __result) { __result = Blank<dc.level.Room>(); __result.id = 1; return false; }
-    public static bool Kind(Mob __0, ref string __result) { __result = __0.GetType().Name; return false; }
+    public static bool EntityHasAffect(Entity __instance, int __0, ref bool __result) { __result = AffectsOf(__instance).Contains(__0); return false; }
+    public static bool Kind(Mob __0, ref string __result) { __result = __0.type?.ToString() ?? __0.GetType().Name; return false; }
     public static bool Skip() => false;
     public static bool NotBoss(ref bool __result) { __result = false; return false; }
     public static bool Item(object __instance, int __0, ref object __result) { __result = Fields<List<object>>.Get(__instance, "items")?[__0]!; return false; }
@@ -252,13 +429,15 @@ public static class PetDamageChecks
         if (!ReferenceEquals(current, peer))
         {
             if (current != null) current.Statics = CaptureAll();
+            // The setter retires the alias world of the seat that is leaving. Bring back the one of this seat afterwards.
+            session.GetProperty("NetRef", Any)!.SetValue(null, peer.Net);
             RestoreAll(peer.Statics ?? initialState);
             current = peer;
         }
         ModEntry.me = peer.Hero;
         FieldOf(typeof(ModCore.Modules.Game), "<HeroInstance>k__BackingField").SetValue(gameModule, peer.Hero); // the running game's hero
         FieldOf(entryType, "_net").SetValue(null, peer.Net);
-        session.GetProperty("NetRef", Any)!.SetValue(null, peer.Net);
+        if (!ReferenceEquals(session.GetProperty("NetRef", Any)!.GetValue(null), peer.Net)) session.GetProperty("NetRef", Any)!.SetValue(null, peer.Net);
         Array.Clear(ModEntry.clients); Array.Clear(ModEntry.clientIds);
         ModEntry.clients[0] = peer.Partner;                   // TryGetClientIndex: the other peer's id maps to slot 0 on both sides
         ModEntry.clientIds[0] = peer.Host ? 2 : 1;
@@ -300,7 +479,7 @@ public static class PetDamageChecks
         mob._level = peer.Level; mob._team = team;
         mob.life = mob.maxLife = 100;
         mob.cx = cx; mob.cy = cy; mob.xr = .5; mob.yr = 1;
-        mob.visible = mob.isOnScreen = true; mob.hasGravity = true;
+        mob.visible = mob.isOnScreen = mob.initDone = true; mob.hasGravity = true;
         return mob;
     }
     // A hero item actor as its constructor leaves it (PetMob #8219 and Decoy #27842 store the owner in Entity.parent).
@@ -361,7 +540,7 @@ public static class PetDamageChecks
     }
     static int NetIdOf(Mob mob) => ((IDictionary)FieldOf(ms, "MobToId").GetValue(null)!).Contains(mob)
         ? (int)((IDictionary)FieldOf(ms, "MobToId").GetValue(null)!)[mob]! : -1;
-    static string[] HitEvents(IEnumerable<string> lines) => lines.Where(l => l.StartsWith("MOBEVENT|", StringComparison.Ordinal) && l.Contains("hit|", StringComparison.Ordinal)).ToArray();
+    static string[] HitEvents(IEnumerable<string> lines) => lines.Where(l => l.StartsWith("MOBEVENT|", StringComparison.Ordinal) && l.Contains("\u00A7hit", StringComparison.Ordinal)).ToArray();
     static string Show(IEnumerable<string> lines) => "[" + string.Join(" ; ", lines.Select(l => l.Trim()).Select(l => l.Length > 120 ? l.Substring(0, 120) + "..." : l)) + "]";
 
     // One shared level: the host's enemy and, on the guest, its unbound local copy of the same level entity, bound by MOBREG.
@@ -400,9 +579,10 @@ public static class PetDamageChecks
         Use(w.Client);
         int sentBefore = w.Client.Sent.Count;
         Hit(CreateFromHeroItem(actor, item, 20), w.Replica);
+        FlushStrikes(w.Client);
         var reports = HitEvents(w.Client.Sent.Skip(sentBefore));
         string expected = $"MOBEVENT|{w.NetId},";
-        Check(reports.Length == 1 && reports[0].StartsWith(expected, StringComparison.Ordinal) && reports[0].Contains("hit|80|20", StringComparison.Ordinal),
+        Check(reports.Length == 1 && reports[0].StartsWith(expected, StringComparison.Ordinal) && Plain(reports).SequenceEqual(new[] { "20" }),
             $"client {type.Name}: a non-lethal hit on the host's enemy is reported once",
             $"replica NetId={w.NetId} life={w.Replica.life} reports={reports.Length} {Show(reports)}");
 
@@ -412,7 +592,7 @@ public static class PetDamageChecks
         var answers = HitEvents(w.Host.Sent.Skip(hostSentBefore));
         var hostHits = nativeHits.Where(h => ReferenceEquals(h.Target, w.HostEnemy)).ToArray();
         Check(w.HostEnemy.life == 80 && replays.Count == 1 && replays[0].Damage == 20 && ReferenceEquals(replays[0].Hero, w.Host.Partner) &&
-              hostHits.Length == 1 && answers.Length == 1 && answers[0].Contains("hit|80", StringComparison.Ordinal),
+              hostHits.Length == 1 && Plain(answers).SequenceEqual(new[] { "2:20>80" }),
             $"host, {type.Name} hit: the guest's damage is applied exactly once",
             $"host life={w.HostEnemy.life} native replays={replays.Count}{(replays.Count > 0 ? $" (damage {replays[0].Damage}, by sending avatar {ReferenceEquals(replays[0].Hero, w.Host.Partner)})" : "")} " +
             $"onDamage on host enemy={hostHits.Length} answers={answers.Length} {Show(answers)}");
@@ -426,6 +606,7 @@ public static class PetDamageChecks
         var w = NewWorld(client => new object[] { pet = NewActor(typeof(dc.en.mob.S_ProtectorMushroom), client, client.Hero) });
         Use(w.Client);
         Hit(CreateFromHeroItem(pet, item, 20), w.Replica);
+        FlushStrikes(w.Client);
         Deliver(w.Client, w.Host); Frame(w.Host);
         int clientSent = w.Client.Sent.Count;
         var answer = Deliver(w.Host, w.Client); Frame(w.Client);
@@ -435,9 +616,10 @@ public static class PetDamageChecks
 
         Use(w.Client);
         Hit(CreateFromHeroItem(pet, item, 20), w.Replica);
+        FlushStrikes(w.Client);
         var second = HitEvents(w.Client.Sent.Skip(clientSent));
         Deliver(w.Client, w.Host); Frame(w.Host);
-        Check(second.Length == 1 && second[0].Contains("hit|60|20", StringComparison.Ordinal) && w.HostEnemy.life == 60 && replays.Count == 2,
+        Check(Plain(second).SequenceEqual(new[] { "20" }) && w.HostEnemy.life == 60 && replays.Count == 2,
             "round trip: a second pet hit is reported and applied once more",
             $"reports={Show(second)} host life={w.HostEnemy.life} native replays={replays.Count}");
 
@@ -445,10 +627,11 @@ public static class PetDamageChecks
         clientSent = w.Client.Sent.Count;
         Use(w.Client);
         Hit(CreateFromHeroItem(pet, item, 70), w.Replica);
+        FlushStrikes(w.Client);
         var lethal = HitEvents(w.Client.Sent.Skip(clientSent));
-        bool suppressed = nativeDies.Count(m => ReferenceEquals(m, w.Replica)) == 0;   // the guest never runs the death itself
+        bool suppressed = nativeDies.Count(m => ReferenceEquals(m, w.Replica)) == 0 && w.Replica.life > 0;   // the guest never runs the death itself
         Deliver(w.Client, w.Host); Frame(w.Host);
-        Check(lethal.Length == 1 && lethal[0].Contains("hit|0|70", StringComparison.Ordinal) && suppressed && w.HostEnemy.life == 0 && replays.Count == 3 &&
+        Check(Plain(lethal).SequenceEqual(new[] { "70" }) && suppressed && w.HostEnemy.life <= 0 && replays.Count == 3 &&
               nativeDies.Count(m => ReferenceEquals(m, w.HostEnemy)) == 1 && w.Host.Sent.Count(l => l.StartsWith("MOBDIE|", StringComparison.Ordinal)) == 1,
             "round trip: a lethal pet hit is reported once and the host kills its enemy once",
             $"reports={Show(lethal)} guest onDie suppressed={suppressed} host life={w.HostEnemy.life} native replays={replays.Count} " +
@@ -467,8 +650,9 @@ public static class PetDamageChecks
         Use(w.Client);
         int sent = w.Client.Sent.Count;
         Hit(CreateFromHeroItem(remotePet, item, 20), w.Replica);
+        FlushStrikes(w.Client);
         var reports = HitEvents(w.Client.Sent.Skip(sent));
-        Check(reports.Length == 0, "client: an actor owned by the host's avatar is not reported",
+        Check(reports.Length == 0 && w.Replica.life == 100, "client: an actor owned by the host's avatar neither damages the replica nor is reported",
             $"replica life={w.Replica.life} reports={Show(reports)}");
 
         Mob hostCat = null!;
@@ -479,8 +663,9 @@ public static class PetDamageChecks
         bool bound = NetIdOf(hostileCat) > 0;
         sent = w2.Client.Sent.Count;
         Hit(CreateFromHeroItem(hostileCat, item, 20), w2.Replica);
+        FlushStrikes(w2.Client);
         reports = HitEvents(w2.Client.Sent.Skip(sent));
-        Check(bound && reports.Length == 0, "client: a host-owned replica is not reported",
+        Check(bound && reports.Length == 0 && w2.Replica.life == 100, "client: a host-owned replica neither damages another nor is reported",
             $"S_Cat on the mob team NetId={NetIdOf(hostileCat)} replica life={w2.Replica.life} reports={Show(reports)}");
     }
 
@@ -496,7 +681,7 @@ public static class PetDamageChecks
         var answers = HitEvents(w.Host.Sent.Skip(hostSent));
         int clientSent = w.Client.Sent.Count;
         Deliver(w.Host, w.Client); Frame(w.Client);
-        Check(w.HostEnemy.life == 80 && replays.Count == 0 && answers.Length == 1 && answers[0].Contains("hit|80", StringComparison.Ordinal) &&
+        Check(w.HostEnemy.life == 80 && replays.Count == 0 && Plain(answers).SequenceEqual(new[] { "20>80" }) &&
               NetIdOf(pet) < 0 && w.Replica.life == 80 && w.Client.Sent.Count == clientSent,
             "host pet: damage applied natively once, answered once, not echoed by the guest",
             $"host life={w.HostEnemy.life} replays={replays.Count} answers={Show(answers)} pet NetId={NetIdOf(pet)} replica life={w.Replica.life} " +
@@ -510,16 +695,17 @@ public static class PetDamageChecks
         Use(w.Client);
         int sent = w.Client.Sent.Count;
         Hit(CreateFromHero(w.Client.Hero, 20), w.Replica);
+        FlushStrikes(w.Client);
         var reports = HitEvents(w.Client.Sent.Skip(sent));
         Deliver(w.Client, w.Host); Frame(w.Host);
-        Check(reports.Length == 1 && reports[0].Contains("hit|80|20", StringComparison.Ordinal) && w.HostEnemy.life == 80 && replays.Count == 1,
+        Check(Plain(reports).SequenceEqual(new[] { "20" }) && w.HostEnemy.life == 80 && replays.Count == 1,
             "client hero: its own hit is reported and applied once (unchanged)",
             $"reports={Show(reports)} host life={w.HostEnemy.life} replays={replays.Count}");
     }
 
     static void Install()
     {
-        FieldsOn(typeof(Entity), "cx cy xr yr dir life maxLife destroyed onDieDone visible isOnScreen isOutOfGame lastOutOfGame onScreenRecent _level _team spr parent __uid hasGravity");
+        FieldsOn(typeof(Entity), "cx cy xr yr dir life maxLife destroyed onDieDone visible isOnScreen isOutOfGame lastOutOfGame onScreenRecent _level _team spr parent __uid hasGravity initDone");
         FieldsOn(typeof(Mob), "elite loots hidden queuedSkill queuedOldSkill aTarget nemesisTarget type");
         FieldsOn(typeof(Level), "__uid teamMob teamHero entities map");
         FieldsOn(typeof(dc.level.Room), "id");
@@ -529,13 +715,23 @@ public static class PetDamageChecks
         FieldsOn(typeof(dc.libs.Process), "ftime");
         FieldsOn(typeof(LevelMap), "id seed");
         FieldsOn(typeof(dc.hl.types.ArrayBase), "length");
-        FieldsOn(typeof(AttackData), "source carrier sourceWeapon sourceItem baseDmg rawFinalDmg");
+        FieldsOn(typeof(AttackData), "source carrier sourceWeapon sourceItem baseDmg rawFinalDmg inflictedDmg hitResult finalDmg " +
+            "dmgMultiplier critMul dmgBonusMul dmgScaledAdd dmgType breachBonus sourceTier affixes lastHitTarget");
+        Replace(typeof(AttackData).GetMethod("hasTag", Any), nameof(HasTag));
+        Replace(typeof(AttackData).GetMethod("addTag", Any), nameof(AddTag));
+        Replace(typeof(AttackData).GetMethod("hasAffix", Any), nameof(HasAffix));
+        Replace(typeof(AttackData).GetMethod("getFromX", Any), nameof(GetFromX));
+        Replace(typeof(Entity).GetMethod("hasAffect", Any), nameof(EntityHasAffect));
+        Replace(typeof(dc.HitResult.Miss).GetConstructor(Type.EmptyTypes), nameof(Skip));
         Replace(typeof(dc.hl.types.ArrayObj).GetMethod("getDyn", new[] { typeof(int) }), nameof(Item));
         Replace(typeof(Mob).GetMethod("getChargingOldSkill", Any), nameof(Skip));
         Replace(typeof(Mob).GetMethod("getChargingNewSkill", Any), nameof(Skip));
         Replace(Mod.GetType("DeadCellsMultiplayerMod.Mobs.Bosses.BossSyncHelpers", true)!.GetMethod("IsBossMob", Any), nameof(NotBoss));
         Replace(typeof(dc.tool.atk.AttackUtils).GetProperty("Class", Static)!.GetMethod, nameof(AttackUtilsClass));
         Replace(typeof(dc.tool.atk._AttackUtils).GetProperty("createFromHeroAndHit", Inst)!.GetMethod, nameof(CreateFromHeroAndHit));
+        Replace(typeof(dc.tool.atk._AttackUtils).GetProperty("createFromHero", Inst)!.GetMethod, nameof(CreateFromHeroStatic));
+        Replace(typeof(dc.tool.atk._AttackUtils).GetProperty("hit", Inst)!.GetMethod, nameof(HitStatic));
+        Replace(typeof(dc.tool.atk._AttackUtils).GetProperty("computeFinalDmg", Inst)!.GetMethod, nameof(ComputeFinalDmg));
         Replace(typeof(NetNode).GetMethod("SendLineSafe", Inst, null, new[] { typeof(string) }, null), nameof(Record));
         // ModCore's Game module, as DCCM installs it at start-up (Module<Game>.Instance; its HeroInstance follows the game).
         gameModule = Blank<ModCore.Modules.Game>();
@@ -608,6 +804,18 @@ public static class PetDamageChecks
         Check(ah.Length == 3 && ah[0].Kind == HlOpcodeKind.Call3 && ah[0].P[1] == fromHero && ah[0].P[2] == 0 &&
               ah[1].Kind == HlOpcodeKind.Call2 && ah[1].P[1] == hit && ah[1].P[2] == ah[0].P[0] && ah[1].P[3] == 3,
             "bytecode", "createFromHeroAndHit #" + andHit + " is createFromHero(e, dmg, tier) then hit(attack, target)");
+
+        // The order ApplyAttackResult above copies.
+        int result = Proto("Entity", "applyAttackResult");
+        var ro = Ops(result);
+        int life = FieldIndex("Entity", "life"), inflicted = FieldIndex("tool.atk.AttackData", "inflictedDmg");
+        int Slot(string name) => types["Entity"].Obj.Protos.Single(p => p.Name == name).PIndex;
+        int Last(Func<(HlOpcodeKind Kind, int[] P), bool> match) => Array.FindLastIndex(ro, o => match(o));
+        int lifeAt = Last(o => o.Kind == HlOpcodeKind.SetField && o.P[1] == life), inflictedAt = Last(o => o.Kind == HlOpcodeKind.SetField && o.P[1] == inflicted);
+        int Called(string name) => Last(o => o.Kind == HlOpcodeKind.CallThis && o.P[1] == Slot(name));
+        int[] order = { lifeAt, inflictedAt, Called("beforeTryToPreventDeath"), Called("tryToPreventDeath"), Called("onDamage"), Called("onDie") };
+        Check(lifeAt > 0 && order.SequenceEqual(order.OrderBy(i => i)) && order.Distinct().Count() == order.Length,
+            "bytecode", "Entity.applyAttackResult #" + result + " writes life, inflictedDmg, then calls beforeTryToPreventDeath, tryToPreventDeath, onDamage, onDie (ops " + string.Join(",", order) + ")");
 
         // Every createFromHeroItem call of each hero item actor passes the actor itself as the source.
         foreach (var actor in new[] { "en.mob.S_ProtectorMushroom", "en.mob.S_Cat", "en.mob.S_LilStaphy", "en.mob.Decoy" })

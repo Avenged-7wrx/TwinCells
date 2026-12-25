@@ -406,7 +406,9 @@ namespace TwinCells.Platform
             return result;
         }
 
-        static partial void TrackPadEvent(Delegate? handler);
+        static partial void GuardPadEvent();
+
+        private const string CineGuard = "event:dc.libs.heaps.slib.Hook_AnimManager::_update";
 
         private static HookHubRollback Undo(ModuleId module, List<Record> records)
         {
@@ -690,16 +692,15 @@ namespace TwinCells.Platform
 
         private static void InstallEvent(ModuleId module, EventInfo ev, Delegate handler, MethodBase? probe)
         {
-            bool track;
+            bool guard;
             lock (s_gate)
             {
                 JournalFor(module, "AddEvent", out bool late);
-                track = late && module == ModuleId.Pad;
+                guard = late && module == ModuleId.Pad;
             }
-            if (track)
-                TrackPadEvent(handler);
-            try { ev.AddEventHandler(null, handler); }
-            finally { if (track) TrackPadEvent(null); }
+            if (guard)
+                GuardPadEvent();
+            ev.AddEventHandler(null, handler);
             Record rec;
             lock (s_gate)
             {
@@ -784,6 +785,13 @@ namespace TwinCells.Platform
                     bool takeover = r.Module != module;
                     r.State = takeover ? RecordState.TakenOver : RecordState.UndoneByPart;
                     changed.Add((r, takeover));
+                    // This late guard comes and goes with each cinematic. Keep only live leases
+                    // in the rollback journal, just as UndoLate does for retired Pad events.
+                    if (!takeover && r.Late && module == ModuleId.SyncFixes && r.TargetKey == CineGuard)
+                    {
+                        s_journals[module].Records.Remove(r);
+                        s_all.RemoveAt(i);
+                    }
                     break;   // RemoveEventHandler removes one subscription (the last one added)
                 }
             }

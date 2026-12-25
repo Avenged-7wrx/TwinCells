@@ -86,6 +86,49 @@ public static class DifficultyRuntimeTests
         }
     }
 
+    // NET13 STORYA C30. One Servant carries one health pool from the tower chase into her fight, and the chase life cap
+    // is a share of the maximum (f@7035). Outside Boss Rush nothing sets her health again when the fight starts.
+    public static void TestServantKeepsBossHealth(TestContext test)
+    {
+        foreach (var (difficulty, expected) in new[] { (CoopDifficulty.Normal, 200), (CoopDifficulty.Hard, 300) })
+        {
+            Host(difficulty);
+            var chase = Enemy<AmazonBase>();
+            Spawn(chase, 100);
+            Hp(chase, expected, expected);
+            chase.life = chase.oldLife = expected / 2;
+            chase.Arena = true;
+            CoopDifficultyHooks.ScaleHealth(chase);
+            Hp(chase, expected, expected / 2);
+            var arena = Enemy<AmazonBase>();
+            arena.Arena = true;
+            Spawn(arena, 100);
+            Hp(arena, expected, expected);
+            // An ordinary enemy with the same native type ID keeps the ordinary factor.
+            var zombie = Enemy<Mob>();
+            Spawn(zombie, 100);
+            Hp(zombie, 150, 150);
+        }
+        test.Note("the first answer outside the arena was kept for the whole run");
+    }
+
+    // The Giant's own health never drops. His fight ends with the Eye's (Eye.tryToPreventDeath
+    // f@7880), which is also what the boss bar shows. A hand never dies: at zero it falls and gets up again (f@7764, f@7866).
+    public static void TestGiantEyeHasBossHealth(TestContext test)
+    {
+        foreach (var (difficulty, expected) in new[] { (CoopDifficulty.Normal, 200), (CoopDifficulty.Hard, 300) })
+        {
+            Host(difficulty);
+            var eye = Enemy<dc.en.mob.boss.giant.Eye>();
+            Spawn(eye, 100);
+            Hp(eye, expected, expected);
+            var hand = Enemy<dc.en.mob.boss.giant.Hand>();
+            Spawn(hand, 100);
+            Hp(hand, 150, 150);
+        }
+        test.Note("the Eye had the ordinary factor, 150 on both");
+    }
+
     public static void TestScreamerEliteCharge(TestContext test)
     {
         Host(CoopDifficulty.Normal);
@@ -449,6 +492,27 @@ public static class DifficultyRuntimeTests
         test.Note("The native run observed Normal 2x/1x and Hard 3x/1x");
     }
 
+    // The guest plays a room alone and his fight builds an enemy (CoopSyncFixes.Rooms.cs). The host's PC never scales that one.
+    public static void TestGuestBirthTakesTheHostsFactor(TestContext test)
+    {
+        foreach (var (level, mobSync, max, life) in new[] { (CoopDifficulty.Easy, true, 100, 80), (CoopDifficulty.Normal, true, 150, 120),
+            (CoopDifficulty.Hard, true, 150, 120), (CoopDifficulty.Normal, false, 100, 80) })
+        {
+            Host(level);
+            CoopDifficultyHooks.EndRun("guest");
+            var client = new NetNode { RemoteDifficultyMobSync = mobSync };
+            LobbySession.NetRef = client;
+            CoopDifficultyHooks.BeginClientRun(client, Descriptor(level));
+            var born = Enemy<Mob>();
+            (born.maxLife, born.life) = (100, 80);
+            CoopDifficultyHooks.ScaleGuestBirth(born);
+            Hp(born, max, life);
+            CoopDifficultyHooks.ScaleGuestBirth(born);
+            Hp(born, max, life);
+        }
+        test.Note("once, by the level and the mob sync of the host");
+    }
+
     public static void TestClientProfileComesFromAdmittedDescriptor(TestContext test)
     {
         Host(CoopDifficulty.Easy);
@@ -621,13 +685,15 @@ public static class DifficultyRuntimeTests
 
         CoopDifficultyHooks.EndRun("title");
         Equal(0, manager.Handlers, "unsubscribed after Hard");
-        Equal(manager.VanillaPointer, manager.Redirect, "DCCM redirects to native before managed dispatch");
+        // The native redirect of a used entry corrupts DCCM's return stack, and the next GC ends the game (NativeHookRoutes).
+        Equal((nint)0, manager.Redirect, "a used entry is never redirected");
         Equal(1.0, manager.Route<Func<object, object, object, double>>()(Source, Data, Local), "solo baseline");
         foreach (var difficulty in new[] { CoopDifficulty.Easy, CoopDifficulty.Normal })
         {
             Host(difficulty);
             Equal(0, manager.Handlers, "neutral profile leaves damage unsubscribed");
-            Equal(manager.VanillaPointer, manager.Redirect, "neutral profile stays on native redirect");
+            Equal((nint)0, manager.Redirect, "nor in a neutral profile afterwards");
+            Equal(1.0, manager.Route<Func<object, object, object, double>>()(Source, Data, Local), "it calls the original");
         }
 
         Host(CoopDifficulty.Hard);

@@ -16,7 +16,7 @@ public struct UiRect
     public override string ToString()=>$"({X:0.#},{Y:0.#} {W:0.#}x{H:0.#})";
 }
 
-public enum UiButtonKind{Continue,Start,Custom,Ready,Save,Invite,Back,Disconnect,Unknown,Difficulty}
+public enum UiButtonKind{Continue,Start,Custom,Ready,Save,Invite,Back,Disconnect,Unknown,Difficulty,Mode}
 public enum UiPose{Idle,Raising,Held,Lowering}
 
 // Ready animation of one player (owner's choice 2026-11-10, scroll-anim verify.md section 3): turning ready plays
@@ -60,6 +60,7 @@ public sealed class UiLayout
     public const double CardW=180,CardH=206,CardTop=56,CardGap=40;
     public const double SwatchTop=272,SwatchSize=18,SwatchStep=26;
     public const double RowLeft=80,RowWidth=480,RowGap=15,ButtonMaxW=150,ButtonH=26,RowStep=32,BottomRowTop=332;
+    public const double WideLeft=12,WideRow=616,ButtonPad=12;     // a row whose texts need more than the usual buttons
     public const double TitleTop=12,SubTop=35,ModeTop=304,HintTop=364,ChipTop=10,ChipH=20,ChipRight=628;
     // card internals (mockup .card children)
     public const double NickTop=160,NickPad=8,PillX=30,PillTop=180,PillH=18,TagX=8,TagY=7,DotR=5.5,DotRight=9,DotTop=9,FeetY=154,WaitTop=166,DotsTop=182;
@@ -68,6 +69,7 @@ public sealed class UiLayout
     public const double LineFactor=1.2;      // CSS line-height "normal": the text box we place is size*1.2 tall
 
     public double K,Ox,Oy,WindowW,WindowH;
+    public double Extra;                     // more button rows than fit under the colours: everything below them moves down by this
     public UiRect[] Cards=new UiRect[2];
     public UiRect[] Swatches=new UiRect[6];
     public List<UiRect[]> Rows=new();        // top to bottom
@@ -79,11 +81,14 @@ public sealed class UiLayout
     public double L(double m)=>m*K;
     public UiRect Px(UiRect m)=>new UiRect(X(m.X),Y(m.Y),L(m.W),L(m.H));
 
-    // rowCounts: button count per row, top to bottom (see Rows()).
-    public static UiLayout Compute(double windowW,double windowH,IList<int> rowCounts,int localCard,int statusLines=0)
+    // rowCounts: button count per row, top to bottom (see Rows()). needs: the width that each button's text asks for, per row.
+    // freeRows: how many rows have room between the colours (or the guest's mode lines) and the hint.
+    public static UiLayout Compute(double windowW,double windowH,IList<int> rowCounts,int localCard,int statusLines=0,IList<double[]> needs=null,int freeRows=2)
     {
         var l=new UiLayout{WindowW=Math.Max(1,windowW),WindowH=Math.Max(1,windowH)};
-        double height=StageH+statusLines*StatusStep;
+        int n=rowCounts?.Count??0;
+        l.Extra=needs==null?0:Math.Max(0,n-freeRows)*RowStep;
+        double height=StageH+l.Extra+statusLines*StatusStep;
         l.K=Math.Min(l.WindowW/StageW,l.WindowH/height);
         l.Ox=(l.WindowW-StageW*l.K)/2;l.Oy=(l.WindowH-height*l.K)/2;
         double x0=(StageW-2*CardW-CardGap)/2;
@@ -92,17 +97,33 @@ public sealed class UiLayout
         var local=l.Cards[localCard==1?1:0];
         double sw=5*SwatchStep+SwatchSize,sx=local.X+(CardW-sw)/2;
         for(int i=0;i<6;i++)l.Swatches[i]=new UiRect(sx+i*SwatchStep,SwatchTop,SwatchSize,SwatchSize);
-        int n=rowCounts?.Count??0;
         for(int r=0;r<n;r++)
         {
-            double top=BottomRowTop-(n-1-r)*RowStep;
-            l.Rows.Add(Row(Math.Max(0,rowCounts[r]),top));
+            double top=BottomRowTop+l.Extra-(n-1-r)*RowStep;
+            l.Rows.Add(needs==null?Row(Math.Max(0,rowCounts[r]),top):Row(needs[r],top));
         }
         l.Title=new UiRect(0,TitleTop,StageW,SizeTitle*LineFactor);
         l.Sub=new UiRect(0,SubTop,StageW,SizeSub*LineFactor);
         l.Mode=new UiRect(0,ModeTop,StageW,SizeMode*LineFactor);
-        l.Hint=new UiRect(0,HintTop,StageW,SizeHint*LineFactor);
+        l.Hint=new UiRect(0,HintTop+l.Extra,StageW,SizeHint*LineFactor);
         return l;
+    }
+    // The usual equal buttons while every text fits. Else the row takes the whole stage: a long text gets the width it needs, and the
+    // others share the rest.
+    public static UiRect[] Row(IList<double> needs,double top)
+    {
+        int n=needs.Count;var r=Row(n,top);
+        double longest=0,sum=0;
+        foreach(var need in needs){longest=Math.Max(longest,need);sum+=need;}
+        if(n==0||longest<=r[0].W)return r;
+        double room=WideRow-(n-1)*RowGap,share=ButtonMaxW;
+        static double Taken(IList<double> needs,double share){double t=0;foreach(var need in needs)t+=Math.Max(need,share);return t;}
+        while(share>0&&Taken(needs,share)>room)share--;
+        double shrink=share>0?1:Math.Min(1,room/sum),x=0;
+        for(int i=0;i<n;i++){double w=Math.Max(needs[i]*shrink,share);r[i]=new UiRect(x,top,w,ButtonH);x+=w+RowGap;}
+        double left=WideLeft+(WideRow-(x-RowGap))/2;
+        for(int i=0;i<n;i++)r[i].X+=left;
+        return r;
     }
     public static UiRect[] Row(int count,double top)
     {
@@ -132,7 +153,7 @@ public static class LobbyUiRules
         int n=labels?.Count??0;var k=new UiButtonKind[n];
         bool positional=false,exitKnown=!string.IsNullOrEmpty(exitLabel);
         bool hasDifficulty=host&&n>=7&&n<=9&&SelectedDifficulty(labels[3])!=null;
-        bool hasPairEntry=hasDifficulty&&n>=8&&labels[6] is ("Pair progress" or "Прогресс пары");
+        bool hasPairEntry=hasDifficulty&&n>=8&&labels[6] is ("Pair progress" or "Прогресс пары" or "Progreso en pareja");
         if(host)
         {
             int prefix=hasDifficulty?4:3;
@@ -167,7 +188,8 @@ public static class LobbyUiRules
     static UiButtonKind ByLabel(string s)
     {
         if(SelectedDifficulty(s)!=null)return UiButtonKind.Difficulty;
-        if(Starts(s,"Ready: "))return UiButtonKind.Ready;
+        if(Starts(s,"Modo (nueva partida): ")||Starts(s,"Mode (new run): ")||Starts(s,"Режим (новый забег): "))return UiButtonKind.Mode;
+        if(IsReady(s))return UiButtonKind.Ready;
         if(Starts(s,"Continue ("))return UiButtonKind.Continue;
         if(s=="Normal Mode")return UiButtonKind.Start;
         if(s=="Custom Mode")return UiButtonKind.Custom;
@@ -177,10 +199,19 @@ public static class LobbyUiRules
     }
     static bool Starts(string s,string p)=>s!=null&&s.StartsWith(p,StringComparison.Ordinal);
     public static bool IsLaunch(UiButtonKind k)=>k==UiButtonKind.Continue||k==UiButtonKind.Start||k==UiButtonKind.Custom;
+    // The lobby's own Ready button (never localized) and the one of the pair panel.
+    public static bool IsReady(string label)=>Starts(label,"Ready: ")||Starts(label,"Готов: ");
+    public static bool ReadyOn(string label)=>label!=null&&(label.EndsWith(": On",StringComparison.Ordinal)||label.EndsWith(": да",StringComparison.Ordinal));
+    // Hint line for the selected button: a fresh notice first, then what the button does next to the lobby state. A mouse
+    // hover hides the state only while the mouse is on the button, but a gamepad selection never goes away.
+    public static string FocusHint(string help,string notice,string state)=>!string.IsNullOrEmpty(notice)?notice:
+        string.IsNullOrEmpty(help)||help==state?state??"":string.IsNullOrEmpty(state)?help:help+"  |  "+state;
 
     // Rows top to bottom as lists of button indexes: host launch row (Continue/Start/Custom) above the action row;
     // more than 5 action buttons (never in the release) wrap into extra rows. Captured order kept inside a row.
-    public static List<List<int>> Rows(bool host,IList<UiButtonKind> kinds)
+    // With the widths that the texts need, a row also ends where the next button would not fit, and the host's pair page puts the
+    // options of the run above the buttons that start it.
+    public static List<List<int>> Rows(bool host,IList<UiButtonKind> kinds,IList<double> needs=null)
     {
         var launch=new List<int>();var other=new List<int>();
         int difficulty=-1;
@@ -197,9 +228,46 @@ public static class LobbyUiRules
             launch.Add(difficulty);
         }
         var rows=new List<List<int>>();
+        if(needs!=null){Pack(rows,launch,kinds,needs);Pack(rows,other,kinds,needs);return rows;}
         if(launch.Count>0)rows.Add(launch);
         for(int i=0;i<other.Count;i+=5)rows.Add(other.GetRange(i,Math.Min(5,other.Count-i)));
         return rows;
+    }
+    static void Pack(List<List<int>> rows,List<int> from,IList<UiButtonKind> kinds,IList<double> needs)
+    {
+        static bool Option(UiButtonKind k)=>k==UiButtonKind.Difficulty||k==UiButtonKind.Mode;
+        bool options=false,launch=false;
+        foreach(int i in from){options|=Option(kinds[i]);launch|=IsLaunch(kinds[i]);}
+        bool page=options&&!launch;
+        List<int> row=null;double used=0;
+        foreach(int i in from)
+        {
+            double need=Math.Min(needs[i],UiLayout.WideRow);
+            var last=row==null?UiButtonKind.Unknown:kinds[row[row.Count-1]];
+            if(row==null||row.Count==5||used+UiLayout.RowGap+need>UiLayout.WideRow||page&&(Option(kinds[i])!=Option(last)||last==UiButtonKind.Ready))
+            {rows.Add(row=new List<int>());used=-UiLayout.RowGap;}
+            row.Add(i);used+=UiLayout.RowGap+need;
+        }
+    }
+    // A text on several lines, broken by MEASURED width at its spaces and between Chinese characters. A word that is wider alone keeps
+    // its own line.
+    public static List<string> Wrap(string s,Func<string,double> width,double max)
+    {
+        var lines=new List<string>();s??="";
+        while(width(s)>max)
+        {
+            int cut=0;
+            for(int i=1;i<s.Length;i++)
+            {
+                if(s[i]!=' '&&s[i]<=0x2E80&&s[i-1]<=0x2E80)continue;
+                if(cut>0&&width(s.Substring(0,i))>max)break;
+                cut=i;
+            }
+            if(cut==0)break;
+            lines.Add(s.Substring(0,cut));s=s.Substring(cut).TrimStart(' ');
+        }
+        lines.Add(s);
+        return lines;
     }
 
     // Longest prefix that fits with "..." (three ASCII dots: U+2026 has no glyph in the latin fonts, language
@@ -246,6 +314,8 @@ public static class LobbyUiRules
         UiButtonKind.Continue=>"continueHelp",UiButtonKind.Start=>"normalMode",UiButtonKind.Ready=>"toggleReady",UiButtonKind.Save=>"saveSlotHelp",
         UiButtonKind.Difficulty=>null,UiButtonKind.Back=>"backHelp",UiButtonKind.Disconnect=>"disconnectHelp",_=>null    // Custom, Invite: no key yet (report)
     };
+    // ownHelp: the page explains this button itself (the pair panel's exit ends the session only while the pair is linked).
+    public static string HelpKey(UiButtonKind k,bool ownHelp)=>ownHelp?null:HelpKey(k);
     // "Save: Slot 3" or its translation "Сохранение: слот 3" -> 3 (last number), -1 when none.
     public static int SlotNumber(string label)
     {
@@ -265,11 +335,14 @@ public static class LobbyUiRules
     public static string SelectedDifficulty(string info) =>
         Starts(info,"Difficulty: ")||Starts(info,"Сложность: ")||
         Starts(info,"Difficulty (new run): ")||Starts(info,"Сложность (новый забег): ")||
+        Starts(info,"Dificultad: ")||Starts(info,"Dificultad (nueva partida): ")||Starts(info,"Nueva partida: ")||
         Starts(info,"New run: ")||Starts(info,"Новый забег: ") ? info : null;
     public static string ContinueDifficulty(string info) =>
         Starts(info,"Continue keeps the saved run's difficulty: ")||Starts(info,"Продолжение сохранит сложность забега: ")||
+        Starts(info,"Al continuar: ")||Starts(info,"Se conserva la dificultad: ")||
         Starts(info,"Continue offer: ")||Starts(info,"Предложено для продолжения: ") ? info : null;
     public static string DifficultyNotice(string info) =>
+        Starts(info,"El anfitrión eligió la dificultad ")||Starts(info,"El anfitrión cambió las opciones.")||
         Starts(info,"The host set the difficulty to ")||Starts(info,"Хост выбрал сложность: ")||
         Starts(info,"The host changed the run options.")||Starts(info,"Хост изменил параметры забега.") ? info : null;
 
@@ -527,9 +600,8 @@ public static class LobbyUiPageRules
         if(r==UiItemRole.Primary)return host?"startHostHelp":"connectHelp";
         var l=LabelKey(k,host,r,slot);return l==null?null:l+"Help";
     }
-    // Our own wording (LobbyText en / ru) in English and Russian; in any other language the mod's own captured string
-    // (what the original page shows in that language). Game words (Back) always come from the game's own table.
-    public static bool UseOwnText(string lang)=>lang=="ru"||lang=="en";
+    // Other languages keep the original page's captured text. Back always comes from the game.
+    public static bool UseOwnText(string lang)=>lang is "ru" or "en" or "es" or "es-es";
     public static string Pick(bool own,string ours,string captured)=>own||string.IsNullOrWhiteSpace(captured)?ours:Plain(captured);
 
     // Glyph-safe text: no em / en dash, ellipsis, NBSP, bullets or guillemets (missing glyphs, brief C10), no control

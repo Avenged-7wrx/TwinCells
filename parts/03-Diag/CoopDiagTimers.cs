@@ -23,6 +23,49 @@ public static class CoopDiagTimers
     public static Func<int> ScratchCount=()=>-1;
     public static Func<double> RegistrySendFrame=()=>double.NaN;
 
+    // Read-only getters. No field boxing, per-frame lookup or cross-thread totals.
+    private const System.Reflection.BindingFlags TickFlags=System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static;
+    private static Func<long> BindTicks(System.Reflection.FieldInfo field)
+    {
+        var method=new System.Reflection.Emit.DynamicMethod("ReadTicks",typeof(long),Type.EmptyTypes,field.DeclaringType!,true);
+        var il=method.GetILGenerator();
+        il.Emit(System.Reflection.Emit.OpCodes.Ldsfld,field);
+        il.Emit(System.Reflection.Emit.OpCodes.Ret);
+        return method.CreateDelegate<Func<long>>();
+    }
+
+    // Keep the part 19 type reference in the parts layer. Only return its metadata.
+    internal static Type LiftMethodOwner() => typeof(CoopSyncFixes);
+
+    // Loading is independent of the QA-only callback reader. JoinLease owns the counter.
+    private static class Transition
+    {
+        internal static readonly Func<long> Held=BindTicks(typeof(CoopSyncFixes).GetField("HeldTransitionFrames",TickFlags)!);
+    }
+
+    internal static long HeldNow()
+    {
+        try{return Transition.Held();}
+        catch(Exception){return 0;}
+    }
+
+    // Read B02's thread-static totals just before Frame drains them. Bind only under
+    // COOP_PROBE. No additional clocks around either callback.
+    private static class CallbackTicks
+    {
+        internal static readonly Func<long> Frame=BindTicks(typeof(DeadCellsMultiplayerMod.Tools.RuntimeHitchWatch).GetField("frameTicks",TickFlags)!),
+            Hero=BindTicks(typeof(DeadCellsMultiplayerMod.Tools.RuntimeHitchWatch).GetField("heroTicks",TickFlags)!);
+    }
+
+    internal static void CaptureModTime(long now)
+    {
+        try
+        {
+            DeadCellsMultiplayerMod.InputProbe.UpdateTime(now,CallbackTicks.Frame()+CallbackTicks.Hero());
+        }
+        catch(Exception){DeadCellsMultiplayerMod.InputProbe.Cancel();}
+    }
+
     // ---------------- issue 16: one OnFrameUpdateCore = one frame of mob sync ----------------
     static bool inFrame;static long frameStart;static readonly double[] frameStep=new double[R.StepCount];static bool frameAnyStep,frameRegistrySent;
     static int frameCatchups,frameCatchupCandidates,frameBossPasses,frameActivePasses;static int fGc0,fGc1,fGc2;static long fAlloc;static TimeSpan fPause;
@@ -50,6 +93,7 @@ public static class CoopDiagTimers
     {
         if(!inFrame)return;
         inFrame=false;
+        if(Enabled&&!Gate.Tripped)DeadCellsMultiplayerMod.Tools.RuntimeHitchWatch.EndMob(frameStart);
         if(!Enabled||Gate.Tripped||!frameAnyStep)return;   // client frames run none of the host steps
         try
         {
@@ -173,7 +217,7 @@ public static class CoopDiagTimers
             LastAvatarTotalMs=total;if(total>MaxAvatarTotalMs)MaxAvatarTotalMs=total;
             if(created){LastAvatarCreateMs=avMs[ACreate];LastAvatarCounts=(int[])avN.Clone();}   // the last real creation (probe)
             var s=new StringBuilder(300);
-            s.Append(R.Prefix).Append("AVATAR #").Append(n.ToString(Inv)).Append(" slot=").Append(avSlot.ToString(Inv)).Append(" created=").Append(R.Bool(created))
+            s.Append(R.Prefix).Append(TwinCells.Diagnostics.FrameLog.Avatar).Append(n.ToString(Inv)).Append(" slot=").Append(avSlot.ToString(Inv)).Append(" created=").Append(R.Bool(created))
              .Append(" total=").Append(R.Ms(total));
             for(int i=0;i<AvatarParts.Length;i++)s.Append(' ').Append(AvatarParts[i]).Append('=').Append(R.Ms(avMs[i])).Append('/').Append(avN[i].ToString(Inv));
             s.Append(" jit=").Append(R.Ms(jit)).Append('/').Append(jitMethods.ToString(Inv)).Append(" gc=").Append(g0.ToString(Inv)).Append('/').Append(g1.ToString(Inv)).Append('/').Append(g2.ToString(Inv))

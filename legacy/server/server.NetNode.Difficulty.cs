@@ -12,6 +12,8 @@ public sealed partial class NetNode
     private string? _cachedDifficultyMobSync;
     private long _difficultyMobSyncAdmission = -1;
     private int _shownDifficultyRevision;
+    private bool _readyTakenBack;
+    private int _firstOfferRevision;
     private RemoteLobbyLaunchMode? _remoteLobbyLaunchMode;
     private bool _receivedWorldLaunchMode;
     private bool _restartJoinLaunchResolved;
@@ -49,8 +51,17 @@ public sealed partial class NetNode
         if (_role != NetRole.Client || RemoteDifficultyOptions?.Revision != displayedRevision ||
             !_remoteDifficulty.TryAcknowledgeRemote(displayedRevision))
             return false;
-        DifficultyNoticeRevision = 0;
+        ForgetTakenReady();
         return true;
+    }
+
+    // A new offer ends the Ready for the one before. Only a guest who had pressed it is told so.
+    private bool ReadyInLobby => _remoteDifficulty.AcknowledgedOptions != null && !PairPlaying;
+
+    private void ForgetTakenReady()
+    {
+        _readyTakenBack = false;
+        DifficultyNoticeRevision = 0;
     }
 
     internal bool CanReplayWithdrawnReady
@@ -133,12 +144,22 @@ public sealed partial class NetNode
             _log.Warning("[NetNode][Difficulty] Host dropped client options");
             return;
         }
+        bool ready = ReadyInLobby;
         if (_role != NetRole.Client || !_remoteDifficulty.TryReceiveOptions(false, line))
             return;
+        if (_firstOfferRevision == 0) _firstOfferRevision = _remoteDifficulty.RemoteOptions?.Revision ?? 0;
+        _readyTakenBack |= ready;
         if (_pairWelcome && RemoteDifficultyOptions == null)
             LobbySession.NotifyDifficultyOptionsChanged(this);
         ShowReceivedDifficultyOffer();
     }
+
+    // An offer stays as it is for the whole run, and the host's return to his lobby makes a new one. A guest who connected during
+    // the run knows by that when it is over.
+    internal bool HostMadeNewOffer => _remoteDifficulty.RemoteOptions is { } options && options.Revision != _firstOfferRevision;
+    // Only a host without pair progress sends the lobby form of LAUNCHMODE, and everyone who connects gets it, also during his run. It says
+    // whether he plays on from the save of his slot, which he does alone. Null for a host with pair progress on, or until he has said it.
+    internal bool? HostContinuesSlot => _remoteLobbyLaunchMode is { } launch ? launch.Action == (int)PendingLaunchAction.LoadSave : null;
 
     // Steam can deliver the first offer before the worker's WELCOME. Keep only the
     // latest validated offer for this node and expose it after the handshake.
@@ -146,7 +167,7 @@ public sealed partial class NetNode
     {
         if (RemoteDifficultyOptions is not { } options || options.Revision == _shownDifficultyRevision)
             return;
-        DifficultyNoticeRevision = _shownDifficultyRevision == 0 ? 0 : options.Revision;
+        DifficultyNoticeRevision = _readyTakenBack ? options.Revision : 0;
         _shownDifficultyRevision = options.Revision;
         LobbySession.NotifyDifficultyOptionsChanged(this);
     }
@@ -189,7 +210,10 @@ public sealed partial class NetNode
         _remoteLobbyLaunchMode = new(revision, action, custom, stream, prepared, coopId, hasContinueSave);
         ApplyRemoteLobbyLaunchMode();
         if (_pairWelcome && !PairMode.Enabled && RemoteDifficultyOptions == null)
+        {
+            _readyTakenBack |= ReadyInLobby;
             LobbySession.NotifyDifficultyOptionsChanged(this);
+        }
         ShowReceivedDifficultyOffer();
     }
 

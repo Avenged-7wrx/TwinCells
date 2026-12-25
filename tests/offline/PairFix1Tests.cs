@@ -231,56 +231,13 @@ public static partial class PairTests
         }
     }
 
-    // B5 (review C7): the door window follows the native order and closes at the hero's first update in the next level.
-    public static void TestPairDoorWindowNativeOrders(TestContext ctx)
-    {
-        using var f = new Fixture(ctx);
-        Seed(f,A,B,3);
-        using var link = new Duo(f,A,B); link.Synced();
-        link.Host.Play(true); link.Drain();
-        var hostDoor = new PairDoorWindow(); var clientDoor = new PairDoorWindow();
-        var levels = Enumerable.Range(0,4).Select(_ => new object()).ToArray();
-        void Opened(PairExchange x, string? name) { if (name != null) x.Boundary(true,name); }
-        void Closed(PairExchange x, string? name) { if (name != null) Duo.Close(x); }
-        void Combat(int level)
-        {
-            long bytes = link.Payload;
-            link.Left.Save(Filled((byte)(90+level)),Summary,Hero(A,1,level+1)); link.Host.Refresh(); link.Drain();
-            Equal(bytes,link.Payload,"zero save or personal-record bytes during combat in level "+level);
-        }
-        Combat(0);
-        // Door 1: the departing level is disposed under the hero, then the hero updates in the next level.
-        hostDoor.Commit(1,levels[0]); clientDoor.Commit(1,levels[0]);
-        True(hostDoor.Update(levels[0]) == null && clientDoor.Update(levels[0]) == null,"transition frames in the departing level");
-        Opened(link.Host,hostDoor.Disposed(levels[0],levels[0])); Opened(link.Client,clientDoor.Disposed(levels[0],levels[0]));
-        link.Drain();
-        True(link.Left.Revision == link.Right.Revision && !link.Left.HasPending,"door 1 confirmed and delivered the level 0 save");
-        Closed(link.Host,hostDoor.Update(levels[1])); Closed(link.Client,clientDoor.Update(levels[1])); link.Drain();
-        Combat(1);
-        // Door 2: the departing level is disposed only after the hero moved on. No window opens.
-        hostDoor.Commit(2,levels[1]); clientDoor.Commit(2,levels[1]);
-        True(hostDoor.Update(levels[2]) == null && clientDoor.Update(levels[2]) == null,"no window before the dispose");
-        True(hostDoor.Disposed(levels[1],levels[2]) == null && clientDoor.Disposed(levels[1],levels[2]) == null,"a late dispose opens nothing");
-        Combat(2);
-        // Door 3 in the first order again, then save and quit.
-        hostDoor.Commit(3,levels[2]); clientDoor.Commit(3,levels[2]);
-        Opened(link.Host,hostDoor.Disposed(levels[2],levels[2])); Opened(link.Client,clientDoor.Disposed(levels[2],levels[2]));
-        link.Drain();
-        Closed(link.Host,hostDoor.Update(levels[3])); Closed(link.Client,clientDoor.Update(levels[3])); link.Drain();
-        Combat(3);
-        link.Host.AtTitle(); link.Client.AtTitle(); link.Synced();
-        True(!link.Left.HasPending && link.Left.Store.Head!.Files[PairStore.World][0]==93,"save and quit confirmed the last save");
-    }
-
-    // AB run with several doors and a slow client: each window moves only a few records (about one chunk).
+    // AB run with several transfer windows and a slow client: each window moves only a few records (about one chunk).
     public static void TestPairWireSlowClientRunNeverFails(TestContext ctx)
     {
         using var f = new Fixture(ctx);
         Seed(f,A,B,3);
         using var link = new Duo(f,A,B); link.Synced();
         link.Host.Play(true); link.Drain();
-        var hostDoor = new PairDoorWindow(); var clientDoor = new PairDoorWindow();
-        var levels = Enumerable.Range(0,9).Select(_ => new object()).ToArray();
         int[] window = {6, 14, 9, 24, 12, 40, 7, 18};   // records each slow window carries before the next level starts
         int windows = 0; long lag = 0;
         for (int level = 0; level < 8; level++)
@@ -288,22 +245,17 @@ public static partial class PairTests
             long bytes = link.Payload;
             link.Left.Save(Filled((byte)(100+level)),Summary,Hero(A,1,level+1)); link.Host.Refresh(); link.Drain();
             Equal(bytes,link.Payload,"no payload during combat in level "+level);
-            hostDoor.Commit(level+1,levels[level]); clientDoor.Commit(level+1,levels[level]);
-            bool disposeFirst = level % 3 != 2;   // every third door follows the late-dispose order and opens nothing
-            if (disposeFirst)
+            if (level % 3 != 2)                   // every third level ends without a window
             {
-                link.Host.Boundary(true,hostDoor.Disposed(levels[level],levels[level])!);
-                link.Client.Boundary(true,clientDoor.Disposed(levels[level],levels[level])!);
+                link.Open("restart-"+(level+1));
                 link.Steps(window[level]);
+                link.Close();
                 windows++;
             }
-            if (hostDoor.Update(levels[level+1]) != null) Duo.Close(link.Host);
-            if (clientDoor.Update(levels[level+1]) != null) Duo.Close(link.Client);
-            if (!disposeFirst) True(hostDoor.Disposed(levels[level],levels[level+1]) == null,"late dispose opens nothing");
             link.Drain();
             lag = Math.Max(lag,link.Left.Store.Head!.Manifest.Generation - link.Right.Store.Head!.Manifest.Generation);
-            True(link.Host.View.Status != PairCopy.Error && link.Client.View.Status != PairCopy.Error,"door "+(level+1)+" kept the exchange");
-            True(link.Host.WorldAdmitted && link.Client.WorldAdmitted,"door "+(level+1)+" kept the co-op world admitted");
+            True(link.Host.View.Status != PairCopy.Error && link.Client.View.Status != PairCopy.Error,"window "+(level+1)+" kept the exchange");
+            True(link.Host.WorldAdmitted && link.Client.WorldAdmitted,"window "+(level+1)+" kept the co-op world admitted");
         }
         long inRun = link.Left.Store.Head!.Manifest.Generation;
         link.Left.Save(Filled(200),Summary,Hero(A,1,9)); link.Host.Refresh(); link.Drain();

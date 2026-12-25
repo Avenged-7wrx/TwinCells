@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using dc;
 using dc.en;
 using Serilog;
@@ -33,7 +34,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
     /// promotes mobs inside a bounded box around that player - so ordinary distance culling is left
     /// intact everywhere else. The host stays the sole authority: the mob is handed to the same
     /// shared <see cref="TryAssignHostAttackTarget"/> path used by every other enemy, with all of its
-    /// guards (AI lock, queued/charging skill, retention envelope, switch cooldown) unchanged.
+    /// guards against queued/charging skills and scripted AI locks.
     /// </remarks>
     public partial class MobsSynchronization
     {
@@ -55,6 +56,81 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         private static long s_hostRemoteActivationLastLogMs;
         private static readonly List<Entity> s_hostRemoteActivationPlayers = new();
         private static readonly List<Mob> s_hostRemoteActivationMobs = new();
+
+        // The registry retires CurrentWorld on reset (including same-seed rebuilds)
+        // and disconnect. No retained proxy, request or score crosses that boundary.
+        private sealed partial class HostEngagement
+        {
+            // How long a promotion keeps an enemy awake, in ftime units. The next native update (Entity.updateCulling #908) looks at
+            // the host's own view again, takes the length of its frame off onScreenRecent and puts the enemy to sleep at zero. Then
+            // it gets none of its fixed steps. A frame is one unit long at 60 fps and up to six on a slow PC (Timer.maxDeltaTime),
+            // and on a full floor the pass does not come to every enemy in every frame. The game itself waits 600 units.
+            internal const double AwakeFrames = 30.0;
+
+            private static readonly ConditionalWeakTable<TrackedMobAliasCache.World, HostEngagement> Worlds = new();
+            internal static HostEngagement Current => Worlds.GetOrCreateValue(TrackedMobAliasCache.CurrentWorld);
+            private readonly (int Id, bool Hit)[] priority = new (int, bool)[16];
+            private int count;
+            private readonly HashSet<Mob> prefix = new(ReferenceEqualityComparer.Instance);
+            private readonly Dictionary<int, double> followed = new();
+
+            // The observation follows only the enemies that a guest's game shows (MOBDRAW). One that stands near him unseen gets its
+            // place from here, because he must find it there when it comes on his screen. A pose at the rate of the keyframes will do,
+            // and nothing goes out for one that has not moved.
+            internal void FollowUnseen(Mob mob)
+            {
+                if (!TryGetMobSyncId(mob, out int id) || id <= 0) return;
+                double frame = GetCurrentFrame(mob);
+                lock (Sync)
+                {
+                    if (hostClientInterestUsersBySyncId.ContainsKey(id) || followed.TryGetValue(id, out double last) &&
+                        frame >= last && frame - last < HostActiveReliableKeyframeIntervalFrames) return;
+                    followed[id] = frame;
+                    EnqueueHostMobDirtyLocked(id, HostMobDirtyFlags.Move);
+                }
+            }
+
+            // Draws arrive before hits in the same drain. Do not let a screenful of
+            // newly visible mobs crowd out a confirmed hit. Overflow still rotates.
+            internal void PrioritizeLocked(int id, bool hit)
+            {
+                int replace = -1;
+                for (int i = 0; i < count; i++)
+                {
+                    if (priority[i].Id == id)
+                    {
+                        priority[i].Hit |= hit;
+                        return;
+                    }
+                    if (!priority[i].Hit) replace = i;
+                }
+                if (count < priority.Length) priority[count++] = (id, hit);
+                else if (hit && replace >= 0) priority[replace] = (id, true);
+            }
+
+            internal void CollectLocked(List<Mob> output, int total)
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    var (id, hit) = priority[i];
+                    if ((!hit && !hostClientInterestUsersBySyncId.ContainsKey(id)) ||
+                        !TrackedMobAliasCache.MapKeys.Read(IdToMob, id, out var mob) || mob == null ||
+                        !TrackedMobAliasCache.MapKeys.Read(trackedMobIndices, mob, out var index) ||
+                        (uint)index >= (uint)total || !ReferenceEquals(trackedMobs[index], mob))
+                        continue;
+                    if (prefix.Add(mob)) output.Add(mob);
+                }
+                count = 0;
+                int budget = System.Math.Min(HostRemoteActivationScanBudgetPerFrame, total);
+                for (int scanned = 0; scanned < budget; scanned++)
+                {
+                    var mob = trackedMobs[s_hostRemoteActivationCursor++];
+                    if (s_hostRemoteActivationCursor >= total) s_hostRemoteActivationCursor = 0;
+                    if (mob != null && (prefix.Count == 0 || !prefix.Contains(mob))) output.Add(mob);
+                }
+                prefix.Clear();
+            }
+        }
 
         /// <summary>
         /// Collects remote players that are alive, not downed and on this host's current level.
@@ -119,12 +195,15 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 return;
             if (!IsIncomingMobIdentityReady())
                 return;
-            if (!TryCollectLivingRemotePlayers(s_hostRemoteActivationPlayers))
-                return;
+            bool remote = TryCollectLivingRemotePlayers(s_hostRemoteActivationPlayers);
+            var engagement = HostEngagement.Current;
+            double frame = GetCurrentFrame(null);
 
             lock (Sync)
             {
                 var total = trackedMobs.Count;
+                engagement.PruneLocked(frame, remote);
+                if (!remote) return;
                 if (total <= 0)
                 {
                     s_hostRemoteActivationCursor = 0;
@@ -136,17 +215,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     s_hostRemoteActivationCursor = 0;
 
                 s_hostRemoteActivationMobs.Clear();
-                var budget = System.Math.Min(HostRemoteActivationScanBudgetPerFrame, total);
-                for (var scanned = 0; scanned < budget; scanned++)
-                {
-                    var mob = trackedMobs[s_hostRemoteActivationCursor];
-                    s_hostRemoteActivationCursor++;
-                    if (s_hostRemoteActivationCursor >= total)
-                        s_hostRemoteActivationCursor = 0;
-
-                    if (mob != null)
-                        s_hostRemoteActivationMobs.Add(mob);
-                }
+                engagement.CollectLocked(s_hostRemoteActivationMobs, total);
             }
 
             // Target selection reads game state and takes Sync internally; never call it under lock.
@@ -173,20 +242,21 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         /// <summary>
         /// Un-culls a single mob that the host would otherwise not simulate and lets the shared
         /// target-selection path consider both players for it. Returns true when the mob actually
-        /// needed waking, so the caller can report a meaningful rate rather than a per-frame count.
+        /// was asleep, so the caller can report a meaningful rate rather than a per-frame count.
         /// </summary>
         internal static bool TryActivateHostMobForRemotePlayer(Mob mob)
         {
             if (mob == null || !IsSyncMob(mob) || !IsMobHostileToPlayers(mob))
                 return false;
 
-            bool wasDormant;
+            bool asleep, hidden;
             try
             {
                 if (mob.destroyed || mob.life <= 0)
                     return false;
 
-                wasDormant = mob.isOutOfGame || !mob.isOnScreen;
+                asleep = mob.isOutOfGame;
+                hidden = asleep || !mob.isOnScreen;
             }
             catch
             {
@@ -196,23 +266,28 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (!IsMobNearAnyRemotePlayer(mob, s_hostRemoteActivationPlayers))
                 return false;
 
-            if (wasDormant)
+            if (hidden)
             {
                 // Bring the mob back into vanilla simulation so its own behaviour tree runs. The
                 // host owns AI either way - this only restores the simulation that proximity culling
                 // took away because the measurement was made against the host's character.
                 PromoteMobToSyncVisibleState(mob);
 
-                // A mob that was dormant has streamed nothing for a while; make sure the replica
+                // A mob that was asleep has streamed nothing for a while; make sure the replica
                 // receives a full authoritative state rather than waiting for the next keyframe.
-                QueueHostMobDirty(mob, HostMobDirtyFlags.State | HostMobDirtyFlags.ForceState);
+                // Every native update clears isOnScreen again outside the host's view, so that alone is
+                // no wake-up: an enemy that is awake already goes the ordinary way of poses and keyframes.
+                if (asleep)
+                    QueueHostMobDirty(mob, HostMobDirtyFlags.State | HostMobDirtyFlags.ForceState | HostMobDirtyFlags.Activation);
+                else
+                    HostEngagement.Current.FollowUnseen(mob);
             }
 
             // Shared path, same guards as every other enemy: it no-ops when the mob already holds a
             // relevant target, has a queued/charging skill, or has its AI locked by a script.
             TryAssignHostAttackTarget(mob);
 
-            return wasDormant;
+            return asleep;
         }
     }
 }

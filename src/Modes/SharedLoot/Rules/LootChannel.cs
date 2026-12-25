@@ -52,7 +52,7 @@ internal sealed partial class LootChannel(bool host, string coop, Action<string>
     internal bool Settled => !Faulted && !awaitingWallet && (host ? ready && snapshot == null : complete) && (economy?.Ready ?? true);
     internal bool IdleSender => outbox.Count == 0 && retirements.Count == 0;
     internal bool NeedsFrame => previousBatch != 0 || immediateSends != 0 || !IdleSender || sendFault || sendRecut || sendRecutAck || snapshot != null ||
-        preparing || ended && !complete || transactions is { NeedsFrame: true } || economy is { NeedsFrame: true };
+        preparing || ended && !complete || transactions is { NeedsFrame: true } || economy is { NeedsFrame: true } || share.Pending;
     internal string Occurrence(int id) => transactions?.KnownOccurrence(id) ?? scope + ":" + id.ToString(CultureInfo.InvariantCulture);
 
     internal void Enter(LootWorld world, object connection)
@@ -108,6 +108,7 @@ internal sealed partial class LootChannel(bool host, string coop, Action<string>
     {
         transactions?.Cut();
         link = null;
+        Alone = false;
         ResetExchange();
     }
 
@@ -125,7 +126,7 @@ internal sealed partial class LootChannel(bool host, string coop, Action<string>
         ended = false;
         if (!keepExitReplies) outbox.Clear();
         retirements.Clear();
-        ready = opened = complete = false;
+        ready = opened = complete = answered = false;
         sendRecut = sendRecutAck = awaitRecut = false;
         expected = received = lastSnapshotId = 0;
     }
@@ -218,7 +219,9 @@ internal sealed partial class LootChannel(bool host, string coop, Action<string>
 
     // Avoid the next frame's outbound batch on an idle, settled reliable stream.
     // Backlog, snapshots and retirement fences retain their original ordering.
-    private void QueuePickup(string line)
+    private void QueuePickup(string line) => QueueOrSendIdle(line);
+
+    private bool QueueOrSendIdle(string line)
     {
         if (FlushPickupPacket != null && Settled && economy?.NeedsFrame != true && IdleSender && !sendRecut && !sendRecutAck &&
             !awaitRecut && immediateSends + previousBatch < LootWire.SendsPerFrame)
@@ -226,8 +229,10 @@ internal sealed partial class LootChannel(bool host, string coop, Action<string>
             immediateSends++;
             send(line);
             FlushPickupPacket?.Invoke();
+            return true;
         }
-        else Queue(line);
+        Queue(line);
+        return false;
     }
 
     private void Queue(string line,bool retirement = false)
@@ -348,6 +353,7 @@ internal sealed partial class LootChannel(bool host, string coop, Action<string>
         {
             if (!tag.SequenceEqual("LOOT_READY") || !rest.SequenceEqual(scope)) return;
             if (ready || preparing) { if (ready) economy?.Changed(); log("ready-replay scope=" + scope); return; }
+            answered = true;
             BeforeSnapshot?.Invoke();
             if (Faulted) return;
             if (AdvanceSnapshot != null) preparing = true;
@@ -449,6 +455,7 @@ internal sealed partial class LootChannel(bool host, string coop, Action<string>
         members.Remove(boundary!);
         boundary = null;
         complete = true;
+        share.PartnerOpened();
         AcknowledgeWallet();
         log("snapshot-applied scope=" + scope + " count=" + received);
     }
@@ -458,6 +465,7 @@ internal sealed partial class LootChannel(bool host, string coop, Action<string>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
     internal void FlushUntil(long deadline)
     {
+        int carried = immediateSends;
         previousBatch = 0;
         if (sendFault)
         {
@@ -475,6 +483,9 @@ internal sealed partial class LootChannel(bool host, string coop, Action<string>
         economy?.FlushReports();
         bool cutting = snapshot != null;
         int sent = immediateSends;
+        // Advance can now flush a door ACK itself. Like a queued ACK, it also
+        // occupies a slot for sends following this pass (including FinishReceive).
+        previousBatch = sent - carried;
         immediateSends = 0;
         for (int n = sent; n < LootWire.SendsPerFrame && !Faulted; n++)
         {
@@ -503,6 +514,8 @@ internal sealed partial class LootChannel(bool host, string coop, Action<string>
                 if (line.StartsWith("LOOT_SPAWN|", StringComparison.Ordinal) || line.StartsWith("LOOT_RETIRE|", StringComparison.Ordinal)) SendCut(line);
                 else send(line);
             }
+            // After every queued COMMIT: the total includes them.
+            else if (share.Pending && Attempt is { } attempt) send(share.Announce(attempt,link != null && !Alone && (host ? ready : opened),"\n"));
             else if (economy?.SendWallet() != true) break;
             previousBatch++;
             if (cutting && LootWire.Expired(deadline)) break;

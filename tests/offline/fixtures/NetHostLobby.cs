@@ -425,13 +425,9 @@ public static partial class ChallengeSeedJoin
     {
         // Bind just the wire hooks, leaving native UI, config and combat hooks out of the replay.
         var color = typeof(LobbyColor);
-        var combo = typeof(ComboFixWire);
         var net = typeof(NetNode);
-        foreach (var type in new[] { color, combo })
-        {
-            Hooks.Patch(net.GetMethod("RejectIncompatiblePeer", Inst), postfix: new HarmonyLib.HarmonyMethod(type, "AfterReject"));
-            Hooks.Patch(net.GetMethod("HandleLine", Inst), prefix: new HarmonyLib.HarmonyMethod(type, "BeforeHandleLine"));
-        }
+        Hooks.Patch(net.GetMethod("RejectIncompatiblePeer", Inst), postfix: new HarmonyLib.HarmonyMethod(color, "AfterReject"));
+        Hooks.Patch(net.GetMethod("HandleLine", Inst), prefix: new HarmonyLib.HarmonyMethod(color, "BeforeHandleLine"));
         foreach (var name in new[] { "_clientsLock", "_clients", "_steamClients" })
             FieldOf(color, name).SetValue(null, FieldOf(net, name));
         FieldOf(color, "_tcpComplete").SetValue(null, net.GetNestedType("ClientConnection", Inst)!.GetProperty("HandshakeComplete"));
@@ -441,9 +437,7 @@ public static partial class ChallengeSeedJoin
         FieldOf(color, "_sendSteam").SetValue(null, net.GetMethod("SendLineToSteamClientSafe", Inst));
         FieldOf(color, "_installed").SetValue(null, true);
         FieldOf(color, "_live").SetValue(null, true);
-        FieldOf(typeof(ComboFixPatch), "_installed").SetValue(null, true);
-        FieldOf(typeof(ComboFixPatch), "<PartBOn>k__BackingField").SetValue(null, true);
-        ComboFixPatch.SendLineMethod = net.GetMethod("SendLineSafe", Inst);
+
 
         foreach (bool steam in new[] { true, false })
         foreach (bool preselected in new[] { true, false })
@@ -462,19 +456,14 @@ public static partial class ChallengeSeedJoin
             var hostTable = LobbyColorRules.NewTable();
             hostTable[1] = 0;
             var guestTable = LobbyColorRules.NewTable();
-            int hi = 0, sets = 0, answers = 0;
+            int hi = 0, sets = 0;
             void Tick(Peer seat, long now)
             {
                 Use(seat);
                 FieldOf(color, "_session").SetValue(null, seat.Net);
                 FieldOf(color, "_table").SetValue(null, seat.Host ? hostTable : guestTable);
                 Call(color, seat.Host ? "HostTick" : "ClientTick", now);
-                if (seat.Host) Call(combo, "HostTick", seat.Net, now);
-                else
-                {
-                    guestTable = (int[])StaticField(color, "_table")!;
-                    Call(combo, "ClientTick", seat.Net, now);
-                }
+                if (!seat.Host) guestTable = (int[])StaticField(color, "_table")!;
                 if (!steam) FlushTcp(seat);
             }
 
@@ -482,21 +471,20 @@ public static partial class ChallengeSeedJoin
             for (long now = 1000; now <= 71000; now += 500)
             {
                 Tick(guest, now);
-                var requests = Drain(guest, "101").Where(l => l.StartsWith("CPCOL1|") || l.StartsWith("CCMB1|")).ToArray();
+                var requests = Drain(guest, "101").Where(l => l.StartsWith("CPCOL1|")).ToArray();
                 hi += requests.Length;
                 if (requests.Length == 0) continue;
                 Receive(host, requests, host.Connection, 2);
                 Tick(host, now);
                 var replies = Drain(host, "202");
                 sets += replies.Count(l => l.StartsWith("CPCOL1|SET|"));
-                answers += replies.Count(l => l.StartsWith("CCMB1|OK|"));
+
                 Receive(guest, replies, null, 1);
                 Tick(guest, now);
             }
             Check(link.Answered && !link.GaveUp && guestTable[2] >= 0 && guestTable.SequenceEqual(hostTable),
                   $"NET-05 {label} HI total={hi} SET={sets} colour={link.Answered}");
-            Check(answers > 1 && ComboFixWire.ClientSupported(guest.Net, 71000),
-                  $"NET-05/LOOT-L12 {label} OK={answers} supported={ComboFixWire.ClientSupported(guest.Net, 71000)}");
+
             foreach (var seat in new[] { host, guest })
             {
                 Use(seat);
@@ -701,6 +689,8 @@ public static partial class ChallengeSeedJoin
         seat.Net.MotionClock = null;
     }
 
+    static partial void LobbyReady(bool steam); // LobbyReady.cs. The other drivers of this file go without it.
+
     public static int RunHostLobby(string group, string folder)
     {
         using var logger = new LoggerConfiguration().MinimumLevel.Debug().WriteTo.Sink(Lines).CreateLogger();
@@ -718,6 +708,8 @@ public static partial class ChallengeSeedJoin
             case "Health": Health(); break;
             case "Negotiation": Negotiation(); break;
             case "LaunchTraffic": LaunchTraffic(); break;
+            case "Ready": LobbyReady(false); break;
+            case "SteamReady": LobbyReady(true); break;
             default: throw new ArgumentException(group);
         }
         Console.WriteLine($"{group} pass={passed} fail={failed}");

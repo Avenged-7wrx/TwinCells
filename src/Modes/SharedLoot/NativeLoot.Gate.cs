@@ -42,7 +42,7 @@ internal sealed partial class NativeLoot
     }
 
     // Keyed by the gateway's single (pointer, UID) read of the actor.
-    internal bool IsPersonal((IntPtr, int) key) => personal.Contains(key);
+    internal bool IsPersonal((IntPtr, int) key) => personal.Contains(key) || own.Contains(key);
     internal bool HasOccurrence((IntPtr, int) key) => occurrences.ContainsKey(key);
 
     // Live ownership is checked again at activation: a drop can become a stock or inventory alias after creation.

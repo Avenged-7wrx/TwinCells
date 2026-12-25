@@ -13,7 +13,12 @@ using Serilog.Events;
 public sealed class ReceiveProbeSink : ILogEventSink
 {
     public readonly ConcurrentQueue<string> Lines = new();
-    public void Emit(LogEvent line) => Lines.Enqueue(line.RenderMessage(CultureInfo.InvariantCulture));
+    public bool Stop; // an audit logger passes this on to the caller, which ends there
+    public void Emit(LogEvent line)
+    {
+        Lines.Enqueue(line.RenderMessage(CultureInfo.InvariantCulture));
+        if (Stop) throw new OperationCanceledException();
+    }
 
     private const BindingFlags Instance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
     private static int _gameThread;

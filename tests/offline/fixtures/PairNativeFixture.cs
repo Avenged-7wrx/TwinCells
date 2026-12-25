@@ -45,6 +45,7 @@ public static partial class PairNativeFixture
     static T Blank<T>() where T:class => (T)RuntimeHelpers.GetUninitializedObject(typeof(T));
     public static T Get<T>(object target,string key) => Memory.GetOrCreateValue(target).TryGetValue(key,out var v) && v!=null?(T)v:default;
     public static void Set<T>(object target,T value,string key) => Memory.GetOrCreateValue(target)[key]=value;
+    internal static KeyValuePair<string,object>[] Slots(object target) => Memory.GetOrCreateValue(target).Where(s=>s.Key!="pointer").OrderBy(s=>s.Key,StringComparer.Ordinal).ToArray();
     static void Check(bool yes,string message) { if(!yes)throw new Exception(message); checks++; Console.WriteLine("PASS pair-native "+message); }
 
     public static IEnumerable<CodeInstruction> PropertyBody(MethodBase __originalMethod)
@@ -67,6 +68,9 @@ public static partial class PairNativeFixture
             catch(Exception ex){throw new Exception("Fixture field "+type+"."+method+" "+method.MetadataToken,ex);}
         }
     }
+    static dc.ui.TierSelect openScroll;
+    public static bool WindowsClass(ref dc.ui._Process __result){__result=Blank<dc.ui._Process>();return false;}
+    public static bool OpenWindows(ref ArrayObj __result){__result=VmList();if(openScroll!=null)__result.push(openScroll);return false;}
     static void Stub(MethodBase method,string handler)
     {
         if(method==null)throw new MissingMethodException("fixture target for "+handler);
@@ -85,25 +89,30 @@ public static partial class PairNativeFixture
     public static String Text(string value){var s=Blank<String>();Set(s,value,"text");Set(s,value.Length,"length");return s;}
     public static bool MakeText(string __0,ref String __result){__result=Text(__0);return false;}
     public static bool ShowText(object __instance,ref string __result){__result=Get<string>(__instance,"text");return false;}
+    // VM-created lists have storage. The bare proxy constructor (Skip) never runs #6263.
+    public static ArrayObj VmList()
+    {
+        var list=Blank<ArrayObj>();
+        Elements.Add(list,new());
+        return list;
+    }
+    static List<object> Backing(ArrayObj list) => Elements.TryGetValue(list,out var items) ? items :
+        throw new InvalidDataException("ArrayObj has no VM backing (#52:2)");
     public static bool Push(ArrayObj __instance,object __0,ref int __result)
-    {var items=Elements.GetOrCreateValue(__instance);items.Add(__0);__result=__instance.length=items.Count;return false;}
+    {var items=Backing(__instance);items.Add(__0);__result=__instance.length=items.Count;return false;}
     public static bool RemoveElement(ArrayObj __instance,object __0,ref bool __result)
     {
-        var items=Elements.GetOrCreateValue(__instance);
+        var items=Backing(__instance);
         __result=items.Remove(__0); __instance.length=items.Count; return false;
     }
-    public static bool At(ArrayObj __instance,int __0,ref object __result){__result=Elements.GetOrCreateValue(__instance)[__0];return false;}
+    public static bool At(ArrayObj __instance,int __0,ref object __result){__result=Backing(__instance)[__0];return false;}
     public static bool VmArray(ref ArrayDyn __result)
     {
-        __result=Blank<ArrayDyn>(); __result.array=Blank<ArrayObj>(); Elements.GetOrCreateValue((ArrayObj)__result.array);
+        __result=Blank<ArrayDyn>(); __result.array=VmList();
         return false;
     }
-    public static bool PushBacked(ArrayObj __instance,object __0,ref int __result)
-    {
-        if (!Elements.TryGetValue(__instance,out _)) throw new InvalidDataException("ArrayObj has no VM backing");
-        return Push(__instance,__0,ref __result);
-    }
-    public static bool InitInventory(Inventory __instance){__instance.items=new ArrayObj();return false;}
+    public static bool PushBacked(ArrayObj __instance,object __0,ref int __result) => Push(__instance,__0,ref __result);
+    public static bool InitInventory(Inventory __instance){__instance.items=VmList();return false;}
     public static bool Board(HeroMainSkillsManager __instance,ref MainSkillBlackBoard __result)
     {__result=(HealBlackBoard)__instance.blackBoards.getDyn(0);return false;}
     public static bool ItemClass(ref dc.tool._InventItem __result){__result=Blank<dc.tool._InventItem>();return false;}
@@ -238,6 +247,10 @@ public static partial class PairNativeFixture
         __instance.survivalTier=h.survivalTier;__instance.curseCounter=h.curseCounter;__instance.mainLevel=__1;return false;
     }
 
+    // The pinned VM reads the MoneyN power from CDB (#5562).
+    public static bool Reserve(ItemMetaManager __instance,ref int __result)
+    { __result=Get<int>(__instance,"reserve"); return false; }
+
     static void Install()
     {
         Properties(typeof(Game),"data user hero curLevel subLevels");
@@ -247,9 +260,13 @@ public static partial class PairNativeFixture
         Properties(typeof(TitleScreen),"user");
         Properties(typeof(ItemMetaManager),"itemProgress permanentItems _user");
         Stub(typeof(dc.User),"onReload",nameof(Skip));Stub(typeof(ItemMetaManager),"onReload",nameof(Skip));Properties(typeof(ItemProgress),"investedCells unlocked");
-        Properties(typeof(dc.UserStats),"runs");
+        Properties(typeof(dc.UserStats),"runs runsCompleted");
+        Stub(typeof(ItemMetaManager).GetMethod("getDeathMoneyRetrieval",new[]{typeof(int).MakeByRefType()}),nameof(Reserve));
         Properties(typeof(GameData),"money mainLevel cells healings life maxLife tacticTier brutalityTier survivalTier curseCounter inventory blueprints itemPermaId gameSeed curRunId isCustom _twitchMode heroInfection infectionTier legendaryMobBonus legendaryAltarBonus trapHitCount killCount maxKillCount corruptedHealingKillCount debt perkResetCount sUser");
-        Properties(typeof(Hero),"inventory blueprints cells curseCounter mainSkillsManager goldCombo curRally focused sideKicks entitiesLinked");
+        Properties(typeof(Hero),"inventory blueprints cells curseCounter mainSkillsManager goldCombo curRally focused sideKicks entitiesLinked activeSkillsManager");
+        Properties(typeof(HeroActiveSkillsManager),"activeSkills passivePowers");Properties(typeof(HeroActiveSkill),"entities");
+        // Class globals live in the VM. The empty-instance stub below ignores its argument.
+        Stub(typeof(HaxeProxy.Runtime.Internals.HaxeProxyHelper),"GetGlobal",nameof(Skip));
         Properties(typeof(Team),"members");
         Properties(typeof(Mob),"threatList aTarget nemesisTarget revealer");
         Properties(typeof(MobThreat),"e");
@@ -257,6 +274,7 @@ public static partial class PairNativeFixture
         Properties(typeof(dc.Entity),"life maxLife tacticTier brutalityTier survivalTier _team _level parent cx cy lastHitHero lastUniqId __uid cd");
         Properties(typeof(dc.Viewport),"tracked"); Properties(typeof(dc.Power),"owner item");
         Properties(typeof(dc.en.Pet),"target item"); Properties(typeof(dc.en.Active),"item"); Properties(typeof(dc.en.Bullet),"itemAmmoRef");
+        Properties(typeof(dc.en.loot.Ammo),"item"); Properties(typeof(dc.en.TombstoneEntity),"weaponItem");
         Properties(typeof(HealBlackBoard),"healings");
         Properties(typeof(Inventory),"items nbWeapons nbActives");
         Properties(typeof(InventItem),"posID ammo _itemLevel permanentId pairedItem altItem");
@@ -266,7 +284,7 @@ public static partial class PairNativeFixture
         Stub(typeof(HaxeProxyBase),"ToString",nameof(ShowText));Stub(typeof(ModCore.Utilities.StringUtils),"AsHaxeString",nameof(MakeText));
         Properties(typeof(ArrayDyn),"array");
         Stub(typeof(ModCore.Utilities.ArrayUtils),"CreateDyn",nameof(VmArray));
-        Stub(typeof(ArrayObj).GetConstructors()[0],nameof(Skip));Properties(typeof(Level),"savedEntities");Stub(typeof(ArrayObj),"remove",nameof(RemoveElement));Stub(typeof(ArrayObj),"push",nameof(Push));Stub(typeof(ArrayObj),"getDyn",nameof(At));
+        Stub(typeof(ArrayObj).GetConstructors()[0],nameof(Skip));Properties(typeof(Level),"savedEntities powers");Stub(typeof(ArrayObj),"remove",nameof(RemoveElement));Stub(typeof(ArrayObj),"push",nameof(Push));Stub(typeof(ArrayObj),"getDyn",nameof(At));
         Stub(typeof(Inventory).GetConstructors()[0],nameof(InitInventory));
         Stub(typeof(HealBlackBoard),"get_Class",nameof(Skip));Stub(typeof(HeroMainSkillsManager),"getBlackBoard",nameof(Board));
         Stub(typeof(InventItem),"get_Class",nameof(ItemClass));Stub(typeof(dc.tool._InventItem),"get___clid",nameof(Skip));
@@ -369,13 +387,13 @@ public static partial class PairNativeFixture
         var g=Blank<Game>();g.user=Blank<dc.User>();g.data=Blank<GameData>();g.hero=Blank<Hero>();var h=g.hero;
         g.user.mainGame=g;g.user.mainGameData=g.data;g.data.mainLevel=Text("PrisonCourtyard");g.data.gameSeed=17;g.data.curRunId=4;
         g.user.bossRuneActivated=2;g.user.userStats=Blank<dc.UserStats>();g.user.userStats.runs=4;g.user.itemMeta=Blank<ItemMetaManager>();
-        var p=Blank<ItemProgress>();p.investedCells=8;p.unlocked=true;g.user.itemMeta.itemProgress=new ArrayObj();g.user.itemMeta.itemProgress.push(p);
+        var p=Blank<ItemProgress>();p.investedCells=8;p.unlocked=true;g.user.itemMeta.itemProgress=VmList();g.user.itemMeta.itemProgress.push(p);
         h.mainSkillsManager=Blank<HeroMainSkillsManager>();var heal=Blank<HealBlackBoard>();heal.healings=marker;
-        h.mainSkillsManager.blackBoards=new ArrayObj();h.mainSkillsManager.blackBoards.push(heal);
+        h.mainSkillsManager.blackBoards=VmList();h.mainSkillsManager.blackBoards.push(heal);
         h.inventory=new Inventory{nbWeapons=2,nbActives=3};var left=Blank<InventItem>();var right=Blank<InventItem>();
         left.posID=0;right.posID=1;left.ammo=marker+1;right.ammo=marker+8;left._itemLevel=marker;right._itemLevel=marker+3;
         left.pairedItem=right;right.pairedItem=left;left.altItem=right;h.inventory.items.push(left);h.inventory.items.push(right);
-        h.blueprints=new ArrayObj();h.blueprints.push(Text("Plan"+marker));h.cells=marker*11;h.life=marker+10;h.maxLife=marker+100;
+        h.blueprints=VmList();h.blueprints.push(Text("Plan"+marker));h.cells=marker*11;h.life=marker+10;h.maxLife=marker+100;
         h.tacticTier=marker;h.brutalityTier=marker+1;h.survivalTier=marker+2;h.curseCounter=marker+3;g.data.money=100*marker;
         h.goldCombo=marker*17;h.curRally=marker*0.25;g.data.heroInfection=marker*0.5;g.data.infectionTier=marker;
         var profile=FixtureProfile(marker);
@@ -471,7 +489,7 @@ public static partial class PairNativeFixture
     static dc.Entity LinkWorld(Game game)
     {
         var level=game.curLevel=Blank<Level>();level.map=Blank<dc.level.LevelMap>();level.map.id=Text("PrisonCourtyard");
-        level.game=game;level.entities=new ArrayObj();game.hero._level=level;level.entities.push(game.hero);
+        level.game=game;level.entities=VmList();game.hero._level=level;level.entities.push(game.hero);
         var actor=Blank<dc.Entity>();actor._level=level;actor.lastUniqId=175;actor.__uid=456;level.entities.push(actor);
         game.hero.lastHitHero=game.hero;
         return actor;
@@ -490,7 +508,7 @@ public static partial class PairNativeFixture
         game.hero._team=allies;
         var zombie=Blank<dc.en.mob.Zombie>();zombie._level=level;zombie._team=mobs;zombie.__uid=902;zombie.lastUniqId=175;
         level.entities.push(zombie);
-        ArrayObj List(params object[] entries){var a=new ArrayObj();foreach(var e in entries)a.push(e);return a;}
+        ArrayObj List(params object[] entries){var a=VmList();foreach(var e in entries)a.push(e);return a;}
         Set(allies,List(game.hero),"members");Set(allies,List(mobs),"opposingTeams");
         Set(mobs,List(zombie),"members");Set(mobs,List(allies),"opposingTeams");
     }
@@ -580,11 +598,16 @@ public static partial class PairNativeFixture
     public static bool SmokeNotice(string __0){smokeNotices.Add(__0);return false;}
     public static bool SmokeSaveClass(ref dc.tool._Save __result){__result=Blank<dc.tool._Save>();return false;}
     public static bool SmokeNativeSave(ref HlAction<dc.User,bool> __result){__result=(u,d)=>smokeSave(smokeWriter,u,d);return false;}
+    private static bool smokeRefuse; // User.prepareSave: a scene or a popup is open
+    public static bool SmokePrepare(ref bool __result){__result=!smokeRefuse;return false;}
+    private static readonly dc.Main smokeWaiting=Blank<dc.Main>();
+    public static bool SmokeWaitingMain(ref dc.Main __result){__result=smokeWaiting;return false;}
     private static Func<dc.User> smokeLoad;
     public static bool SmokeLoad(ref HlFunc<dc.User> __result){__result=()=>smokeLoad?.Invoke();return false;}
     public static bool SmokeLocal(ref string __0,ref string __1,ref bool __result){__0="world";__1="OK";__result=true;return false;}
+    static bool smokeAlone;
     public static bool SmokeRemotes(ref List<NetNode.RemoteUserSnapshot> __0,ref bool __result)
-    {__0=new(){new(2,"Guest")};__result=true;return false;}
+    {__0=smokeAlone?new():new(){new(2,"Guest")};__result=!smokeAlone;return false;}
     public static bool SmokeAlive(ref bool __result){__result=true;return false;}
     static bool inPairWorld;
     static int titleCalls;
@@ -652,7 +675,7 @@ public static partial class PairNativeFixture
             var lines=(string[])typeof(LobbyUi).GetField("_statusLines",All)?.GetValue(null)??Array.Empty<string>();
             if(lines.Length>0)
             {
-                var layout=(UiLayout)typeof(UiLayout).GetMethod("Compute",All).Invoke(null,new object[]{640d,384d,new[]{3,3},0,lines.Length});
+                var layout=UiLayout.Compute(640d,384d,new[]{3,3},0,lines.Length);
                 Must(layout.Y(384)>=layout.Y(layout.Hint.Y+layout.Hint.H) &&
                     layout.Y(384+(lines.Length-1)*18+UiLayout.SizeHint*UiLayout.LineFactor)<=384,"status rows overflow or overlap hint");
             }
@@ -661,7 +684,8 @@ public static partial class PairNativeFixture
         const string expectedRu="Идентификаторы совпадают или имеют разный тип";
         try
         {
-            Install();Properties(typeof(dc.Main),"user");
+            Install();Properties(typeof(dc.Main),"user waitToSave");
+            Stub(typeof(dc.User),"prepareSave",nameof(SmokePrepare));
             Stub(smokeLoot,"IsFrozen",nameof(SmokeFrozen));
             Stub(typeof(Hero),"hudSetMoney",nameof(Skip));
             var log=new SmokeLog();
@@ -714,6 +738,8 @@ public static partial class PairNativeFixture
                 finally { Hooks.Unpatch(typeof(dc.Entity).GetMethod("shouldSave",All),HarmonyPatchType.Prefix,Hooks.Id); }
             });
             Row("B11-native-world-edges",()=>{
+                Properties(typeof(dc.ui.TierSelect),"hero controller tiers curTierId");Properties(typeof(dc.ui.TierInfo),"ii");Properties(typeof(dc.Entity),"oldLife bonusLife");Properties(typeof(dc.libs.Process),"destroyed");
+                Stub(typeof(dc.ui.Process),"get_Class",nameof(WindowsClass));Stub(typeof(dc.ui._Process),"get_ALL",nameof(OpenWindows));Stub(typeof(dc.en.Hero),"computeTiers",nameof(Skip));
                 var local=PlayerId.Lan(Guid.NewGuid());var peer=PlayerId.Lan(Guid.NewGuid());
                 PairMode.Request();var pair=PairMode.Bind(root,new(local,peer),true);
                 var world=Guid.NewGuid().ToString("N"); pair.SetWorld(world);
@@ -722,7 +748,7 @@ public static partial class PairNativeFixture
                 var mob=(Mob)floor.entities.getDyn(2);var gear=(InventItem)game.hero.inventory.items.getDyn(0);
                 var pet=Blank<dc.en.Pet>(); var turret=Blank<dc.en.Active>();var bullet=Blank<dc.en.Bullet>();
                 var power=Blank<dc.Power>(); var camera=Blank<dc.Viewport>();var threat=Blank<MobThreat>();
-                ArrayObj List(params object[] entries){var a=new ArrayObj();foreach(var e in entries)a.push(e);return a;}
+                ArrayObj List(params object[] entries){var a=VmList();foreach(var e in entries)a.push(e);return a;}
                 foreach(var e in new dc.Entity[]{pet,turret,bullet,ghost}){ e._level=floor; e.__uid=e.HashlinkPointer.ToInt32(); e.lastUniqId=e.__uid; floor.entities.push(e); }
                 var room=Blank<dc.level.Room>(); Set(room,floor.map,"map");Set(floor.map,List(room),"rooms");
                 var companion=Blank<dc.en.mob.AmazonBrutal>();companion._level=floor;Set(companion,room,"currentBossRoom");
@@ -730,6 +756,7 @@ public static partial class PairNativeFixture
                 game.hero.sideKicks=List(pet,ghost);game.hero.entitiesLinked=List(turret,ghost,companion);
                 floor.teamHero.members.push(ghost); mob.aTarget=ghost; threat.e=ghost; mob.threatList=List(threat);
                 power.item=pet.item=turret.item=bullet.itemAmmoRef=gear; power.owner=game.hero;camera.tracked=pet.target=ghost;
+                var timers=Blank<Cooldown>();Set(timers,List(Blank<dc.tool._Cooldown.CdInst>()),"cdList");Set(power,timers,"cd"); // $Power.__constructor__ #4318
                 var skills=Blank<HeroActiveSkillsManager>();Set(skills,List(power),"passivePowers");Set(game.hero,skills,"activeSkillsManager");
                 var powers=List(power);Set(floor,powers,"powers");Set(floor,camera,"viewport");
                 var itemOwners=new List<(Type Type,string Field,int ActorId)>();
@@ -752,12 +779,20 @@ public static partial class PairNativeFixture
                 void Save()=>PairNativeIO.Save((u,d)=>put((_,__)=>throw new Exception("manual write"),Text(pair.Prefix+PairStore.World),Blob(NativeFile(u,d))),game.user,false);
                 try
                 {
-                    Save();pair.Flush();
+                    // The hero chooses the colour of a scroll. His body is packed again behind the world, because the two share his gear.
+                    var tier=Blank<dc.ui.TierInfo>();tier.ii=Blank<InventItem>();tier.ii.ammo=71;tier.ii.posID=-1;
+                    openScroll=Blank<dc.ui.TierSelect>();openScroll.hero=game.hero;openScroll.controller=Blank<ControllerAccess>();openScroll.tiers=List(tier);openScroll.curTierId=0;
+                    int things=game.hero.inventory.items.length;
+                    try{Save();}finally{openScroll=null;}
+                    pair.Flush();
+                    Must(game.hero.inventory.items.length==things,"the save kept the scroll in the live hero");
                     Must(floor.teamHero.members.length==2 && mob.aTarget==ghost && mob.threatList.length==1 &&
                         game.hero.entitiesLinked.length==3 && game.hero.sideKicks.length==2,"projection changed live world");
                     pair.ConfirmPeer(peer,world,4,17,pair.PendingChallenge.Value,NativeHero.Capture(peer,guest).Encode());pair.Flush();
                     pair.Reconcile(pair.Revision); pair.BeginContinue();
                     var loaded=PairNativeIO.TryLoad(()=>PairNativeIO.ReadSave(x=>ParseFile(x,true),Blob(pair.Content(PairStore.World)))).mainGame;
+                    int scrolls=Enumerable.Range(0,loaded.hero.inventory.items.length).Count(i=>loaded.hero.inventory.items.getDyn(i) is InventItem{ammo:71,posID:-1});
+                    Must(scrolls==1,"a Continue has the open scroll "+scrolls+" times");
                     var restored=(InventItem)loaded.hero.inventory.items.getDyn(0);var scene=loaded.curLevel;
                     var actors=Enumerable.Range(0,scene.savedEntities.length).Select(i=>(dc.Entity)scene.savedEntities.getDyn(i)).ToArray();
                     var savedPowers=Get<ArrayObj>(scene,"powers");
@@ -785,10 +820,10 @@ public static partial class PairNativeFixture
                     PairNativeIO.RestoreReady(loaded,loaded.hero);
                     var sharedCd=Blank<Cooldown>(); mob.cd=game.hero.cd=sharedCd;
                     try{Save();throw new Exception("unexpected private component accepted");}
-                    catch(InvalidDataException ex) when(ex.Message=="World refers directly to a private hero component"){}
+                    catch(InvalidDataException ex) when(ex.Message.StartsWith("World refers directly to a private hero component")){}
                     mob.cd=ghost.cd=Blank<Cooldown>();
                     try{Save();throw new Exception("partner component accepted");}
-                    catch(InvalidDataException ex) when(ex.Message=="Partner replica in shared pair world"){}
+                    catch(InvalidDataException ex) when(ex.Message.StartsWith("Partner replica in shared pair world")){}
                     var traces=log.Lines.Where(s=>s.Contains("[PAIR][RefTrace]")).ToList();
                     bool qa=Environment.GetEnvironmentVariable("COOP_PROBE")=="1";
                     Must(NativeHeroBody.TraceRefusals==qa && (qa ? traces.Count==2 && traces.All(s=>s.Contains("world.mainGame") && s.Contains(".cd(") && !s.Contains("<unresolved>")) &&
@@ -886,6 +921,33 @@ public static partial class PairNativeFixture
                     Encoding.UTF8.GetString(sidecar)==modDocument,"DCCM sidecar missing from confirmed checkpoint");
                 Console.WriteLine("B8 checkpoint mode="+mode+" nativeWrites="+writes+" confirmed=1");
             });
+            // NET13 XFIX2B Y4. The entry save waits for the ready hero, and a popup can be open by then.
+            Row("Y4-entry-refused-by-the-game",()=>{
+                var a=PlayerId.Lan(Guid.NewGuid());var b=PlayerId.Lan(Guid.NewGuid());
+                PairMode.Request();var session=PairMode.Bind(root,new(a,b),true);
+                session.AcceptPlay("-",Guid.NewGuid().ToString("N"),false,0);
+                var difficulty=TwinCells.Difficulty.CoopDifficultyHooks.Session;
+                difficulty.EndRun("fixture"); difficulty.BeginRun(TwinCells.Difficulty.CoopDifficulty.Normal,0,"new");
+                var game=nativeGame=Player(2);int writes=0;
+                smokeWriter=(u,d)=>{writes++;put((_,__)=>throw new Exception("escaped pair route"),LobbySession.Hook__Save_fileName(_=>Text("manual"),0),Blob(NativeFile(u,d)));};
+                Stub(typeof(dc.Main),"get_Class",nameof(SmokeMainClass));Stub(typeof(dc._Main),"get_ME",nameof(SmokeWaitingMain));
+                smokeRefuse=true;
+                try
+                {
+                    LobbySession.OnMainLaunchGame((main,lm,_,_)=>open((_,_)=>{smokeSave(smokeWriter,game.user,false);return game;},main,lm),null,Blank<dc.LaunchMode.NewGame>(),null,null);
+                    Must(writes==0 && !session.HasPending,"a world was saved that the game had refused, writes="+writes);
+                    Must(smokeWaiting.waitToSave,"nobody asks for this save again");
+                    smokeRefuse=false;smokeSave(smokeWriter,game.user,false); // Main.update #5656, as soon as nothing is open
+                    session.Flush();
+                    Must(writes==1 && session.HasPending,"the save is lost, writes="+writes);
+                }
+                finally
+                {
+                    smokeRefuse=false;
+                    Hooks.Unpatch(typeof(dc.Main).GetMethod("get_Class",All),HarmonyPatchType.Prefix,Hooks.Id);
+                    Hooks.Unpatch(typeof(dc._Main).GetMethod("get_ME",All),HarmonyPatchType.Prefix,Hooks.Id);
+                }
+            });
             foreach(int mode in new[]{0,1}) foreach(string map in new[]{"PrisonStart","Ossuary"})
                 Row($"B10-midrun-{mode}-{map}",()=>{
                     var local=PlayerId.Lan(Guid.NewGuid());var remote=PlayerId.Lan(Guid.NewGuid());
@@ -919,7 +981,14 @@ public static partial class PairNativeFixture
                         HeroRecord.Read(head.Files[local.HeroFile],local).Fields.Money==275,"latest hero/team or shared head missing");
                     session.Reconcile(session.Revision);session.BeginContinue();
                     var user=PairNativeIO.TryLoad(()=>PairNativeIO.ReadSave(x=>ParseFile(x,true),Blob(session.Content(PairStore.World))));
-                    var restored=user.mainGame;PairNativeIO.RestoreReady(restored,restored.hero);
+                    var restored=user.mainGame;
+                    // The save also holds the floor's side rooms. A level generated after the load has no proof.
+                    Level Room(){var room=Blank<Level>();room.game=restored;return room;}
+                    var cellar=Room();restored.subLevels=VmList();restored.subLevels.push(restored.curLevel);restored.subLevels.push(cellar);
+                    PairNativeIO.RestoreReady(restored,restored.hero);
+                    var later=Room();restored.subLevels.push(later);
+                    Must(PairNativeIO.RestoredCheckpoint(cellar)==session.Revision && PairNativeIO.RestoredCheckpoint(later)==null,
+                        "side room of the restored floor has the wrong checkpoint proof");
                     Must(PairNativeIO.RestoredCheckpoint(restored.curLevel)==session.Revision &&
                         PairNativeIO.RestoredCheckpoint(game.curLevel)==null, "verified checkpoint receipt escaped the restored floor");
                     Must(restored.data.money==(mode==1?314:275) && restored.hero._team==restored.curLevel.teamHero && restored.hero.cells==24 &&
@@ -1006,7 +1075,9 @@ public static partial class PairNativeFixture
                 // Next launch: a rejected decode must not enter Main.getGame's native new-User fallback.
                 corrupt=true;session.Reconcile(head);session.AcceptPlay(head,id,true);
                 var titleUser=main.user=Player(7).user;int transitions=0,seen=smokeNotices.Count;
+                var ended=nativeGame;nativeGame=null; // Game.onDispose clears Game.ME before a title exists
                 LobbySession.OnMainLaunchGame((_,__,___,____)=>transitions++,main,load,null,null);
+                nativeGame=ended;
                 bool closed=transitions==0 && main.user==titleUser && smokeNotices.Count>seen;
                 // Exercise the standalone getGame guard on an independently rearmed verified source.
                 session.Store.FinishLoad();PairMode.Leave();PairMode.Request();session=PairMode.Bind(root,new(a,b),true);
@@ -1070,8 +1141,8 @@ public static partial class PairNativeFixture
                 level.entities.push(Blank<DeadCellsMultiplayerMod.Ghost.GhostBase.GhostKing>());
                 if(!duplicateLevel) level.entities.push(decoy);
                 var retained=Blank<Level>();retained.game=game;retained.map=Blank<dc.level.LevelMap>();
-                retained.map.id=Text("Ossuary");retained.map.seed=41;retained.__uid=202;retained.entities=new ArrayObj();
-                game.subLevels=new ArrayObj();game.subLevels.push(retained);game.subLevels.push(level);
+                retained.map.id=Text("Ossuary");retained.map.seed=41;retained.__uid=202;retained.entities=VmList();
+                game.subLevels=VmList();game.subLevels.push(retained);game.subLevels.push(level);
                 var record=NativeHero.Capture(PlayerId.Lan(Guid.NewGuid()),game);
                 game.hero.parent=null;NativeHero.Hydrate(record,game);
                 Must(game.hero._level==level && game.hero.parent==target,"wrong same-name room or same-type actor restored");
@@ -1152,6 +1223,238 @@ public static partial class PairNativeFixture
                     try{NativeHero.Hydrate(OldRecord(hadFocus),cold);throw new Exception("missing required actor was accepted");}
                     catch(InvalidDataException ex) when(ex.Message=="Missing hero world actor"){}
                 }
+            });
+            // NET13 PAIRB C12. The helpers of a guest exist only in his own world. Beta 1.2 anchored them like world actors.
+            ArrayObj Items(params object[] entries){var a=VmList();foreach(var e in entries)a.push(e);return a;}
+            dc.Entity Summon(Game game,string helper,string place)
+            {
+                dc.Entity actor=helper switch { "biter"=>Blank<dc.en.mob.S_HeroWorm>(), "chicken"=>Blank<dc.en.mob.S_HeroChicken>(), _=>Blank<dc.en.Active>() };
+                actor._level=game.curLevel;actor.lastUniqId=901;actor.__uid=1225304;Set(actor,1225304,"pointer");game.curLevel.entities.push(actor);
+                var skill=Blank<HeroActiveSkill>();var skills=Blank<HeroActiveSkillsManager>();
+                skills.activeSkills=Items(skill);game.hero.activeSkillsManager=skills;
+                skill.entities=Items();game.hero.sideKicks=Items();game.hero.entitiesLinked=Items();
+                if(place.Contains("sideKicks"))game.hero.sideKicks.push(actor);
+                if(place.Contains("linked"))game.hero.entitiesLinked.push(actor);
+                if(place.Contains("skill"))skill.entities.push(actor);
+                return actor;
+            }
+            int Helpers(Hero hero)=>(hero.sideKicks?.length??0)+(hero.entitiesLinked?.length??0)+
+                (hero.activeSkillsManager?.activeSkills?.length>0 ? ((HeroActiveSkill)hero.activeSkillsManager.activeSkills.getDyn(0)).entities?.length??0 : 0);
+            foreach(var (helper,place) in new[]{("biter","sideKicks"),("chicken","sideKicks linked"),("turret","skill")})
+                Row("C12-guest-"+helper+"-at-quit",()=>{
+                    var local=PlayerId.Lan(Guid.NewGuid());var remote=PlayerId.Lan(Guid.NewGuid());var id=Guid.NewGuid().ToString("N");
+                    var guest=Player(5);Populated(guest,"Ossuary",13);var actor=Summon(guest,helper,place);
+                    guest.hero.sideKicks.push(Blank<DeadCellsMultiplayerMod.Ghost.GhostBase.GhostKing>());
+                    int before=Helpers(guest.hero);
+                    PairMode.Request();PairMode.Bind(root+"-guest",new(remote,local),false);
+                    var record=NativeHero.Capture(remote,guest);PairMode.Leave();
+                    Must(Helpers(guest.hero)==before && before==place.Split(' ').Length+1,"capture changed the playing hero");
+                    PairMode.Request();var session=PairMode.Bind(root,new(local,remote),true);session.SetWorld(id);
+                    var host=nativeGame=Player(2);Populated(host,"Ossuary",13);
+                    PairNativeIO.Save((u,d)=>put((_,__)=>throw new Exception("manual write"),Text(session.Prefix+PairStore.World),Blob(NativeFile(u,d))),host.user,false);
+                    session.ConfirmPeer(remote,id,4,17,session.PendingChallenge.Value,record.Encode());session.Flush();
+                    var rev=session.Revision;PairMode.Leave();PairMode.Request();
+                    session=PairMode.Bind(root,new(remote,local),false);session.Reconcile(rev);session.BeginContinue();
+                    var restored=PairNativeIO.TryLoad(()=>PairNativeIO.ReadSave(x=>ParseFile(x,true),Blob(session.Content(PairStore.World)))).mainGame;
+                    PairNativeIO.RestoreReady(restored,restored.hero);
+                    Must(!session.NeedsRestore && restored.hero.cells==55 && Helpers(restored.hero)==0,"guest did not continue without his helper");
+                });
+            foreach(var (helper,place) in new[]{("biter","sideKicks"),("chicken","sideKicks linked"),("turret","skill"),("biter","focus sideKicks")})
+                Row("C12-saved-by-1.2-"+helper+"-"+place.Replace(' ','-'),()=>{
+                    PairMode.Request();PairMode.Bind(root,new(PlayerId.Lan(Guid.NewGuid()),PlayerId.Lan(Guid.NewGuid())),true); // no guest rule
+                    HeroRecord Record(Action<Game,dc.Entity> also=null)
+                    {
+                        var guest=Player(5);Populated(guest,"Ossuary",13);var actor=Summon(guest,helper,place);also?.Invoke(guest,actor);
+                        if(place.Contains("focus"))legacyFocus=actor;
+                        try { return NativeHero.Capture(PlayerId.Lan(Guid.NewGuid()),guest); } finally { legacyFocus=null; }
+                    }
+                    var record=Record();
+                    Must(record.Fields.Body.Anchors.Count(a=>a.Kind=="actor" && a.Uid==1225304)==1,"old image without the helper anchor");
+                    var cold=Player(2);Populated(cold,"Ossuary",13);NativeHero.Hydrate(record,cold);
+                    Must(cold.hero.cells==55 && cold.hero.focused==null && Helpers(cold.hero)==0,"saved helper still blocks Continue");
+                    // Any other reference to a missing actor still needs him.
+                    var needed=Record((g,actor)=>g.hero.parent=actor);cold=Player(2);Populated(cold,"Ossuary",13);
+                    try{NativeHero.Hydrate(needed,cold);throw new Exception("missing required actor was accepted");}
+                    catch(InvalidDataException ex) when(ex.Message=="Missing hero world actor"){}
+                });
+            Row("C12-host-helper-stays",()=>{
+                PairMode.Request();PairMode.Bind(root,new(PlayerId.Lan(Guid.NewGuid()),PlayerId.Lan(Guid.NewGuid())),true);
+                var host=Player(5);Populated(host,"Ossuary",13);var actor=Summon(host,"biter","sideKicks linked skill");
+                var record=NativeHero.Capture(PlayerId.Lan(Guid.NewGuid()),host);
+                NativeHero.Hydrate(record,host);
+                Must(Helpers(host.hero)==3 && host.hero.sideKicks.getDyn(0)==actor,"the host's own world contains his helper");
+            });
+            Row("C12-refusal-counted-once-per-continue",()=>{
+                var earlier=typeof(PairStore).GetMethod("EarlierRun",All);Must(earlier!=null,"a refused save leaves no way back");
+                var local=PlayerId.Lan(Guid.NewGuid());var remote=PlayerId.Lan(Guid.NewGuid());var id=Guid.NewGuid().ToString("N");
+                PairSession Open(){PairMode.Request();return PairMode.Bind(root,new(local,remote),true);}
+                var session=Open();
+                foreach(byte n in new byte[]{1,2})session.Store.Commit(id,true,new("Ossuary",17,4,0,false,DateTimeOffset.UnixEpoch.AddDays(n).ToString("O")),new(){
+                    [PairStore.World]=new[]{n},[local.HeroFile]=NativeHero.Capture(local,Player(2)).Encode(),[remote.HeroFile]=NativeHero.Capture(remote,Player(5)).Encode()});
+                PairMode.Leave();
+                foreach(bool own in new[]{true,false})
+                {
+                    session=Open();session.Reconcile(session.Revision);
+                    Must(earlier.Invoke(session.Store,null)==null,"offered after one refusal");
+                    if(own){session.BeginContinue();for(int i=0;i<3;i++)PairNativeIO.LoadFailed(new InvalidDataException("Missing hero world actor"));}
+                    else {var node=(NetNode)Activator.CreateInstance(typeof(NetNode),true);LobbySession.NetRef=node;
+                        for(int i=0;i<2;i++)try{LobbySession.PartnerLoadRefused(node);}catch(Exception){} LobbySession.NetRef=null;}
+                    PairMode.Leave();
+                }
+                session=Open();
+                Must((earlier.Invoke(session.Store,null) as PairRevision)?.Manifest.Generation==1,"two refusals did not offer the earlier save");
+            });
+            // NET13 SAVES2. A partner whose game dies in its loader only loses the line. Until he stands in this world that counts
+            // as a load that never ended, and a finished handshake or a lobby line is no proof that he does.
+            Row("C12-partner-in-the-world-has-loaded",()=>{
+                var loading=typeof(PairSession).GetProperty("PartnerLoading",All);Must(loading!=null,"nobody watches the partner's load");
+                PairMode.Request();var session=PairMode.Bind(root,new(PlayerId.Lan(Guid.NewGuid()),PlayerId.Lan(Guid.NewGuid())),true);
+                session.Reconcile(null);session.Reconcile(null);session.AcceptPlay("-",Guid.NewGuid().ToString("N"),false);
+                var node=(NetNode)Activator.CreateInstance(typeof(NetNode),true);LobbySession.NetRef=node;
+                var partner=typeof(NetNode).GetMethod("GetOrCreateRemoteLocked",All).Invoke(node,new object[]{2});
+                partner.GetType().GetField("HasRemote",All).SetValue(partner,true);PairNativeIO.AdvanceConfirmation();
+                Must((bool)loading.GetValue(session),"a partner without a position passes for one who has loaded");
+                partner.GetType().GetField("HasPosition",All).SetValue(partner,true);PairNativeIO.AdvanceConfirmation();
+                Must(!(bool)loading.GetValue(session),"a partner who stands in the world still counts as loading");
+            });
+            foreach(bool ru in new[]{false,true})Row("C12-earlier-save-panel-"+(ru?"ru":"en"),()=>{
+                Must(typeof(PairView).GetProperty("Earlier")!=null,"no earlier save on the panel");
+                smokeRussian=ru;panel.Clear();buttons.Clear();LobbyUiNative.Bind();
+                PairMode.Request();PairMode.Bind(root,new(PlayerId.Lan(Guid.NewGuid()),PlayerId.Lan(Guid.NewGuid())),true);
+                var save=new PairManifest(1,2,"game",new string('0',64),Guid.NewGuid().ToString("N"),7,null,true,new("Ossuary",17,4,0,false,DateTimeOffset.UnixEpoch.ToString("O")),Array.Empty<PairFile>());
+                var view=new PairView(PairCopy.Ready,Local:save,LocalHash:new string('1',64));
+                typeof(PairView).GetProperty("Earlier").SetValue(view,save with {Generation=6});
+                var exchange=Blank<PairExchange>();typeof(PairExchange).GetField("view",All).SetValue(exchange,view);
+                var worker=Blank<PairWorker>();typeof(PairWorker).GetField("current",All).SetValue(worker,exchange);
+                var node=(NetNode)Activator.CreateInstance(typeof(NetNode),true);LobbySession.NetRef=node;
+                typeof(NetNode).GetField("_pairLink",All).SetValue(node,new NetNode.PairLink(null){Worker=worker});
+                foreach(bool host in new[]{true,false})
+                {
+                    panel.Clear();buttons.Clear();Call(l,"DrawPairPanel",Blank<TitleScreen>(),host);
+                    var text=panel.Cast<object>().Select(i=>(string)i.GetType().GetField("Text",All).GetValue(i)).ToArray();
+                    int offered=buttons.Cast<object>().Count(b=>((string)b.GetType().GetField("Label",All).GetValue(b)).Contains(ru?"Вернуться к раннему сохранению":"Go back to the earlier save"));
+                    Must(text.Any(x=>x.Contains(ru?"дважды не загрузилось":"could not be loaded twice")) && offered==(host?1:0),"panel text or button host="+host+" "+string.Join(" / ",text));
+                }
+            });
+            // C13. The native way to the title after a lost link has no save, and the title releases the session.
+            foreach(var way in new[]{"connection lost","world abandoned"})Row("C13-"+way.Replace(' ','-'),()=>{
+                var world=Guid.NewGuid().ToString("N");var players=new PairIdentity(PlayerId.Lan(Guid.NewGuid()),PlayerId.Lan(Guid.NewGuid()));
+                PairMode.Request();var session=PairMode.Bind(root,players,false);session.SetWorld(world);
+                var game=nativeGame=Player(4);Populated(game,"Ossuary",13);PairNativeIO.RestoreReady(game,game.hero);game.data.money=806;
+                var question=new PairConfirmation(Guid.NewGuid(),new string('a',64),players.Peer.Value,world,1,true,new("Ossuary",17,4,2,false,""));
+                var clear=typeof(GameDataSync).GetMethods(All).Where(m=>m.Name=="ClearRemoteSerializerState").ToArray();
+                foreach(var m in clear)Stub(m,nameof(Skip));
+                Stub(l,"IsInActualRun",nameof(SmokeInRun));Stub(l,"ForceExitToMainMenu",nameof(SmokeExit));Stub(l,"EndNetworkSession",nameof(Skip));
+                try
+                {
+                    inPairWorld=true;titleCalls=0;
+                    if(way=="connection lost")LobbySession.TrySaveClientWorldBeforeHostAutoExit("host_disconnect");
+                    else {Field(l,"_role",NetRole.Client);LobbySession.HandleWorldExit();}
+                    inPairWorld=false;nativeGame=null;
+                    (pairType.GetField("departureWrite",All)?.GetValue(null) as System.Threading.Tasks.Task)?.Wait();
+                    LobbySession.TryDisconnectWhenReturningToMainMenu();PairMode.Leave(); // the title releases the pair
+                    PairMode.Request();session=PairMode.Bind(root,players,false);
+                    Must(PairNativeIO.CaptureConfirmation(question)==null,"a new session has no native world");
+                    var kept=typeof(PairStore).GetMethod("Departure",All)?.Invoke(session.Store,new object[]{question}) as HeroRecord;
+                    Must(kept?.Fields.Money==806,"the guest's last hero was lost with the connection");
+                    bool Left()=>File.Exists(Path.Combine(session.Store.Root,"local-departure.json"));
+                    session.BeginNewGame();
+                    try{PairNativeIO.GetGame((m,mode)=>{session.NativeLoadFailed=true;return null;},null,Blank<dc.LaunchMode.NewGame>());}catch(InvalidDataException){}
+                    Must(session.NativeLoadFailed && Left(),"a refused start dropped the last hero");
+                    PairMode.Leave();PairMode.Request();session=PairMode.Bind(root,players,false);session.BeginNewGame();
+                    PairNativeIO.GetGame((m,mode)=>Player(4),null,Blank<dc.LaunchMode.NewGame>());
+                    Must(!Left(),"a started world kept the hero of the world before it");
+                }
+                finally
+                {
+                    Field(l,"_role",NetRole.None);inPairWorld=false;
+                    foreach(var m in clear)Hooks.Unpatch(m,HarmonyPatchType.Prefix,Hooks.Id);
+                    foreach(var name in new[]{"IsInActualRun","ForceExitToMainMenu","EndNetworkSession"})Hooks.Unpatch(l.GetMethod(name,All),HarmonyPatchType.Prefix,Hooks.Id);
+                }
+            });
+            // Every room change saves too, but there the guest plays on. The hero of an earlier moment must never confirm
+            // a later save of the host, so only the last frame in the world leaves a record.
+            Row("C13-only-a-real-departure",()=>{
+                var world=Guid.NewGuid().ToString("N");var players=new PairIdentity(PlayerId.Lan(Guid.NewGuid()),PlayerId.Lan(Guid.NewGuid()));
+                PairMode.Request();var session=PairMode.Bind(root,players,false);session.SetWorld(world);
+                var game=nativeGame=Player(4);Populated(game,"Ossuary",13);PairNativeIO.RestoreReady(game,game.hero);
+                var question=new PairConfirmation(Guid.NewGuid(),new string('a',64),players.Peer.Value,world,1,true,new("Ossuary",17,4,2,false,""));
+                var frame=typeof(ModEntry).GetField("_presenceFrameStamp",All);
+                var transition=l.GetMethod("OnClientLaunchTransition",All).CreateDelegate<dc.Hook_Main.hook_transition>();
+                void Boot(int frames)=>frame.SetValue(null,(long)frame.GetValue(null)+frames);
+                void WriteSave(int money){game.data.money=money;smokeSave((_,__)=>throw new Exception("client wrote a world"),game.user,false);}
+                void Transition()=>transition((_,_,_,_,_,_)=>{},null,null,null,HaxeProxy.Runtime.Ref<bool>.Null,null,default);
+                int Stored()
+                {
+                    (pairType.GetField("departureWrite",All)?.GetValue(null) as System.Threading.Tasks.Task)?.Wait();
+                    return (typeof(PairStore).GetMethod("Departure",All)?.Invoke(session.Store,new object[]{question}) as HeroRecord)?.Fields.Money ?? 0;
+                }
+                Boot(5);WriteSave(401);
+                Must(Stored()==0,"a room change left a departure record");
+                Boot(5);Transition();
+                Must(Stored()==0,"an old capture was stored at the title");
+                WriteSave(402);Transition();
+                Must(Stored()==402,"Save and Quit left no record");
+                Boot(5);WriteSave(403);Boot(5);
+                var closing=pairType.GetMethod("ProcessClosing",All);closing?.Invoke(null,new object[]{null,EventArgs.Empty});
+                Must(Stored()==402,"a crash after a room change replaced the record");
+                WriteSave(404);Boot(1);closing?.Invoke(null,new object[]{null,EventArgs.Empty});
+                Must(Stored()==404,"closing the game inside the world left no record");
+            });
+            // C22. The guest is told that his quit saved nothing. The next world and a newer shared save end that notice.
+            Row("C22-guest-notice-ends-with-the-next-save",()=>{
+                var players=new PairIdentity(PlayerId.Lan(Guid.NewGuid()),PlayerId.Lan(Guid.NewGuid()));var world=Guid.NewGuid().ToString("N");
+                PairMode.Request();var session=PairMode.Bind(root,players,false);LobbyUiNative.Bind();smokeRussian=false;LobbySession.NetRef=null;
+                void Head(byte n)=>session.Store.Commit(world,true,new("Ossuary",17,4,0,false,DateTimeOffset.UnixEpoch.AddDays(n).ToString("O")),new(){
+                    [PairStore.World]=new[]{n},[players.Local.HeroFile]=NativeHero.Capture(players.Local,Player(2)).Encode(),[players.Peer.HeroFile]=NativeHero.Capture(players.Peer,Player(5)).Encode()});
+                string Notice()=>(string)l.GetField("_storageNotice",All).GetValue(null);
+                // UiCommit draws the notice itself on every rebuild. The panel draws the refusal that the store remembers.
+                bool Warned(){panel.Clear();buttons.Clear();Call(l,"DrawPairPanel",Blank<TitleScreen>(),false);return Notice()!=null || Status().Any(x=>x.Contains("Last save failed"));}
+                void Open(){PairMode.Leave();PairMode.Request();session=PairMode.Bind(root,players,false);session.Reconcile(session.Revision);session.BeginNewGame();}
+                Head(1);LobbySession.ClearStorageNotice();
+                LobbySession.StorageFailure(new IOException("Left the run without a settled loot cut"));
+                Must(Notice()!=null && Warned(),"the lobby does not say that nothing was saved");
+                Open();
+                try{PairNativeIO.GetGame((m,mode)=>{session.NativeLoadFailed=true;return null;},null,Blank<dc.LaunchMode.NewGame>());}catch(InvalidDataException){}
+                Must(Notice()!=null,"a refused start dropped the notice");
+                Open();
+                PairNativeIO.GetGame((m,mode)=>Player(4),null,Blank<dc.LaunchMode.NewGame>());
+                Must(Notice()==null && Warned(),"until a newer shared save the panel still says it");
+                Head(2);
+                Must(!Warned(),"the guest's lobby still says that the last save failed");
+            });
+            // C14. The host's level-entry question arrives while the guest still stands on the floor before it.
+            Row("C14-question-before-level-change",()=>{
+                Properties(typeof(dc.libs.Process),"paused destroyed");
+                var world=Guid.NewGuid().ToString("N");PairMode.Request();
+                var session=PairMode.Bind(root,new(PlayerId.Lan(Guid.NewGuid()),PlayerId.Lan(Guid.NewGuid())),false);session.SetWorld(world);
+                var game=nativeGame=Player(4);Populated(game,"PrisonStart",9);PairNativeIO.RestoreReady(game,game.hero);game.data.money=706;
+                var question=new PairConfirmation(Guid.NewGuid(),"draft","author",world,1,true,new("Ossuary",17,4,2,false,""));
+                var waits=pairType.GetMethod("AnswerConfirmation",All);var advance=pairType.GetMethod("AdvanceConfirmation",All);
+                int replies=0;HeroRecord answer=null;
+                void Ask(PairConfirmation q,bool playing=true)
+                {
+                    replies=0;answer=null;Action<HeroRecord> reply=hero=>{replies++;answer=hero;};
+                    if(waits==null)reply(PairNativeIO.CaptureConfirmation(q)); // 4633dfb9: NetNode answered at once
+                    else waits.Invoke(null,new object[]{q,playing,reply});
+                }
+                void Update(){Thread.Sleep(220);advance?.Invoke(null,null);}
+                Ask(question);Update();
+                Must(replies==0,"the question was refused before the guest could change level");
+                game.data.mainLevel=Text("Ossuary");var old=game.hero._level;game.hero._level=null;Update();
+                Must(replies==0,"answered while the hero had no level");
+                game.hero._level=old;Populated(game,"Ossuary",13);game.data.money=711;Update();Update();
+                Must(replies==1 && answer?.Fields.Money==711,"no answer from the floor the question names");
+                Ask(question with {World=Guid.NewGuid().ToString("N")});Must(replies==1 && answer==null,"another world must be refused at once");
+                Ask(question with {Summary=question.Summary with {Level="Next"}},playing:false);Must(replies==1 && answer==null,"at the title a question waits for nothing");
+                game.paused=true;Ask(question with {Summary=question.Summary with {Level="Next"}});game.paused=false;
+                Must(replies==1 && answer==null,"a restart hold gets no hero update, so it cannot wait");
+                Ask(question with {Summary=question.Summary with {Level="Next"}});var held=pairType.GetField("held",All).GetValue(null);
+                held.GetType().GetField("Until",All).SetValue(held,0L);Update();
+                Must(replies==1 && answer==null,"an unreachable floor was never refused");
+                bool Calls(MethodBase m,string name)=>PatchProcessor.GetOriginalInstructions(m).Any(i=>i.operand is MethodInfo c && c.DeclaringType==pairType && c.Name==name);
+                Must(typeof(ModEntry).GetMethods(All).Any(m=>m.Name.EndsWith(".OnHeroUpdate") && Calls(m,"AdvanceConfirmation")) &&
+                    typeof(NetNode).GetNestedTypes(All).SelectMany(n=>n.GetMethods(All)).Any(m=>m.Name.Contains("StartPair") && Calls(m,"AnswerConfirmation")),"product wiring");
             });
             Row("B9-guest-exit-hero-after-title",()=>{
                 var world=Guid.NewGuid().ToString("N");PairMode.Request();
@@ -1262,8 +1565,13 @@ public static partial class PairNativeFixture
                 LobbySession.ShowHostStatusMenu(Blank<TitleScreen>());var lines=Status();
                 Must(lines.Any(x=>x.Contains(ru?"У гостя нет":"Guest has no") && x.Contains(ru?"Прогресс пары":"Pair progress")),
                     "disabled Continue lacks visible reason and alternative");
-                states[2]=new LobbySession.RemoteCoopState("world",true);
-                Must(LobbySession.IsHostContinueCompatible(out _),"matching save refused");
+                // The same co-op id and a file in the guest's slot do not make it the host's run.
+                states[1]=states[2]=new LobbySession.RemoteCoopState("world",true);
+                Must(!LobbySession.IsHostContinueCompatible(out why) && why=="Client has no continue save","an unrelated guest file admitted two players");
+                Must(!LobbySession.CanClientAcceptContinueLaunchLocked(out _),"the guest may load its own slot file");
+                smokeAlone=true;
+                try {Must(LobbySession.IsHostContinueCompatible(out why) && why=="OK","host alone refused: "+why);}
+                finally {smokeAlone=false;}
             });
             foreach(bool ru in new[]{true,false})Row("5-version-dialog-"+(ru?"ru":"en"),()=>{
                 smokeRussian=ru;panel.Clear();buttons.Clear();

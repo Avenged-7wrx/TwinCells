@@ -1,3 +1,4 @@
+using DeadCellsMultiplayerMod.Mobs.MobsSynchronization;
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -54,7 +55,22 @@ public static class GuardianChecks
         .CreateDelegate<Action<Level,Source,Mob>>();
     static readonly Action<dc.en.Hook_Mob.orig_onDamage,Mob,AttackData> Damage = Sync.GetMethod("Hook_Mob_onDamage", Any)!
         .CreateDelegate<Action<dc.en.Hook_Mob.orig_onDamage,Mob,AttackData>>(RuntimeHelpers.GetUninitializedObject(Sync));
-    static readonly dc.en.Hook_Mob.orig_onDamage Vanilla = (mob, attack) => { nativeCalls++; mob.life -= 28; };
+    static readonly Action<dc.en.Hook_Mob.orig_beforeTryToPreventDeath,Mob,AttackData,double> Before = Sync.GetMethod("Hook_Mob_beforeTryToPreventDeath", Any)!
+        .CreateDelegate<Action<dc.en.Hook_Mob.orig_beforeTryToPreventDeath,Mob,AttackData,double>>(RuntimeHelpers.GetUninitializedObject(Sync));
+    static readonly dc.en.Hook_Mob.orig_beforeTryToPreventDeath VanillaBefore = (_, _, _) => { };
+    static readonly dc.en.Hook_Mob.orig_onDamage Vanilla = (mob, attack) => nativeCalls++;
+    // Entity.applyAttackResult: a dead target is ignored, then life, inflictedDmg, beforeTryToPreventDeath and
+    // onDamage. No strike here kills.
+    static void Strike(Mob mob)
+    {
+        int life = mob.life;
+        if (life <= 0) return;
+        mob.life = life - 28;
+        Attack.inflictedDmg = 28;
+        Before(VanillaBefore, mob, Attack, life);
+        Damage(Vanilla, mob, Attack);
+        net.FlushMobHits(); // a strike waits for the frame's flush
+    }
     static readonly dc.pr.Hook_Level.orig_registerEntity VanillaRegister = (map,entity) => { };
     static void Register()
     {
@@ -62,7 +78,8 @@ public static class GuardianChecks
         if(room.mobs.length!=0) Attach(level,source,actor);
     }
     static readonly AttackData Attack = Blank<AttackData>();
-    static readonly Action<NetNode>? Flush = Sync.GetMethod("FlushClientBirthWork", Any)?.CreateDelegate<Action<NetNode>>();
+    static readonly Action<NetNode>? Births = Sync.GetMethod("FlushClientBirthWork", Any)?.CreateDelegate<Action<NetNode>>();
+    static readonly Action<NetNode>? Flush = Births == null ? null : n => { Births(n); n.FlushMobHits(); };
 
     static T Blank<T>() where T : class => (T)RuntimeHelpers.GetUninitializedObject(typeof(T));
     static void Set(Type type, object? obj, string name, object? value) => type.GetField(name, Any)!.SetValue(obj, value);
@@ -99,7 +116,7 @@ public static class GuardianChecks
     public static bool Text(ref string __result) { __result = kind; return false; }
     public static bool Create(ref Mob __result) { ++created; __result = replica; return false; }
     public static bool Destroy(dc.Entity __instance) { __instance.destroyed = true; return false; }
-    public static bool Hint(ref double __result) { __result = 28; return false; }
+    static bool Terms(ref StrikeTerms __result) { __result = new(28, 0, 0, 0, 0); return false; }
     public static bool HostNativeDamage(Mob __0,double __1)
     {
         if (__1!=28 || !ReferenceEquals(__0,actor)) throw new InvalidOperationException("unexpected host replay");
@@ -108,9 +125,9 @@ public static class GuardianChecks
     }
     internal static bool CountTransportOnly;
     internal static int TransportCount;
-    public static bool Send(IReadOnlyList<NetNode.MobEventUpdate> __0)
-    { if(CountTransportOnly){TransportCount+=__0.Count;return false;}
-      for(int i=0;i<__0.Count;i++) { Sent.Add(__0[i]); Payloads.Add(__0[i].Events[0]); } return false; }
+    static bool Send(ref NetNode.MobEventUpdate __0, ref bool __result)
+    { __result=true; if(CountTransportOnly){TransportCount++;return false;}
+      Sent.Add(__0); Payloads.Add(__0.Events[0]); return false; }
     public static bool Registry(ref List<NetNode.MobRegistryEntry> __0, ref bool __result)
     { __0=registry!; __result=registry!=null; registry=null; return false; }
     public static bool SameType(Mob __0, string __1, ref bool __result)
@@ -123,6 +140,7 @@ public static class GuardianChecks
         Fields(typeof(Level), "entities map isSubLevel isSecret");
         Fields(typeof(Source), "cx cy kind __uid elite loots inShrine disableEliteSkill");
         Fields(typeof(Mob), "elite loots type");
+        Fields(typeof(AttackData), "inflictedDmg finalDmg dmgType");
         Fields(typeof(dc.LootType.InvItem), "Param0");
         Fields(typeof(dc.tool.InventItem), "kind");
         Fields(typeof(dc.tool.InventItemKind.Meta), "Param0");
@@ -153,10 +171,10 @@ public static class GuardianChecks
             typeof(double),typeof(HashSet<Mob>),typeof(Mob).MakeByRefType(),typeof(bool).MakeByRefType()},null)!;
         Hooks.Patch(binder,postfix:new HarmonyMethod(Fixes,"AllowDistinctHostId"));
         Stub(Sync, "IsDamageFromLocalPlayer", nameof(Yes));
-        Stub(Sync, "ReadAttackIntentDamage", nameof(Hint));
+        Stub(typeof(GuestStrikes), "Terms", nameof(Terms));
         Stub(Sync.Assembly.GetType("DeadCellsMultiplayerMod.Mobs.Bosses.BossSyncHelpers")!, "IsBossMob", nameof(Skip));
         Stub(Sync.Assembly.GetType("DeadCellsMultiplayerMod.Mobs.Bosses.BossHpScaling")!, "ScaleForMultiplayer", nameof(Skip));
-        Stub(typeof(NetNode), "SendMobEvents", nameof(Send));
+        Stub(typeof(NetNode), "SendCombatRow", nameof(Send));
         Stub(typeof(NetNode), "TryConsumeMobRegistry", nameof(Registry));
         Set(typeof(ShrineReplicaPatch),null,"Create",Sync.GetMethod("TryCreateClientMobReplica",Any));
         Hooks.Patch(Sync.GetMethod("ConsumeIncomingMobRegistry",Any)!,transpiler:new HarmonyMethod(typeof(ShrineReplicaPatch),"CaptureCreator"));
@@ -231,18 +249,13 @@ public static class GuardianChecks
     static bool Owns(Mob mob,int id) => Equals(Map("MobToId")[mob],id) && ReferenceEquals(Map("IdToMob")[id],mob);
     static void Check(bool yes,string name)
     { Console.WriteLine((yes?"PASS ":"FAIL ")+name); if(yes)passed++;else failed++; }
-    static void Hits(int n) { for(int i=0;i<n;i++)Damage(Vanilla,actor,Attack); }
+    static void Hits(int n) { for(int i=0;i<n;i++)Strike(actor); }
     static bool Correct(int id,int count) => Sent.Count==count && Sent.TrueForAll(u=>
-        u.Index==id && u.Generation==Token && u.Type==kind+"|"+kind) && Payloads.TrueForAll(p=>p.EndsWith("|28",StringComparison.Ordinal));
-    static void SetWireOpen(bool open)
-    {
-        var table=Fixes.GetField("WireStates",Any)!.GetValue(null)!;
-        var state=table.GetType().GetMethod("GetOrCreateValue")!.Invoke(table,new object[]{net})!;
-        Put(state,"ClientTicket",RuntimeHelpers.GetUninitializedObject(Fixes.GetNestedType("WireTicket",Any)!));
-        Put(state,"ClientOpen",open);
-    }
-    static void GateWire(bool enabled) => Set(Sync,null,"ClientHitWireAdmission",enabled
-        ? Fixes.GetMethod("ClientHitMaySend",Any)!.CreateDelegate<Func<NetNode,bool>>() : null);
+        u.Index==id && u.Generation==Token && u.Type==kind+"|"+kind) && Payloads.TrueForAll(p=>p.Split('|') is ["hit2",_,"28",..]);
+    // Tickets have their own rows in Test-Wire113 and Test-HitVerdict. Here the wire is only open or closed.
+    static bool wireOpen;
+    static void SetWireOpen(bool open) => wireOpen=open;
+    static void GateWire(bool enabled) => Set(Sync,null,"ClientHitWireAdmission",enabled ? (Func<NetNode,bool>)(_=>wireOpen) : null);
     static void ReceiveRegistry(int id,int generation)
     {
         registry=new(){Publication(id,generation,room.mobs.length==0?null:source,actor.elite)};
@@ -256,10 +269,8 @@ public static class GuardianChecks
         {
             var u=Sent[i]; var frozen=new NetNode.MobEventUpdate(u.Index,u.X,u.Y,u.Dir,new[]{Payloads[i]},u.Type,u.Generation);
             var line=(string)Call(codec,"BuildMobEventsLine",(object)new[]{frozen})!;
-            var parsed=(List<NetNode.MobEventUpdate>)Call(typeof(NetNode),"ParseMobEventsPayload",line.Substring("MOBEVENT|".Length).TrimEnd())!;
-            var p=parsed[0];object?[] args={p.Events[0],p.Index,p.X,p.Y,2,p.Type,p.Generation,null};
-            if(!(bool)Call(typeof(NetNode),"TryParseMobHitEvent",args)!)throw new Exception("int6 hit parse failed");
-            hits.Add((NetNode.MobHit)args[7]!);
+            if(!NetNode.TryParseCombatEvents(line.Substring("MOBEVENT|".Length).TrimEnd(),true,2,out var parsed,out _))throw new Exception("strike parse failed");
+            hits.AddRange(parsed!);
         }
         actor=Actor(); actor.life=actor.maxLife=1119; hostReplays=0;
         Map("IdToMob").Clear(); Map("MobToId").Clear(); Map("trackedMobIndices").Clear(); Tracked.Clear();
@@ -268,8 +279,9 @@ public static class GuardianChecks
         var apply=Sync.GetMethod("ApplyIncomingMobHits",Any,null,new[]{typeof(IReadOnlyList<NetNode.MobHit>),typeof(bool)},null)!;
         apply.Invoke(null,new object[]{hits,true});
         Console.WriteLine($"TRACE host id={id} decoded={hits.Count} nativeReplays={hostReplays} hp=1119->{actor.life}");
-        Check(hits.Count==13 && hostReplays==13 && actor.life==1035,"int6 codec and host apply preserve native mitigation and single replay");
+        Check(hits.Count==13 && hostReplays==13 && actor.life==1035,"strike codec and host apply preserve native mitigation and single replay");
     }
+    delegate void Holding(NetNode net,Mob mob,int id,in StrikeTerms terms,double x,double y);
     static void Costs()
     {
         Reset(); level.entities=Objects(actor); Attach(level,source,actor); Tracked.Add(actor); Map("trackedMobIndices")[actor]=0; Manifest(142);
@@ -292,9 +304,9 @@ public static class GuardianChecks
         for(int i=0;i<n;i++)Flush(net);
         a=GC.GetAllocatedBytesForCurrentThread()-b; ns=Stopwatch.GetElapsedTime(start).TotalNanoseconds/n;
         Console.WriteLine($"COST idle frame guard n={n} bytes={a} ns/call={ns:F1}"); Check(a==0,"idle frame allocation");
-        var hold=Sync.GetMethod("HoldClientHit",Any)!.CreateDelegate<Action<NetNode,Mob,int,int,double,double,double>>();
-        hold(net,actor,-1,100,28,12,24); b=GC.GetAllocatedBytesForCurrentThread(); start=Stopwatch.GetTimestamp();
-        for(int i=0;i<200;i++)hold(net,actor,-1,100,28,12,24);
+        var hold=Sync.GetMethod("HoldClientHit",Any)!.CreateDelegate<Holding>(); var terms=new StrikeTerms(28,0,0,0,0);
+        hold(net,actor,-1,in terms,12,24); b=GC.GetAllocatedBytesForCurrentThread(); start=Stopwatch.GetTimestamp();
+        for(int i=0;i<200;i++)hold(net,actor,-1,in terms,12,24);
         a=GC.GetAllocatedBytesForCurrentThread()-b; ns=Stopwatch.GetElapsedTime(start).TotalNanoseconds/200;
         Console.WriteLine($"COST waiting hit n=200 bytes={a} ns/call={ns:F1}"); Check(a==0,"waiting hit allocation");
 
@@ -385,7 +397,7 @@ public static class GuardianChecks
             Register(); Manifest(136); Flush(net); Flush(net);
             Check(Correct(136,256),"accepted burst drains exactly once in capacity order");
             Reset(); Hits(1); var held=(Array)Sync.GetField("s_heldClientHits",Any)!.GetValue(null)!;
-            var expired=Activator.CreateInstance(held.GetType().GetElementType()!,net,actor,-1,1096,28d,12d,24d,Environment.TickCount64-1);
+            var expired=Activator.CreateInstance(held.GetType().GetElementType()!,net,actor,-1,new StrikeTerms(28,0,0,0,0),12d,24d,Environment.TickCount64-1);
             held.SetValue(expired,0); Set(Sync,null,"s_nextBindDiagnostic",0L); Flush(net); Flush(net);
             Register(); Manifest(136); Flush(net);
             Check(Sent.Count==0 && Diagnostic.Lines[^1].Contains("hit-expired"),"expired input is diagnosed and cannot replay");

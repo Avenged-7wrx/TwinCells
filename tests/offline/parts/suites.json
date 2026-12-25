@@ -19,12 +19,12 @@
         {
           "in": "suite",
           "path": "03-Diag/Test-PackSuite.ps1",
-          "sha256": "211D67270A0D3FA7D089BEE5C6BF5D0C5E0730AFA1273988C903289489E1AFBF",
+          "sha256": "443E789AE947FBC8C17B53BCB7B5F1D0D51BA55755CEA66B90B27FDB22B4885E",
           "to": "Test-PackSuite.ps1",
           "from": "CoopDiag/Test-PackSuite.ps1#suite1",
           "alpha2Sha256": "48225911EC53E039B4792D5C9670C8238F79A024C9D319CF26B5D066FFDC67BD",
           "copy": "derived",
-          "note": "suite 1 only (the pins suite 2 is deleted, OptGuardChecks suite 8 waits for B11); no -GameRoot"
+          "note": "NET13 B07. B02 checks plus input, render, recovery, player load and allocation tests."
         },
         {
           "in": "suite",
@@ -45,13 +45,14 @@
       ],
       "run": {
         "script": "Test-PackSuite.ps1",
-        "args": []
+        "args": ["-ModDir", "{modDir}", "-RefDir", "{refDir}"]
       },
       "expect": {
         "exit": 0,
-        "checks": 74,
+        "checks": 213,
         "lines": [
           "CoopDiagChecks: PASS 74/74",
+          "CoopDiag FRAME: PASS checks=213",
           "ALL PASS"
         ]
       }
@@ -372,9 +373,9 @@
         {
           "in": "repo",
           "path": "parts/10-Lobby/LobbyUiRules.cs",
-          "sha256": "40E385E4637073E4A829353F9E6CDB044AF0E0112D3544F2C8AF7DFA313C2CAA",
+          "sha256": "338AFCBFB9191E248F5E21E407C2593872E8F3A79F405539037A5AFD56DCDEB9",
           "to": "LobbyUiRules.cs",
-          "note": "M2 BETA1 B8: candidate LobbyUiRules.cs includes the height of visible lobby status lines. The Alpha2 checks are unchanged."
+          "note": "M2 BETA1 B8: candidate LobbyUiRules.cs includes the height of visible lobby status lines. NET13 UIA adds the selection and own-help rules. NET13 LOBBY2 recognizes Spanish page, pair, mode and difficulty text. The Alpha2 checks are unchanged."
         }
       ],
       "run": {
@@ -506,9 +507,9 @@
         {
           "in": "repo",
           "path": "parts/20-Opt/OptClientRules.cs",
-          "sha256": "27DCFEFF4D0D3018E80A41AE4CEBEB6DF63A90203D4603EF5FFF44BEC6A0B74F",
+          "sha256": "03BED629A16E63EAD168B930B143970AE4D09C9A4572994E102ECCFD46558A68",
           "to": "OptClientRules.cs",
-          "note": "M1 B11-pre: re-pointed from src:CoopOpt/OptClientRules.cs (4ABC3072...) to the ported part; the file is SRC's text unchanged (parts/order.tsv class unchanged), pinned in its CRLF checkout form (.gitattributes eol=crlf; SRC's bytes are LF)"
+          "note": "NET13 FIX26B updates only the item 2 comment from CoopOpt/OptClientRules.cs (4ABC3072...). The pin covers the CRLF checkout."
         }
       ],
       "run": {
@@ -807,18 +808,19 @@
         {
           "in": "suite",
           "path": "24-Combo/ComboFixChecks.cs",
-          "sha256": "34915D82D8316B22F52A06182BB41189E3BE8C4B0C439ADCE268175CA139233C",
+          "sha256": "07054FB582BF29FB57C82D8192249E5C821523AD2122051E576BBDADC0C7F043",
           "to": "checks/ComboFixChecks.cs",
           "from": "CoopComboFix/ComboFixChecks.cs",
           "alpha2Sha256": "34915D82D8316B22F52A06182BB41189E3BE8C4B0C439ADCE268175CA139233C",
-          "copy": "exact"
+          "copy": "derived",
+          "note": "NET13 B56: Part B (the client's combo in its hit hint and the CCMB1 exchange) is deleted, and its checks with it"
         },
         {
           "in": "repo",
           "path": "parts/24-Combo/ComboFixRules.cs",
-          "sha256": "17FBC66EECE2515E517657C3C0C3463AD47DA34D766B7CF3988A4D8C108995FC",
+          "sha256": "7D1E5B1F80C0E83D94F0C37BF9171249F28CC2D50F755F761C0F160315952E29",
           "to": "source/ComboFixRules.cs",
-          "note": "M1 B7a: re-pointed from src:CoopComboFix/ComboFixRules.cs (B4C588F0...) to the ported part; the file is SRC's text unchanged (parts/order.tsv class unchanged), pinned in its CRLF checkout form (.gitattributes eol=crlf; SRC's bytes are LF)"
+          "note": "M1 B7a: re-pointed from src:CoopComboFix/ComboFixRules.cs (B4C588F0...) to the ported part, pinned in its CRLF checkout form (.gitattributes eol=crlf; SRC's bytes are LF). NET13 B56 deleted the rules of Part B"
         }
       ],
       "run": {
@@ -827,9 +829,9 @@
       },
       "expect": {
         "exit": 0,
-        "checks": 222,
+        "checks": 24,
         "lines": [
-          "  ComboFixChecks ran 222 checks",
+          "  ComboFixChecks ran 24 checks",
           "ComboFixChecks: PASS",
           "ALL PASS"
         ]
@@ -971,9 +973,9 @@
         {
           "in": "repo",
           "path": "parts/26-Nameplate/NameplatePatch.cs",
-          "sha256": "C3C9ABAE936886AD02B164CA718EDD2784861A8BAE7648AED2DE00C5DA0A3B53",
+          "sha256": "20ABAF2AA021DB2C87AB545B6DC95954570E712C2125A006166AF6B77A436881",
           "to": "source/NameplatePatch.cs",
-          "note": "M1 B7b: re-pointed from src:CoopNameplateFix/NameplatePatch.cs (95CA006F...) to the ported part (PIN, PROXYV, TARGET, HOOK, GATE; parts/order.tsv), a subject of NameplateSourceGuard only; pinned in its CRLF checkout form. SRC's NameplateProxyFingerprint.cs (3FD88145...) is no longer staged: M1 deletes it (PROXYV). M2 OPT NET-C skips layout on stable labels."
+          "note": "M1 B7b: re-pointed from src:CoopNameplateFix/NameplatePatch.cs (95CA006F...) to the ported part (PIN, PROXYV, TARGET, HOOK, GATE; parts/order.tsv), a subject of NameplateSourceGuard only; pinned in its CRLF checkout form. SRC's NameplateProxyFingerprint.cs (3FD88145...) is no longer staged: M1 deletes it (PROXYV). M2 OPT NET-C skips layout on stable labels. NET13 B31 uses calculated glyph metrics and only dirties a displaced label. NET13 AUD2 places the label by its own mirrored scale."
         }
       ],
       "run": {
@@ -1226,12 +1228,12 @@
           "from": "CoopReviveCostFix/CoopReviveCostChecks.cs",
           "alpha2Sha256": "239BEA1A773220CBF3F7BD6A692E29AF1309048F5D30368D052FA3B7916311F7",
           "copy": "derived",
-          "note": "M1 B7b: IlPins()'s 18 checks (lines 208-227: pins:count, pins:patched-first, pins:unique, pins:base-dll-is-378BE6B0 and the 14 pins:body:* recomputed from -BaseDll) are comment lines, since M1 deletes CoopReviveCostRules.IlPins with its run-time IL check (class PIN; the G-PATCH relied-on rows of build/legacy-pins.tsv pin the 11 bodies part 29 relies on, G-IL the 3 patched ones); every other check is unchanged (102 -> 84); BaseDll is still set and read by no check"
+          "note": "M1 B7b: IlPins()'s 18 checks (lines 208-227: pins:count, pins:patched-first, pins:unique, pins:base-dll-is-378BE6B0 and the 14 pins:body:* recomputed from -BaseDll) are comment lines, since M1 deletes CoopReviveCostRules.IlPins with its run-time IL check (class PIN; G-PATCH checks 11 original dependencies from build/legacy-pins.tsv and Test-ReviveRetry checks the additional RetryReviveHold pin with G-PATCH -PinHash, G-IL covers the 3 patched ones); every other check is unchanged (102 -> 84); BaseDll is still set and read by no check"
         },
         {
           "in": "repo",
           "path": "parts/29-ReviveCost/CoopReviveCostRules.cs",
-          "sha256": "237EC79C503CAF8AECB04C9B296531221A6A9421A94ADD343D33D11536BCE3D7",
+          "sha256": "B7AB1BF36F8498313798AFA36BADBCD43CE29BB8D5DA8F6364290471CD87B5FE",
           "to": "source/CoopReviveCostRules.cs",
           "note": "M1 B7b: re-pointed from src:CoopReviveCostFix/CoopReviveCostRules.cs (CD8393BA...) to the ported part, whose IlPins table and record type CoopReviveCostIlPin (class PIN) are comment lines (parts/order.tsv); pinned in its CRLF checkout form (.gitattributes eol=crlf)"
         }
@@ -1335,7 +1337,7 @@
         {
           "in": "suite",
           "path": "31-CoopGuide/CoopGuideChecks.cs",
-          "sha256": "E9399E60249E64F2C2EC858DA2558DF7082DBFC147AF3BB829ABC9C7372FB510",
+          "sha256": "E7730D0E93FB696871A985F708D12BFE21C8BC4CE81972D41C4A716CD841234E",
           "to": "CoopGuideChecks.cs"
         },
         {
@@ -1347,7 +1349,7 @@
         {
           "in": "repo",
           "path": "parts/31-CoopGuide/CoopGuideRules.cs",
-          "sha256": "ED68D3EFD9F15F51DC488DDEE4955AF20DF86AFEA1A0E8D87FCB7D3291D7B72D",
+          "sha256": "8800F21E42F82D140DEF0F83A7174C228AED7ACA84E8AFA1BAF1544552D2C0FF",
           "to": "source/CoopGuideRules.cs"
         },
         {
@@ -1365,7 +1367,7 @@
         {
           "in": "repo",
           "path": "src/Compat/PeerCompat.cs",
-          "sha256": "55865218128A4F8DB4699888C3E7626CCC0F91959C13F65767CDC405B0C561F1",
+          "sha256": "1F595DCAF7168270F1D9D7F68BC1ED10D3C9873FE31C3B40F6771CB12BB38B77",
           "to": "source/PeerCompat.cs"
         },
         {
@@ -1377,7 +1379,7 @@
         {
           "in": "repo",
           "path": "src/Identity/Product.cs",
-          "sha256": "124066A3568B99132937AA54663AF95CDB40E3CDDF0D3727C79EA8DDDDD07D4F",
+          "sha256": "7DF939F347950768CC90CDB4C180DBF1DABC110A0E95842EA73180657F188432",
           "to": "source/Product.cs"
         },
         {
@@ -1461,9 +1463,15 @@
         },
         {
           "in": "repo",
+          "path": "tests/offline/platform/PerfCountersTests.cs",
+          "sha256": "BB44F9C72F17DAC3E2638330A9F2E94FFD3F5C63BABCAB9541E7C4E756101228",
+          "note": "new in NET13 B01: PerfCounters registration, concurrent counter/gauge/histogram updates, window reset and line format; 4 tests, 76 in all. NET13 AUD4 adds TestClaimedWindowsAreWrittenOffTheCaller; 78 in all"
+        },
+        {
+          "in": "repo",
           "path": "tests/offline/platform/SwitchTableTests.cs",
-          "sha256": "B002B351D9F52A98E682113570FDE3E8E05A890208FE02810806973AFC44ED3A",
-          "note": "M2 BETA1 B4: TestSharedLootBetaSwitch and TestSharedLootSurvivesLauncherStrip replace the QA switch test (Shared Loot offered by default, the kill switch TC_SHARED_LOOT_DISABLE, the retired TC_QA_SHARED_LOOT, the 1.0.2 launcher's strip rule); 69 tests in all; M2 B11 GC: the Describe() counts gain the inner switch COOP_FRAME_GCROOT_DISABLE of row 7 (inner=110)"
+          "sha256": "B6AC4617FFD33B828880B9AD19878DD1A7836D0DA42629FC99A272E66C099830",
+          "note": "M2 BETA1 B4: TestSharedLootBetaSwitch and TestSharedLootSurvivesLauncherStrip replace the QA switch test (Shared Loot offered by default, the kill switch TC_SHARED_LOOT_DISABLE, the retired TC_QA_SHARED_LOOT, the 1.0.2 launcher's strip rule); 69 tests in all; M2 B11 GC: the Describe() counts gain the inner switch COOP_FRAME_GCROOT_DISABLE of row 7 (inner=110). NET13 B03 adds COOP_QA_RX_DROP (qa=5). NET13 B15 and B37 add two global inner names (inner=112). NET13 B23 adds TC_HELD_HIT_MAX_MS (inner=113). NET13 B21 adds TC_MOB_PREDICTION_DISABLE and TC_MOB_HOST_CLOCK (inner=115; B30's TC_EAGER_PARTNER was removed by FIX30). NET13 B22 adds TC_MOB_FLYER_ALPHA (inner=116). NET13 B24 adds TC_MOB_TOMBSTONE_DIET (inner=117). NET13 B50 adds TC_RX_DECODE_OUTSIDE_LOCK (inner=118). NET13 B49 adds TC_STEAM_POSE_LATEST_WINS (inner=119). NET13 B16 adds TC_RX_FENCE_LOOP (inner=120). NET13 B48 adds TC_MOB_KILL_PENDING (inner=121). NET13 B36 adds TC_PLAYOUT_VARIANT and TC_PRESENCE_FRAME_CLOCK (inner=123). NET13 B52 adds TC_SEND_COALESCE (inner=124). NET13 B59 adds COOP_SYNC_DISABLE_ELEVATOR_REQUEST to row 19 (inner=125). NET13 AUD4 adds TestExperimentsLine."
         },
         {
           "in": "repo",
@@ -1503,8 +1511,8 @@
         "method": "Run"
       },
       "expect": {
-        "total": 72,
-        "pass": 72,
+        "total": 78,
+        "pass": 78,
         "fail": 0,
         "skip": 0
       }
@@ -3229,7 +3237,7 @@
         {
           "in": "suite",
           "path": "19-SyncFixes/CineGateChecks.cs",
-          "sha256": "5084D5FA6061E1867261CE8D3CA0994E3731A5CB301FB38C9E23E6FE116996E7",
+          "sha256": "5F6A97067DBF08153BFE08598D2009D89A1FC5B25F3242EC7F8A601CEEDF9605",
           "from": "CoopSyncFixes/CineGateChecks.cs",
           "alpha2Sha256": "5B69A1D4C8EBB2FF4F8D87B9EC3EB084EACF0BCC78F6E097CE427D44E47429FB",
           "copy": "derived",
@@ -3238,22 +3246,22 @@
         {
           "in": "suite",
           "path": "19-SyncFixes/ElevatorRideChecks.cs",
-          "sha256": "6673BAAE9400F87AD8AAAB014620D3B6657DA42756683612A6332D82246AB1A7",
+          "sha256": "5A8C3E4E7352CADB097560111D5101E72A3BBDD1168958004016064251D678B3",
           "from": "CoopSyncFixes/ElevatorRideChecks.cs",
           "alpha2Sha256": "C8469F7661B60EC83820917DBC6C09B6918435A6991573F4CD565592A1259EDA",
           "copy": "derived",
-          "note": "M1 B10a-cont: without the pin section (migration design 4.1 row B10; M1 deletes CoopSyncFixesElevatorRide.Pins and PinMatches, port review 6 P2): the pins group (24 checks) and the 7 checks pin matches the loaded base assembly are comment lines, the glue checks of InitializeElevatorRide and InitializeElevatorProtocol no longer expect a PinMatches call (names unchanged); Check also writes a named PASS/FAIL line into Results; every other check is unchanged (193 -> 162). NET batch 2 adds host STATE scheduling and m2-int wire-byte comparisons. B12-KNOWN adds lift draw-height cadence, reset and wiring checks."
+          "note": "M1 B10a-cont: without the pin section (migration design 4.1 row B10; M1 deletes CoopSyncFixesElevatorRide.Pins and PinMatches, port review 6 P2): the pins group (24 checks) and the 7 checks pin matches the loaded base assembly are comment lines, the glue checks of InitializeElevatorRide and InitializeElevatorProtocol no longer expect a PinMatches call (names unchanged); Check also writes a named PASS/FAIL line into Results; every other check is unchanged (193 -> 162). NET batch 2 adds host STATE scheduling and m2-int wire-byte comparisons. B12-KNOWN adds lift draw-height cadence, reset and wiring checks. NET13 B08 covers urgent STATE, early ACT replay, negotiated host RIDE, scan expiry and ride logs across subscription and floor changes. NET13 B59 (453) replays predicted lift starts against a transcription of the native lift at 30, 80 and 200 ms with a lost STATE, a late echo and a stalled guest, and covers the request echo, NACK, timeout, wire grammar, two peers, duplicate tracks, the pose of a guest under way, the pump and hook glue, switch and fault trip. NET13 LIFTA (560) replays a guest's own rides while the host is in another room of the floor, his return at every point of a ride, his empty lift that comes to a waiting guest, a press at any moment of his way through a door and silence without a word from him, against the offline ride tick by tick, and checks that the pad hears of a start that is taken back before the lift lands."
         },
         {
           "in": "suite",
           "path": "19-SyncFixes/WireEpochChecks.cs",
-          "sha256": "FD8041A58E67DE636594B84569DA2E95E16052839EC3489F695E869A41C1C39F",
-          "note": "NET batch 2: host MOB stamp and address prefixes on managed fixtures, byte compatibility and allocation measurements."
+          "sha256": "331BCDE4ACB1CEDD7E63F659383F10D6CBC0F50D498AEC71242DA644F9618D8A",
+          "note": "NET13 B54. Indexed host MOB addressing, retired header rejection and allocation measurements."
         },
         {
           "in": "suite",
           "path": "19-SyncFixes/SyncFixesBound.cs",
-          "sha256": "3B5F05ACB36EE945DEAB55FC71086AEA936EB2F7179404B334E8F4F9F58F85E3",
+          "sha256": "F83BCC5B4AFFACED61FAEC72C98C29E852B860A9DFB204A26BB66CCE948AEAB5",
           "note": "new in M1 B10a-cont: the bound driver replacing Test-Palette.ps1, CineGate-Test-Managed.ps1 with its G9 shim, CineGate-Test-Mutants.ps1 and Elevator-Test-Managed.ps1 (one mode per Alpha2 entry of the CoopSyncFixes row)"
         }
       ],
@@ -3312,8 +3320,8 @@
         {
           "mode": "elevator",
           "expect": {
-            "total": 233,
-            "pass": 233,
+            "total": 573,
+            "pass": 573,
             "fail": 0,
             "skip": 0
           }
@@ -3356,7 +3364,7 @@
         {
           "in": "suite",
           "path": "20-Opt/OptGuardBound.cs",
-          "sha256": "BA7262E59875D1CD8ADAA9B27474DF9A021580F719464A0CE83CC0071543F537",
+          "sha256": "4065DC3AAC924859320F8116837CCAA62D398243F57E4C26706CD350C566CAFD",
           "note": "new in M1 B11-pre: the bound driver replacing CoopDiag/Test-OptGuardDisjoint.ps1 (part 20's own guards on TwinCells.dll)"
         }
       ],

@@ -1,5 +1,42 @@
 namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 {
+    // Keep new fields outside the partial class. OptClient binds a compiler-generated ordinal.
+    internal sealed partial class MobPredictionClock
+    {
+        // Nominal simulation rate. Verify with the B05 FTIME row on both seats.
+        internal const double FtimeUnitsPerSecond = 60.0;
+    }
+
+    internal static class MobConvergence
+    {
+        // Level.update (#2386) runs one fixed step per two units of level.ftime, and a step moves dx + bdx cells (#949).
+        internal const double FtimePerFixedStep = 2.0;
+        // The limits on a predicted speed are in pixels per ftime unit. With TC_MOB_PREDICTION_DISABLE=1 a speed still
+        // comes out twice as high, as before B57, and so do they.
+        internal static double SpeedScale => TwinCells.Platform.SwitchTable.MobPrediction.Enabled ? 1.0 : FtimePerFixedStep;
+        internal const double SpeedWeight = 1.00;
+        internal const double ErrorWeight = 0.25;
+        internal const double GroundLimitPx = 12.0;
+        internal const double GroundAlphaCeiling = 0.60;
+        internal const double FlyerAlpha = 0.65;
+        internal const double SnapPx = 6.0;
+        internal const int AttributionMs = 100;
+        internal const int ImpulseMs = 200;
+    }
+
+    internal static class MobPacketLimits
+    {
+        internal const int SteamMoveDraw = 1100;
+    }
+
+    internal static class MobRepair
+    {
+        internal const double ActiveMetadataFrames = 60.0;
+        internal const double RearmFrames = 15.0;
+        internal const double Second = 40.0;
+        internal const double Last = 120.0;
+    }
+
     public partial class MobsSynchronization
     {
         private const int ParsedAnimPayloadCacheLimit = 1024;
@@ -32,7 +69,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         // explicit dirty hook fired. This avoids rebuilding the same payload every frame while
         // still converging phase changes within 100 ms at 30 FPS.
         private const double HostStatePayloadRefreshIntervalFrames = 3.0;
-        /// <summary>Reliable keyframe interval for mobs actively fighting or visible to either player.</summary>
+        /// <summary>Reliable keyframes for guest interest and living remote combat targets.</summary>
         private const double HostActiveReliableKeyframeIntervalFrames = 8.0;
         /// <summary>Bosses get a tighter reliable state cadence without increasing traffic for every normal mob.</summary>
         private const double HostBossReliableKeyframeIntervalFrames = 3.0;
@@ -63,6 +100,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         private const double ClientGroundedMaxPredictionFrames = 1.5;
         /// <summary>Ground mobs are corrected in small X steps. Direct large setPos snaps cut through solid tiles and corners.</summary>
         private const double ClientGroundedBaseCorrectionPxPerFrame = 2.25;
+        // Keep the existing velocity-hint threshold independent of the positional cap.
         private const double ClientGroundedMaxCorrectionPxPerFrame = 4.50;
         private const double ClientGroundedMaxDirectCorrectionDistancePx = 24.0 * 8.0;
         /// <summary>Large grounded drift (elite teleports/charges or a missed packet) must still converge instead of freezing forever.</summary>
@@ -76,7 +114,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         private const double ClientTeleportHorizontalDominanceRatio = 1.25;
         private const double ClientTeleportAnimSnapDistancePx = 24.0;
         private const double ClientTeleportVerticalSnapMinimumDeltaPx = 24.0;
-        private const double ClientTeleportVerticalSnapMaxHostVerticalSpeedPx = 3.0;
+        private const double ClientTeleportVerticalSnapMaxHostVerticalSpeedPx = 1.5;
         /// <summary>
         /// Any single unlabelled discontinuity this large (in either axis) is treated as a
         /// teleport even when it is not horizontally dominant. High-BC blink enemies warp
@@ -90,7 +128,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         /// <summary>Upward-only safety recovery for a gravity mob that fell below the host's landed position.</summary>
         private const double ClientGroundedBelowHostRecoveryDistancePx = 16.0;
         private const double ClientGroundedBelowHostRecoveryMaxHorizontalDriftPx = 24.0 * 6.0;
-        private const double ClientGroundedBelowHostRecoveryMaxHostVerticalSpeedPx = 1.5;
+        private const double ClientGroundedBelowHostRecoveryMaxHostVerticalSpeedPx = 0.75;
         /// <summary>Jumping chase attacks keep vanilla motion but receive bounded host phase/velocity alignment.</summary>
         private const double ClientJumpPhaseUpwardCorrectionPxPerFrame = 6.0;
         private const double ClientJumpPhaseBelowHostRecoveryPx = 24.0;
@@ -105,7 +143,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         private const double ClientBossMaxPredictionFrames = 1.5;
         private const double ClientBossVisualVelocityMaxRawMagnitude = 12.0;
         private const double AuthoritativeAffectPresenceSeconds = 99999.0;
-        private const double PixelsPerCase = 24.0;
+        internal const double PixelsPerCase = 24.0;
         private const double ClientNetworkAttackMinActiveFrames = 20.0;
         /// <summary>
         /// A malformed or boss-specific native skill must not leave the client replica autonomous

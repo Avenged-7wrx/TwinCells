@@ -155,8 +155,17 @@ public sealed partial class NetNode
         {
             if (final != null)
             {
-                try { await final.WaitAsync(TimeSpan.FromMilliseconds(FinalDrainMs)).ConfigureAwait(false); }
-                catch (Exception ex) { _log.Warning("[NetNode] Final control drain ended: {Error}", ex.Message); }
+                bool late;
+                do
+                {
+                    try { await final.WaitAsync(TimeSpan.FromMilliseconds(FinalDrainMs)).ConfigureAwait(false); }
+                    catch (Exception ex) { _log.Warning("[NetNode] Final control drain ended: {Error}", ex.Message); }
+                    late = !final.IsCompleted; // a record that goes out from here on needs a linger of its own
+                    if (_finalLinger) await Task.Delay(FinalLingerMs).ConfigureAwait(false);
+                }
+                // The record waits behind another Steam call, here or in the fallback process. After a return to the title it is
+                // given up. A quit has a limit of its own on the game thread, and until then the partner can still be told.
+                while (late && bridge != null && ModEntry.ProcessExitStarted);
             }
             cancelled ??= cancellation?.CancelAsync() ?? Task.CompletedTask;
             try { bridge?.Dispose(); } catch { }

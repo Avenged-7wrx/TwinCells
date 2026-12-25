@@ -70,7 +70,7 @@ internal readonly record struct LootRecord
         };
     }
 
-    private string OfferBody() => Spawn.Kind == SliceKind.Equipment ? LootWire.PackImage(Spawn.Item) :
+    private string OfferBody() => LootSpawn.HasItem(Spawn.Kind) ? LootWire.PackImage(Spawn.Item) :
         string.Create(CultureInfo.InvariantCulture,$"{Spawn.Value}.{(Spawn.Flag ? 1 : 0)}");
 
     private string EncodeOffer(string scope,bool compact,string terminator)
@@ -227,10 +227,10 @@ internal static partial class LootWire
                 !Money(key[(ord+1)..],out int suffix) || suffix != ordinal) return false;
             var image = body[f[7]];
             LootSpawn spawn;
-            if (kind == (int)SliceKind.Equipment)
+            if (LootSpawn.HasItem((SliceKind)kind))
             {
                 if (!UnpackImage(image,out var item)) return false;
-                spawn = new(SliceKind.Equipment,x,y,0,false,1,null,item);
+                spawn = new((SliceKind)kind,x,y,0,false,1,null,item);
             }
             else
             {

@@ -8,10 +8,11 @@ namespace TwinCells.Pairs;
 internal enum PairCopy { Identity, Checking, Receiving, Sending, Waiting, Fork, Ready, Error }
 // Pending is this PC's own unconfirmed save and PeerPending the partner's. Unattested: the partner holds no personal
 // record for the waiting save, so only keeping it aside can unblock the pair. Aside counts saves kept aside.
+// Earlier is the older save that the host can return to, once the shared one has failed to load twice.
 internal sealed record PairView(PairCopy Status, string? Partner = null, PairManifest? Local = null, PairManifest? Other = null,
     string? LocalHash = null, string? OtherHash = null, bool Pending = false, string? Vote = null, string? Detail = null,
     bool PeerPending = false, bool Unattested = false, string? PartnerVote = null, int Aside = 0, PairManifest? AsideLatest = null,
-    bool StoryPending = false);
+    bool StoryPending = false, PairManifest? Earlier = null, int AsideStep = 0, int AsideSteps = 0);
 
 // Exactly one worker drives this protocol per physical connection. It only ever opens the store
 // returned for that connection's proven identities. Save payloads are pulled, one chunk at a time.
@@ -40,6 +41,7 @@ internal sealed partial class PairExchange : IDisposable
     private string boundary = "lobby", peerBoundary = "";
     private volatile bool playing;
     internal bool Playing => playing;
+    internal volatile bool PartnerLeft; // his EXIT of this PLAY has arrived, and this PC can still be in the world
     internal Action? WorldChanged;
     internal Action? ExitRequested;
     internal Action? LoadRefused;
@@ -77,7 +79,7 @@ internal sealed partial class PairExchange : IDisposable
     private int total = -1;
     private PairConfirmation? requested, answering, receivingHero, unattested, refused;
     private byte[]? answer;
-    private int aside;
+    private int aside, keptInRow; // keptInRow: since the window opened, for the step count of the lobby page
     private PairManifest? asideLatest;
     internal Action<Action> Post = action => action();
     internal Action<Action> OnStoryThread = action => action();
@@ -85,6 +87,8 @@ internal sealed partial class PairExchange : IDisposable
     private readonly HashSet<string> checkedStory = new();
     internal PairView View => view;
     internal bool WorldAdmitted => Volatile.Read(ref worldAdmitted);
+    // For the lobby page. The partner has closed his window, or has not opened it again since the run this PC has left.
+    internal bool PartnerInWorld => pair != null && !playing && !peerSafe && peerBoundary.Length != 0;
     internal bool OwnsStoryWorld(string? key, string world) =>
         key != null && proof.Players?.Key == key && acceptedWorld == world;
     internal bool IsSafe => safe;
@@ -121,19 +125,23 @@ internal sealed partial class PairExchange : IDisposable
         // A barrier whose window closed without a release is abandoned; a later hold starts a new one.
         if (!open && was == restartBoundary) restartBoundary = null;
         // A new window gives a partner that could not attest the waiting save one more question.
-        if (open) unattested = null;
+        if (open) { unattested = null; keptInRow = 0; }
         Observe?.Invoke($"boundary={(open ? name : "closed")} tx={SentBytes} rx={ReceivedBytes}");
         if (pair == null) return;
         Emit("SAFE", pair.Revision, open ? boundary : "-");
         if (open) Refresh();
     }
 
-    private void Emit(string tag, string? revision, params string[] args)
+    private string Line(string tag, string? revision, params string[] args)
     {
         var line = string.Join('|', new[] { "PAIR_" + tag, proof.Connection!, proof.Players!.Key, revision ?? Empty }.Concat(args));
-        if (line.Length > PairWire.MaxLine) throw PairWire.Bad();
-        send(line);
+        return line.Length > PairWire.MaxLine ? throw PairWire.Bad() : line;
     }
+    private void Emit(string tag, string? revision, params string[] args) => send(Line(tag, revision, args));
+
+    // EXIT of the PLAY that ends here. A world that this PC refused to load has nothing for the partner to save.
+    private string ExitLine() => playResume && pair?.NativeLoadFailed == true && pair.CoopId is { } world
+        ? Line("EXIT", announced, "load-refused", world) : Line("EXIT", announced);
 
     private void Status(PairCopy status, string? detail = null)
     {
@@ -141,12 +149,23 @@ internal sealed partial class PairExchange : IDisposable
         if (status == PairCopy.Fork) detail = missingComparisonHeader;
         var snapshot = new PairView(status, proof.Players?.Peer.Value, tip?.Manifest, forkManifest, tip?.Hash, forkTip,
             pair?.HasPending == true, ownVote, detail, peerPending, unattested != null || (refused != null && peerPending),
-            remoteVote, aside, asideLatest, pair?.StoryPending == true);
+            remoteVote, aside, asideLatest, pair?.StoryPending == true, EarlierRun(tip),
+            unattested == null ? 0 : keptInRow+1, unattested == null ? 0 : keptInRow+1+Store.WaitingBehind());
         // The lobby is rebuilt only when something it shows changed, not once per pulled header.
         if (snapshot == view) return;
         Observe?.Invoke($"state={status} generation={tip?.Manifest.Generation ?? 0} head={tip?.Hash[..12] ?? Empty} tx={SentBytes} rx={ReceivedBytes}");
         view = snapshot;
         notify(snapshot);
+    }
+
+    // Reading an older generation hashes its files, so look once per HEAD. A refusal is counted before the
+    // connection that shows it exists.
+    private (string? Head,PairManifest? Manifest) earlierRun;
+    private PairManifest? EarlierRun(PairRevision? tip)
+    {
+        if (tip == null || playing) return null;
+        if (earlierRun.Head != tip.Hash) earlierRun = (tip.Hash,Store.EarlierRun()?.Manifest);
+        return earlierRun.Manifest;
     }
 
     // A running co-op world stays admitted: both players agreed on it before launch, and only the
@@ -158,7 +177,22 @@ internal sealed partial class PairExchange : IDisposable
     }
 
     // The worker is gone and its world has ended: nothing may keep the lobby open to world traffic.
-    internal void Abandon() { playing = false; Volatile.Write(ref worldAdmitted, false); }
+    // Returns the EXIT that this exchange can no longer send itself.
+    internal string? Abandon()
+    {
+        bool wasPlaying = playing;
+        playing = false; Volatile.Write(ref worldAdmitted, false);
+        return wasPlaying ? ExitLine() : null;
+    }
+
+    // The worker has stopped with the partner's EXIT unread. EXIT needs neither the store nor the worker's state, and
+    // nothing else tells the world on this PC that he is at the title.
+    internal void ReadLastExit(string line)
+    {
+        if (!playing || PartnerLeft) return;
+        try { Receive(line); }
+        catch (InvalidDataException ex) { Observe?.Invoke("late exit ignored: " + ex.Message); }
+    }
 
     private void Advertise()
     {
@@ -193,6 +227,8 @@ internal sealed partial class PairExchange : IDisposable
         }
         if (pair == null || f[1] != proof.Connection || f[2] != pair.Players.Key) return;
         string rev = f[3] == Empty ? Empty : PairWire.Hash(f[3]);
+        // His game runs and has told how his load ended, whatever this PC does with the line.
+        if (f[0] == "PAIR_EXIT") pair.PartnerLoadEnded();
         switch (f[0])
         {
             case "PAIR_HEAD" when f.Length == 6:
@@ -346,9 +382,19 @@ internal sealed partial class PairExchange : IDisposable
                 Answer(question); return;
             case "PAIR_NOHERO" when f.Length == 5:
                 if (requested is { } asked && asked.Draft == rev && f[4] == asked.Challenge.ToString("N"))
-                { unattested = asked; Status(view.Status); }
+                {
+                    unattested = asked;
+                    // Keep both possible drafts (entry and follow-to-title) intact. Never
+                    // graft a body with world references from the previous floor onto either.
+                    if (!playing && PartnerLeft && arrival is { } a && asked.World == a.World &&
+                        asked.Author == pair.Players.Local.Value && asked.HasRun && asked.Summary.CoopMode == 0 &&
+                        asked.Summary.Level == a.Level) SetAside();
+                    Status(view.Status);
+                }
                 return;
             case "PAIR_HERO" when f.Length == 6:
+                // Outside a transfer window this only tells that the partner has stored his answer for that save.
+                pair.PartnerAnswered(rev);
                 if (requested?.Draft != rev || f[4] != requested.Challenge.ToString("N") || partial != null) return;
                 if (MayTransfer) { receivingHero = requested; BeginPull("hero", PairWire.Hash(f[5])); }
                 return;
@@ -364,12 +410,17 @@ internal sealed partial class PairExchange : IDisposable
                 restartBoundary = null; safe = peerSafe = false; ReleaseRestart?.Invoke(); return;
             case "PAIR_EXIT" when f.Length == 6 && f[4] == "load-refused":
                 if (playing && playResume && f[5] == pair.CoopId && (rev == announced || rev == remote))
-                    LoadRefused?.Invoke();
+                { if (!PartnerLeft) arrival = null; PartnerLeft = true; LoadRefused?.Invoke(); }
                 return;
             case "PAIR_EXIT" when f.Length == 4:
                 // EXIT names the sender's HEAD, which a PC that still lags it has seen advertised. It is the only way a
                 // client leaves a pair world at save and quit, so a lagging copy follows too (its pull resumes at the title).
-                if (playing && (rev == announced || rev == remote)) ExitRequested?.Invoke();
+                if (playing && (rev == announced || rev == remote))
+                {
+                    if (!PartnerLeft && arrival is { } door && Environment.TickCount64 > door.Until) arrival = null;
+                    PartnerLeft = true;
+                    ExitRequested?.Invoke();
+                }
                 return;
             case "PAIR_PLAY" when f.Length == 7:
                 if (host) return;
@@ -383,6 +434,7 @@ internal sealed partial class PairExchange : IDisposable
                 playHeadRevision = rev;
                 playResume = resume;
                 playOptionsRevision = accepted.Revision;
+                PartnerLeft = false;
                 playing = true; safe = peerSafe = false;
                 Emit("PLAY_ACK", rev, f[4], f[5], f[6]); return;
             case "PAIR_PLAY_NO" when f.Length == 5:
@@ -405,6 +457,8 @@ internal sealed partial class PairExchange : IDisposable
                     return;
                 }
                 PlaysSharedLoot = current.ModeFor(continuing) == 1;
+                arrival = null;
+                PartnerLeft = false;
                 playing = true; safe = peerSafe = false;
                 SetPlayPending(false);
                 launch(f[4], continuing); return;
@@ -883,8 +937,20 @@ internal sealed partial class PairExchange : IDisposable
         catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or IOException or UnauthorizedAccessException)
         { Observe?.Invoke("keep aside refused: " + ex.Message); return; }
         unattested = requested = null;
+        keptInRow++;
         CountAside();
         Observe?.Invoke("waiting save kept aside draft=" + q.Draft[..12]);
+        Advertise(); Advance(); Status(view.Status);
+    }
+
+    // The host returns both PCs to an earlier save: the shared one failed to load twice although it is intact.
+    internal void StepBack()
+    {
+        if (!host || pair == null || playing || playPending || view.Status != PairCopy.Ready) return;
+        try { if (!pair.StepBack()) return; }
+        catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or IOException or UnauthorizedAccessException)
+        { Observe?.Invoke("step back refused: " + ex.Message); return; }
+        Observe?.Invoke("returned to an earlier save of the run");
         Advertise(); Advance(); Status(view.Status);
     }
 
@@ -894,14 +960,21 @@ internal sealed partial class PairExchange : IDisposable
         aside = kept.Count; asideLatest = kept.Count == 0 ? null : kept[0];
     }
 
+    // The guest can quit on the stairs before he has a body on the destination
+    // floor. Only correlate an EXIT on this PLAY and link, close to the commit.
+    private (string World,string Level,long Until)? arrival;
+    internal void BeginArrival(string level)
+    {
+        if (host && playing && !PartnerLeft && !PlaysSharedLoot && pair?.CoopId is { } world && level.Length > 0)
+            arrival = (world,level,Environment.TickCount64 + 2000);
+    }
+
     internal void AtTitle()
     {
         bool wasPlaying = playing;
         playing = false; playPending = false; restartBoundary = null;
         Boundary(true);
-        if (wasPlaying && playResume && pair?.NativeLoadFailed == true && pair.CoopId is { } world)
-            Emit("EXIT", announced,"load-refused",world);
-        else if (wasPlaying) Emit("EXIT", announced);
+        if (wasPlaying) send(ExitLine());
     }
 
     internal void Play(bool resume)
@@ -927,41 +1000,54 @@ internal sealed partial class PairExchange : IDisposable
     private static string HeroAddress(PairConfirmation q, byte[] bytes) =>
         PairFiles.Hash([..Convert.FromHexString(q.Draft), ..q.Challenge.ToByteArray(), ..System.Security.Cryptography.SHA256.HashData(bytes)]);
     private string? answerHash;
-    private string EvidencePath => Path.Combine(Store.Root, "local-confirmation.json");
+    // The host can still ask for his newest save, the one before it and the last one he saw an answer for. Keep as many
+    // own answers, newest first. Every earlier build reads and writes the first file.
+    private const int KeptAnswers = 3;
+    private string EvidencePath(int age) => Path.Combine(Store.Root,
+        age == 0 ? "local-confirmation.json" : "local-confirmation-" + age.ToString(CultureInfo.InvariantCulture) + ".json");
     private sealed record LocalEvidence<T>(string Draft, HeroRecord Hero,
         [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         T Story = default!);
     private PairPersonalAnswer? Evidence(PairConfirmation q)
     {
-        if (!File.Exists(EvidencePath)) return null;
-        // The cached answer can belong to a retired preview draft. Its hero
-        // is ordinary PAIR data. Interpret a lane only for the addressed r5 draft.
-        try
+        for (int age = 0; age < KeptAnswers; age++)
         {
-            var saved = PairFiles.Decode<LocalEvidence<JsonElement?>>(PairFiles.Read(EvidencePath, PairWire.AnswerLimit + 4096));
-            if (saved.Draft != q.Draft)
+            string path = EvidencePath(age);
+            if (!File.Exists(path)) continue;
+            // The cached answer can belong to a retired preview draft. Its hero
+            // is ordinary PAIR data. Interpret a lane only for the addressed r5 draft.
+            try
             {
-                // A normal subsequent save supersedes the last confirmed answer.
-                if (saved.Draft == Store.Head?.Manifest.ConfirmedDraft) return null;
-                throw new InvalidDataException("Unrelated pair answer");
+                var saved = PairFiles.Decode<LocalEvidence<JsonElement?>>(PairFiles.Read(path, PairWire.AnswerLimit + 4096));
+                if (!PairFiles.IsHash(saved.Draft)) throw new InvalidDataException("Unaddressed pair answer");
+                // An intact answer for another save stays: the pair can still return to that save.
+                if (saved.Draft != q.Draft) continue;
+                var lane = q.StoryAgreement != null && saved.Story is { } data ? PairFiles.Decode<PairStoryLane>(data) : null;
+                lane?.Validate(pair!.Players,pair.Players.Local);
+                if (lane?.Agreement() != q.StoryAgreement) return null;
+                if (saved.Hero == null) throw new InvalidDataException("Missing pair hero");
+                return new(HeroRecord.Read(saved.Hero.Encode(), pair!.Players.Local),lane);
             }
-            var lane = q.StoryAgreement != null && saved.Story is { } data ? PairFiles.Decode<PairStoryLane>(data) : null;
-            lane?.Validate(pair!.Players,pair.Players.Local);
-            if (lane?.Agreement() != q.StoryAgreement) return null;
-            if (saved.Hero == null) throw new InvalidDataException("Missing pair hero");
-            return new(HeroRecord.Read(saved.Hero.Encode(), pair!.Players.Local),lane);
+            catch (Exception ex) when (PairFiles.Torn(ex))
+            {
+                PairFiles.QuarantineFile(Store.Root,path,"local-confirmation",".json");
+            }
         }
-        catch (Exception ex) when (PairFiles.Torn(ex))
-        {
-            PairFiles.QuarantineFile(Store.Root,EvidencePath,"local-confirmation",".json");
-            return null;
-        }
+        return null;
+    }
+    // HEAD already holds the save of the newest answer, so nobody asks for it again and the next one may replace it.
+    // Each step of a rotation is a flushed rename, and a restart hold waits for this answer.
+    private bool AnswerPublished()
+    {
+        if (Store.Head?.Manifest.ConfirmedDraft is not { } published || !File.Exists(EvidencePath(0))) return false;
+        try { return PairFiles.Decode<LocalEvidence<JsonElement?>>(PairFiles.Read(EvidencePath(0), PairWire.AnswerLimit + 4096)).Draft == published; }
+        catch (Exception ex) when (PairFiles.Torn(ex)) { return false; }
     }
     private void Answer(PairConfirmation q)
     {
         if (answering == q && answer != null) { OfferAnswer(); return; }
         answering = q; answer = null; answerHash = null;
-        if (Evidence(q) is { } saved) { refused = null; RecordAnswer(q, saved); return; }
+        if (Evidence(q) is { } saved) { refused = null; RecordAnswer(q, saved, stored:true); return; }
         // Mode saves must never substitute the live hero at ASK time.
         if (q.Summary.CoopMode == 1 || q.LootCut != null) Complete(pair!.FrozenHero(q));
         else capture(q, hero => Post(() => Complete(hero)));
@@ -969,6 +1055,10 @@ internal sealed partial class PairExchange : IDisposable
         void Complete(HeroRecord? hero)
         {
             if (answering != q) return;
+            // A live hero is newer than any departure. Without one: if this PC left that very floor without a common
+            // save, the hero from then belongs to it. The hero of a loot cut stays: his answer can still fail to be written.
+            if (hero != null && playing && q.LootCut == null) Store.ForgetDeparture();
+            hero ??= Store.Departure(q);
             if (hero != null)
             {
                 PairStoryLane? story;
@@ -982,20 +1072,28 @@ internal sealed partial class PairExchange : IDisposable
             Status(view.Status);
         }
     }
-    private void RecordAnswer(PairConfirmation q, PairPersonalAnswer record)
+    private void RecordAnswer(PairConfirmation q, PairPersonalAnswer record, bool stored = false)
     {
         var hero = record.Hero;
         var bytes = record.Encode();
         PairPersonalAnswer.Read(bytes,pair!.Players.Local,q.StoryAgreement != null);
         if ((hero.Fields != null) != q.HasRun || (!q.HasRun && hero.Profile == null)) throw PairWire.Bad();
-        PairFiles.Atomic(EvidencePath, JsonSerializer.SerializeToUtf8Bytes(new LocalEvidence<PairStoryLane?>(q.Draft,hero,record.Story)),durable:true);
+        if (!stored)
+        {
+            if (!AnswerPublished())
+                for (int age = KeptAnswers-1; age > 0; age--)
+                    if (File.Exists(EvidencePath(age-1))) PairFiles.Move(EvidencePath(age-1),EvidencePath(age),true);
+            PairFiles.Atomic(EvidencePath(0), JsonSerializer.SerializeToUtf8Bytes(new LocalEvidence<PairStoryLane?>(q.Draft,hero,record.Story)),durable:true);
+        }
         if (q.LootCut != null) pair!.AnsweredLootCut = q.LootCut;
         answer = bytes; answerHash = HeroAddress(q, bytes);
         OfferAnswer();
     }
+    // The owner pulls the record only inside a transfer window and asks again when one opens. Before that the same line
+    // is a receipt: he learns which of his saves this PC can confirm.
     private void OfferAnswer()
     {
-        if (MayTransfer && answering is { } q && answer != null)
+        if (answering is { } q && answer != null)
             Emit("HERO", q.Draft, q.Challenge.ToString("N"), answerHash!);
     }
 
@@ -1024,53 +1122,5 @@ internal sealed partial class PairExchange : IDisposable
     {
         try { if (pair != null) { pair.PeerDisconnected(); release(pair); } }
         finally { proof.Dispose(); }
-    }
-}
-
-// Native order at a door, per PC: the host commits the transition (the client applies that commit), the departing
-// level is disposed while the local hero still belongs to it, then the hero first updates in the next level. Only that
-// span is a safe transfer boundary. Level.init is not hooked in the native build (Levelinit.Initialize is never
-// invoked), so the close is the hero's first update in another level. If the departing level is disposed only after
-// the hero moved on, no window opens at that door. Main thread only; no allocation per frame.
-internal sealed class PairDoorWindow
-{
-    private long sequence;
-    private object? from, departing;
-    internal string? Open { get; private set; }
-
-    internal void Reset()
-    {
-        sequence = 0;
-        from = departing = null;
-        Open = null;
-    }
-
-    internal void Commit(long sequence, object? heroLevel)
-    {
-        if (sequence <= 0 || heroLevel == null) return;
-        this.sequence = sequence; from = heroLevel;
-    }
-
-    // Level.onDispose. Returns the boundary to open, or null.
-    internal string? Disposed(object level, object? heroLevel)
-    {
-        if (sequence <= 0 || Open != null || !ReferenceEquals(level, from) || !ReferenceEquals(level, heroLevel)) return null;
-        departing = level;
-        Open = "door-" + sequence.ToString(CultureInfo.InvariantCulture);
-        sequence = 0; from = null;
-        return Open;
-    }
-
-    // Every local hero update. Returns the boundary to close, or null.
-    internal string? Update(object? heroLevel)
-    {
-        if (Open is { } name)
-        {
-            if (ReferenceEquals(heroLevel, departing)) return null;
-            Open = null; departing = null;
-            return name;
-        }
-        if (sequence > 0 && !ReferenceEquals(heroLevel, from)) { sequence = 0; from = null; }
-        return null;
     }
 }

@@ -44,7 +44,10 @@ public static partial class PairTests
             True(cold.Trace.Any(line=>line.StartsWith("PAIR_HERO|")),"new answer sent");
             Equal(parent.Hash,cold.Left.Store.Head!.Manifest.Parent,"exactly one confirmation");
             Equal(28,HeroRecord.Read(cold.Left.Store.Head.Files[B.HeroFile],B).Fields!.Cells,"fresh personal record");
-            Quarantined(root,"local-confirmation-*.json",bytes);
+            // An intact answer for another save is no damage: the pair can still return to that save.
+            if (bytes == wrong) True(File.ReadAllBytes(Path.Combine(root,"local-confirmation-1.json")).SequenceEqual(wrong) &&
+                !Directory.Exists(Path.Combine(root,"quarantine")),"earlier answer kept beside the new one");
+            else Quarantined(root,"local-confirmation-*.json",bytes);
         }
     }
 
@@ -124,11 +127,12 @@ public static partial class PairTests
                 using (var cold=f.Store("a",A,B))
                 {
                     Equal(tip,cold.Head?.Hash,$"cut {cut} duplicate={duplicate} retry={priorRetry} kept HEAD");
-                    True(!File.Exists(legacy) && !File.Exists(current) && File.ReadAllText(retry)==tip,"one retry after migration");
+                    True(!File.Exists(legacy) && !File.Exists(current) && File.ReadAllText(retry)==tip && cold.EarlierRun()==null,"one retry after migration");
                     cold.ArmLoad();
                 }
                 using var second=f.Store("a",A,B);
-                Equal(parent,second.Head?.Hash,"only a genuinely rearmed failure retires the tip");
+                Equal(tip,second.Head?.Hash,"nor does a rearmed failure retire the tip");
+                Equal(parent,second.EarlierRun()?.Hash,"but only that one offers the save before it");
             }
             ctx.Note($"marker migration duplicate={duplicate} retry={priorRetry} cuts={steps}");
         }

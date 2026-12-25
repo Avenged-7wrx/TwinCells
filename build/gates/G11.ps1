@@ -72,7 +72,9 @@ $RequiredInternal = 'COOP_STEAM_INVITE_NONCE'
 # M1 B3c (gap G2-B3-6): re-pinned after New-ContractLiterals.ps1 blanks comments before the files-column scan; exactly the 10
 # rows the gap named changed, and only in their files column (+csf1.3a, +csfcine1, +csfelev1, +csfelev2, CCMB1|, CPHUD1|,
 # [CoopOpt], [CoopReviveCostFix], REFRESH, [CoopDiag]); was 1199CF266ACD762F.
-$ContractLiteralsSha256 = '419B2C5168F47ED31B449BAF562E8A6FDF9B94C5A9DDEB2E2AC712303ECBE7AE'
+# NET13 B56: Part B of part 24 is deleted. CCMB1| is excluded, COOP_COMBO_PARTB_DISABLE is a retired platform switch and
+# CoopLobby.Cap.20261110 is no longer required in 24-Combo; was E84F22DA14865E3E.
+$ContractLiteralsSha256 = '4FFB37C7DAFAD2EBAAA8DAA28F548E2C65DCDEE00D16D95D990BD48C75C90A66'
 # The reviewed exclusions (literal -> decision): no other row may be excluded, and each of these must be.
 $ReviewedExclusions = [ordered]@{
   'CoopFrameFix.PositionGate.20261110' = 'network design batch 1'
@@ -80,6 +82,7 @@ $ReviewedExclusions = [ordered]@{
   'VERSION'                    = 'D-M1-13'
   '+TwinCells-Alpha2'          = 'D-M1-13'
   '[CoopPack]'                 = 'D-M1-11'
+  'CCMB1|'                     = 'NET13 B56'
 }
 $partial = $false
 try {

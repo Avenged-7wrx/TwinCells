@@ -296,7 +296,7 @@ hook-install	HarmonyLib.Harmony::ReversePatch	reverse	SRC CoopFrameFix/HotPaths.
 hook-support	HarmonyLib.HarmonyMethod::.ctor	-	SRC CoopBossOutroFix/BossOutroPatch.cs:174
 hook-support	HarmonyLib.HarmonyMethod::priority	-	SRC CoopBranchVisibilityFix/CoopBranchVisibilityPatch.cs:118
 hook-support	HarmonyLib.HarmonyMethod::before	-	SRC CoopLobby/LobbyCap.cs:43 (HarmonyMethod.before)
-hook-support	HarmonyLib.HarmonyMethod::after	-	SRC CoopComboFix/ComboFixWire.cs:49
+hook-support	HarmonyLib.HarmonyMethod::after	-	SRC CoopComboFix/ComboFixWire.cs:49 (deleted by NET13 B56)
 hook-support	System.Type::GetEvent	-	SRC CoopDeathSoundFix/DeathSoundPatch.cs:294
 hook-support	System.Type::GetTypeFromHandle	-	SRC CoopBossOutroFix/BossOutroPatch.cs:174 (typeof of the patch type)
 #
@@ -732,3 +732,6 @@ call-instance	System.Type::GetMethod	-	R-opt CoopPack.ropt.dll A3598028: MemberR
 call-instance	System.Type::GetProperty	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (10x; offline verification)
 call-instance	System.Type::IsAssignableTo	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (2x; offline verification)
 call-instance	System.UInt16::ToString	-	R-opt CoopPack.ropt.dll A3598028: MemberRef with HASTHIS called by `call` (1x; offline verification)
+# NET13 B54, protocol 113. ClassifyWireInner may unwrap a private host stamp for budgeting.
+# DecodeWire accepts only the indexed data header. No shared operand rule may equate these
+# operations or accept the retired full header. Their method bodies are pinned in parity-allowlist.txt.

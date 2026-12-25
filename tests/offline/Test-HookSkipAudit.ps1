@@ -17,7 +17,7 @@ try {
     Write-Output "hook skip DLL SHA256=$((Get-FileHash -LiteralPath $dll).Hash)"
     $proxy = Join-Path $scratch 'GameProxy.dll'
     & "$repo/build/retarget-gameproxy.ps1" -In "$RefDir/GameProxy.dll" -Out $proxy
-    $fixture = & "$repo/build/gates/Compile-InMemory.ps1" -Sources "$PSScriptRoot/fixtures/HookSkipAudit.cs" -References ($refs + $proxy + $dll)
+    $fixture = & "$repo/build/gates/Compile-InMemory.ps1" -Sources "$PSScriptRoot/fixtures/MenuScene.cs", "$PSScriptRoot/fixtures/HookSkipAudit.cs" -References ($refs + $proxy + $dll)
     $suite = $fixture.GetType('HookSkipAudit', $true)
     try { $suite::Run() } catch { throw $_.Exception.ToString() }
 } finally {

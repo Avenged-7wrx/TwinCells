@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using Stopwatch = System.Diagnostics.Stopwatch;
+using TwinCells.Diagnostics;
+using TwinCells.Platform;
 using dc.en;
 using dc.en.inter;
 using dc.en.inter.door;
@@ -15,6 +18,96 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 {
     public partial class MobsSynchronization
     {
+        // Both death helpers need private MS state. Keep nested declarations
+        // after RegistryCore in compile order (OptClient pins the type lambda).
+        private static class TombstoneSchedule
+        {
+            // The original record has no encounter flag. Keep the exception
+            // with that exact record across resets and same-ID replacements.
+            internal static readonly System.Runtime.CompilerServices.ConditionalWeakTable<HostDeathTombstone, object> Bosses = new();
+            internal static bool Encounter(Mob mob) => CombatRules.Encounter(mob);
+
+            internal static bool Short(HostDeathTombstone t) =>
+                SwitchTable.TombstoneDiet.Enabled && !t.RetainUntilTtl && !Bosses.TryGetValue(t, out _);
+        }
+
+        // The game thread owns the rented batch. Never take Sync on the reader
+        // or move this work into NetNode.TryConsumePending (which holds _sync).
+        internal static class DeathReceipts
+        {
+            private const int Capacity = 8192;
+            private static readonly Dictionary<int, long> First = new(Capacity);
+            private static readonly PerfCounters.Counter Quiesced = new("quiesced");
+            private static readonly PerfCounters.Counter Skipped = new("skipped");
+            private static readonly PerfCounters.Counter Overflow = new("overflow");
+            private static readonly PerfCounters.Counter[] Buckets;
+
+            static DeathReceipts()
+            {
+                var fields = new List<PerfCounters.Counter>();
+                foreach (string kind in new[] { "live", "dead", "unknown" })
+                    foreach (string age in new[] { "First", "Lt8", "8", "40", "120" })
+                        fields.Add(new(kind + age));
+                Buckets = fields.ToArray();
+                fields.Add(Quiesced);
+                fields.Add(Skipped);
+                fields.Add(Overflow);
+                PerfCounters.Register("MOB_DIE", fields.ToArray());
+            }
+
+            internal static void ResetLocked() => First.Clear();
+
+            private static int Age(int id, long now)
+            {
+                if (!First.TryGetValue(id, out long first))
+                {
+                    if (First.Count >= Capacity)
+                    {
+                        Overflow.Add();
+                        return -1;
+                    }
+                    First.Add(id, now);
+                    return 0;
+                }
+                // Compare at nominal 60F/s. The level clock may pause or be
+                // unavailable while quiesced. Never read a native actor then.
+                double frames = (now - first) * MobPredictionClock.FtimeUnitsPerSecond / Stopwatch.Frequency;
+                return frames < 8 ? 1 : frames < 40 ? 2 : frames < 120 ? 3 : 4;
+            }
+
+            internal static void FilterLocked(List<NetNode.MobDie> dies, long now, bool quiesced)
+            {
+                if (quiesced) Quiesced.Add(dies.Count);
+                int kept = 0;
+                for (int i = 0; i < dies.Count; i++)
+                {
+                    var die = dies[i];
+                    int id = die.MobIndex;
+                    if (die.UserId == 1 && id > 0 && IsPacketGenerationCurrentLocked(die.Generation))
+                    {
+                        int age = Age(id, now);
+                        if (quiesced) continue;
+                        bool bound = IdToMob.TryGetValue(id, out var mob) && mob != null &&
+                            MobToId.TryGetValue(mob, out int owner) && owner == id;
+                        bool completed = bound && NativeDeathCompleted(mob!);
+                        // An intent alone doesn't prove death. In particular an
+                        // unpublished ID must stay observable on later retries.
+                        int kind = completed || s_clientMobLifecycle.IsDead(die.Generation, id) ? 1 : bound ? 0 : 2;
+                        if (age >= 0) Buckets[kind * 5 + age].Add();
+                        if (completed && s_acceptedDeaths.Contains(id) && die.StoryReward == '\0' &&
+                            !TombstoneSchedule.Encounter(mob!))
+                        {
+                            Skipped.Add();
+                            continue;
+                        }
+                    }
+                    if (kept != i) dies[kept] = die;
+                    kept++;
+                }
+                if (kept < dies.Count) dies.RemoveRange(kept, dies.Count - kept);
+            }
+        }
+
         internal interface IClientBirthHistory { void Adopt(Mob? native); }
 
         private sealed class ClientBirth
@@ -120,6 +213,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 // Flags and loot can be filled during init, after registerEntity returns.
                 s_origins[ptr] = new(mob, mob.__uid, new(room.id, x, y, 0, "", null), IntPtr.Zero, 0);
                 s_registeredNatives[ptr] = (mob, mob._level == null);
+                ObserveLoneBirthLocked(level, mob);
                 if (s_plannedBirths.Count != 0) s_runtimeCandidates = true;
             }
             catch (Exception) { RecordBindFailure(-1, "birth-registration-unavailable"); }
@@ -141,6 +235,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         private static void ForgetNativeBirthLocked(Mob native)
         {
             var ptr = native.HashlinkPointer;
+            if (s_guestOnly.Count != 0) s_guestOnly.Remove((ptr, native.__uid));
+            if (s_ownPlans.Count != 0) s_ownPlans.Remove((ptr, native.__uid));
             if (!s_origins.TryGetValue(ptr, out var origin) || origin.Uid != native.__uid) return;
             s_origins.Remove(ptr);
             s_registeredNatives.Remove(ptr);
@@ -161,6 +257,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                         origin.Uid != native.__uid || s_originLevel == null || !OnReplicaLevel(native, s_originLevel) || !IsSyncMob(native)) continue;
                     var key = RuntimeIdentity(native, origin.Spawn);
                     s_origins[pair.Key] = origin with { Spawn = key };
+                    if (TakenByHostLocked(key, native)) continue;
                     IndexNative(key, native);
                     if (s_plannedBirths.TryGetValue(key, out var birth) && (birth.Replica != null || s_acceptedDeaths.Contains(birth.Id)))
                         s_readyBirths.Add(birth);
@@ -232,6 +329,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         internal static void IndexPublishedSpawnLocked(int id, string type, Spawn key)
         {
             if (id <= 0 || string.IsNullOrEmpty(type)) return;
+            NativeChildren.Published(id, type, key);
             if (!key.Known)
             {
                 if (key.Flags == 32 && s_birthById.TryGetValue(id, out var conflict)) RefuseBirthLocked(conflict);
@@ -244,6 +342,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             }
             else
             {
+                if (BirthIsDead(id) && IsUnshown(type, key)) return;
                 birth = RentBirth(id, type);
                 if (birth == null) return;
             }
@@ -316,6 +415,10 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
         private static void ClearPublishedBirthsLocked()
         {
+            ResetServants();
+            reportedPrepareFailures.Clear();
+            DeathReceipts.ResetLocked();
+            NativeChildren.Reset();
             foreach (var held in s_dormantRuntime.Values) RestoreDormantRuntime(held.Actor);
             foreach (var b in s_birthById.Values)
             {
@@ -338,13 +441,15 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             birth.Ambiguous = true;
             if (birth.BoundNative is not { } native || !OwnsPublishedBirth(birth.Id, native)) return;
             // Another indistinguishable publication or registration invalidates this binding.
-            // Keep the game actor alive. The next host registry or manifest supplies the puppet.
+            // The next host registry or manifest supplies the puppet, and then this actor goes.
+            ObserveLostBindingLocked(native);
             MobToId.Remove(native);
             IdToMob.Remove(birth.Id);
             s_pointerOwners.Remove(native.HashlinkPointer);
             s_mobSyncAliases.Remove(native);
             TrackedMobAliasCache.Forget(native);
             clientMobTargets.Remove(native);
+            ForgetClientHitStateLocked(native);
             ClientMobDraw.Forget(native);
             birth.BoundNative = null;
             birth.History?.Adopt(null);
@@ -405,6 +510,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
         private static void IndexClientOwner(Mob mob, int id)
         {
+            s_replicaFailures.Remove(id);
+            NativeChildren.Bound(mob, id);
+            ForgetClientHitStateLocked(mob);
             if (TryReadNativeIdentity(mob, out var pointer, out var uid))
                 s_pointerOwners[pointer] = (uid, id);
             // Local skill waves have no host birth IDs. Hand this particular Beholder
@@ -665,6 +773,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     s_nativeBySpawn.Remove(old.Spawn);
                 s_registeredNatives.Remove(ptr);
                 s_origins[ptr] = new(native, native.__uid, key, source.HashlinkPointer, source.__uid);
+                RememberOwnPlanLocked(level, source, native);
                 IndexNative(key, native);
                 if (level.HashlinkPointer == currentLevel?.HashlinkPointer && IsClient(LobbySession.NetRef) &&
                     s_plannedBirths.TryGetValue(key, out var birth) && IsBirthCandidate(birth, native))
@@ -701,6 +810,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             MobToId[native] = id;
             IdToMob[id] = native;
             s_pointerOwners.Remove(old.HashlinkPointer);
+            NativeChildren.Replaced(old, native);
             IndexClientOwner(native, id);
             s_mobSyncAliases.Remove(old);
             TrackedMobAliasCache.Forget(old);
@@ -739,9 +849,13 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
         internal static bool AwaitPublishedDeathLocked(int id)
         {
-            if (!s_birthById.TryGetValue(id, out var birth) || !birth.Spawn.Known || birth.Ambiguous) return false;
+            if (ForgetUnshownDeathLocked(id) || !s_birthById.TryGetValue(id, out var birth) || !birth.Spawn.Known || birth.Ambiguous) return false;
             AcceptClientDeathLocked(id);
-            if (birth.Replica != null) birth.Replica.life = 0;
+            if (birth.Replica is { } replica)
+            {
+                NativeChildren.Leaving(replica);
+                replica.life = 0;
+            }
             return true;
         }
 
@@ -865,6 +979,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
         private static void Hook_BossDoor_openAndUnlock(Hook_BossDoor.orig_openAndUnlock orig, BossDoor door, Ref<int> duration)
         {
+            if (ProtectServantDoor(door)) return;
             if (s_confirmedClientDeath is Behemoth && currentLevel is { } level && OnReplicaLevel(door, level) &&
                 HasPublishedLivingConcierge()) return;
             orig(door, duration);
@@ -879,6 +994,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 HoldCompletedRuntime(native);
                 return;
             }
+            NativeChildren.Leaving(native);
             native.life = 0;
             RememberCompletedBossRoom(native);
             try { native.destroy(); }
@@ -896,6 +1012,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (s_dormantRuntime.TryGetValue(ptr, out var held) && held.Uid == native.__uid) return;
             // A runtime cell has no factory-turn identity. Keep its original available
             // for a later live row. Never enqueue it in Level.entitiesGC or run onDie.
+            NativeChildren.Leaving(native, hold: true);
             int index = DetachDormantRuntime(native, native._level);
             s_dormantRuntime[ptr] = new(native, native._level, native.__uid, native.life, native.visible, native.isOnScreen,
                 native.isOutOfGame, native.spr?.visible == true, index);
@@ -927,6 +1044,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 held.Uid != native.__uid || native.destroyed || !OnReplicaLevel(native, held.Level)) return;
             native.life = held.Life;
             native.onDieDone = false;
+            NativeChildren.Resume(native);
             native.visible = held.Visible;
             native.isOnScreen = held.OnScreen;
             native.isOutOfGame = held.OutOfGame;
@@ -944,7 +1062,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         internal static void ApplyBoundMobDeath(Mob mob, bool wakeForReplay = true)
         {
             // A previous boss callback can also kill its hands, eye or tentacles.
-            if (mob == null || NativeDeathCompleted(mob)) return;
+            if (mob == null) return;
+            lock (Sync) ForgetClientHitStateLocked(mob);
+            if (NativeDeathCompleted(mob)) return;
             if (!IsHost(LobbySession.NetRef) && !BossSyncHelpers.IsBossMob(mob) && TryDeferCulledClientMobDeath(mob))
                 return;
             var runtimeBirth = RuntimeDeathOwner(mob);
@@ -978,6 +1098,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         private static bool DeferProvisionalDeathLocked(int id)
         {
             if (!s_birthById.TryGetValue(id, out var birth) || !birth.Spawn.Known || birth.Ambiguous || birth.Replica is not { } old) return false;
+            NativeChildren.Leaving(old);
             old.life = 0;
             return true;
         }
@@ -1004,7 +1125,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         }
 
         private static long s_nextBindDiagnostic;
-        private static void BindDecision(int id, string type, string decision)
+        internal static void BindDecision(int id, string type, string decision)
         {
             long now = Environment.TickCount64;
             if (now < s_nextBindDiagnostic) return;

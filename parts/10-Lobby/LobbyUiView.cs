@@ -5,27 +5,25 @@ using DeadCellsMultiplayerMod.MultiplayerModUI.Connection;
 using dc.libs.heaps.slib;
 using HaxeProxy.Runtime;
 using ModCore.Utilities;
+using TwinCells.UI;
 
 // One captured PendingButton (ConnectionUI.PendingButtons, IL 93677-93707). OnClick is the mod's own closure; it is
 // replaced in place on every hidden rebuild (new closure objects each time) without redrawing the bar.
 sealed class LobbyUiButton
 {
-    public string Label="",Help="";public bool Enabled;public int Color;public Action OnClick;
-    // "Ready: On" / "Ready: Off" (IL 80229-80238) both show as our "Ready" with the state drawn from the poll, so a
-    // ready toggle does not rebuild the bar
-    public bool SameLook(LobbyUiButton o)=>o!=null&&(o.Label==Label||IsReady(o.Label)&&IsReady(Label))&&o.Help==Help&&o.Enabled==Enabled&&o.Color==Color;
-    static bool IsReady(string s)=>s!=null&&s.StartsWith("Ready: ",StringComparison.Ordinal);
+    public string Label="",Help="",Key;public bool Enabled,OwnHelp;public int Color;public Action OnClick;
+    public bool SameLook(LobbyUiButton o)=>o!=null&&o.Label==Label&&o.Help==Help&&o.Enabled==Enabled&&o.Color==Color&&o.OwnHelp==OwnHelp;
 }
 
 // Our own lobby layer: a child of ConnectionUI.root at the bottom of its layer 0 (below the hidden _panelRoot and the
-// text prompt). Everything is laid out on the 640x384 mockup stage scaled into the window (UiLayout) and every text
+// text prompt). Everything is laid out on the 640x384 mockup stage scaled into the visible area (UiLayout) and every text
 // is measured after makeText + customScale + onResize. Persistent: the hidden original keeps rebuilding itself about
 // once a second (brief C7); this layer only changes the parts whose inputs changed.
 sealed class LobbyUiView
 {
     internal const int BgColor=0x0D1018,CardFace=0x151A27,CardEdgeEmpty=0x2B3956,TagFace=0x24324D,TagInk=0xA9C3EF,Fg=0xE8E6DF,Muted=0x8D93A3,
         Gold=0xE0B43A,GoldInk=0x2A1F05,GoldText=0xF3D27A,PillOff=0x232836,TitleColor=0xF2C14E,Accent=0x59D5FF,HintColor=0x7B8296,
-        BtnFace=0x161B28,BtnEdge=0x2F3E5E,BtnOffEdge=0x232B3D,BtnOffText=0x5F6577,ModeColor=0xB9BFCC,RefusalColor=0xFF9090;// M1 (D-M1-14): M0b's refusal info colour (legacy LobbySession.Connection.cs:129)
+        BtnFace=0x161B28,BtnEdge=0x2F3E5E,BtnOffEdge=0x232B3D,BtnOffText=0x5F6577,ModeColor=0xB9BFCC,FocusFace=0x223648,FocusOffEdge=0x3B7F9B,RefusalColor=0xFF9090;// M1 (D-M1-14): M0b's refusal info colour (legacy LobbySession.Connection.cs:129)
     const double NoticeSeconds=3;
 
     sealed class Seat{public UiReadyAnim Anim;public bool Ready;}
@@ -40,7 +38,7 @@ sealed class LobbyUiView
     sealed class Btn
     {
         public LobbyUiButton M;public UiButtonKind Kind;public UiRect R;public dc.h2d.Graphics G;public dc.ui.Text T;public dc.h2d.Interactive I;
-        public bool Hover;public int Drawn=-1;public string HelpText="";public HlAction<dc.hxd.Event> Over,Out,Click;
+        public bool Hover,Focus;public int Drawn=-1;public string HelpText="";public HlAction<dc.hxd.Event> Over,Out,Click;public MenuItem Item;
     }
 
     public readonly ConnectionUI Ui;
@@ -61,6 +59,8 @@ sealed class LobbyUiView
     object _hoverOwner;string _hoverText;string _notice;double _noticeUntil;
     bool _localReady,_allReady;int _localCard=-1;string _otherName="";
     readonly double _born=Now;
+    // Gamepad and keyboard: every button, colour and the lobby code, published again after a section was rebuilt.
+    readonly List<MenuItem> _swItems=new();MenuItem _chipItem;dc.h2d.Graphics _swMark;bool _itemsDirty;string _focusText;
 
     static double Now=>Stopwatch.GetTimestamp()/(double)Stopwatch.Frequency;
 
@@ -80,13 +80,31 @@ sealed class LobbyUiView
         catch{foreach(var c in _cards)DropBody(c);try{_layer.remove();}catch{}throw;}   // never leave a half-built layer attached
     }
     public bool Valid(ConnectionUI ui)=>ReferenceEquals(ui,Ui)&&ui.root!=null&&ui.root.HashlinkPointer==_root.HashlinkPointer&&_layer.parent!=null;
-    public void Show(){if(!_layer.visible)_layer.set_visible(true);}
-    public void HideNow(){if(_layer.visible)_layer.set_visible(false);}
+    public void Show(){if(!_layer.visible){_layer.set_visible(true);_itemsDirty=true;}}
+    public void HideNow(){CoopMenuInput.Focus.Hide(this);if(_layer.visible)_layer.set_visible(false);}
+    public void Publish()
+    {
+        if(!_itemsDirty)return;
+        _itemsDirty=false;
+        var items=new List<MenuItem>(_btns.Count+_swItems.Count+1);
+        foreach(var b in _btns)items.Add(b.Item);
+        items.AddRange(_swItems);
+        if(_chipItem!=null)items.Add(_chipItem);
+        CoopMenuInput.Focus.Show(this,1,items);
+    }
+    MenuItem Item(string site,string key,UiRect r,Action press,Action<bool> mark,string help)=>new MenuItem{Site=site,Key=key,X=r.X,Y=r.Y,W=r.W,H=r.H,
+        Press=()=>Safe(press),Mark=on=>Safe(()=>
+        {
+            if(_layer.parent==null)return;    // this view was replaced
+            mark(on);
+            _focusText=!on?null:CoopMenuInput.Focus.SelectedLeaves?LobbyText.Format("leaveHow",help):help;
+        })};
 
     // The kept delegate lists are not cleared here: Dispose can run inside one of those delegates (Safe -> Fault ->
     // Shutdown, or a click whose action re-enters the lobby), and they go away with this view object anyway.
     public void Dispose()
     {
+        CoopMenuInput.Focus.Hide(this);
         foreach(var c in _cards)DropBody(c);
         try{_layer.remove();}catch{}
         _btns.Clear();
@@ -133,14 +151,19 @@ sealed class LobbyUiView
     public void Apply()
     {
         var players=LobbyModel.Players;
+        // The Ready bit can still belong to the previous launch. Use the same evidence as
+        // the hint, only for the remote card. Never change launch consent or its network copy.
+        _waitKey=WaitKey();
+        _partnerPlaying=_hostBar?DeadCellsMultiplayerMod.LobbySession.NetRef?.PartnerInWorld==true:_waitKey!="waitHost";
         var seen=new HashSet<int>();
         var pick=new List<(int,bool,bool)>(players.Count);
         foreach(var p in players)
         {
             seen.Add(p.Id);pick.Add((p.Id,p.IsHost,p.IsYou));
             // trigger only on a change seen by the poll diff, never on a rebuild (SPEC Part UI)
-            if(!_seats.TryGetValue(p.Id,out var s))_seats[p.Id]=new Seat{Anim=UiReadyAnim.Initial(p.Ready),Ready=p.Ready};
-            else if(s.Ready!=p.Ready){s.Ready=p.Ready;s.Anim.SetReady(p.Ready);}
+            bool ready=p.Ready&&(p.IsYou||!_partnerPlaying);
+            if(!_seats.TryGetValue(p.Id,out var s))_seats[p.Id]=new Seat{Anim=UiReadyAnim.Initial(ready),Ready=ready};
+            else if(s.Ready!=ready){s.Ready=ready;s.Anim.SetReady(ready);}
             if(p.IsYou)_localReady=p.Ready;
         }
         foreach(var id in new List<int>(_seats.Keys))if(!seen.Contains(id))_seats.Remove(id);
@@ -157,6 +180,13 @@ sealed class LobbyUiView
         BuildHeader();BuildSwatches();
         foreach(var b in _btns)if(b.Kind==UiButtonKind.Ready)DrawButton(b);
     }
+    bool _partnerPlaying;
+    string _waitKey="waitHost";
+    // A run of the pair takes nobody in, also before this guest has turned pair progress on. Without a pair he goes on into the host's run.
+    // An ordinary run is closed to him while he has pair progress on. A new one lets him in from manual slots, and nobody can join a continued save.
+    static string WaitKey()=>DeadCellsMultiplayerMod.LobbySession.NetRef is not {IsHost:false} net?"waitHost":
+        net.PartnerInWorld?"hostPlays":CoopSyncFixes.OutsideHostRun(net)?net.HostContinuesSlot switch{true=>"hostSave",false=>"hostSlot",_=>"hostPlays"}:
+        CoopSyncFixes.WaitsForHostWorld(net)?"hostJoin":"waitHost";
     static LobbyPlayer Find(int id){if(id<=0)return null;foreach(var p in LobbyModel.Players)if(p.Id==id)return p;return null;}
 
     public void Notice(string text){if(string.IsNullOrEmpty(text))return;_notice=text;_noticeUntil=Now+NoticeSeconds;}
@@ -165,8 +195,7 @@ sealed class LobbyUiView
     public void Tick(double dt)
     {
         _retired.Clear();
-        var win=dc.hxd.Window.Class.getInstance();
-        int w=win.get_width(),h=win.get_height();
+        var (w,h)=ConnectionUI.MenuSize(_root);
         double now=Now;
         bool rebuild=w!=_w||h!=_h;
         if(!rebuild&&now-_lastProbe>0.5)
@@ -183,10 +212,14 @@ sealed class LobbyUiView
         var n=LobbyColorState.Take();      // fresh notices only (posted within 1.5 s)
         if(n!=null)Notice(n=="taken"?LobbyText.Format("colorTaken",_otherName):n);
         if(_notice!=null&&now>_noticeUntil)_notice=null;
-        string key=LobbyColorState.CanPick&&LobbyColorState.Pending>=0?"colorPending":_hostBar?(_allReady?"allReady":"notAllReady"):"waitHost";
+        string key=LobbyColorState.CanPick&&LobbyColorState.Pending>=0?"colorPending":_hostBar?(_allReady?"allReady":"notAllReady"):_waitKey;
         if(key!=_stateKey){_stateKey=key;_stateText=LobbyText.Get(key);}
         var consentNotice=_pairHead!=null&&!_hostBar?_difficultyNotice:null;
-        SetHint(consentNotice??LobbyUiRules.Hint(_hoverText,_notice,(_hostBar?_continueDifficulty:null)??_stateText));
+        // not over the pair panel's exit and slots button: their help says that the connection ends, and how to confirm
+        if(consentNotice!=null&&((_hoverOwner as Btn)??_btns.Find(static b=>b.Focus)) is {M.OwnHelp:true})consentNotice=null;
+        var state=(_hostBar?_continueDifficulty:null)??_stateText;
+        bool focus=consentNotice==null&&_hoverText==null&&_focusText!=null;
+        SetHint(consentNotice??(focus?LobbyUiRules.FocusHint(_focusText,_notice,state):LobbyUiRules.Hint(_hoverText,_notice,state)),focus&&_notice==null?_focusText:null);
     }
 
     void TickCard(Card c,double dt,double tmod,double now)
@@ -228,12 +261,12 @@ sealed class LobbyUiView
     void Rebuild(){try{RebuildAll();}catch{_w=-1;throw;}}
     void RebuildAll()
     {
-        var win=dc.hxd.Window.Class.getInstance();
-        _w=win.get_width();_h=win.get_height();_lang=LobbyText.Lang;
+        (_w,_h)=ConnectionUI.MenuSize(_root);
+        _lang=LobbyText.Lang;
         _unit=MeasureUnit();_lastProbe=Now;
         _l=Layout();
         _bgRoot.removeChildren();Retire(_keepBg);
-        var bg=new dc.h2d.Graphics(_bgRoot);Fill(bg,0,0,_w,_h,BgColor,0.94);     // the original panel's full-window cover (IL 96262-96283)
+        var bg=new dc.h2d.Graphics(_bgRoot);Fill(bg,0,0,_w,_h,BgColor,0.94);
         var block=new dc.h2d.Interactive(_w,_h,_bgRoot,null);                    // swallows clicks like the original's inter (IL 96408-96423)
         Keep(_keepBg,block,null,null,e=>{});
         _headSig=_swSig=_modeSig=_hintShown=_stateKey=null;
@@ -249,12 +282,27 @@ sealed class LobbyUiView
         BuildHeader();BuildSwatches();BuildBar();BuildMode();
         _hintRoot.removeChildren();
     }
-    UiLayout Layout()
+    UiLayout Layout()=>Layout(out _,out _);
+    UiLayout Layout(out UiButtonKind[] kinds,out List<List<int>> rows)
     {
-        var kinds=LobbyUiRules.Classify(_hostBar,Labels(),_exitLabel);
-        var rows=LobbyUiRules.Rows(_hostBar,kinds);
-        var counts=new List<int>();foreach(var r in rows)counts.Add(r.Count);
-        return UiLayout.Compute(_w,_h,counts,_localCard<0?0:_localCard,_statusLines.Length);
+        kinds=LobbyUiRules.Classify(_hostBar,Labels(),_exitLabel);
+        var needs=new double[kinds.Length];
+        _probe.customScale=1;_probe.onResize();
+        for(int i=0;i<needs.Length;i++)
+        {
+            _probe.set_text(ButtonLabel(kinds[i],_buttons[i]).AsHaxeString());
+            needs[i]=Math.Ceiling(TW(_probe)/_unit*UiLayout.SizeButton*UiLayout.LineFactor)+UiLayout.ButtonPad+1;
+        }
+        _probe.set_text("Ag".AsHaxeString());
+        rows=LobbyUiRules.Rows(_hostBar,kinds,needs);
+        var counts=new List<int>();var widths=new List<double[]>();
+        foreach(var r in rows)
+        {
+            var w=new double[r.Count];
+            for(int i=0;i<w.Length;i++)w[i]=needs[r[i]];
+            counts.Add(r.Count);widths.Add(w);
+        }
+        return UiLayout.Compute(_w,_h,counts,_localCard<0?0:_localCard,_statusLines.Length,widths,_hostBar?2:1);
     }
     List<string> Labels(){var l=new List<string>(_buttons.Count);foreach(var b in _buttons)l.Add(b.Label);return l;}
     double MeasureUnit()
@@ -273,7 +321,7 @@ sealed class LobbyUiView
         if(bodyKey!=c.BodyKey){BuildBody(c,p,color);c.BodyKey=bodyKey;}
         else if(color!=c.Color&&!c.Silhouette)Tint(c.Body,color);
         c.Color=color;
-        string sig=p==null?"E|"+c.Index:id+"|"+p.Name+"|"+p.Ready+"|"+p.IsHost+"|"+p.IsYou+"|"+color;
+        string sig=p==null?"E|"+c.Index:id+"|"+p.Name+"|"+p.Ready+"|"+_partnerPlaying+"|"+p.IsHost+"|"+p.IsYou+"|"+color;
         if(sig==c.Sig)return;
         c.Sig=null;
         BuildChrome(c,p,color);
@@ -306,8 +354,9 @@ sealed class LobbyUiView
         var nick=Text(c.Front,p.Name,Fg,UiLayout.SizeNick,nickW,nick:true);
         Put(nick,cw/2-TW(nick)/2,_l.L(UiLayout.NickTop));
         double px=_l.L(UiLayout.PillX),py=_l.L(UiLayout.PillTop),pw=cw-2*px,ph=_l.L(UiLayout.PillH);
-        Round(g,px,py,pw,ph,ph/2,p.Ready?Gold:PillOff);
-        var pill=Text(c.Front,LobbyText.Get(p.Ready?"ready":"notReady"),p.Ready?GoldInk:Muted,UiLayout.SizePill,pw-_l.L(12));
+        bool playing=!p.IsYou&&_partnerPlaying,ready=p.Ready&&!playing;
+        Round(g,px,py,pw,ph,ph/2,ready?Gold:PillOff);
+        var pill=Text(c.Front,LobbyText.Get(playing?"playing":ready?"ready":"notReady"),ready?GoldInk:Muted,UiLayout.SizePill,pw-_l.L(12));
         Put(pill,px+(pw-TW(pill))/2,py+(ph-TH(pill))/2);
     }
 
@@ -376,7 +425,7 @@ sealed class LobbyUiView
         bool hasPairHead=_pairHead!=null;
         string sig=_hostBar+"|"+steam+"|"+second+"|"+code+"|"+_pairHead;
         if(sig==_headSig)return;
-        _headSig=null;
+        _headSig=null;_chipItem=null;_itemsDirty=true;
         _headRoot.removeChildren();Retire(_keepHead);
         double mid=_l.X(UiLayout.StageW/2),titleMax=_l.L(400);
         if(code.Length>0)titleMax=Math.Max(_l.L(80),Math.Min(titleMax,2*(Chip(code)-mid)-_l.L(12)));   // the centred title never reaches the chip
@@ -398,7 +447,7 @@ sealed class LobbyUiView
         {
             var refusal=_hostBar&&_statusLines[i]==DeadCellsMultiplayerMod.LobbySession._hostRefusalNotice;
             var line=Text(_headRoot,_statusLines[i],refusal?RefusalColor:HintColor,UiLayout.SizeHint,_l.L(UiLayout.StageW-24));
-            Put(line,mid-TW(line)/2,_l.Y(UiLayout.StageH+i*UiLayout.StatusStep));
+            Put(line,mid-TW(line)/2,_l.Y(UiLayout.StageH+_l.Extra+i*UiLayout.StatusStep));
         }
         _headSig=sig;
     }
@@ -409,15 +458,15 @@ sealed class LobbyUiView
         var t=Text(_headRoot,LobbyText.Format("code",code),TagInk,UiLayout.SizeChip,_l.L(200));
         double cw=TW(t)+_l.L(16),ch=_l.L(UiLayout.ChipH),cx=_l.X(UiLayout.ChipRight)-cw,cy=_l.Y(UiLayout.ChipTop);
         var cg=new dc.h2d.Graphics(_headRoot);Put(cg,cx,cy);
-        Frame(cg,0,0,cw,ch,_l.L(5),BtnEdge,BtnFace,Math.Max(1,Math.Round(_l.L(1.5))));
+        void Draw(bool focus){cg.clear();Frame(cg,0,0,cw,ch,_l.L(5),focus?Accent:BtnEdge,focus?FocusFace:BtnFace,Math.Max(1,Math.Round(_l.L(1.5))));}
+        Draw(false);
         cg.parent.addChild(t);   // text above its plate
         Put(t,cx+(cw-TW(t))/2,cy+(ch-TH(t))/2);
         var hit=new dc.h2d.Interactive(cw,ch,_headRoot,null);Put(hit,cx,cy);
-        Keep(_keepHead,hit,null,null,e=>Safe(()=>
-        {
-            // same action as the original card click (ConnectionUI.OnClick, IL 96772-96777), our words
-            if(LobbyUiNative.CopyCode()){var msg=LobbyText.Get("codeCopied");Notice(msg);LobbyUiNative.Toast(msg,10,2.5);}
-        }));
+        // same action as the original card click (ConnectionUI.OnClick, IL 96772-96777), our words
+        void Copy(){if(LobbyUiNative.CopyCode()){var msg=LobbyText.Get("codeCopied");Notice(msg);LobbyUiNative.Toast(msg,10,2.5);}}
+        _chipItem=Item("code","",new UiRect(cx,cy,cw,ch),Copy,Draw,LobbyText.Get("codeCopy"));
+        Keep(_keepHead,hit,null,null,e=>_chipItem.Press());
         return cx;
     }
 
@@ -431,13 +480,14 @@ sealed class LobbyUiView
         if(sig==_swSig)return;
         _swSig=null;
         if(_hoverOwner is dc.h2d.Interactive)ClearHover(_hoverOwner);      // its Interactive is about to go (no onOut then)
-        _swRoot.removeChildren();Retire(_keepSw);
+        _swRoot.removeChildren();Retire(_keepSw);_swItems.Clear();_itemsDirty=true;
         if(show)DrawSwatches(local);
         _swSig=sig;
     }
     void DrawSwatches(int local)
     {
         int mine=LobbyColorState.ColorOf(local),pending=LobbyColorState.Pending;
+        var mark=_swMark=new dc.h2d.Graphics(_swRoot);     // below the swatches
         var g=new dc.h2d.Graphics(_swRoot);
         for(int i=0;i<LobbyPalette.Count&&i<_l.Swatches.Length;i++)
         {
@@ -456,11 +506,19 @@ sealed class LobbyUiView
             int index=i;
             var hit=new dc.h2d.Interactive(r.W,r.H,_swRoot,null);Put(hit,r.X,r.Y);
             string name=LobbyText.Get(LobbyPalette.Colors[i].Key),takenText=LobbyText.Format("colorTaken",_otherName);
-            Keep(_keepSw,hit,e=>Safe(()=>SetHover(hit,taken?takenText:name)),e=>Safe(()=>ClearHover(hit)),e=>Safe(()=>
+            var item=Item("color",i.ToString(),r,()=>
             {
                 if(taken){Notice(takenText);return;}
                 LobbyColorState.Request(index);LobbyUi.PollSoon();
-            }));
+            },on=>
+            {
+                ClearHover(hit);
+                if(!ReferenceEquals(mark,_swMark))return;    // these swatches were redrawn
+                mark.clear();
+                if(on){Circle(mark,cx,cy,rad+_l.L(4),Accent);Circle(mark,cx,cy,rad+_l.L(2.5),BgColor);}
+            },taken?takenText:name);
+            _swItems.Add(item);
+            Keep(_keepSw,hit,e=>Safe(()=>{if(CoopMenuInput.Pointer(item))SetHover(hit,taken?takenText:name);}),e=>Safe(()=>ClearHover(hit)),e=>item.Press());
         }
     }
 
@@ -500,48 +558,57 @@ sealed class LobbyUiView
     void BuildBar()
     {
         if(_l==null)return;
-        _barRoot.removeChildren();_btns.Clear();Retire(_keepBar);
+        var next=Layout(out var kinds,out var rows);
+        if(next.Extra!=_l.Extra){Rebuild();return;}      // another number of rows: the whole stage has another size
+        _l=next;
+        _barRoot.removeChildren();_btns.Clear();Retire(_keepBar);_itemsDirty=true;
         if(_hoverOwner is Btn)ClearHover(_hoverOwner);
-        _l=Layout();
-        var kinds=LobbyUiRules.Classify(_hostBar,Labels(),_exitLabel);
-        var rows=LobbyUiRules.Rows(_hostBar,kinds);
         for(int r=0;r<rows.Count&&r<_l.Rows.Count;r++)for(int j=0;j<rows[r].Count;j++)
         {
             int idx=rows[r][j];var m=_buttons[idx];
             var b=new Btn{M=m,Kind=kinds[idx],R=_l.Px(_l.Rows[r][j])};
             b.G=new dc.h2d.Graphics(_barRoot);Put(b.G,b.R.X,b.R.Y);
-            b.T=Text(_barRoot,ButtonLabel(b.Kind,m),Fg,UiLayout.SizeButton,b.R.W-_l.L(12));
+            var label=ButtonLabel(b.Kind,m);
+            b.T=Text(_barRoot,label,Fg,UiLayout.SizeButton,b.R.W-_l.L(UiLayout.ButtonPad));
             Put(b.T,b.R.X+(b.R.W-TW(b.T))/2,b.R.Y+(b.R.H-TH(b.T))/2);
             b.HelpText=ButtonHelp(b.Kind,m);
+            if(_cut)b.HelpText=string.IsNullOrEmpty(b.HelpText)?label:label+": "+b.HelpText;     // the button shows only its start
             b.I=new dc.h2d.Interactive(b.R.W,b.R.H,_barRoot,null);Put(b.I,b.R.X,b.R.Y);
             var bb=b;
-            b.Over=e=>Safe(()=>{bb.Hover=true;DrawButton(bb);SetHover(bb,bb.HelpText);});
+            b.Item=Item(MenuItem.SiteOf(m.OnClick),LobbyUiRules.IsReady(m.Label)?"Ready":m.Label,b.R,()=>{if(bb.M.Enabled)LobbyUi.Click(bb.M);},
+                on=>{bb.Hover=false;bb.Focus=on;DrawButton(bb);ClearHover(bb);},b.HelpText);
+            b.Item.Enabled=m.Enabled;b.Item.First=LobbyUiRules.IsReady(m.Label);
+            b.Over=e=>Safe(()=>{if(!CoopMenuInput.Pointer(bb.Item))return;bb.Hover=true;DrawButton(bb);SetHover(bb,bb.HelpText);});
             b.Out=e=>Safe(()=>{bb.Hover=false;DrawButton(bb);ClearHover(bb);});
-            b.Click=e=>Safe(()=>{if(bb.M.Enabled)LobbyUi.Click(bb.M);});
+            b.Click=e=>bb.Item.Press();
             Keep(_keepBar,b.I,b.Over,b.Out,b.Click);
             DrawButton(b);
             _btns.Add(b);
         }
     }
+    // A save of the pair takes two lines: what it holds, and when it was made. Each fits a line of the lobby at 1280x720.
     internal static string PairSummary(TwinCells.Pairs.PairManifest save, bool russian)
     {
-        if (save == null) return russian ? "Новая пара" : "New pair";
-        var s = save.Summary;
-        var level = string.IsNullOrEmpty(s.Level) ? (russian ? "Между забегами" : "Between runs") : LobbyModel.Clean(s.Level);
-        var time = DateTimeOffset.ParseExact(s.SavedUtc, "O", System.Globalization.CultureInfo.InvariantCulture)
-            .ToLocalTime().ToString("yyyy-MM-dd HH:mm zzz", System.Globalization.CultureInfo.InvariantCulture);
-        var summary = russian ? $"{level} · Стволовые клетки {s.BossCells} · Поколение {save.Generation} · {time}"
-            : $"{level} · Boss Cells {s.BossCells} · Generation {save.Generation} · {time}";
-        if (!save.HasRun) return summary;
-        var difficulty = TwinCells.Difficulty.CoopDifficultyRules.SavedName((TwinCells.Difficulty.CoopDifficulty)s.CoopDifficulty, russian);
-        var mode = TwinCells.Modes.SharedLoot.SharedLootLobby.Name(s.CoopMode, russian);
-        return (russian ? $"Сохранено: {mode} · {difficulty} · " : $"Saved: {mode} · {difficulty} · ") + summary;
+        if (save == null) return russian ? "Новая пара" : LobbyText.Spanish ? "Nueva pareja" : "New pair";
+        if (!save.HasRun) return PairLevel(save, russian);
+        var difficulty = LobbyText.DifficultyName((TwinCells.Difficulty.CoopDifficulty)save.Summary.CoopDifficulty, russian);
+        return $"{LobbyText.LootName(save.Summary.CoopMode, russian)} · {difficulty} · {PairLevel(save, russian)}";
     }
+    internal static string PairLevel(TwinCells.Pairs.PairManifest save, bool russian) => !save.HasRun || string.IsNullOrEmpty(save.Summary.Level)
+        ? (russian ? "Между забегами" : LobbyText.Spanish ? "Entre partidas" : "Between runs") : LobbyModel.Clean(LevelNames.Of(save.Summary.Level), 64);
+    internal static string PairTime(TwinCells.Pairs.PairManifest save) =>
+        DateTimeOffset.ParseExact(save.Summary.SavedUtc, "O", System.Globalization.CultureInfo.InvariantCulture)
+            .ToLocalTime().ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+    internal static string PairDetails(TwinCells.Pairs.PairManifest save, bool russian) => russian
+        ? $"Стволовые клетки {save.Summary.BossCells} · Поколение {save.Generation} · {PairTime(save)}"
+        : LobbyText.Spanish ? $"Células de jefe {save.Summary.BossCells} · Generación {save.Generation} · {PairTime(save)}"
+        : $"Boss Cells {save.Summary.BossCells} · Generation {save.Generation} · {PairTime(save)}";
 
     string ButtonLabel(UiButtonKind k,LobbyUiButton m)
     {
         var key=LobbyUiRules.LabelKey(k);
         if(key==null)return m.Label;
+        if(k==UiButtonKind.Ready)return LobbyText.Get(LobbyUiRules.ReadyOn(m.Label)?"readyYes":"readyNo");
         if(k==UiButtonKind.Save && m.Label == DeadCellsMultiplayerMod.LobbySession.PairMenuLabel) return m.Label;
         if(k==UiButtonKind.Save){int n=LobbyUiRules.SlotNumber(m.Label);return n>=0?LobbyText.Format("slot",n):m.Label;}
         return LobbyText.Get(key);
@@ -550,22 +617,25 @@ sealed class LobbyUiView
     {
         // a disabled launch button says why (its captured Help is the mod's reason, IL 71680-71694)
         if(!m.Enabled)return LobbyUiRules.IsLaunch(k)&&!_allReady?LobbyText.Get("notAllReady"):m.Help;
-        var key=LobbyUiRules.HelpKey(k);
+        if(!m.OwnHelp&&k is (UiButtonKind.Custom or UiButtonKind.Invite)&&LobbyText.Spanish)
+            return LobbyText.Get(k==UiButtonKind.Custom?"customHelp":"inviteHelp");
+        var key=LobbyUiRules.HelpKey(k,m.OwnHelp);
         return key==null?m.Help:LobbyText.Get(key);
     }
     void DrawButton(Btn b)
     {
         bool on=b.Kind==UiButtonKind.Ready&&_localReady&&b.M.Enabled;
-        int edge=!b.M.Enabled?BtnOffEdge:on?Gold:b.Hover?Accent:BtnEdge;
-        int state=(on?1:0)|(b.Hover?2:0)|(b.M.Enabled?4:0);
+        int edge=b.Focus?(b.M.Enabled?Accent:FocusOffEdge):!b.M.Enabled?BtnOffEdge:on?Gold:b.Hover?Accent:BtnEdge;
+        int state=(on?1:0)|(b.Hover?2:0)|(b.M.Enabled?4:0)|(b.Focus?8:0);
         if(state==b.Drawn)return;
         b.Drawn=state;
         b.G.clear();
-        Frame(b.G,0,0,b.R.W,b.R.H,_l.L(6),edge,BtnFace,Math.Max(1,Math.Round(_l.L(1.5))));
+        Frame(b.G,0,0,b.R.W,b.R.H,_l.L(6),edge,b.Focus&&b.M.Enabled?FocusFace:BtnFace,Math.Max(1,Math.Round(_l.L(b.Focus?2:1.5))));
         b.T.set_textColor(!b.M.Enabled?BtnOffText:on?GoldText:Fg);
     }
 
-    void SetHint(string text)
+    // shorter: what to show when the whole line does not fit
+    void SetHint(string text,string shorter=null)
     {
         text??="";
         if(text==_hintShown)return;
@@ -574,7 +644,8 @@ sealed class LobbyUiView
         if(text.Length>0)
         {
             var t=Text(_hintRoot,text,HintColor,UiLayout.SizeHint,_l.L(UiLayout.StageW-40));
-            Put(t,_l.X(UiLayout.StageW/2)-TW(t)/2,_l.Y(UiLayout.HintTop));
+            if(_cut&&shorter!=null){t.remove();t=Text(_hintRoot,shorter,HintColor,UiLayout.SizeHint,_l.L(UiLayout.StageW-40));}
+            Put(t,_l.X(UiLayout.StageW/2)-TW(t)/2,_l.Y(UiLayout.HintTop+_l.Extra));
         }
         _hintShown=text;
     }
@@ -586,9 +657,10 @@ sealed class LobbyUiView
     // MethodInfo in LobbyUiNative, not the same-signature raw field accessor) times the scale ui.Text.onResize set
     // (f@3413). customScale gives a line box of size*1.2 mockup px; too wide: shrink to 80 %, then ellipsize
     // (nicknames: ellipsize only).
+    bool _cut;    // the last text did not fit and was ellipsized
     dc.ui.Text Text(dc.h2d.Object parent,string s,int color,double size,double maxW,bool nick=false)
     {
-        s??="";
+        s??="";_cut=false;
         var t=LobbyUiNative.MakeText(s,color,parent);
         double cs=size*UiLayout.LineFactor*_l.K/_unit;
         t.customScale=cs;
@@ -596,7 +668,7 @@ sealed class LobbyUiView
         if(maxW>0&&TW(t)>maxW)
         {
             if(!nick){double f=LobbyUiRules.FitFactor(TW(t),maxW,0.8);if(f<1){t.customScale=cs*f;t.onResize();}}
-            if(TW(t)>maxW){var fit=LobbyUiRules.Ellipsize(s,c=>{t.set_text(c.AsHaxeString());return TW(t);},maxW);t.set_text(fit.AsHaxeString());}
+            if(TW(t)>maxW+0.5){_cut=true;var fit=LobbyUiRules.Ellipsize(s,c=>{t.set_text(c.AsHaxeString());return TW(t);},maxW);t.set_text(fit.AsHaxeString());}
         }
         return t;
     }

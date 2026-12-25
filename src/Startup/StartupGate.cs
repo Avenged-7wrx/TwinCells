@@ -39,6 +39,10 @@ namespace TwinCells.Startup
         private static bool s_noticeLogged;
         private static IReadOnlyDictionary<TwinCells.Platform.ModuleId, int> s_moduleProxyFailures = new Dictionary<TwinCells.Platform.ModuleId, int>();
 
+        /// <summary>The stamp of build/build.ps1: the version of this build and, without -NoCommitStamp, its commit.</summary>
+        internal static string BuildVersion =>
+            typeof(StartupGate).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? Product.Version;
+
         /// <summary>True when Twin Cells must stay off (legacy mod present or environment mismatch).</summary>
         public static bool Blocked { get; private set; }
 
@@ -53,7 +57,7 @@ namespace TwinCells.Startup
             log.Information(
                 "[TwinCells.Startup] {Product:l} {Version:l} protocol={Protocol} build={Build:l}",
                 Product.Name,
-                Product.Version,
+                BuildVersion,
                 Product.Protocol,
                 Product.Build);
 

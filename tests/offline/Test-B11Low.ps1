@@ -33,7 +33,9 @@ $activation = Get-MethodText 'legacy/UI/LevelExitSync.cs' 'HandleExitTargetActiv
 $parse = (Get-MethodText $cine 'TryParseBossCinePayload').Replace('levelId = string.Empty;', 'Parses++; levelId = string.Empty;')
 $pending = Get-Section 'legacy/ModEntry/ModEntry.cs' 'private readonly Dictionary<string, ' '_pendingBossCineApplyByLevel ='
 $pending = $pending.Substring($pending.LastIndexOf('private readonly Dictionary'))
-$flask = Get-MethodText 'legacy/FakeDeath/FakeDeath.cs' 'TryConsumeOneFlask'
+$death = 'legacy/FakeDeath/FakeDeath.cs'
+$holdGuard = Get-Section $death 'private bool AlreadySentThisHold' ';'
+$flask = Get-MethodText $death 'TryConsumeOneFlask'
 $pathTypes = Get-Section $dispatch 'private enum FastPathRole' 'private bool TryHandleHostFastPathLine'
 $clientPath = Get-MethodText $dispatch 'TryHandleClientFastPathLine'
 $pump = Get-MethodText $steam 'TryRunSteamCallbacksSerialized'
@@ -46,10 +48,6 @@ $drainNotices = Get-MethodText $ui 'UpdateSystemMessages'
 $promptFields = Get-Section $prompt 'private HlAction<Event>? _promptWindowHandler;' 'private double _promptCaretBlink;'
 $promptHook = Get-Section $prompt 'private void EnsurePromptWindowHook()' 'private bool PromptHasSelection'
 $cleanStart = Get-Section 'legacy/UI/ConnectionUI/ConnectionUI.cs' 'private void clean()' 'ClearLobbyCodeUi();'
-$actions = 'legacy/Ghost/KingWeapon/KingWeaponsManager.cs'
-$actionFields = Get-Section $actions 'private int pendingAttacks;' 'private long _shieldLastPulseTicks;'
-$enqueue = Get-Section $actions 'public void queueAttack(' '/// <summary>Disposes'
-$select = Get-Section $actions 'if(inventory == null && inv != null)' 'var item = GetWeaponItem'
 $source = @"
 #nullable disable
 using System;
@@ -59,25 +57,6 @@ using System.Threading;
 namespace dc.ui { class HUD { public static HUD Class => null; public HUD ME; public void setHealings(int c,int m){} } }
 static class Names { public static string AsHaxeString(this string text) => text; }
 public class LowChecks {
-    $actionFields
-    $enqueue
-    public bool Slots() {
-        void Frame() { object inv=null,inventory=null; $select }
-        queueAttack(0); queueInterrupt(1); queueAttack(0);
-        Frame();
-        if((pendingSlot,pendingAttacks,pendingInterrupts)!=(0,1,0))return false;
-        pendingAttacks=0;
-        Frame();
-        if((pendingSlot,pendingAttacks,pendingInterrupts)!=(1,0,1))return false;
-        pendingInterrupts=0;
-        Frame();
-        if((pendingSlot,pendingAttacks,pendingInterrupts)!=(0,1,0))return false;
-        for(int i=0;i<100;i++)queueAttack(0);
-        Frame();
-        if(pendingAttacks!=3)return false;
-        pendingAttacks=0;Frame();
-        return pendingAttacks==0;
-    }
     class Heal {
         public static object Class;
         public int Charges=1;
@@ -91,9 +70,14 @@ public class LowChecks {
         public object Skill=new Heal();
         public object getMainSkill(object _) => Skill;
     }
+    long _sentHoldStart, _reviveHoldStartedTicks;
+    $holdGuard;
     $flask
     public bool Flask() {
         var hero=new Hero();
+        _sentHoldStart = _reviveHoldStartedTicks = 1;
+        if (TryConsumeOneFlask(hero) || ((Heal)hero.Skill).Charges != 1) return false;
+        _reviveHoldStartedTicks++;
         return TryConsumeOneFlask(hero) && ((Heal)hero.Skill).Charges==0 && !TryConsumeOneFlask(hero);
     }
 
@@ -163,7 +147,7 @@ public class LowChecks {
     }
     static object s_steamCallbackPumpLock=new();
     static int s_steamCallbackShutdown;
-    static bool s_steamUnavailable,s_steamApiReady=true;
+    static bool s_steamUnavailable,s_steamGone,s_steamApiReady=true;
     static long s_nextSteamLaunchPollTicks;
     static string s_lastSteamLaunchCommand,s_lastSteamLaunchConnectLobbyParam;
     const int SteamOverlayLaunchPollIntervalMs=500;
@@ -221,11 +205,17 @@ public class LowChecks {
     const int BossCineApplyPendingTtlSeconds=20;
     string levelId="A",result;
     NetNode _net=new();
+    enum NetRole { Host,Client }
+    NetRole _netRole=NetRole.Client;
+    static class Servants { public static void ServantProgress(NetNode net)=>throw new Exception("only the host tells"); }
     HashSet<string> _suppressBossCineEchoByLevel=new(),_completedBossCineLevels=new(),_appliedBossHeroTeleportLevels=new();
     $pending _pendingBossCineApplyByLevel = new(StringComparer.OrdinalIgnoreCase);
     void ClearBossCineCompleted(string s){}
     void MarkBossCineCompleted(string s){}
     void SuppressBossCineSend(string s){}
+    // Events of the host's own scenes start with '@' and have their own replay (Test-StoryScenes.ps1).
+    void ReceiveHostScene(NetNode node,string level,string id){}
+    void FollowHostToClockTower(NetNode node){}
     bool TrySyncBossCinematicFromLocalTrigger(string level,string id)=>false;
     bool TryTriggerBossCinematic(string level,string id,double? x,double? y,int? dir,double? fx,double? fy,int? fd){
         result=level+id+dir+fx+fy+fd;return true;
@@ -245,6 +235,7 @@ public class LowChecks {
     static List<string> shown=new();
     $queue
     bool EnsureSystemMessageFlow()=>true;
+    void UpdatePartnerStatus(){} // ENDFIX's live HUD is independent of queued notice expiry.
     void RemoveSystemMessageAt(int i){}
     void EnqueueSystemMessageInternal(PendingSystemMessage m)=>shown.Add(m.Text);
     $drainNotices
@@ -296,7 +287,7 @@ function Test-Case([string]$id,[scriptblock]$test) {
 }
 Test-Case 'HOSTILE HOST-09 consumed after parser exception' { [LowChecks]::new().FastPath() }
 Test-Case 'PLAYER P06 paid flask survives glow failure' { [LowChecks]::new().Flask() }
-Test-Case 'PLAYER P11 separate slots retain order and same-slot pulses stay bounded' { [LowChecks]::new().Slots() }
+# Test-RemoteWeaponOrder.ps1 covers weapon edge order.
 Test-Case 'PLAYER P12 no static scene roots' { $assembly.GetType('DeadCellsMultiplayerMod._DeadBase',$true).GetFields($static).Count -eq 0 }
 Test-Case 'LOBBY L08 boss unlock discards the negative cache' { [LowChecks]::new().Exit() }
 Test-Case 'LOBBY L10 bounded notices and expiry' { [LowChecks]::new().Notices() }
@@ -413,8 +404,8 @@ Test-Case 'NET NET-16 current PAIR grammar matches protocol notes' {
     $product=$assembly.GetType('TwinCells.Identity.Product',$true)
     $v=$product.GetField('Version',$static).GetRawConstantValue()
     $protocol=$product.GetField('Protocol',$static).GetRawConstantValue()
-    $notes=Get-Section 'docs/protocol-changelog.md' "## $v (Beta 1.2, protocol $protocol)" '## 0.5.1-beta.1 (Beta 1.1'
-    $notes.Contains($grammar) -and $notes.Contains('LOOT_FENCE|scope|') -and $notes.Contains('QUARANTINE')
+    $notes=Get-Section 'docs/protocol-changelog.md' "## Beta 1.3, protocol $protocol" '## 0.5.2-beta.x (Beta 1.2.1'
+    $notes.Contains("TwinCells-$v") -and $notes.Contains($grammar) -and $notes.Contains('LOOT_FENCE|scope|') -and $notes.Contains('QUARANTINE')
 }
 if ($failed) { throw "B11 LOW failures=$failed" }
 'B11 LOW PASS'

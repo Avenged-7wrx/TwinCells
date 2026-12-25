@@ -3,8 +3,8 @@ using ModCore.Mods;
 using Serilog;
 
 // DCCM entry of the CoopComboFix part (Alpha2 unit U8). Standalone mod for development; integration (U15) adds the pack
-// row (switch COOP_PACK_COMBO_DISABLE). Own switches: COOP_COMBO_DISABLE=1 (nothing is patched), COOP_COMBO_PARTB_DISABLE=1
-// (Part A only). Patches and rules: ComboFixPatch.cs, ComboFixWire.cs, ComboFixRules.cs.
+// row (switch COOP_PACK_COMBO_DISABLE). Own switch: COOP_COMBO_DISABLE=1 (nothing is patched). Patches and rules:
+// ComboFixPatch.cs, ComboFixRules.cs.
 public sealed class CoopComboFix
 {
     // M1 ENTRY (migration design 1.3): no ModBase and no (ModInfo) constructor; ModuleTable row 24 creates it and ModuleHost calls Initialize.

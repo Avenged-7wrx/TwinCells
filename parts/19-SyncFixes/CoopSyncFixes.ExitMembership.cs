@@ -43,6 +43,8 @@ public sealed partial class CoopSyncFixes
     private static ExitPeers ReadExitPeers(NetNode net)
     {
         var peers=new ExitPeers {Net=net};
+        // A pair partner who waits in the lobby is connected, but he can never come to this door.
+        if(net.PairPartnerOutside){if(net.id>0)peers.Ids.Add(net.id);return peers;}
         // Copy IDs and transport incarnations under the same native network lock.
         // Release it before reading downed state or invoking any native game code.
         lock(NetField(net,"_clientsLock"))

@@ -20,7 +20,7 @@
 //                      and its failure list checked against the lines. NET batch 2 also exercises host STATE scheduling.
 //   wire-epoch         NET batch 2's host stamping, address validation, wire bytes and allocations on managed fixtures.
 //   cine-gate-mutants  the 51 source mutants of CineGate-Test-Mutants.ps1 (entry cine-gate-mutants; tests-matrix 1.3: "keep the
-//                      51 cine-gate mutants as a source-level run on the M1 CSF sources compiled alone"). The 38 files of
+//                      51 cine-gate mutants as a source-level run on the M1 CSF sources compiled alone"). The 39 files of
 //                      parts/19-SyncFixes (parts/order.tsv order, line ends LF) and this folder's CineGateChecks.cs are
 //                      compiled in memory with the Roslyn of pwsh (assembly name TwinCells.Tests.Parts, so TwinCells.dll's
 //                      InternalsVisibleTo applies; CoopSyncFixes then names the source type, CS0436 suppressed) against
@@ -296,7 +296,7 @@ namespace TwinCells.Tests.Parts.Bound
             if (!File.Exists(checksPath))
                 throw new FileNotFoundException("the suite folder's " + ChecksFile + " is missing", checksPath);
 
-            // the 38 files of parts/19-SyncFixes in parts/order.tsv order (the build's compile order of the part)
+            // the 39 files of parts/19-SyncFixes in parts/order.tsv order (the build's compile order of the part)
             var files = new List<string>();
             foreach (var l in File.ReadAllLines(Path.Combine(repo, "parts", "order.tsv")))
             {
@@ -307,8 +307,8 @@ namespace TwinCells.Tests.Parts.Bound
                     files.Add(c[2]);
             }
 
-            run.Check("mutants-sources", files.Count == 38 && files.Contains(ManifestFile) && files.All(f => File.Exists(Path.Combine(repo, "parts", CsfFolder, f))),
-                      files.Count + " parts/order.tsv rows of " + CsfFolder + " (38 expected, with " + ManifestFile + ", each file present)");
+            run.Check("mutants-sources", files.Count == 39 && files.Contains(ManifestFile) && files.All(f => File.Exists(Path.Combine(repo, "parts", CsfFolder, f))),
+                      files.Count + " parts/order.tsv rows of " + CsfFolder + " (39 expected, with " + ManifestFile + ", each file present)");
 
             // the compile form of RefDir's GameProxy, checked against both rows of build/refs-manifest.tsv
             string? compilePin = null, runtimePin = null;

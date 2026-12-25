@@ -27,6 +27,7 @@ public static partial class SharedLootFix1
         internal PairSession Pair=pair;
         internal Level Level=Blank<Level>();
         internal ArrayObj Floor=Blank<ArrayObj>();
+        internal ArrayObj Rooms; // Game.subLevels: every room of the current floor
         internal readonly Dictionary<string,Delegate> Hooks=new();
         internal SharedLootRun Run;
         internal Hero Player;
@@ -119,7 +120,7 @@ public static partial class SharedLootFix1
         // M2 BETA1 B1: m2-int8's PairNativeDrops.Took also removes a taken PAIR actor from the native Level.savedEntities;
         // the managed property stays null here (no checkpoint image), as these cases had before that change.
         Props(typeof(Level),"newLoots map boss savedEntities");
-        Props(typeof(dc.level.LevelMap),"id seed rooms");
+        Props(typeof(dc.level.LevelMap),"id seed rooms wid hei initDone");
         Props(typeof(TreasureChest),"popIdx");
         Hooks.Patch(typeof(GenericCell).GetConstructors().Single(c=>c.GetParameters().Length==6),prefix:new HarmonyMethod(typeof(SharedLootFix1),nameof(ReplicaCell)));
         Hooks.Patch(typeof(GoldOre).GetConstructors().Single(c=>c.GetParameters().Length==5),prefix:new HarmonyMethod(typeof(SharedLootFix1),nameof(GoldOnFloor)){priority=Priority.First});
@@ -202,9 +203,17 @@ public static partial class SharedLootFix1
         OpenWire();
     }
 
+    // This two-seat harness starts after the frozen transfer. Pair and loot
+    // state remain real. Stand in only for the already received ticket index.
+    static long wireTransfer;
+    static string IndexedPrefix => $"MOBEPOCH|{wireTransfer:x16}|";
     static void OpenWire()
     {
+        Set(header,"TransferId",++wireTransfer);
         CsfCall("AdoptWireManifest",peer.Net,join);
+        Want(CoopSyncFixes.TryGetClientTicket(peer.Net,out var adopted,out _),"missing adopted ticket");
+        Set(adopted,"Index",(ulong)wireTransfer);Set(adopted,"Transfer",wireTransfer);Set(adopted,"Restart",peer.Net.LootRestartGeneration);
+        Set(adopted,"Admission",peer.Net.WireAdmission);
         Want((bool)CsfCall("OpenClientWire",peer.Net,join)&&CoopSyncFixes.TryReadLootEpoch(peer.Net,out var epoch)&&epoch==ticket,"client epoch");
     }
     static void CloseWire() {SeatOn(peer);CsfCall("CloseClientWireForReset");SharedLootRun.Frame();Want(!peer.Native.Enabled,"client CSF still open");}

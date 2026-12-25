@@ -249,8 +249,10 @@ namespace DeadCellsMultiplayerMod
             }
             var data = game.data;
             if (data == null || string.IsNullOrWhiteSpace(levelId)) return;
-            if (CommitHostContinuedRun(net, data.gameSeed, levelId, ReadBossCellsForLaunch(), ResolveSaveSlotNumber(null)))
-                net.AwaitingContinuedWorld = false;
+            if (!CommitHostContinuedRun(net, data.gameSeed, levelId, ReadBossCellsForLaunch(), ResolveSaveSlotNumber(null))) return;
+            net.AwaitingContinuedWorld = false;
+            // The world of the pair can have opened after the level graph, which brings this otherwise.
+            if (net.HostBossRune == null && game.user is { } user) GameDataSync.SendBossRune(user, net);
         }
 
         internal static void OpenHostCustomMode(TitleScreen screen)
@@ -964,26 +966,9 @@ namespace DeadCellsMultiplayerMod
             net.SendLaunchMode((int)action, custom, streamEnabled, newCoopWorldPrepared, coopId, hostHasContinueSave, options, revision);
         }
 
-        /// <summary>
-        /// How long to prefer the pushed graph before TickMenu starts requesting the pair.
-        /// </summary>
-        /// <remarks>
-        /// The bounded seed and graph deadlines run on menu ticks after this grace period.
-        /// A first level cannot yield once the native world factory starts.
-        /// </remarks>
-        internal const int ClientLevelGraphPreferenceGraceMs = 5000;
+        // Reset by the lobby partials on each new launch. TickMenu uses the sticky
+        // flag to poll the pair outside Sync after it claims a validated RUNEXEC.
         internal static long _clientLevelGraphWaitStartedTicks;
-        /// <summary>
-        /// Sticky for the current launch once the grace window expires.
-        /// </summary>
-        /// <remarks>
-        /// This predicate is evaluated at least twice per frame вЂ” once to arm
-        /// (<see cref="ReevaluateClientLaunchArmLocked"/>) and once to claim
-        /// (<see cref="TryClaimClientAutoStartLocked"/>) вЂ” so it MUST be idempotent. A
-        /// non-sticky expiry would report "ready" to the arming call, restart its own timer, and
-        /// then report "not ready" to the claim a microsecond later, arming and disarming forever
-        /// on a 5s cycle without ever launching. Cleared with the rest of the launch state.
-        /// </remarks>
         internal static bool _clientLevelGraphWaitExpired;
         internal static long _nextClientLaunchBlockLogTicks;
         internal const int ClientLaunchBlockLogIntervalMs = 5000;
@@ -1028,35 +1013,17 @@ namespace DeadCellsMultiplayerMod
                 return false;
             }
 
-            var levelId = GetCachedLevelDescSync()?.LevelId;
-            if (!string.IsNullOrWhiteSpace(levelId) && GameDataSync.HasPendingRemoteLevelGraph(levelId))
-                return true;
-
-            if (GameDataSync.HasPendingRemoteLevelGraph("PrisonStart"))
-                return true;
-
-            if (_clientLevelGraphWaitExpired)
-                return true;
-
-            var now = Environment.TickCount64;
-            if (_clientLevelGraphWaitStartedTicks == 0)
+            // RUNCOMMIT is queued for the menu, but its graph can already be in
+            // the reader cache. Do not start the preceding launch on that hit.
+            if (NetRef is { } net && net.LevelPairScope.Run > _remoteSeedSequence)
             {
-                _clientLevelGraphWaitStartedTicks = now;
-                LogClientLaunchBlockLocked("waiting for the host level graph");
+                LogClientLaunchBlockLocked("framed RUNCOMMIT newer than the accepted seed sequence");
                 return false;
             }
 
-            var waited = now - _clientLevelGraphWaitStartedTicks;
-            if (waited < ClientLevelGraphPreferenceGraceMs)
-            {
-                LogClientLaunchBlockLocked("waiting for the host level graph");
-                return false;
-            }
-
+            // Arming and claiming can both run in one tick. Neither sends under
+            // the menu lock. InitialLevelPairReady checks the cache before polling.
             _clientLevelGraphWaitExpired = true;
-            _log?.Information(
-                "[NetMod][RunLaunch] Host level graph still missing after {Ms}ms, requesting it on menu ticks",
-                waited);
             return true;
         }
 

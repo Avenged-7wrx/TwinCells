@@ -125,7 +125,9 @@ internal static class ManualStoryRuntime
         if (lastFailure==message) return;
         lastFailure=message;
         LobbySession._log?.Warning("{StorySaveStatus}",message);
-        MultiplayerUI.PushSystemMessage(message);
+        MultiplayerUI.PushSystemMessage(TwinCells.UI.GameLanguage.IsRussian()
+            ? "Сюжетный прогресс ещё не сохранён. Подробности в журнале."
+            : "Story progress is not saved yet. See the log for details.");
     }
 
     internal static bool SaveAuthoritative(User u,bool onlyGameData)

@@ -29,7 +29,27 @@ public static class SharedLootLobbyTests
             SharedLootLobby.OffNotice(false), "LOOT_OFF notice EN");
         Equal("Общая добыча отключена до конца забега из-за ошибки. Игра продолжается в обычном режиме.",
             SharedLootLobby.OffNotice(true), "LOOT_OFF notice RU");
-        Equal("Shared Loot", SharedLootLobby.Name((int)LootMode.SharedLoot, false), "name EN");
+        Equal("Your partner is gone: shared progress is not saved. Continue returns to the last shared save.",
+            SharedLootLobby.AloneNotice(false), "lone host notice EN");
+        Equal("Напарника нет: общий прогресс не сохраняется. Продолжение начнётся с последнего общего сохранения.",
+            SharedLootLobby.AloneNotice(true), "lone host notice RU");
+        Equal("Progress is no longer saved in this run. Continue returns to the last shared save.",
+            SharedLootLobby.UnsavedNotice(false), "unsaved run notice EN");
+        Equal("Прогресс этого забега больше не сохраняется. Продолжение начнётся с последнего общего сохранения.",
+            SharedLootLobby.UnsavedNotice(true), "unsaved run notice RU");
+        Equal("Meet your partner in the same room to save. Quit again to leave without saving.",
+            SharedLootLobby.ApartNotice(false), "quit apart notice EN");
+        Equal("Для сохранения встретьтесь с напарником в одной комнате. Выйдите ещё раз, чтобы уйти без сохранения.",
+            SharedLootLobby.ApartNotice(true), "quit apart notice RU");
+        Equal("Wait for your partner to finish the scene or item swap. Quit again to leave without saving.",
+            SharedLootLobby.SceneNotice(false, partner: true), "quit in the partner's scene EN");
+        Equal("Дождитесь конца сцены или выбора предмета у напарника. Выйдите ещё раз, чтобы уйти без сохранения.",
+            SharedLootLobby.SceneNotice(true, partner: true), "quit in the partner's scene RU");
+        Equal("A scene is open. Wait for its end to save, or quit again to leave without saving.",
+            SharedLootLobby.SceneNotice(false, partner: false), "quit in a scene EN");
+        Equal("Идёт сцена. Дождитесь её конца, чтобы сохраниться, или выйдите ещё раз без сохранения.",
+            SharedLootLobby.SceneNotice(true, partner: false), "quit in a scene RU");
+        Equal("Shared Loot",SharedLootLobby.Name((int)LootMode.SharedLoot, false), "name EN");
         Equal("Общая добыча", SharedLootLobby.Name((int)LootMode.SharedLoot, true), "name RU");
         Equal("Ordinary", SharedLootLobby.Name((int)LootMode.Ordinary, false), "ordinary EN");
         Equal("Обычный", SharedLootLobby.Name((int)LootMode.Ordinary, true), "ordinary RU");
@@ -80,10 +100,12 @@ public static class SharedLootLobbyTests
         True(paused.Success, "read the shipped pair notice");
         foreach (bool russian in new[] { false, true })
         {
-            string help = SharedLootLobby.Help(russian), notice = SharedLootLobby.OffNotice(russian);
+            string help = SharedLootLobby.Help(russian), notice = SharedLootLobby.OffNotice(russian), alone = SharedLootLobby.AloneNotice(russian);
+            string unsaved = SharedLootLobby.UnsavedNotice(russian), apart = SharedLootLobby.ApartNotice(russian);
+            string cut = SharedLootLobby.CutNotice(russian);
             var hints = new[] { help, SharedLootLobby.Unavailable(russian, KillSwitch), SharedLootLobby.Unavailable(russian, "COOP_PACK_DISABLE"),
                 SharedLootLobby.Unavailable(russian, null) };
-            foreach (string text in hints.Append(notice).Append(SharedLootLobby.Name((int)LootMode.SharedLoot, russian)))
+            foreach (string text in hints.Append(notice).Append(alone).Append(unsaved).Append(apart).Append(cut).Append(SharedLootLobby.Name((int)LootMode.SharedLoot, russian)))
             {
                 Equal(text, LobbyUiPageRules.Plain(text), "glyph-safe: " + text);
                 True(text.All(c => c < 0x80 || c >= 0x0400 && c <= 0x04FF), "Latin or Cyrillic only: " + text);
@@ -93,6 +115,10 @@ public static class SharedLootLobbyTests
                 True(hint.Length <= HintBudget(russian), $"hint fits at 100 % ({hint.Length} <= {HintBudget(russian)}): {hint}");
             int shipped = paused.Groups[russian ? 2 : 1].Value.Length;
             True(notice.Length <= shipped, $"the LOOT_OFF notice ({notice.Length}) is not longer than the shipped pair notice ({shipped})");
+            True(alone.Length <= shipped, $"the lone host notice ({alone.Length}) is not longer than the shipped pair notice ({shipped})");
+            True(unsaved.Length <= shipped, $"the unsaved run notice ({unsaved.Length}) is not longer than the shipped pair notice ({shipped})");
+            True(cut.Length <= shipped, $"the held quit notice fits ({cut.Length} <= {shipped})");
+            True(apart.Length <= shipped, $"the quit apart notice ({apart.Length}) is not longer than the shipped pair notice ({shipped})");
         }
     }
 
@@ -102,7 +128,7 @@ public static class SharedLootLobbyTests
         // it already shows for an accepted Shared Loot offer.
         var root = t.Settings["RepoRoot"];
         string lobby = File.ReadAllText(Path.Combine(root, "legacy/UI/ConnectionUI/LobbySession.Difficulty.cs"));
-        True(lobby.Contains("\" · \" + PairText(\"off\", \"выключена\")", StringComparison.Ordinal), "read the refused-offer suffix");
+        True(lobby.Contains("\" · \" + PairText(\"off\", \"выключена\", \"desactivado\")", StringComparison.Ordinal), "read the refused-offer suffix");
         foreach (bool russian in new[] { false, true })
         {
             string loot = SharedLootLobby.Name((int)LootMode.SharedLoot, russian);

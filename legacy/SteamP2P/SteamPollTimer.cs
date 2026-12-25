@@ -23,7 +23,7 @@ internal sealed class SteamPollTimer : WaitHandle
         SafeWaitHandle = CreateWaitableTimerExW(0, 0, highResolution, synchronizeAndModify);
     }
 
-    internal void Received() => _activeUntil = Stopwatch.GetTimestamp() + Stopwatch.Frequency / 16;
+    internal void Received() => _activeUntil = Stopwatch.GetTimestamp() + Stopwatch.Frequency / 4;
     internal void WaitForPoll(int idleMs)
     {
         int ms = Stopwatch.GetTimestamp() < _activeUntil ? 2 : idleMs;

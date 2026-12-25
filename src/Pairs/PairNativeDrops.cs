@@ -55,9 +55,7 @@ internal static class PairNativeDrops
         Hook_GoldOre.pickUp += (orig,drop,hero) => {
             var gate = LootGateway.Enter(GateEntry.Gold,drop,hero);
             if (!gate.Runs) return;
-            if (gate.Route == GateRoute.PairOwned && SharedLootRun.Gate is { } run)
-                run.CollectPairGold(orig,drop,hero);
-            else orig(drop,hero);
+            orig(drop,hero);
             LootGateway.Exit(in gate,drop,hero);
             Took(drop);
         };
@@ -182,10 +180,10 @@ internal static class PairNativeDrops
     {
         if (PairMode.Bound is not { } pair) return;
         if (bindings.TryGetValue(pair,out var loaded)) RemoveRestoredActors(game,loaded);
-        if (!pair.Host) { BindGuestRewards(pair,game); return; }
+        if (!pair.Host) BindGuestRewards(pair,game);
         if (hero._level is not { } level || level.map?.id is not { } id) return;
         var state = bindings.GetOrCreateValue(pair);
-        pair.RewardsChanged ??= () => MainThreadPump.EnqueueMainThreadCoalesced("pair:confirmed-rewards", () => {
+        if (pair.Host) pair.RewardsChanged ??= () => MainThreadPump.EnqueueMainThreadCoalesced("pair:confirmed-rewards", () => {
             if (PairMode.Bound == pair && Game.Class.ME is { } current && current.HashlinkPointer == state.Game &&
                 current.hero is { } currentHero) Ready(current,currentHero);
         });

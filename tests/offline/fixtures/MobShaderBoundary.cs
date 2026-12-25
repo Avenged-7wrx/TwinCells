@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading;
@@ -12,6 +13,34 @@ public static partial class MobDrawNative
     }
 
     public static bool SkipTransitionSubscription() => false;
+    internal static Func<int> CountPrepared()
+    {
+        var count = materialCache!.GetField("preparedCount", Any)!;
+        return () => (int)count.GetValue(null)!;
+    }
+    // What he has met so far is not asked for.
+    internal static void ForgetMet() => materialCache!.GetField("requestCount", Any)!.SetValue(null, 0);
+    // HashlinkObjManager of the pinned loader: when an old wrapper of an object is collected, the next collection of the game's memory cuts off the
+    // wrapper that the mod holds. From then on the game hands out another one for the same file cache, driver or program.
+    internal static void RewrapNatives()
+    {
+        var cache=(dc.hxsl.CacheFile)cacheClass.INST;
+        var file=ShaderAbi.Rewrap(cache);
+        file.linkCache=cache.linkCache; file.linkers=cache.linkers;
+        cacheClass.INST=file;
+        var old=CurrentDriver;
+        var driver=ShaderAbi.Rewrap(old);
+        driver.programs=old.programs; driver.curShader=old.curShader;
+        engineClass.CURRENT.driver=driver;
+        var table=maps.GetOrCreateValue(driver.programs);
+        foreach (int id in new List<int>(table.Keys))
+            if (table[id] is dc.h3d.impl._GlDriver.CompiledProgram program && !ReferenceEquals(program,priorProgram))
+            {
+                var copy=ShaderAbi.Rewrap(program);
+                copy.p=program.p;
+                table[id]=copy;
+            }
+    }
     internal static void BindStockUi() => CurrentDriver.curShader = priorProgram;
     internal static void SetDeviceReady(bool value) => engineClass.CURRENT.ready = value;
     internal static bool LinkGuardApplied()
@@ -127,7 +156,7 @@ public static partial class MobDrawChecks
         };
         MobDrawNative.OnPrivateCompile = () => {
             if (!MobDrawNative.FrontCovered) frontCpu++;
-            if (interrupted && MobDrawNative.Compiles == cpu + 1) Thread.Sleep(12);
+            if (interrupted && MobDrawNative.Compiles == cpu + 1) Thread.Sleep(40); // longer than a slice
         };
         MobDrawNative.OnDriverSelect = () => { if (!MobDrawNative.FrontCovered) frontDriver++; };
         MobDrawNative.OnGlBuild = () => {

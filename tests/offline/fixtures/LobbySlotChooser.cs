@@ -55,8 +55,27 @@ public static class LobbySlotChooser
     {
         path = __0;
         __result = Blank<dc.String>();
+        words.Add(__result, __0);
         return false;
     }
+    static readonly ConditionalWeakTable<dc.String, string> words = new();
+    static string Words(dc.String s) => s != null && words.TryGetValue(s, out var text) ? text : null;
+
+    // The game's question box. Its buttons are the two closures.
+    static string question, yesLabel;
+    static HaxeProxy.Runtime.HlAction yes, no;
+    static bool Asked(dc.String __1, HaxeProxy.Runtime.HlAction __2, HaxeProxy.Runtime.HlAction __3, dc.String __4)
+    {
+        (question, yes, no, yesLabel) = (Words(__1), __2, __3, Words(__4));
+        return false;
+    }
+    static bool owns = true;
+    static string lang = "en";
+    static bool Russian(ref bool __result) { __result = lang == "ru"; return false; }
+    static bool Lang(ref string __result) { __result = lang; return false; }
+    static bool Owns(ref bool __result) { __result = owns; return false; }
+    static bool Controls(ref dc.tool.ControllerAccess __result) { __result = Blank<dc.tool.ControllerAccess>(); return false; }
+    static bool HasSave(int __0, ref bool __result) { __result = skins.ContainsKey(Lobby.GetMultiplayerSaveRelativeFilePath(__0)); return false; }
     static string FileName()
     {
         path = null;
@@ -102,7 +121,13 @@ public static class LobbySlotChooser
         Patch(typeof(TitleScreen), "saveMenu");
         Patch(typeof(TitleScreen), "customModeMenu", nameof(Launch));
         Patch(typeof(ConnectionUI), "NotifyConnectionsChanged");
-        Patch(typeof(TwinCells.UI.GameLanguage), "IsRussian");
+        Patch(typeof(TwinCells.UI.GameLanguage), "IsRussian", nameof(Russian));
+        Patch(typeof(LobbyText), "get_Lang", nameof(Lang));
+        Hooks.Patch(typeof(dc.ui.Confirmation).GetConstructors()[0], new HarmonyMethod(typeof(LobbySlotChooser), nameof(Asked)));
+        Hooks.Patch(typeof(SaveChoice).GetMethod("get_controller", All), new HarmonyMethod(typeof(LobbySlotChooser), nameof(Controls)));
+        // The base build does not have these two.
+        if (typeof(Lobby).GetMethod("MultiplayerSlotHasSave", All) != null) Patch(typeof(Lobby), "MultiplayerSlotHasSave", nameof(HasSave));
+        if (typeof(Lobby).Assembly.GetType("TwinCells.UI.CoopMenuInput") is { } menu) Patch(menu, "Owns", nameof(Owns));
         Patch(typeof(_ConnectionUI), "TryLoadLocalUserSkinOnce", nameof(LoadSkin));
         Patch(typeof(CoopDifficultyHooks), "BeginClientRun");
         Patch(typeof(CoopDifficultyHooks), "BeginHostRun");
@@ -124,6 +149,7 @@ public static class LobbySlotChooser
         Patch(typeof(Lobby), "TryLaunchNewGame", nameof(Accepted));
         Patch(typeof(Lobby), "ShowHostStatusMenu", nameof(Draw));
         Patch(typeof(Lobby), "ShowClientWaitingMenu", nameof(Draw));
+        Patch(typeof(Lobby), "ShowJoinTransportMenu", nameof(Draw));
         typeof(Lobby).GetField("_hostDifficultyLoaded", All).SetValue(null, true);
         CoopDifficultyHooks.Session.TrySelect(CoopDifficulty.Normal, 0);
     }
@@ -199,49 +225,87 @@ public static class LobbySlotChooser
         Check(draws == 3, $"{label} queued and periodic resume draws={draws - 1}");
     }
 
-    static void Host(bool copy, bool chooserFirst, string mode, Action<TitleScreen> click)
+    static void Host(bool copy, bool chooserFirst, string mode, Action<TitleScreen> click, bool alone = false)
     {
         var node = Start(NetRole.Host);
         // Offer the action before the guest acknowledges it. Reuse the real warmup peer.
         var action = mode == "Continue" ? PendingLaunchAction.LoadSave : PendingLaunchAction.NewGame;
         typeof(Lobby).GetMethod("PrepareHostDifficultyLaunch", All).Invoke(null, new object[] { action, mode == "Custom", false });
         var peers = (Dictionary<int, NetNode.SteamClientConnection>)typeof(NetNode).GetField("_steamClients", All).GetValue(node);
-        peers[2].TryCompleteHandshake();
-        node.HandleLine("COOPID|2|world|1", 2, out _);
+        if (alone) peers.Clear();
+        else
+        {
+            peers[2].TryCompleteHandshake();
+            node.HandleLine("COOPID|2|world|1", 2, out _);
+        }
         if (chooserFirst) Open(copy);
-        node.HandleLine(CoopDifficultyRules.EncodeAck(CoopDifficultyHooks.Session.Revision), 2, out _);
-        node.HandleLine("READY|2|1", 2, out _);
+        if (!alone)
+        {
+            node.HandleLine(CoopDifficultyRules.EncodeAck(CoopDifficultyHooks.Session.Revision), 2, out _);
+            node.HandleLine("READY|2|1", 2, out _);
+        }
         if (!chooserFirst) Open(copy);
         MainThreadPump.ProcessMainThreadQueue();
         if (!Lobby.AllPlayersReady()) throw new Exception("host launch control not ready");
         preparations = 0;
         click(Title);
-        var label = $"L04 host {mode} copy={copy} chooserFirst={chooserFirst}";
+        // Two players cannot continue a manual slot, even with one co-op id on both PCs.
+        bool starts = mode != "Continue" || alone;
+        var label = $"L04 host {mode} copy={copy} chooserFirst={chooserFirst}" + (alone ? " alone" : "");
         Check(preparations == 0 && launches == 0, $"{label} preparations={preparations} launches={launches}");
         Leave();
         preparations = launches = 0;
         click(Title);
-        Check(preparations == 1 && launches == 1 && launched == mode,
+        Check(preparations == 1 && (starts ? launches == 1 && launched == mode : launches == 0),
             $"{label} after close preparations={preparations} launches={launches} action={launched}");
     }
 
-    static void Guest(string mode, bool copy, bool chooserFirst, bool lateData, bool mismatch = false,
-        bool latePair = false)
+    // The host plays a slot save alone. The guest leaves at once, also from the save chooser, and never
+    // loads its own file. The reason waits until the chooser is closed.
+    static void GuestOfSoloContinue(bool copy, bool chooserFirst, bool lateData)
     {
         var node = Start(NetRole.Client);
-        bool resume = mode == "Continue", custom = mode == "Custom";
+        var id = Guid.NewGuid();
+        var desc = new RunLaunchDescriptor(id, 1, 1, BuildInfo.NetworkProtocolVersion, 404, RunLaunchDescriptor.ContinueKind,
+            "PrisonStart", null, 0, 0, false, 0, 0, 0, 0, 0, "", "", 0, "PrisonStart", 2, 0);
+        var notice = typeof(Lobby).GetField("_pendingRefusal", All);
+        void Offer() => node.HandleLine("GEN|{\"launchAction\":\"LoadSave\",\"coopId\":\"world\",\"hostHasContinueSave\":true," +
+            "\"levelDesc\":{\"LevelId\":\"PrisonStart\"}}", 1, out _);
+        if (chooserFirst) Open(copy);
+        node.HandleLine("BOSSRUNE|0", 1, out _);
+        if (!lateData) Offer();
+        Lobby.TickMenu(0);
+        var label = $"A1 guest of a solo Continue copy={copy} chooserFirst={chooserFirst} lateData={lateData}";
+        Check(Lobby.NetRef == node && notice.GetValue(null) == null, label + " stays in a lobby without a committed run");
+        node.HandleLine(RunLaunchWireCodec.BuildCommitLine(desc).TrimEnd(), 1, out _);
+        if (lateData) Offer();
+        Session("Drain");
+        if (!chooserFirst) Open(copy);
+        draws = 0;
+        Lobby.TickMenu(0);
+        MainThreadPump.ProcessMainThreadQueue();
+        Check(Lobby.NetRef == null && !node.IsAlive && launches == 0 && draws == 0 && notice.GetValue(null) != null &&
+            !Lobby.ClosingClientWorld, $"{label} left before RUNEXEC launches={launches} draws={draws}");
+        Leave();
+        Check(draws == 1 && launches == 0 && notice.GetValue(null) != null, $"{label} chooser closed to the join menu draws={draws}");
+        Lobby.StopNetworkFromMenu();
+    }
+
+    static void Guest(string mode, bool copy, bool chooserFirst, bool lateData, bool latePair = false)
+    {
+        var node = Start(NetRole.Client);
+        bool custom = mode == "Custom";
         var id = Guid.NewGuid();
         var desc = new RunLaunchDescriptor(id, 1, 1, BuildInfo.NetworkProtocolVersion, 404,
-            resume ? RunLaunchDescriptor.ContinueKind : RunLaunchDescriptor.NewGameKind, "PrisonStart", null,
+            RunLaunchDescriptor.NewGameKind, "PrisonStart", null,
             0, 0, false, 0, 0, 0, 0, 0, "", "", 0, "PrisonStart", 2, 0);
         void Data()
         {
             node.HandleLine("BOSSRUNE|0", 1, out _);
-            node.HandleLine("GEN|{\"launchAction\":\"" + (resume ? "LoadSave" : "NewGame") +
-                "\",\"launchCustom\":" + (custom ? "true" : "false") +
+            node.HandleLine("GEN|{\"launchAction\":\"NewGame\",\"launchCustom\":" + (custom ? "true" : "false") +
                 ",\"coopId\":\"world\",\"hostHasContinueSave\":true,\"levelDesc\":{\"LevelId\":\"PrisonStart\"}}", 1, out _);
             if (custom) node.HandleLine("CGDATA|e30=", 1, out _);
-            if (!resume && !latePair)
+            if (!latePair)
             {
                 GameDataSync.ReceiveLevelSeed(node, "PrisonStart|7|77");
                 GameDataSync.ReceiveLevelGraph(node, "{\"LevelId\":\"PrisonStart\",\"Seq\":7,\"Nodes\":[{\"Uid\":\"root\"}]}");
@@ -256,7 +320,7 @@ public static class LobbySlotChooser
         if (latePair) Lobby._clientLevelGraphWaitStartedTicks = Environment.TickCount64 - 6000;
         if (!chooserFirst) Open(copy);
         MainThreadPump.ProcessMainThreadQueue();
-        var label = $"L04 guest {mode} copy={copy} chooserFirst={chooserFirst} lateData={lateData} mismatch={mismatch}" +
+        var label = $"L04 guest {mode} copy={copy} chooserFirst={chooserFirst} lateData={lateData}" +
             (latePair ? " pair after grace" : "");
         Lobby.TickMenu(0);
         Lobby.TickMenu(0);
@@ -268,11 +332,6 @@ public static class LobbySlotChooser
             Lobby.TickMenu(0);
             Check(launches == 0 && Lobby._multiplayerSaveMenuKind == Kind.MultiplayerSlots,
                 $"{label} back from Copy launches={launches}");
-        }
-        if (mismatch)
-        {
-            slot = 1;
-            if (!MUser.SetCoopId("other-world")) throw new Exception("fixture changed world");
         }
         int before = launches;
         // A dispose without the title callback must also release the hold.
@@ -290,8 +349,7 @@ public static class LobbySlotChooser
         Lobby.TickMenu(0);
         int firstTick = launches - before;
         Lobby.TickMenu(0);
-        Check(mismatch ? launches == 0 && !Lobby._autoStartTriggered :
-            firstTick == 1 && launches == 1 && launched == mode && Lobby._autoStartTriggered,
+        Check(firstTick == 1 && launches == 1 && launched == mode && Lobby._autoStartTriggered,
             $"{label} firstTick={firstTick} total={launches} phase={Lobby._clientLaunchPhase}");
     }
 
@@ -337,11 +395,210 @@ public static class LobbySlotChooser
         if (originalTargetExists) skins["user_2.dat"] = "unrelated";
         Open(true);
         loads = 0;
+        yes = null;
         Lobby.Hook_SaveChoice_onValidate(null, Choice);
+        yes?.Invoke();
         Check(loads == 1 && skin == "imported" && path == "MSave/user_2.dat" && slot == 2 &&
             Lobby._multiplayerSaveMenuKind == Kind.MultiplayerSlots && Lobby._multiplayerSaveImportTargetSlot == null,
             $"L05 {role} originalTarget={originalTargetExists} loads={loads} file={path} skin={skin ?? "absent"}");
         Leave();
+    }
+
+    static readonly Dictionary<string, string> buttons = new();
+    static bool occupied;
+    static bool Window(ref dc.ui.SaveWindow __1, ref bool __result) { __1 = Blank<dc.ui.SaveWindow>(); return Yes(ref __result); }
+    static bool Info(MethodBase __originalMethod, ref object __result)
+    {
+        __result = RuntimeHelpers.GetUninitializedObject(((MethodInfo)__originalMethod).ReturnType);
+        return false;
+    }
+    static bool Occupied(ref bool __result) { __result = occupied; return false; }
+
+    // C49. Importing over a co-op save asks first, says what is lost and keeps a copy.
+    static void Replace()
+    {
+        const string target = "MSave/user_2.dat";
+        void Begin(bool occupied)
+        {
+            Start(NetRole.Host);
+            skins.Clear();
+            skins["user_1.dat"] = "imported";
+            if (occupied) skins[target] = "previous";
+            Open(true);
+            (question, yes, no, yesLabel) = (null, null, null, null);
+            Lobby.Hook_SaveChoice_onValidate(null, Choice);
+        }
+        // The older texts of this chooser are packaged in the first four. Every other language gets the English text.
+        foreach (var (code, coop, solo, lost, replace, button) in new[]
+        {
+            ("en", "Co-op slot 3", "Solo slot 2", "the unlocks and the run", "Replace", "Replace"),
+            ("ru", "кооператива 3", "Одиночный слот 2", "открытия и забег", "Заменить", "Заменить"),
+            ("zh", "合作槽位 3", "单人槽位 2", "解锁内容和进行中的游戏", "替换", "替换"),
+            ("es", "ranura cooperativa 3", "ranura individual 2", "los desbloqueos y la partida", "Reemplazar", "Reemplazar"),
+            ("de", "Co-op slot 3", "Solo slot 2", "the unlocks and the run", "Replace", "Replace")
+        })
+        {
+            lang = code;
+            Begin(true);
+            Check(question != null && skins[target] == "previous", $"C49 occupied slot asks before it is replaced {code} question={question != null} slot={skins[target]}");
+            var all = question ?? "";
+            Check(all.Contains(coop) && all.Contains(solo) && all.Contains(lost) && all.Contains("MSave/backup") && yesLabel == replace,
+                $"C49 the question names both slots, what is lost and the copy {code}: {all.Replace("\n", " ")} [{yesLabel}]");
+            no?.Invoke();
+            Check(skins[target] == "previous" && Lobby._multiplayerSaveMenuKind == Kind.OriginalSourceSelection, $"C49 No keeps the slot and the list {code}");
+            yes?.Invoke();
+            Check(question != null && skins[target] == "imported" && Lobby._multiplayerSaveMenuKind == Kind.MultiplayerSlots, $"C49 Yes imports {code}");
+            Leave();
+            buttons[code] = button;
+        }
+        lang = "en";
+        Begin(false);
+        Check(question == null && skins[target] == "imported", "C49 a free slot is filled without a question");
+        Leave();
+        Begin(true);
+        Leave();
+        yes?.Invoke();
+        Check(skins[target] == "previous", "C49 Yes after the list has closed changes nothing");
+        // The button says which of the two it does.
+        var label = typeof(Lobby).GetMethod("ImportLabelText", All);
+        Patch(typeof(Lobby), "TryGetSelectedSaveWindow", nameof(Window));
+        Hooks.Patch(typeof(dc.ui.SaveWindow).GetMethod("get_si", All), new HarmonyMethod(typeof(LobbySlotChooser), nameof(Info)));
+        Hooks.Patch(typeof(dc.ui.SaveWindow).GetProperty("si", All).PropertyType.GetMethod("get_exists", All), new HarmonyMethod(typeof(LobbySlotChooser), nameof(Occupied)));
+        foreach (var code in buttons.Keys)
+        foreach (bool full in new[] { false, true })
+        {
+            (lang, occupied) = (code, full);
+            var shown = label?.Invoke(null, new object[] { Choice }) as string ?? "";
+            Check(shown == (full ? buttons[code] : "Copy your save in that slot"), $"C49 button of a {(full ? "full" : "free")} slot {code}: {shown}");
+        }
+        lang = "en";
+        // X while the game asks about deleting: its Yes would then delete the solo save under the cursor.
+        Start(NetRole.Host);
+        Open(false);
+        owns = false;
+        Lobby.Hook_SaveChoice_onCopy(null, Choice);
+        Check(Lobby._multiplayerSaveMenuKind == Kind.MultiplayerSlots, "C49 the copy button waits while a question is open");
+        owns = true;
+        Lobby.Hook_SaveChoice_onCopy(null, Choice);
+        Check(Lobby._multiplayerSaveMenuKind == Kind.OriginalSourceSelection, "C49 and works afterwards");
+        Leave();
+    }
+
+    static string importLabel;
+    static bool Caption(ref dc.ui.Text __result) { __result = Blank<dc.ui.Text>(); return false; }
+    static bool Said(dc.String __0) { importLabel = Words(__0); return false; }
+    static bool Selected(ref int __result) { __result = 2; return false; }
+
+    // The delete button only opens the game's question. The co-op id goes when the file goes.
+    static void Delete()
+    {
+        Start(NetRole.Host);
+        Open(false);
+        Patch(typeof(Lobby), "TryGetSelectedSaveSlot", nameof(Target));
+        Lobby.Hook_SaveChoice_onDelete(_ => { }, Choice);
+        Check(MUser.GetCoopIdForSlot(2) == "world", "Delete, then No: the slot keeps its co-op id");
+        // The label of the copy button, refreshed by the chooser's own update.
+        foreach (var name in new[] { "EnsureCurrentSaveChoiceTitle", "IsActionPressed", "IsLiteralXPressed" }) Patch(typeof(Lobby), name);
+        Hooks.Patch(typeof(SaveChoice).GetMethod("get_curSaveId", All), new HarmonyMethod(typeof(LobbySlotChooser), nameof(Selected)));
+        Hooks.Patch(typeof(dc.ui.Process).GetMethod("get_fControlLabel", All), new HarmonyMethod(typeof(LobbySlotChooser), nameof(Skip)));
+        Hooks.Patch(typeof(dc.ui.ControlLabel).GetMethod("get_tfLabel", All), new HarmonyMethod(typeof(LobbySlotChooser), nameof(Caption)));
+        Hooks.Patch(typeof(dc.ui.ControlLabel).GetMethod("reflow", All), new HarmonyMethod(typeof(LobbySlotChooser), nameof(Skip)));
+        Hooks.Patch(typeof(dc.ui.Text).GetMethod("set_text", All, null, new[] { typeof(dc.String) }, null), new HarmonyMethod(typeof(LobbySlotChooser), nameof(Said)));
+        Lobby._multiplayerSaveImportControlLabel = Blank<dc.ui.ControlLabel>();
+        occupied = true;
+        Lobby.Hook_SaveChoice_update(_ => { }, Choice);
+        Check(importLabel == "Replace", $"Delete: the copy button of the full slot: {importLabel}");
+        int deleted = 0;
+        typeof(Lobby).GetMethod("HookStoryDelete", All).Invoke(null, new object[] { (dc.tool.Hook__Save.orig_delete)(_ => deleted++), 2 });
+        Check(deleted == 1 && MUser.GetCoopIdForSlot(2) == null, $"Delete, then Yes: file and co-op id are gone files={deleted}");
+        // The game redraws the list and keeps the same slot selected.
+        occupied = false;
+        Lobby.Hook_SaveChoice_update(_ => { }, Choice);
+        Check(importLabel == "Copy your save in that slot", $"Delete, then Yes: the copy button no longer speaks of a save to replace: {importLabel}");
+        Leave();
+    }
+
+    static readonly dc.tool._File Files = Blank<dc.tool._File>();
+    static readonly Dictionary<string, dc.haxe.io.Bytes> disk = new();
+    static readonly Dictionary<object, byte[]> content = new(ReferenceEqualityComparer.Instance);
+    static bool FileClass(ref dc.tool._File __result) { __result = Files; return false; }
+    static bool Exists(ref HaxeProxy.Runtime.HlFunc<bool, dc.String> __result) { __result = s => disk.ContainsKey(Words(s)); return false; }
+    static bool Read(ref HaxeProxy.Runtime.HlFunc<dc.haxe.io.Bytes, dc.String> __result) { __result = s => disk.GetValueOrDefault(Words(s)); return false; }
+    static bool full, story;
+    static bool Written(ref HaxeProxy.Runtime.HlAction<dc.String, dc.haxe.io.Bytes> __result)
+    {
+        __result = (s, b) => { if (full) throw new IOException("disk full"); disk[Words(s)] = b; };
+        return false;
+    }
+    // As ManualStorySlot.ReplaceProfile: it throws after its journal has the new save, and finishes at the next access.
+    static bool Journal(ref bool __result) { if (full && story) throw new IOException("live file is held"); __result = false; return false; }
+    static bool Managed(object __0, ref byte[] __result) { __result = content[__0]; return false; }
+    static dc.haxe.io.Bytes Bytes(params byte[] data) { var b = Blank<dc.haxe.io.Bytes>(); content[b] = data; return b; }
+
+    static void Backup()
+    {
+        const string target = "MSave/user_2.dat";
+        Start(NetRole.Host);
+        Patch(typeof(dc.tool.File), "get_Class", nameof(FileClass));
+        Patch(typeof(dc.tool._File), "get_exists", nameof(Exists));
+        Patch(typeof(dc.tool._File), "get_getBytes", nameof(Read));
+        Patch(typeof(dc.tool._File), "get_saveBytes", nameof(Written));
+        Patch(typeof(TwinCells.Story.V35StoryUsers), "Copy", nameof(Managed));
+        Patch(typeof(TwinCells.Story.ManualStoryRuntime), "Replaced", nameof(Journal));
+        // Last: the restored method is compiled at once and would keep an unpatched getter inside it.
+        Hooks.Unpatch(typeof(Lobby).GetMethod("CopyOriginalSaveIntoMultiplayerSlot", All), HarmonyPatchType.Prefix, Hooks.Id);
+        var folder = Path.Combine(root, "MSave", "backup");
+        string[] Kept(string kind) => Directory.Exists(folder) ? Directory.GetFiles(folder, "user_2.*" + kind) : Array.Empty<string>();
+        bool Import() => (bool)typeof(Lobby).GetMethod("CopyOriginalSaveIntoMultiplayerSlot", All).Invoke(null, new object[] { 1, 2 });
+
+        var solo = disk["user_1.dat"] = Bytes(1, 2, 3);
+        Check(Import() && disk[target] == solo && Kept(".dat").Length == 0, "C49 import into a free slot leaves no copy");
+        MUser.SetCoopId("world");
+        disk[target] = Bytes(7, 8, 9);
+        Check(Import() && disk[target] == solo && MUser.GetCoopIdForSlot(2) == null, "C49 import replaces the slot");
+        var copies = Kept(".dat");
+        Check(copies.Length == 1 && File.ReadAllBytes(copies[0]).AsSpan().SequenceEqual(new byte[] { 7, 8, 9 }) &&
+            Kept(".coop.json").Length == 1 && File.ReadAllText(Kept(".coop.json")[0]).Contains("world"),
+            $"C49 the old save and its co-op id are kept ({copies.Length} files)");
+        // No copy, no import.
+        if (Directory.Exists(folder)) Directory.Delete(folder, true);
+        File.WriteAllText(folder, "not a folder");
+        var old = disk[target] = Bytes(4, 5, 6);
+        MUser.SetCoopId("world");
+        Check(!Import() && disk[target] == old && MUser.GetCoopIdForSlot(2) == "world", "C49 a failed copy stops the import");
+        // The message after a failure. Only a failure before the write leaves the slot as it was.
+        string Failed()
+        {
+            Open(true);
+            Lobby.Hook_SaveChoice_onValidate(null, Choice);
+            question = null;
+            yes?.Invoke();
+            var shown = question ?? "";
+            Leave();
+            return shown;
+        }
+        skins[target] = "previous";
+        var text = Failed();
+        Check(text.Contains("slot is unchanged"), $"C49 no copy, no import: {text}");
+        File.Delete(folder);
+        foreach (var journaled in new[] { true, false })
+        {
+            (full, story) = (true, journaled);
+            foreach (var code in new[] { "en", "ru", "zh", "es" })
+            {
+                lang = code;
+                text = Failed();
+                Check(text.Contains("MSave/backup") && text.Contains('3') && !text.Contains("unchanged") && !text.Contains("не изменён"),
+                    $"C49 write failed after the copy, {(story ? "story slot" : "plain slot")} {code}: {text.Replace("\n", " ")}");
+            }
+            lang = "en";
+            disk.Remove(target);
+            text = Failed();
+            Check(text.Contains("did not finish") && !text.Contains("backup"), $"C49 write into an empty slot failed: {text}");
+            disk[target] = old;
+            full = false;
+        }
+        Check(Failed() == "" && disk[target] == solo, "C49 and the next import works");
     }
 
     static readonly ManualResetEventSlim resolving = new(), complete = new();
@@ -375,7 +632,6 @@ public static class LobbySlotChooser
         Patch(typeof(Lobby), "PrepareSteamJoinConnectionUiOnly");
         Patch(typeof(Lobby), "ApplySteamPersonaUsername");
         Patch(typeof(Lobby), "StartNetwork", nameof(Connect));
-        Patch(typeof(Lobby), "ShowJoinTransportMenu", nameof(Draw));
         Lobby._steamFriendJoinPageActive = true;
         Lobby.OpenSteamFriendsJoinOverlay(Title);
         Poll();
@@ -420,14 +676,19 @@ public static class LobbySlotChooser
             Host(copy, first, "Normal", Lobby.StartHostRunNormalMode);
             Host(copy, first, "Custom", Lobby.OpenHostCustomMode);
             Host(copy, first, "Continue", Lobby.ContinueHostRun);
+            Host(copy, first, "Continue", Lobby.ContinueHostRun, alone: true);
         }
+        Replace();
+        Delete();
+        Backup();
         Reconnect();
-        foreach (var mode in new[] { "Normal", "Custom", "Continue" })
         foreach (bool copy in new[] { false, true })
         foreach (bool first in new[] { false, true })
         foreach (bool late in new[] { false, true })
-            Guest(mode, copy, first, late);
-        Guest("Continue", true, true, true, mismatch: true);
+        {
+            foreach (var mode in new[] { "Normal", "Custom" }) Guest(mode, copy, first, late);
+            GuestOfSoloContinue(copy, first, late);
+        }
         Guest("Normal", false, false, false, latePair: true);
         Guest("Custom", true, true, true, latePair: true);
         Overlay();

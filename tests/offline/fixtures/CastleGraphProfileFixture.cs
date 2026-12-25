@@ -518,8 +518,10 @@ public static partial class CastleGraphFixture
         var addMain = typeof(Hook_Game).GetEvent("loadMainLevel").AddMethod;
         var addCine = typeof(Hook__LevelTransition).GetEvent("__constructor__").AddMethod;
         var init = entryType.GetMethods(All).Single(m => m.Name.EndsWith(".OnAdvancedModuleInitializing", StringComparison.Ordinal));
-        int unconditional = PatchProcessor.GetOriginalInstructions(init)
-            .Count(i => i.Calls(addMain) || i.Calls(addCine));
+        // WorldWindows.BeforeFloor (GAMEFIXF) is no probe. It closes the choices of the old floor and is always there.
+        var start0 = PatchProcessor.GetOriginalInstructions(init);
+        int unconditional = start0.Count(i => i.Calls(addMain) || i.Calls(addCine)) -
+            start0.Count(i => i.opcode == System.Reflection.Emit.OpCodes.Ldftn && i.operand is MethodInfo { Name: "BeforeFloor", DeclaringType.Name: "WorldWindows" });
 
         var enter = entryType.GetMethod("EnterNativeLevelLoad", All);
         var complete = entryType.GetMethod("CompleteNativeLevelLoad", All);
@@ -561,6 +563,8 @@ public static partial class CastleGraphFixture
     static int assetPlans;
     static bool CountAssetPlan() { assetPlans++; return false; }
 
+    static bool reloadPlaceStubbed;
+    static bool NoReloadPlace(ref CPoint __result) { __result = null; return false; }
     static void CheckReloadWithoutReadAhead()
     {
         var type = typeof(ModEntry);
@@ -573,6 +577,9 @@ public static partial class CastleGraphFixture
         var load = type.GetMethod("Hook_LoadMainLevel", All).CreateDelegate<Hook_Game.hook_loadMainLevel>(entry);
         Hook__LevelTransition.orig___constructor__ constructNative = static (_, _, _, _, _, _) => { };
         Hook_Game.orig_loadMainLevel loadNative = static (_, _, _, _, _) => { };
+        // The game sets this one only for a change of the Boss Cells. An empty proxy would throw instead of answering null.
+        if (!reloadPlaceStubbed) Stub(typeof(LevelTransition).GetProperty("heroPosAfterBossRuneReload").GetMethod, nameof(NoReloadPlace));
+        reloadPlaceStubbed = true;
         var cine = Blank<LevelTransition>();
         var destination = "Castle".AsHaxeString();
         var position = Blank<CPoint>();

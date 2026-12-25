@@ -358,11 +358,13 @@ public static class SharedLootTransactionTests
         DeliverWallet("0|8|8|8|0|0");
         peer.FlushUntil(long.MaxValue);
         string[] reports={"LOOT_GAIN|"+Scope+"|13","LOOT_SPEND|"+Scope+"|1|2","LOOT_GAIN|"+Scope+"|16"};
-        Need(sent.SequenceEqual(reports) && peer.Settled && effects.Money==8);
+        // The opening balance is 8. The reports the host has not seen yet (+5, -2, +3) stay on the guest's counter (audit 2, C24).
+        Need(sent.SequenceEqual(reports) && peer.Settled && effects.Money==14,"unconfirmed reports left the counter");
         sent.Clear();
         DeliverWallet("1|13|8|13|0|0");
         peer.FlushUntil(long.MaxValue);
         Need(sent.SequenceEqual(reports.Skip(1)),"lost order of surviving debit and gain");
+        Need(effects.Money==14,"a partial confirmation moved the counter");
         DeliverWallet("3|14|8|16|0|1");
         effects.Money=91;
         DeliverWallet("1|13|8|13|0|0");

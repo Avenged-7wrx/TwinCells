@@ -34,7 +34,9 @@ public sealed partial class CoopSyncFixes
         try
         {
             var net=ModEntry._net;
-            if(Disabled("ROUTE_GENERATED_GRAPH") || !PendingWorld(net,out var state) || state.Route==null || !state.Routed || state.ActivationOnly ||
+            if(Disabled("ROUTE_GENERATED_GRAPH"))return scope;
+            if(net?.IsHost==true)NativeRoutes.GetOrCreateValue(net).LevelCounter=LevelCounter(game);
+            if(!PendingWorld(net,out var state) || state.Route==null || !state.Routed || state.ActivationOnly ||
                 game==null || game.destroyed || game.HashlinkPointer!=Game.Class.ME?.HashlinkPointer)return scope;
             var slot=state.RouteLoadingSlot;
             if(slot<0 || slot>=state.Route.Graphs.Count || id?.ToString()!=state.Route.Graphs[slot].Map.Level)return scope;
@@ -44,6 +46,24 @@ public sealed partial class CoopSyncFixes
         catch {GeneratedRouteLoad=scope.Previous;throw;}
     }
     private static void EndGeneratedRouteLoad(GeneratedRouteLoadScope scope)=>GeneratedRouteLoad=scope.Previous;
+    private static int? LevelCounter(Game game)
+    {
+        try{return game?.data?.uniq;}
+        catch{return null;}// an unknown counter is not sent
+    }
+    // Every native main or secret level takes the next GameData.uniq for its seed (see PinGeneratedChildSeed). A guest who
+    // joins late has walked fewer levels than the host. Only the joined floor has a forced seed, so without the host's
+    // number the Challenge rift of that floor and every later floor would get another seed than the host's.
+    private static void AlignLevelCounter(Game game,int? hostCounter)
+    {
+        try
+        {
+            if(hostCounter is not {} counter || Disabled("ROUTE_GENERATED_GRAPH") || game?.data is not {} data || data.uniq==counter)return;
+            int previous=data.uniq;data.uniq=counter;
+            Log.Information("[CoopSyncFixes] Aligned the level counter of a late join {Previous}->{Counter}",previous,counter);
+        }
+        catch(Exception error){Log.Warning(error,"[CoopSyncFixes] Cannot align the level counter");}
+    }
     private static void RecordGeneratedRouteImport(WorldJoin state,RouteGraph graph)
     {
         // Called only after the original importer succeeded with this exact

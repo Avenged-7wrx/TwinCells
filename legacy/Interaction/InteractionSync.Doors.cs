@@ -1,6 +1,7 @@
 using dc;
 using dc.en;
 using dc.en.inter;
+using dc.en.inter.door;
 using dc.hl.types;
 using dc.pr;
 using dc.tool.atk;
@@ -15,6 +16,24 @@ namespace DeadCellsMultiplayerMod.Interaction;
 
 public partial class InteractionSync
 {
+    private const int DoorProbeBudget = 8;
+    private bool _remoteDoorMutation;
+    private readonly List<(int Index, string State)> _doorSends = new();
+    private bool _replayingDoorDeath;
+
+    private void DoorChanged(Level? level, Door door)
+    {
+        // A replay can close dozens of doors. State changes don't alter membership,
+        // so defer their invalidation until after the last positional lookup. Actual
+        // registrations and removals still invalidate immediately.
+        if (_applyingRemoteDoorEvents && ReferenceEquals(level, _cachedInteractionLevel))
+            _remoteDoorMutation = true;
+        else
+            FixtureChanged(level);
+        if (level != null && ReferenceEquals(level, _interactionRuntimeLevel) && _interactionConnection is { IsHost: true })
+            _dirtyDoors.Add(door);
+    }
+
     private void Hook_Door_init(Hook_Door.orig_init orig, Door self)
     {
         orig(self);
@@ -24,10 +43,13 @@ public partial class InteractionSync
         var net = LobbySession.NetRef;
         if (net != null && net.IsAlive && self._level is { } level)
         {
+            DoorChanged(level, self);
             var state = Latches(level, net);
             state.Anchors[self] = ComputeDoorStableAnchor(self);
             state.AutoClose.TryAdd(self, SafeRead(() => self.autoClose, false));
             self.autoClose = false;
+            if (self is TriggeredDoor scripted)
+                state.Scripted[scripted] = new() { BornClosed = scripted._closed, Moved = OpenedByStory(level, scripted) };
         }
     }
 
@@ -35,7 +57,10 @@ public partial class InteractionSync
     {
         orig(self, durationMs, finalRatio, _tween);
         if (LobbySession.NetRef is { IsAlive: true } net && self._level is { } level)
+        {
+            DoorChanged(level, self);
             Latches(level, net).Open.Add(self);
+        }
         TrySendDoorEvent(self, "open");
     }
 
@@ -43,27 +68,32 @@ public partial class InteractionSync
     {
         var level = self._level;
         orig(self, delayMs);
+        DoorChanged(level, self);
         if (level != null && _latches.TryGetValue(level, out var state)) state.Open.Remove(self);
         TrySendDoorEvent(self, "close");
     }
 
     private void Hook_Door_onDamage(Hook_Door.orig_onDamage orig, Door self, AttackData a)
     {
+        var level = self._level;
         orig(self, a);
+        DoorChanged(level, self);
         TrySendDoorEvent(self, "damage");
     }
 
     private void Hook_Door_onDie(Hook_Door.orig_onDie orig, Door self)
     {
         var level = self._level;
-        orig(self);
+        Mobs.MobsSynchronization.GuestStrikes.SmashDoor(orig, self);
+        DoorChanged(level, self);
         if (level != null && _latches.TryGetValue(level, out var state)) state.Open.Remove(self);
         TrySendDoorEvent(self, "die");
     }
 
     private void TrySendDoorEvent(Door self, string action)
     {
-        if (_applyingRemoteDoorEvents)
+        // The Sanctuary switches flip these doors on every PC. A door line on top would flip or undo that.
+        if (_applyingRemoteDoorEvents || self is ATDoor)
             return;
         var net = LobbySession.NetRef;
         if (!IsNetReadyForSend(net))
@@ -138,9 +168,23 @@ public partial class InteractionSync
         if (!SafeRead(() => door.broken, false))
         {
             door.life = 0;
-            door.onDie();
+            _replayingDoorDeath = true;
+            try { Ghost.KingWeaponHooks.ReplayDoorDeath(door); }
+            finally { _replayingDoorDeath = false; }
         }
     }
+
+    // A gold door curses the hero of the PC it breaks on. Only the player who broke it has earned that.
+    private void Hook_Hero_curse(Hook_Hero.orig_curse orig, Hero self, int count, dc.String reason, Ref<bool> hidePopup, Ref<bool> useAltSound)
+    {
+        if (!_replayingDoorDeath) orig(self, count, reason, hidePopup, useAltSound);
+    }
+
+    // This player opened the door for himself: a payment, a key, a deal, his own story or a timer. The host repeats the state
+    // of his copy after every room change, and a shut one must not undo that. A real "close" still works. The doors with a key
+    // or a deal can be open and still locked. Nobody else can open those, so an open one is always this player's.
+    private static bool WasOpenedHere(Door door) =>
+        !door._closed && (door is TimedDoor or LockedDoor or BankNpcDoor || door is MoneyDoor or BankMoneyCheckDoor && !door.locked);
 
     private void BroadcastAuthoritativeDoorStates(NetNode net)
     {
@@ -148,32 +192,87 @@ public partial class InteractionSync
         if (level == null || !net.IsHost || !IsNetReadyForSend(net))
             return;
 
-        var now = System.Environment.TickCount64;
-        var cache = GetInteractionCache(level);
-        InteractionRoom? room = null;
-
-        for (var i = 0; i < cache.Doors.Count; i++)
+        var room = net.AddressInteraction(level);
+        if (room.Wire == null)
         {
-            var door = cache.Doors[i];
-            if (door == null || !ReferenceEquals(door._level, level))
+            // Ambiguous while loading. Retry even if the resolved address is unchanged.
+            _doorRoom = null;
+            return;
+        }
+        bool entered = _doorRoom != room.Wire;
+        if (entered)
+        {
+            // EnsureInteractionRuntimeLevel already clears the cache on A -> B -> A.
+            // A branch can also change in place without replacing the Level object.
+            if (_doorRoom != null || _lastAuthoritativeDoorState.Count != 0 ||
+                !ReferenceEquals(level, _interactionRuntimeLevel))
+                RebuildInteractionCache(level);
+            _doorCursor = 0;
+            _doorToken = CoopBranchVisibilityPatch.TokenFor(level, out _);
+        }
+        int peers = net.InteractionPeers(BranchMapIdentity.IdOf(level.map)!, _doorToken, _doorPeers);
+        bool replay = entered || (peers & ~_doorPeers) != 0;
+        if (replay) _lastPersistentInteractionHeartbeatMs = 0;
+
+        var now = System.Environment.TickCount64;
+        var doors = GetInteractionCache(level).Doors;
+        int start = _doorCursor < doors.Count ? _doorCursor : 0;
+        int budget = DoorProbeBudget;
+        _doorSends.Clear();
+        for (int n = 0; n < doors.Count; n++)
+        {
+            int i = (start + n) % doors.Count;
+            var door = doors[i];
+            if (door == null || door is ATDoor) continue;
+
+            // Only touch managed keys here. A due heartbeat is dirty too: probe it
+            // before sending so a script seal cannot be overwritten by a stale open.
+            bool known = _lastAuthoritativeDoorState.TryGetValue(door, out var previous);
+            bool due = known && previous != "state_closed" && previous != OwnDoorState &&
+                       (!_lastDoorStateSentTickMs.TryGetValue(door, out var lastSent) ||
+                        now - lastSent >= DoorStateHeartbeatMs);
+            if (!replay && known && !due && !_dirtyDoors.Contains(door))
+            {
+                if (budget == 0) continue;
+                budget--;
+                _doorCursor = i + 1;
+            }
+            if (!ReferenceEquals(door._level, level))
+                continue;
+            string state;
+            if (door is not TriggeredDoor scripted)
+                state = GetAuthoritativeDoorState(door);
+            else if (!IsOwnMatter(level, net, scripted))
+                state = door.broken ? "state_broken" : door._closed ? "state_closed" : "state_open";
+            else
+            {
+                _lastAuthoritativeDoorState[door] = OwnDoorState;
+                continue;
+            }
+
+            if (!replay && state == previous && !due)
                 continue;
 
-            var state = GetAuthoritativeDoorState(door);
-            var changed = !_lastAuthoritativeDoorState.TryGetValue(door, out var previous) ||
-                          !string.Equals(previous, state, StringComparison.Ordinal);
-            var activeHeartbeat = state != "state_closed" &&
-                                  (!_lastDoorStateSentTickMs.TryGetValue(door, out var lastSent) ||
-                                   now - lastSent >= DoorStateHeartbeatMs);
-            if (!changed && !activeHeartbeat)
-                continue;
+            _doorSends.Add((i, state));
+            if (known && state != previous && !_dirtyDoors.Contains(door))
+                FixtureChanged(level);
+        }
 
-            room ??= net.AddressInteraction(level);
-            if (room.Value.Wire == null) return;
+        // Rotate probes only. Keep the original entity order on the wire, including
+        // simultaneous edges and a peer rejoining in the middle of a sweep.
+        if (start != 0 && _doorSends.Count > 1) _doorSends.Sort();
+        foreach (var (index, state) in _doorSends)
+        {
+            var door = doors[index];
+            var (x, y) = GetDoorStableAnchor(door);
+            net.SendInterDoor(net.id, x, y, state, state == "state_broken", room);
             _lastAuthoritativeDoorState[door] = state;
             _lastDoorStateSentTickMs[door] = now;
-            var (x, y) = GetDoorStableAnchor(door);
-            net.SendInterDoor(net.id, x, y, state, state == "state_broken", room.Value);
         }
+        _dirtyDoors.Clear();
+        _doorPeers = peers;
+        _doorRoom = room.Wire;
+        if (replay) RepeatBrokenFloors(net, level, room);
     }
 
     internal string GetAuthoritativeDoorState(Door door)
@@ -206,7 +305,7 @@ public partial class InteractionSync
         // events or heartbeats; the local fight script owns them until the encounter ends.
         if (TryReadBooleanMember(door, LockedMemberNames))
         {
-            // A script can open a TriggeredDoor and leave it locked. Only a closed guest door disagrees.
+            // The host's player can have paid for his copy. Only a closed guest door disagrees.
             if (ev.Action == "state_open" && System.Environment.TickCount64 >= _nextLockedDoorLogTickMs && door._closed &&
                 !DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization.HasLivingTrackedBoss())
             {
@@ -220,8 +319,8 @@ public partial class InteractionSync
         return DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization.HasLivingTrackedBoss();
     }
 
-    // Per-frame host hot path: BroadcastAuthoritativeDoorStates re-reads every door's native
-    // state (broken/locked/opened/ratio) once per frame. Raw Type.GetProperty/GetField would
+    // Per-frame host hot path: the rotating probes and dirty doors use stable member names.
+    // Raw Type.GetProperty/GetField would
     // re-run a full metadata scan per door per frame. Member names are fixed literals and the
     // resolved PropertyInfo/FieldInfo are stable for the runtime type, so cache resolution per
     // (Type, name). Not-found names are cached too so missing members are probed only once.
@@ -307,7 +406,8 @@ public partial class InteractionSync
         _applyingRemoteDoorEvents = true;
         try
         {
-            var localId = LobbySession.NetRef?.id ?? 0;
+            var net = LobbySession.NetRef;
+            var localId = net?.id ?? 0;
             foreach (var ev in events)
             {
                 if (ev.UserId == localId)
@@ -316,11 +416,17 @@ public partial class InteractionSync
                     continue;
 
                 var door = FindDoorByPos(level, ev.X, ev.Y);
-                if (door == null)
+                if (door == null || door is ATDoor)
                     continue;
 
                 try
                 {
+                    if (net != null && door is TriggeredDoor scripted && ev.Action is "state_open" or "state_closed")
+                    {
+                        HearScriptedDoor(level, net, scripted, ev.Action == "state_closed");
+                        continue;
+                    }
+
                     switch (ev.Action)
                     {
                         case "open":
@@ -358,7 +464,7 @@ public partial class InteractionSync
                             }
                             break;
                         case "state_closed":
-                            if (!SafeRead(() => door.broken, false))
+                            if (!SafeRead(() => door.broken, false) && !WasOpenedHere(door))
                             {
                                 _openedDoors.Remove(door);
                                 int stateDelayMs = 0;
@@ -376,6 +482,11 @@ public partial class InteractionSync
         finally
         {
             _applyingRemoteDoorEvents = false;
+            if (_remoteDoorMutation)
+            {
+                _remoteDoorMutation = false;
+                FixtureChanged(level);
+            }
         }
     }
 

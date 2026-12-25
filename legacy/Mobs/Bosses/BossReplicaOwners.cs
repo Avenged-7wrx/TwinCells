@@ -10,6 +10,16 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization;
 
 public partial class MobsSynchronization
 {
+    // Level.registerEntity #2357 indexes getEntityCLIDS (#38002), never the
+    // hxbit registration ordinal in Class.__clid. #7547 and #7543 both use 31357.
+    private const int TentacleIndex = 31357, AmazonIndex = 26020, DookuIndex = 23126;
+
+    internal static class CutSceneIndex
+    {
+        internal const int HiddenTrigger = 60264, CollectorNpc = 54831, Medusa = 13726;
+        internal const int AmazonSurvival = 17814, AmazonTactic = 52880, AmazonBrutal = 38651;
+    }
+
     private enum ClientReplicaOwner { None, Beholder, Lighthouse, Dracula }
 
     private static ClientReplicaOwner ReplicaOwnerKind(string runtimeClass) => runtimeClass switch
@@ -20,38 +30,15 @@ public partial class MobsSynchronization
         _ => ClientReplicaOwner.None
     };
 
-    private static Entity? FindClientReplicaOwner(Level level, ClientReplicaOwner kind, string runtimeClass)
-    {
-        // MOBREG has no parent ID. Use the same native class index as the encounter factories
-        // and defer if it cannot identify a single live owner on the local level.
-        switch (kind)
-        {
-            case ClientReplicaOwner.Beholder:
-                var beholder = FindSingleReplicaOwner<Beholder>(level, Beholder.Class.__clid);
-                return beholder is { isDying: false } ? beholder : null;
-            case ClientReplicaOwner.Lighthouse:
-                var manager = FindSingleReplicaOwner<AmazonManager>(level, AmazonManager.Class.__clid);
-                if (manager == null) return null;
-                // Amazon.init registers into a one-actor slot. Let the native bind path keep
-                // ownership of a slot that is already occupied by a living sister.
-                AmazonBase? sister = runtimeClass switch
-                {
-                    nameof(AmazonBrutal) => manager.amazonBrutal,
-                    nameof(AmazonSurvival) => manager.amazonSurvival,
-                    _ => manager.amazonTactic
-                };
-                return sister != null && IsLiveReplicaOwner(sister, level) ? null : manager;
-            case ClientReplicaOwner.Dracula:
-                return FindSingleReplicaOwner<DookuManager>(level, DookuManager.Class.__clid);
-            default:
-                return null;
-        }
-    }
+    private static bool IsInitializedReplica(Mob actor, Level level) =>
+        actor.initDone && !actor.destroyed && OnReplicaLevel(actor, level);
 
-    private static T? FindSingleReplicaOwner<T>(Level level, int classId) where T : Entity
+    // Registration can precede both the class-list write and a constructor failure.
+    private static void DiscardFailedTentacles(ArrayObj batch)
     {
-        return level.entitiesByClass?.get(classId) is ArrayObj { length: 1 } entries &&
-            entries.getDyn(0) is T owner && IsLiveReplicaOwner(owner, level) ? owner : null;
+        if (s_registeredReplica is BeholderTtcl registered) DiscardFailedOwnedReplica(registered);
+        for (int i = 0; i < batch.length; i++)
+            if (batch.getDyn(i) is BeholderTtcl actor && !actor.destroyed) DiscardFailedOwnedReplica(actor);
     }
 
     private static bool OnReplicaLevel(Entity actor, Level level) => actor._level is { } actual &&
@@ -87,6 +74,11 @@ public partial class MobsSynchronization
     private static void Hook_Mob_destroy(Hook_Mob.orig_destroy orig, Mob self)
     {
         orig(self);
+        // #1139 only queues GC. This also covers plain shrine retirement
+        // and failed constructions on either seat. #858 sets onDieDone
+        // before destroy, so nested native deaths keep their own callbacks.
+        if (self is S_ZombieFly or FlyZombie or Fugitive && LobbySession.NetRef is { IsAlive: true })
+            NativeChildren.Leaving(self);
         if (self is Beholder owner && IsClient(LobbySession.NetRef))
             RetireClientBeholderTentacles(owner._level, owner);
     }
@@ -103,7 +95,7 @@ public partial class MobsSynchronization
 
     private static void RetireClientBeholderTentacles(Level? level, Beholder owner, bool unpublishedOnly = false)
     {
-        if (level?.entitiesByClass?.get(BeholderTtcl.Class.__clid) is not ArrayObj entries) return;
+        if (level?.entitiesByClass?.get(TentacleIndex) is not ArrayObj entries) return;
         // Native destroy queues GC without mutating this class list. Cancel native skills
         // before clearing bldr so a living tentacle never reaches stroke with a null owner.
         for (var i = 0; i < entries.length; i++)

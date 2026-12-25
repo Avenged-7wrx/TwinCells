@@ -21,7 +21,8 @@ public static partial class SharedLootFix1
     static readonly HlFunc<InventItem,dc.String,int?> equipmentFactory=NewMockItem;
     static InventItem NewMockItem(dc.String name,int? unused)
     {
-        var item=Blank<InventItem>();PairNativeFixture.Set(item,Blank<InventItemKind.Weapon>(),"kind");
+        bool gem=PairNativeFixture.Get<string>(name,"text")?.EndsWith("Gem")==true;
+        var item=Blank<InventItem>();PairNativeFixture.Set<InventItemKind>(item,gem ? Blank<InventItemKind.PreciousLoot>() : Blank<InventItemKind.Weapon>(),"kind");
         PairNativeFixture.Set(item,name,"kindText");
         return item;
     }

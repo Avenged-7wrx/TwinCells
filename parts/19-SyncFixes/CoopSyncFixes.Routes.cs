@@ -31,6 +31,7 @@ public sealed partial class CoopSyncFixes
     {
         public LevelMap Root;public string MainLoading;public NativeRouteEdge Pending;
         public bool Recovered;
+        public int? LevelCounter;// GameData.uniq as this host's last loadMainLevel found it
         public PortalRouteIntent Portal;
         public readonly Dictionary<IntPtr,NativeRouteMap> Maps=new();public readonly List<NativeRouteEdge> Edges=new();
     }
@@ -76,8 +77,15 @@ public sealed partial class CoopSyncFixes
     }
     private static void BeforeRouteSub(LevelMap destination,int? link)
     {
-        var net=ModEntry._net;var level=Game.Class.ME?.hero?._level;var source=level?.map;
-        if(net?.IsHost!=true || source==null || destination==null || source.HashlinkPointer==destination.HashlinkPointer)return;
+        var net=ModEntry._net;
+        if(net?.IsHost!=true)
+        {
+            // activateSubLevel can dispose the old level inside orig, before the next frame.
+            if(destination!=null)FlushGuestBranchHits();
+            return;
+        }
+        var level=Game.Class.ME?.hero?._level;var source=level?.map;
+        if(source==null || destination==null || source.HashlinkPointer==destination.HashlinkPointer)return;
         var world=NativeRoutes.GetValue(net,_=>new NativeRouteWorld());
         if(world.Root==null && !level.isSubLevel && !level.isSecret)world.Root=source;
         CacheRouteMap(net,world,source);
@@ -149,7 +157,10 @@ public sealed partial class CoopSyncFixes
         if(world.MainLoading!=null && world.MainLoading==map.id.ToString() && !level.isSubLevel && !level.isSecret)
         {world.Root=map;world.Maps.Clear();world.Edges.Clear();world.Pending=null;world.Portal=null;world.MainLoading=null;world.Recovered=false;NativeRouteGraphs.Remove(net);}
         if(world.Root==null && !level.isSubLevel && !level.isSecret)world.Root=map;
-        if(world.Root==null && (level.isSubLevel || level.isSecret) && world.MainLoading==null)TryRecoverZRoute(net,world,level);
+        // The recovery needs the frozen graph of this room. A floor restored from a save has none, so do not walk all
+        // its rooms on every frame there.
+        if(world.Root==null && (level.isSubLevel || level.isSecret) && world.MainLoading==null &&
+            NativeRouteGraphs.TryGetValue(net,out var frozen) && frozen.Maps.ContainsKey(map.HashlinkPointer))TryRecoverZRoute(net,world,level);
         CacheRouteMap(net,world,map);
         if(world.Pending is NativeRouteEdge edge && edge.Destination.HashlinkPointer==map.HashlinkPointer)
         {

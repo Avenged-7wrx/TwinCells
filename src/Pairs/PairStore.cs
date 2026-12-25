@@ -80,9 +80,20 @@ internal sealed partial class PairStore : IDisposable
         Interlocked.Exchange(ref refusedUtcTicks,ticks);
         PairFiles.Atomic(Path.Combine(Root,"last-refusal"),BitConverter.GetBytes(ticks));
     }
-    internal bool RefusedAfter(PairManifest? head) =>
-        Interlocked.Read(ref refusedUtcTicks) > (head == null ? 0 :
-            DateTimeOffset.ParseExact(head.Summary.SavedUtc,"O",CultureInfo.InvariantCulture).UtcTicks);
+    internal bool RefusedAfter(PairManifest? head) => Interlocked.Read(ref refusedUtcTicks) > SavedTicks(head);
+    private static long SavedTicks(PairManifest? head) => head == null ? 0 :
+        DateTimeOffset.ParseExact(head.Summary.SavedUtc,"O",CultureInfo.InvariantCulture).UtcTicks;
+
+    // A new world starts from HEAD, so any newer HEAD makes up for the refused save. The two PCs' clocks can differ: from
+    // now on the refusal counts from the moment of HEAD instead of this PC's time.
+    internal void RebaseRefusal()
+    {
+        if (!RefusedAfter(Head?.Manifest)) return;
+        long ticks = SavedTicks(Head?.Manifest) + 1;
+        Interlocked.Exchange(ref refusedUtcTicks,ticks);
+        try { PairFiles.Atomic(Path.Combine(Root,"last-refusal"),BitConverter.GetBytes(ticks)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
     internal PairRevision? Head { get; private set; }
     internal bool NeedsRepair => Head == null && (File.Exists(Path.Combine(Root,"HEAD")) ||
         Directory.EnumerateFiles(rejected).Any() || Directory.EnumerateFiles(history).Any(p=>!File.Exists(Path.Combine(pending,Path.GetFileName(p)))));
@@ -111,6 +122,7 @@ internal sealed partial class PairStore : IDisposable
             pending = Folder("pending"); rejected = Folder("rejected");
             HasLocalStory = PairStoryStore.HasLocal(this);
             Head = Recover();
+            FinishQuarantine();
             var refusal = Path.Combine(Root,"last-refusal");
             if (File.Exists(refusal))
             {
@@ -341,6 +353,22 @@ internal sealed partial class PairStore : IDisposable
             PairFiles.Move(source,Path.Combine(Folder("quarantine"),hash + "-" + Guid.NewGuid().ToString("N")));
     }
 
+    // A power loss can end a quarantine between its rejected tickets and its last step, the move. The damaged folder would
+    // then pass for a copy that this PC holds, and nobody would ask the partner for his good one.
+    private void FinishQuarantine()
+    {
+        foreach (var hash in Directory.GetFiles(rejected).Select(p => Ticket(Path.GetFileName(p),out _,out var h) ? h : "").Distinct())
+        {
+            if (hash == Head?.Hash || !HasObject(hash)) continue;
+            try
+            {
+                try { Read(hash); }
+                catch (Exception ex) when (CorruptObject(ex)) { Quarantine(hash); }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* the next open tries again */ }
+        }
+    }
+
     private static bool Damaged(Exception ex) => ex is IOException or InvalidDataException or JsonException or FormatException;
 
     private PairRevision? Recover()
@@ -403,13 +431,28 @@ internal sealed partial class PairStore : IDisposable
     }
 
     private string DraftPointer => Path.Combine(Root,"WAITING");
-    private void PublishDraft(string hash)
+    // The draft in WAITING was saved alone, on a floor the partner has never seen. He can never confirm it.
+    private bool waitingAlone;
+    private void PublishDraft(string hash,bool alone = false)
     {
         PairFiles.Atomic(DraftPointer,Encoding.ASCII.GetBytes(hash),durable:true);
+        waitingAlone = alone;
         PairFiles.Barrier(DraftPointer);
     }
     private string EarlierPointer => Path.Combine(Root,"PREVIOUS");
-    private string? EarlierHash() => File.Exists(EarlierPointer) ? Encoding.ASCII.GetString(PairFiles.Read(EarlierPointer,64)) : null;
+    private string? EarlierHash() => DraftLink(EarlierPointer);
+
+    // The last save whose answer the partner reported to hold. PREVIOUS moves on with every save, this one only with an
+    // answer, so one confirmable save outlives any number of saves that the partner never saw.
+    private string AnsweredPointer => Path.Combine(Root,"ANSWERED");
+    private string? AnsweredHash() => DraftLink(AnsweredPointer);
+
+    // Both only offer an older draft. A power loss can leave one torn: then it names nothing, and the next save replaces it.
+    private static string? DraftLink(string path)
+    {
+        try { return File.Exists(path) ? Encoding.ASCII.GetString(PairFiles.Read(path,64)) : null; }
+        catch (Exception ex) when (PairFiles.Torn(ex)) { return null; }
+    }
     private int draftRecoveryNotice;
     // Stays set while this store is open, so every lobby rebuild keeps the recovery notice visible.
     internal bool DraftRecovered => Volatile.Read(ref draftRecoveryNotice) != 0;
@@ -449,21 +492,23 @@ internal sealed partial class PairStore : IDisposable
                 catch (DirectoryNotFoundException) { } // The pointer is still evidence if its draft is missing.
                 catch (FileNotFoundException) { }
             }
-            // Before G1 a verified earlier draft can still be challenged. Never publish it here.
+            // A verified earlier draft of the same parent can still be challenged. Never publish it here.
             PairRevision? candidate = null;
-            if (Head == null && !NeedsRepair)
-            {
-                try
+            if (!NeedsRepair)
+                foreach (var next in new Func<string?>[] { EarlierHash, AnsweredHash })
                 {
-                    var earlier = EarlierHash();
-                    if (earlier != hash && PairFiles.IsHash(earlier))
+                    if (candidate != null) break;
+                    try
                     {
-                        var previous = ReadDraft(earlier!);
-                        if (previous.Manifest.Parent == null) candidate = previous;
+                        var earlier = next();
+                        if (earlier != hash && PairFiles.IsHash(earlier))
+                        {
+                            var previous = ReadDraft(earlier!);
+                            if (previous.Manifest.Parent == Head?.Hash) candidate = previous;
+                        }
                     }
+                    catch (Exception damaged) when (CorruptObject(damaged)) { candidate = null; }
                 }
-                catch (Exception damaged) when (CorruptObject(damaged)) { candidate = null; }
-            }
             // Retire the pointer last. An interruption leaves recovery repeatable.
             var pointer = Path.Combine(evidence.FullName, "WAITING");
             if (candidate == null) PairFiles.Move(DraftPointer, pointer);
@@ -473,6 +518,7 @@ internal sealed partial class PairStore : IDisposable
                 PublishDraft(candidate.Hash);
             }
             if (File.Exists(EarlierPointer)) PairFiles.Move(EarlierPointer, Path.Combine(evidence.FullName, "PREVIOUS"));
+            if (candidate == null || candidate.Hash == AnsweredHash()) File.Delete(AnsweredPointer);
             Interlocked.Exchange(ref draftRecoveryNotice, 1);
             return candidate;
         }
@@ -480,7 +526,10 @@ internal sealed partial class PairStore : IDisposable
         return null;
     }
 
-    internal PairRevision SaveDraft(string world, bool hasRun, PairSummary summary, Dictionary<string,byte[]> files, WorldDrop[] drops, PairLootProof? proof = null)
+    // answered: the draft that the partner last reported a stored answer for. alone: he can never confirm this one. The
+    // save after it then leaves PREVIOUS on the draft before it.
+    internal PairRevision SaveDraft(string world, bool hasRun, PairSummary summary, Dictionary<string,byte[]> files, WorldDrop[] drops,
+        PairLootProof? proof = null, string? answered = null, bool alone = false)
     {
         var revision = MakeRevision(world,hasRun,summary,files,true,null,drops);
         var previous = File.Exists(DraftPointer) ? Encoding.ASCII.GetString(PairFiles.Read(DraftPointer,64)) : null;
@@ -491,13 +540,35 @@ internal sealed partial class PairStore : IDisposable
             revision = revision with { Proof = proof };
         }
         Checkpoint?.Invoke("before-waiting");
-        var oldEarlier=EarlierHash();
+        string? oldEarlier=EarlierHash(), oldAnswered=AnsweredHash();
+        string? earlier=oldEarlier, kept=Sibling(oldAnswered,revision.Manifest)==null ? null : oldAnswered;
         if (previous!=revision.Hash && PairFiles.IsHash(previous))
-            PairFiles.Atomic(EarlierPointer,Encoding.ASCII.GetBytes(previous!));
-        PublishDraft(revision.Hash);
+        {
+            if (!waitingAlone || Sibling(oldEarlier,revision.Manifest)==null) earlier=previous;
+            if (answered!=null && (answered==previous || answered==oldEarlier) && Sibling(answered,revision.Manifest)!=null) kept=answered;
+            // Written ahead: PREVIOUS moves on in the same step, and one of the two must still lead to the answered save.
+            if (kept!=null && kept!=oldAnswered) PairFiles.Atomic(AnsweredPointer,Encoding.ASCII.GetBytes(kept),durable:true);
+            if (earlier!=oldEarlier) PairFiles.Atomic(EarlierPointer,Encoding.ASCII.GetBytes(earlier!));
+        }
+        PublishDraft(revision.Hash,alone);
         Checkpoint?.Invoke("after-waiting");
-        if (previous!=revision.Hash && oldEarlier!=previous && oldEarlier!=revision.Hash) RemoveDraftObject(oldEarlier);
+        if (previous!=revision.Hash)
+            foreach (var old in new[]{previous,oldEarlier,oldAnswered}.Distinct())
+                if (old!=revision.Hash && old!=earlier && old!=kept) RemoveDraftObject(old);
         return revision;
+    }
+
+    // A draft of the same run on the same confirmed parent: the only kind that can stand in for that save.
+    private PairManifest? Sibling(string? hash,PairManifest current)
+    {
+        if (!PairFiles.IsHash(hash)) return null;
+        try
+        {
+            var m=Header(hash!,PairFiles.Read(Path.Combine(Root,"drafts",hash!,"manifest.json"),Limits.ManifestBytes),true);
+            return m.Parent==current.Parent && m.Generation==current.Generation && m.CoopId==current.CoopId &&
+                m.HasRun==current.HasRun && m.Summary.Run==current.Summary.Run && m.Summary.Seed==current.Summary.Seed ? m : null;
+        }
+        catch(Exception ex) when (CorruptObject(ex)) { return null; }
     }
 
     private void RemoveDraftObject(string? hash)
@@ -517,10 +588,12 @@ internal sealed partial class PairStore : IDisposable
         File.Delete(DraftPointer);
         DiskStep("delete",DraftPointer);
         RemoveDraftObject(hash);
-        var earlier=EarlierHash();
+        string? earlier=EarlierHash(), answered=AnsweredHash();
         File.Delete(EarlierPointer);
         DiskStep("delete",EarlierPointer);
+        if (File.Exists(AnsweredPointer)) { File.Delete(AnsweredPointer); DiskStep("delete",AnsweredPointer); }
         if (earlier!=hash) RemoveDraftObject(earlier);
+        if (answered!=hash && answered!=earlier) RemoveDraftObject(answered);
     }
 
     private string AsideRoot => Path.Combine(Root,"aside");
@@ -545,22 +618,28 @@ internal sealed partial class PairStore : IDisposable
         return FinishAside(hash,kept);
     }
 
+    // How many saves SetAside can still offer after the waiting one. The lobby counts them down.
+    internal int WaitingBehind()
+    {
+        string? waiting=DraftLink(DraftPointer), earlier=EarlierHash(), answered=AnsweredHash();
+        bool Behind(string? hash)=>hash!=waiting && PairFiles.IsHash(hash) && Directory.Exists(Path.Combine(Root,"drafts",hash!));
+        return (Behind(earlier) ? 1 : 0)+(answered!=earlier && Behind(answered) ? 1 : 0);
+    }
+
     // Called only for a draft the owner explicitly kept aside (including an
     // interrupted rename). A preceding draft still needs its own fresh challenge.
+    // First the save before this one, then the last one the partner has answered.
     private PairRevision? FinishAside(string hash,string kept)
     {
-        var earlier=EarlierHash();
+        var answered=AnsweredHash();
         PairRevision? candidate=null;
-        if (earlier!=hash && PairFiles.IsHash(earlier))
+        foreach (var earlier in new[]{EarlierHash(),answered})
         {
+            if (candidate!=null || earlier==hash || !PairFiles.IsHash(earlier)) continue;
             try
             {
-                var previous=ReadDraft(earlier!);
                 var current=Header(hash,PairFiles.Read(Path.Combine(kept,"draft","manifest.json"),Limits.ManifestBytes),true);
-                var m=previous.Manifest;
-                if (m.Parent==Head?.Hash && current.Parent==m.Parent && m.Generation==current.Generation &&
-                    m.CoopId==current.CoopId && m.HasRun==current.HasRun && m.Summary.Run==current.Summary.Run &&
-                    m.Summary.Seed==current.Summary.Seed) candidate=previous;
+                if (current.Parent==Head?.Hash && Sibling(earlier,current)!=null) candidate=ReadDraft(earlier!);
             }
             catch(Exception ex) when (CorruptObject(ex)) { }
         }
@@ -571,6 +650,8 @@ internal sealed partial class PairStore : IDisposable
             PublishDraft(candidate.Hash);
         }
         File.Delete(EarlierPointer);
+        // The answered save stays on offer until it is the one that is asked for.
+        if (candidate==null || candidate.Hash==answered) File.Delete(AnsweredPointer);
         return candidate;
     }
 
@@ -583,10 +664,12 @@ internal sealed partial class PairStore : IDisposable
         return null;
     }
 
+    // The last one moved aside may have been saved first. Reuse the headers already read for the lobby.
+    internal volatile PairManifest? NewestAsideSave;
     // Saves kept aside, newest first (header data only).
     internal IReadOnlyList<PairManifest> AsideDrafts()
     {
-        if (!Directory.Exists(AsideRoot)) return [];
+        if (!Directory.Exists(AsideRoot)) { NewestAsideSave = null; return []; }
         var kept = new List<(string Name, PairManifest Manifest)>();
         foreach (var dir in Directory.EnumerateDirectories(AsideRoot))
         {
@@ -595,7 +678,9 @@ internal sealed partial class PairStore : IDisposable
             try { kept.Add((name, Header(hash, PairFiles.Read(Path.Combine(dir,"draft","manifest.json"), Limits.ManifestBytes), true))); }
             catch (Exception ex) when (CorruptObject(ex) || ex is IOException) { }
         }
-        return kept.OrderByDescending(k => k.Name, StringComparer.Ordinal).Select(k => k.Manifest).ToArray();
+        var list = kept.OrderByDescending(k => k.Name, StringComparer.Ordinal).Select(k => k.Manifest).ToArray();
+        NewestAsideSave = list.MaxBy(SavedTicks);
+        return list;
     }
 
     private void Stage(PairRevision revision, bool draft = false, bool incoming = false)
@@ -749,6 +834,112 @@ internal sealed partial class PairStore : IDisposable
         return lane.Count > 0 || missing != null;
     }
 
+    // The guest's hero from the moment he left a shared floor without a common save (a lost connection, a closed game).
+    // He can confirm the save that the host makes of that very floor later, also after both games were restarted. A hero
+    // who played on after his capture is no such record: his partner's later saves need what he has done since.
+    // Outside a generation, HEAD and the pair exchange, like local-confirmation.json.
+    private sealed record LocalDeparture(string World,int Seed,int Run,string Level,HeroRecord Hero)
+    {
+        // The hero of a settled Shared Loot cut answers for the save of that very cut and needs no level.
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public Guid? Cut { get; init; }
+    }
+    private string DeparturePath => Path.Combine(Root,"local-departure.json");
+    internal void KeepDeparture(string world,int seed,int run,string level,HeroRecord hero,Guid? cut = null) =>
+        PairFiles.Atomic(DeparturePath,JsonSerializer.SerializeToUtf8Bytes(new LocalDeparture(world,seed,run,level,hero) { Cut = cut }),durable:true);
+
+    // A run save of the partner: an Ordinary one of the same floor, a Shared Loot one of the same cut.
+    internal HeroRecord? Departure(PairConfirmation q)
+    {
+        if (!q.HasRun || (q.Summary.CoopMode == 1) != (q.LootCut != null) || q.Author != Identity.Peer.Value || !File.Exists(DeparturePath)) return null;
+        try
+        {
+            var left = PairFiles.Decode<LocalDeparture>(PairFiles.Read(DeparturePath,HeroLimit + 4096));
+            if (left.Hero == null) throw new InvalidDataException("Missing departing hero");
+            return left.World == q.World && left.Seed == q.Summary.Seed && left.Run == q.Summary.Run && left.Cut == q.LootCut &&
+                (left.Cut != null || left.Level == q.Summary.Level) ? HeroRecord.Read(left.Hero.Encode(),Identity.Local) : null;
+        }
+        catch (Exception ex) when (PairFiles.Torn(ex))
+        {
+            PairFiles.QuarantineFile(Root,DeparturePath,"local-departure",".json");
+            return null;
+        }
+        catch (IOException) { return null; }
+    }
+
+    // A started world makes its own departures. Until then the record can only match the floor it was taken on.
+    internal void ForgetDeparture()
+    {
+        try { File.Delete(DeparturePath); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    // Which confirmed save a PC refused to load, and how often. Its bytes are intact, so no repair ever replaces it.
+    private string RefusedPath => Path.Combine(Root,"refused-load");
+    // Interrupted: at least one of these loads never ended.
+    private sealed record LoadRefusal(string? Hash,int Count,bool Interrupted);
+    private volatile LoadRefusal? refusal;
+    private LoadRefusal Refusal
+    {
+        get
+        {
+            if (refusal is { } known) return known;
+            string text = "";
+            try { if (File.Exists(RefusedPath)) text = Encoding.ASCII.GetString(PairFiles.Read(RefusedPath,66)); }
+            catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException) { }
+            return refusal = (text.Length == 65 || text.Length == 66 && text[65] == 'i') && PairFiles.IsHash(text[..64]) &&
+                char.IsAsciiDigit(text[64]) ? new(text[..64],text[64]-'0',text.Length == 66) : new(null,0,false);
+        }
+    }
+    internal void RememberLoadRefusal(int times = 1, bool interrupted = false)
+    {
+        if (Head is not { } head || !interrupted && !head.Manifest.HasRun) return;
+        var known = Refusal.Hash == head.Hash ? Refusal : new(head.Hash,0,false);
+        refusal = known = known with { Count = Math.Min(known.Count+times,9), Interrupted = known.Interrupted || interrupted };
+        PairFiles.Atomic(RefusedPath,Encoding.ASCII.GetBytes(head.Hash + (char)('0'+known.Count) + (known.Interrupted ? "i" : "")));
+    }
+
+    // After the second refusal or interrupted load of the same HEAD: the newest earlier confirmed save that is complete here.
+    // A refused save gives way only to one of the same run. A loader that crashes on this file crashes for a new run too,
+    // because New Game reads the same one, so then a save from before the run is a way out as well.
+    // A story journal belongs to its own ancestry, so a pair with story progress keeps its HEAD.
+    internal PairRevision? EarlierRun()
+    {
+        if (Head is not { Manifest: { } run } head || Refusal is not { Count: >= 2 } refused || refused.Hash != head.Hash) return null;
+        // The pair works without this offer. An older generation that cannot be read ends the search or is passed over.
+        static bool Unreadable(Exception ex) => Damaged(ex) || ex is UnauthorizedAccessException;
+        var chain = new List<string>();
+        try
+        {
+            if (KeepInterruptedLoad(head)) return null;
+            foreach (var hash in SelectedStoryBranch(head.Hash,followVotes:true).Skip(1))
+            {
+                if (hash == null || !HasHeader(hash) || chain.Count == Limits.HistoryEntries) break;
+                var m = ReadHeader(hash);
+                if (!refused.Interrupted && (!m.HasRun || m.CoopId != run.CoopId || m.Summary.Run != run.Summary.Run || m.Summary.Seed != run.Summary.Seed)) break;
+                // HEAD repeats this save after an earlier step back. Everything in between was refused before it.
+                if (SamePayload(m,run)) chain.Clear(); else chain.Add(hash);
+            }
+        }
+        catch (Exception ex) when (Unreadable(ex)) { }
+        foreach (var hash in chain)
+        {
+            if (!HasObject(hash)) continue;
+            try { if (Read(hash) is var earlier && (!earlier.Manifest.HasRun || Playable(earlier,out _))) return earlier; }
+            catch (Exception ex) when (Unreadable(ex)) { }
+        }
+        return null;
+    }
+
+    // Publishes that save once more, as the child of the refused HEAD. The partner receives it like any other save and
+    // both histories stay complete.
+    internal bool StepBack()
+    {
+        if (EarlierRun() is not { } earlier) return false;
+        Commit(earlier.Manifest.CoopId,earlier.Manifest.HasRun,earlier.Manifest.Summary,earlier.Files,drops:earlier.Manifest.Drops);
+        return true;
+    }
+
     // The v1 checkpoint is shared. Only Beta 1 owns "loading": on rollback it
     // would reject a checkpoint on the very first interrupted Continue.
     internal void ArmLoad()
@@ -806,14 +997,16 @@ internal sealed partial class PairStore : IDisposable
                 PairFiles.Barrier(retry);
                 return;
             }
-            // Only a second armed load of this HEAD can retire it.
             if (ReadLoadMarker(retry) != hash)
             {
                 PairFiles.Move(marker,retry,true);
                 return;
             }
-            Quarantine(hash);
-            Head = Recover();
+            // The second armed load in a row that never ended. The bytes of this HEAD are verified, so a stalled loader or
+            // a closed game must not take it from the pair. Like a save that was refused twice it stays, and the lobby
+            // offers the host the one before it (EarlierRun).
+            try { RememberLoadRefusal(2,interrupted:true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
         if (old != null) File.Delete(legacy);
         FinishLoad();

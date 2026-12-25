@@ -109,10 +109,10 @@ public static class CoopReviveCostRules
     // name, method, IL length, SHA-256 of GetILAsByteArray, which G6 forbids; 64-hex and DeadCellsMultiplayerMod literals,
     // G6 R2 and R7) is deleted with its loop in CoopReviveCostPatch.Bind. The three patched bodies (ShowReviveHintFor,
     // TryConsumeOneFlask, ConsumeRemoteDownedStates) are TwinCells.dll's own legacy code now (G-IL pins them against the
-    // release); the eleven bodies the patches rely on or call (ProcessReviveHold, FindNearestReviveTarget,
+    // release). G-PATCH checks eleven relied-on rows in build/legacy-pins.tsv (ProcessReviveHold, FindNearestReviveTarget,
     // UpdateReviveHintsByProximity, ClearReviveHints, GetCurrentLevelId, UpdateFakeDeathFlow, NetNode.HasAnyConnection,
     // NetNode.get_id, NetNode.SendPlayerReviveRequest, RemoteDownedCorpse.SetInteractionLabel, MultiplayerUI.PushSystemMessage)
-    // are relied-on rows of build/legacy-pins.tsv: a changed body fails the build (G-PATCH) instead of the part at run time.
+    // and skips the commented RetryReviveHold hash. Only managed Test-ReviveRetry checks it via G-PATCH -PinHash.
     // G9 rules.ReviveCost drops the checks that read the table. These comment lines keep the SRC line numbers.
     //
     //

@@ -149,6 +149,9 @@ try {
     $downedStates = [Activator]::CreateInstance($downedField.FieldType)
     $downedStates.Add($remoteId, $downed)
     $downedField.SetValue($mod, $downedStates)
+    $bodiesField = $modType.GetField('_remoteDownedCines', $instance)
+    $bodies = [Activator]::CreateInstance($bodiesField.FieldType)
+    $bodiesField.SetValue($mod, $bodies)
     $outside = Read-DownedScope
     "OUTSIDE relation=$($outside.Relation) hidden=$($outside.Hidden) corpse=$($outside.Corpse) revive=$($outside.Revive)"
     Require (!$outside.Corpse -and !$outside.Revive) 'Cross-branch negative control failed'
@@ -179,9 +182,16 @@ try {
     # The partner can change its own ZROOM while the local marker and PDOWN anchor stay put.
     Receive-Line "ZROOM|1|$level|0"
     Require (!(Read-DisplayBranch)) 'ZROOM republished a cut pose'
+    # The body is on the screen: it stays for the hold time, so that a short mismatch cannot flicker.
+    $bodies.Add($remoteId, $null)
     $remoteSplit = Read-DownedScope
+    # No body yet, as on arrival in the next room before the downed player has followed: none is put up.
+    $bodies.Clear()
+    $unshown = Read-DownedScope
+    $bodies.Add($remoteId, $null)
     $track.DifferentSince = [Diagnostics.Stopwatch]::GetTimestamp() - [Diagnostics.Stopwatch]::Frequency
     $afterHold = Read-DownedScope
+    $bodies.Clear()
     Receive-Line "ZROOM|1|$level|$branch"
     $rejoined = Read-DownedScope -ReviveFirst
     "REMOTE_ZROOM first=$($remoteSplit.Relation) heldHidden=$($afterHold.Hidden) rejoined=$($rejoined.Relation)"
@@ -192,6 +202,12 @@ try {
         exit 1
     }
     'PASS Corpse and revive scope follow room entry while the downed peer sends no POS'
+    "SPLIT shown=$($remoteSplit.Corpse) unshown=$($unshown.Corpse) hidden=$($unshown.Hidden)"
+    if (!$remoteSplit.Corpse -or $unshown.Corpse -or $unshown.Hidden) {
+        'FAIL A new body flashes in the wrong room for the hold time'
+        exit 1
+    }
+    'PASS A shown body keeps its hold time and a new one waits for the right room'
 
     $dispatch = $nodeType.GetMethod('DispatchReceivedLine', $instance)
     $drain = $nodeType.GetMethod('RunOneReceive', $instance)

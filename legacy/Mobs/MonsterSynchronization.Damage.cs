@@ -24,171 +24,102 @@ using ModCore.Events;
 using ModCore.Events.Interfaces.Game;
 using ModCore.Utilities;
 using Serilog;
+using TwinCells.Platform;
 
 namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 {
     public partial class MobsSynchronization
     {
-        private static void RunWithSuppressedMobHitSend(Action action)
-        {
-            if (action == null)
-                return;
-
-            suppressMobHitSendDepth++;
-            try
-            {
-                action();
-            }
-            finally
-            {
-                suppressMobHitSendDepth--;
-            }
-        }
-
         private void Hook_Mob_onDamage(Hook_Mob.orig_onDamage orig, Mob self, AttackData i)
         {
             // Native destroy can leave an outstanding managed callback for the retired copy.
             if (self != null && IsClient(LobbySession.NetRef) && (self.destroyed || RetiredClientTarget(self))) return;
-            var preDamageLife = GetMobLifeOrFallback(self, 0);
-            // Lethal damage runs onDie inside orig, which removes the mob from tracking before this hook resumes.
-            // Cache ids before orig so hit|life still sends when the mob is already untracked/destroyed.
-            var preSyncOk = false;
-            var cachedMobSyncId = -1;
-            bool wasSyncMob = self != null && i != null && LobbySession.NetRef != null && IsSyncMob(self);
-            if (wasSyncMob)
+            if (self == null || i == null)
             {
-                preSyncOk = TryGetMobSyncId(self, out cachedMobSyncId);
+                orig(self!, i!);
+                return;
             }
 
-            // Read the attack's construction input before vanilla resolves the hit: resolution
-            // rewrites the per-target damage fields, and AttackData instances are recycled.
-            var attackIntentDamage = ReadAttackIntentDamage(i);
-
-            var storySource = (self is dc.en.mob.boss.Collector or dc.en.mob.boss.KingsHand or dc.en.mob.boss.death.Death or dc.en.mob.boss.DookuBeast) && IsClient(LobbySession.NetRef)
-                ? DescribeStorySource(self, i) : null;
-
-            orig(self, i);
-
+            var strike = GuestStrikes.Take(self, i);
+            // The enemy is dead for this player. Further strikes on it still count, but the empty place shows nothing.
+            bool hidden = SwitchTable.KillPending.Enabled && KillPending.Hidden(self);
+            // Before the native body: effects inside it look for the strike, and nested strikes recycle AttackData.
+            // Lethal damage can also run onDie inside orig, which removes the mob from tracking.
+            var sent = SendStrike(self, i, strike);
+            var showing = GuestStrikes.Show(sent.Number, i);
             try
             {
-                if (self == null || i == null)
-                    return;
-
-                var net = LobbySession.NetRef;
-                if (net == null)
-                    return;
-
-                if (!IsSyncMob(self) && !wasSyncMob)
-                    return;
-
-                var isClient = IsClient(net);
-                var suppressedClientLethal = isClient && WasClientMobDeathSuppressed(self);
-                var tookLifeDelta = self.life < preDamageLife || suppressedClientLethal;
-                var becameDead = self.life <= 0 || suppressedClientLethal;
-                bool shouldReport = false;
-                if (IsHost(net))
-                {
-                    shouldReport = true;
-                }
-                else if (isClient)
-                {
-                    shouldReport = IsDamageFromLocalPlayer(i);
-                    // Fallback for damage-source edge cases: never drop a lethal hit report.
-                    if (!shouldReport && tookLifeDelta && becameDead)
-                        shouldReport = true;
-                }
-
-                if (!shouldReport)
-                    return;
-
-                if (System.Threading.Volatile.Read(ref suppressMobHitSendDepth) > 0)
-                    return;
-
-                if (!TryGetMobSyncId(self, out var mobSyncId))
-                {
-                    mobSyncId = preSyncOk ? cachedMobSyncId : -1;
-                }
-
-                // NetId 0 is reserved. Never report damage against it — that is the courtyard
-                // syncId=0 thrash vector once the real owner was gone.
-                if (mobSyncId <= 0 && !isClient)
-                    return;
-
-                // A locally lethal client hit temporarily restores the mob so the client does not
-                // run an unsanctioned death. Still report life=0 to the host; reporting the restored
-                // value (usually 1) was the source of elites becoming permanently unkillable.
-                var life = suppressedClientLethal ? 0 : GetMobLifeOrFallback(self, 0);
-                // Native onDamage can precede onDie. The host publishes the terminal
-                // result from onDie after the native drops and phase decision.
-                if (life <= 0 && IsHost(net) && OwnsStoryDeath(self))
-                    return;
-                var damageHint = isClient && shouldReport
-                    ? EstimateClientAttackDamageHint(attackIntentDamage, preDamageLife, life, suppressedClientLethal)
-                    : 0.0;
-                var x = GetSyncX(self);
-                var y = GetSyncY(self);
-                if (isClient && (mobSyncId <= 0 || !ClientHitWireReady(net) || (s_retryClientHits && s_heldClientHitCount > 0)))
-                {
-                    if (damageHint > 0 || tookLifeDelta)
-                        HoldClientHitWithSource(net, self, mobSyncId, life, damageHint, x, y, storySource);
-                    // Pending input has no authoritative outcome on this client.
-                    if (!self.destroyed && preDamageLife > 0) self.life = preDamageLife;
-                    return;
-                }
-                if (isClient && BirthIsDead(mobSyncId)) return;
-                var mobType = isClient ? ClientHitType(self, mobSyncId) : BuildMobStateTypeSignature(self);
-
-                if (IsHost(net))
-                {
-                    var hx = GetWorldX(self);
-                    var hy = GetWorldY(self);
-                    var hitEvent = $"hit|{life.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
-                    if (TryGetCurrentLevelIdentityToken(out var identityToken))
-                    {
-                        var update = new NetNode.MobEventUpdate(mobSyncId, hx, hy, NormalizeDir(self.dir), SingleEvent(hitEvent), mobType, identityToken);
-                        MobSyncTrace.LogSendMobEvents(MobSyncNetRoleForTrace(net), SingleUpdate(update));
-                        net.SendMobEvents(SingleUpdate(update));
-                    }
-                }
-
-                if (IsClient(net))
-                {
-                    lock (Sync)
-                    {
-                        if (!clientLastReportedMobLife.TryGetValue(self, out var lastLife))
-                        {
-                            // First locally-confirmed hit for this tracked mob: establish baseline and
-                            // propagate immediately when damage actually reduced life.
-                            clientLastReportedMobLife[self] = life;
-                            var maxLife = self.maxLife;
-                            if (life >= maxLife && life > 0 && damageHint <= 0.0)
-                                return;
-                        }
-                        else
-                        {
-                            // Never drop a killing blow: stale lastLife or host sync can make life look non-decreasing.
-                            if (life >= lastLife)
-                            {
-                                var lethalReport = shouldReport && life <= 0 && lastLife > 0 && preDamageLife > 0;
-                                var authoritativeProbe = shouldReport && damageHint > 0.0;
-                                if (!lethalReport && !authoritativeProbe)
-                                    return;
-                            }
-
-                            clientLastReportedMobLife[self] = life;
-                        }
-                    }
-
-                    if (TryGetCurrentLevelIdentityToken(out var identityToken))
-                        SendClientHit(net, mobSyncId, life, damageHint, x, y, mobType, identityToken, storySource);
-                }
+                if (!hidden || sent.Number == 0) orig(self, i);
             }
             finally
             {
-                TryRecoverClientSyncMobLifeAfterLocalDamage(self, preDamageLife);
-                TryRecoverSuppressedClientMobDie(self, preDamageLife);
-                TryRecoverSuppressedClientBossDie(self, preDamageLife);
+                GuestStrikes.EndShow(showing);
+                SettleClientLife(self, strike, sent);
             }
+        }
+
+        // What the guest did with an own strike. Number is its place in GuestStrikes, or 0.
+        private readonly record struct ClientStrike(long Number, bool Held, bool Lethal);
+
+        // Reports a strike that never reached Mob.onDamage. The hook above drops one on a retired body without a report.
+        internal static void ReportStrike(Mob mob, AttackData attack, in GuestStrikes.Capture strike)
+        {
+            if (IsClient(LobbySession.NetRef) && (mob.destroyed || RetiredClientTarget(mob))) return;
+            SettleClientLife(mob, strike, SendStrike(mob, attack, strike));
+        }
+
+        // The host answers every strike that it applies or simulates. The guest records its own.
+        private static ClientStrike SendStrike(Mob mob, AttackData attack, in GuestStrikes.Capture strike)
+        {
+            var net = LobbySession.NetRef;
+            if (strike.Avatar || net == null || !net.IsAlive) return default;
+            if (net.IsHost)
+            {
+                HostStrikes.Answer(net, mob, attack, strike);
+                return default;
+            }
+            if (GuestOwns(mob)) return default; // the native strike is final here
+            if (suppressMobHitSendDepth > 0 || !IsSyncMob(mob) || !GuestStrikes.Owns(mob, attack)) return default;
+
+            TryGetMobSyncId(mob, out int id);
+            if (id > 0 && BirthIsDead(id)) return default;
+            var terms = GuestStrikes.Terms(mob, attack, mob is dc.en.mob.boss.Collector or dc.en.mob.boss.KingsHand or
+                dc.en.mob.boss.death.Death or dc.en.mob.boss.DookuBeast ? DescribeStorySource(mob, attack) : null);
+            double x = GetSyncX(mob), y = GetSyncY(mob);
+            if (id <= 0 || !TryGetCurrentLevelIdentityToken(out int token) || !GuestStrikes.Ready(net) ||
+                s_retryClientHits && s_heldClientHitCount > 0)
+            {
+                HoldClientHit(net, mob, id, terms, x, y);
+                GuestStrikes.DropPush(mob);
+                return new(0, Held: true, Lethal: false);
+            }
+
+            bool shared = CombatRules.Shared(mob), lethal = shared && strike.After <= 0 && (mob.life <= 0 || strike.Pinned);
+            // A damage callback can use a temporary wrapper for the registered actor.
+            Mob owner;
+            lock (Sync)
+            {
+                owner = IdToMob.GetValueOrDefault(id, mob);
+                clientLastReportedMobLife[mob] = lethal ? 0 : System.Math.Max(0, mob.life); // parts 17 and 19 read it
+            }
+            int taken = System.Math.Max(0, strike.Before - strike.After);
+            long number = GuestStrikes.Record(owner, id, token, x, y, ClientHitType(mob, id), terms, shared ? taken : 0, attack);
+            GuestStrikes.Took(number, taken);
+            GuestStrikes.Claim(number, mob, lethal);
+            return new(number, Held: false, lethal);
+        }
+
+        // Native code calls onDie next if life is still at zero. Only MOBDIE may do that on the guest.
+        private static void SettleClientLife(Mob mob, in GuestStrikes.Capture strike, in ClientStrike sent)
+        {
+            if (GuestOwns(mob)) return;
+            // Pending input has no authoritative outcome on this client.
+            if (sent.Held && !mob.destroyed && strike.Before > 0) mob.life = strike.Before;
+            if (sent.Lethal && SwitchTable.KillPending.Enabled)
+                lock (Sync) KillPending.Strike(mob, sent.Number, strike.Before);
+            TryRecoverClientSyncMobLifeAfterLocalDamage(mob, strike.Before);
+            TryRecoverSuppressedClientMobDie(mob, strike.Before);
+            TryRecoverSuppressedClientBossDie(mob, strike.Before);
         }
 
     }

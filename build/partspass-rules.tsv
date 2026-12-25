@@ -56,10 +56,12 @@ guarded-member	HaxeProxy.Runtime.Internals.HaxeProxyHelper::GetProxy	SRC CoopPad
 # [UnsafeAccessor] extern methods a part may declare, "target type|UnsafeAccessorKind|member name" (the target type is the
 # first parameter's type, the return type for Constructor); any other accessor, one whose target is System.String,
 # System.Object, an array, an install-capable type or a part type, and [UnsafeAccessorType] fail the build. The rows are
-# the three SRC accessors, on fields of the legacy NetNode.
+# SRC NetNode accessors and the two read-only revive checks on the captured ModEntry.
 unsafe-accessor	NetNode|Field|_sync	SRC CoopSyncFixes/CoopSyncFixes.WireEpoch.cs:246 ([UnsafeAccessor(UnsafeAccessorKind.Field,Name="_sync")] static extern ref object SyncField(NetNode))
 unsafe-accessor	NetNode|Field|_clientsLock	SRC CoopSyncFixes/CoopSyncFixes.WireEpoch.cs:247 (ClientsLockField(NetNode))
 unsafe-accessor	NetNode|Field|_useSteamTransport	SRC CoopSyncFixes/CoopSyncFixes.WireEpoch.cs:248 (SteamField(NetNode))
+unsafe-accessor	DeadCellsMultiplayerMod.ModEntry|Field|_localFakeDead	B26 CoopReviveFix.LocalFakeDeadField, read-only on the captured owner
+unsafe-accessor	DeadCellsMultiplayerMod.ModEntry|Field|_netRole	B26 CoopReviveFix.NetRoleField, read-only on the captured owner
 # reflect-field-read: a field of an install-capable type a part may look up by its constant name (the reflect-field row
 # refuses every other field lookup on such a type; SetValue on an install-capable object stays a hit).
 reflect-field-read	ModCore.Modules.HashlinkHooks::managers	SRC CoopOpt/OptHost.cs:454, CoopOpt/OptMinimap.cs:417 (typeof(HashlinkHooks).GetField("managers", ...); the manager table is read)
@@ -74,10 +76,8 @@ install-type-table	CoopTransitionGatePins::Symbolic	SRC CoopTransitionGate/CoopT
 addevent-probe	event:dc.Hook_Entity::applyAttackResult>ReviveDamageBoundary::Invoke	SRC CoopReviveFix/CoopReviveFix.cs:49-51 (MakeHandler(abi.Handler, boundary), AddEventHandler), 143-147 (the emitted handler calls ReviveDamageBoundary.Invoke)
 # M1 B7a: part 21's DynamicMethod handler (BossOutroPatch.BindHook emits ldarg.1; call BeforePreventDeath; stloc; ldarg.0..3; callvirt orig.Invoke; stloc; ldarg.1; ldloc; ldloc; call AfterPreventDeath; ldloc; ret): BeforePreventDeath runs on every hook call (AfterPreventDeath only when orig returns), so it is the probe.
 addevent-probe	event:dc.en.mob.boss.Hook_Behemoth::tryToPreventDeath>BossOutroPatch::BeforePreventDeath	SRC CoopBossOutroFix/BossOutroPatch.cs:184 (AddEventHandler), 323-332 (the emitted handler calls BeforePreventDeath first, then orig and AfterPreventDeath)
-# M1 B7a: part 24's three DynamicMethod handlers (ComboFixPatch.BuildDirectHook, BuildComboHook, BuildPerksHook; SRC ComboFixPatch.cs:273-308): the probe is the part method each emitted handler calls on every hook call (SkipDirectHit before orig; ObserveComboSetValue before orig; AdjustPerks after orig, on orig's value).
+# M1 B7a: part 24's DynamicMethod handler (ComboFixPatch.BuildDirectHook; SRC ComboFixPatch.cs:273-286): the probe is the part method the emitted handler calls on every hook call (SkipDirectHit before orig). NET13 B56 deleted the two of Part B.
 addevent-probe	event:dc.en.Hook_Mob::onDirectHitFromHero>ComboFixPatch::SkipDirectHit	SRC CoopComboFix/ComboFixPatch.cs:225 (AddHook), 273-286 (ldarg.1; call SkipDirectHit; brfalse; ret; ldarg.0..2; callvirt orig.Invoke; ret)
-addevent-probe	event:dc.ui.hud.Hook_ComboCount::setValue>ComboFixPatch::ObserveComboSetValue	SRC CoopComboFix/ComboFixPatch.cs:228 (AddHook), 299-308 (ldarg.2; ldarg.3; call ObserveComboSetValue; ldarg.0..3; callvirt orig.Invoke; ret)
-addevent-probe	event:dc.tool.atk.atkSources.Hook_HeroAttackSource::computePerksBonusMul>ComboFixPatch::AdjustPerks	SRC CoopComboFix/ComboFixPatch.cs:229 (AddHook), 288-297 (ldarg.0..3; callvirt orig.Invoke; ldarg.1; ldarg.3; call AdjustPerks; ret)
 # M1 B7b: part 27's three DynamicMethod handlers (PadFixNativeAbi.Handler, SRC PadFixNativeAbi.cs:46-57, emits ldarg.0..n; callvirt <boundary>::Invoke; ret, its first argument the boundary bound as the delegate target): the probe is the boundary's Invoke, the method every hook call runs (it forwards to orig and does the part's work behind its PadFixGate).
 addevent-probe	event:dc.Hook__Options::load>PadFixLoadBoundary::Invoke	SRC CoopPadFix/PadFixHooks.cs:258-262 (Validate, Handler(s, LoadBoundary, PadFixLoadBoundary.Invoke), Add), PadFixNativeAbi.cs:46-57 (the emitted handler calls PadFixLoadBoundary.Invoke)
 addevent-probe	event:dc.hxd.Hook_Pad::get_name>PadFixNameBoundary::Invoke	SRC CoopPadFix/PadFixHooks.cs:267-270 (Validate, Handler(s, NameBoundary, PadFixNameBoundary.Invoke), Add), PadFixNativeAbi.cs:46-57 (the emitted handler calls PadFixNameBoundary.Invoke)
@@ -139,3 +139,4 @@ addevent-probe	event:dc.en.inter.Hook_Elevator::fixedUpdate>CoopSyncFixes::TryBe
 addevent-probe	event:dc.en.inter.elevator.Hook_SimpleElevator::onActivate>CoopSyncFixes::TryAllowElevatorActivation	SRC CoopSyncFixes/CoopSyncFixes.Elevators.cs:64, 140-165 (CreateElevatorNativeHook, activation true: ldarg.1; ldarg.2; call TryAllowElevatorActivation; brtrue run; ret; run: orig; AddEventHandler)
 addevent-probe	event:dc.pr.Hook_Level::registerEntity>CoopSyncFixes::ElevatorEntityRegistered	SRC CoopSyncFixes/CoopSyncFixes.Elevators.cs:65-69, 168-182 (CreateElevatorMembershipHook: call InvalidateElevatorScans; try { orig } finally { call InvalidateElevatorScans }; M1 the first call is this event's own probe, which forwards to InvalidateElevatorScans)
 addevent-probe	event:dc.pr.Hook_Level::unregisterEntity>CoopSyncFixes::ElevatorEntityUnregistered	SRC CoopSyncFixes/CoopSyncFixes.Elevators.cs:65-69, 168-182 (as registerEntity; this event's own probe ElevatorEntityUnregistered)
+reflect-field-read	CoopSyncFixes::HeldTransitionFrames	NET13 B07. CoopDiagTimers reads the existing JoinLease transition counter by constant name at level boundaries.

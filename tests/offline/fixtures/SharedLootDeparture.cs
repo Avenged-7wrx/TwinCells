@@ -1,5 +1,7 @@
 using System;
+using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using HarmonyLib;
 using dc;
 using dc.en.loot;
@@ -13,6 +15,9 @@ public static partial class SharedLootFix1
     static int guestExits, hostExits, saves, freezes;
     static string[] delayed;
     static string captured;
+    static readonly System.Collections.Generic.List<string> said=new();
+    static bool Say(string message) { said.Add(message); return false; }
+    static int ToldToWait() => said.Count(m=>m==PairSession.WaitingText(false));
     static bool InWorld(ref bool __result) { __result=true; return false; }
     static bool ReturnToMenu()
     {
@@ -85,8 +90,7 @@ public static partial class SharedLootFix1
         }
         Stub(typeof(LobbySession),"ForceExitToMainMenu",typeof(SharedLootFix1),nameof(ReturnToMenu));
         Stub(typeof(LobbySession),"IsInActualRun",typeof(SharedLootFix1),nameof(InWorld));
-        Stub(typeof(DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI),"PushSystemMessage",
-            typeof(PairNativeFixture),nameof(PairNativeFixture.Skip));
+        Stub(typeof(DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI),"PushSystemMessage",typeof(SharedLootFix1),nameof(Say));
         Stub(typeof(SharedLootRun),"RetrySave",typeof(SharedLootFix1),nameof(WriteDeparture));
         Stub(typeof(NativeHero),"Capture",typeof(SharedLootFix1),nameof(FreezeDeparture));
         if(row=="TxDepartLegacy")
@@ -106,7 +110,7 @@ public static partial class SharedLootFix1
             RefusedExit();
             return;
         }
-        if(row is not ("TxDepart" or "TxDepartAsk" or "TxDepartStale"))
+        if(row is not ("TxDepart" or "TxDepartAsk" or "TxDepartStale" or "TxDepartLost" or "TxDepartLostDisk" or "TxDepartLostAsk"))
         {
             DepartArm();
             var request=Outbound(peer).Single(l=>l.StartsWith("LOOT_DEPART|"));
@@ -199,6 +203,7 @@ public static partial class SharedLootFix1
             RefusedExit();
             return;
         }
+        if(row.StartsWith("TxDepartLost")){LostBeforeAsk(q,row["TxDepartLost".Length..]);return;}
         if(row=="TxDepart")
         {
             Incoming(peer,delayed);
@@ -208,6 +213,50 @@ public static partial class SharedLootFix1
                 "late fence overwrote hero or released before ASK");
         }
         Console.WriteLine($"PASS {row} full=1 frozen=1 gain=7 cells=5 weapon=1 duplicateGrant=2 savedBeforeResume=True");
+    }
+
+    // NET13 SAVES2. The guest has read SAVED, then the connection ends before the host's question for his hero (ASK) is there.
+    // His game is closed at the title. The next one has only the disk to answer from, or he was told that nothing was saved.
+    // Ask: the connection holds, but no question comes. The host sends SAVED before his own half is on his disk, and that
+    // write can fail. The guest must not leave in the belief that the pair has this save.
+    static void LostBeforeAsk(PairConfirmation q,string way)
+    {
+        bool disk=way=="Disk";
+        Incoming(peer,delayed); delayed=null;
+        SharedLootRun.Frame();
+        Want(guestExits==0,"released before ASK");
+        LobbySession.ClearStorageNotice();
+        var pair=peer.Pair; var store=pair.Store;
+        // Nobody else may touch this name: the record cannot be put in place.
+        using var full=disk ? new FileStream(System.IO.Path.Combine(store.Root,"local-departure.json"),FileMode.Create,FileAccess.ReadWrite,FileShare.None) : null;
+        if(way=="Ask")clockMs=5000; else Set(peer.Net,"_pairLink",null);
+        SharedLootRun.Frame();
+        Want(guestExits==1,"guest release count "+guestExits);
+        Want(ToldToWait()==1,"the guest was not told that the host has yet to confirm the save, told "+said.Count);
+        ((Task)AccessTools.Field(typeof(PairNativeIO),"departureWrite").GetValue(null)).Wait();
+        using(MainThreadPump.EnterFrame()) MainThreadPump.ProcessNetworkFrame();
+        var notice=TitleNotice();
+        if(disk)
+        {
+            Want(notice!=null,"the guest believes that his part is saved, and it is on no disk");
+            Console.WriteLine("PASS a hero that could not be stored is reported");
+            return;
+        }
+        var root=new DirectoryInfo(store.Root).Parent.Parent.Parent.Parent.FullName;
+        var players=pair.Players; var pin=Get<string>(store,"game");
+        pair.Dispose();
+        using var cold=new PairStore(root,players,pin);
+        var hero=cold.Departure(q);
+        Console.WriteLine($"OBSERVED {(way=="Ask" ? "no question" : "link lost")} after SAVED: warned={notice!=null} hero on disk={hero!=null}");
+        Want(hero!=null && notice==null,"the guest was not told, and his part of the save is lost");
+        Me(server);
+        server.Pair.ConfirmPeer(server.Pair.Players.Peer,server.Pair.CoopId,9,123,q.Challenge,hero.Encode());
+        server.Pair.Flush();
+        var head=server.Pair.Store.Head;
+        var fields=HeroRecord.Read(head.Files[players.Local.HeroFile],players.Local).Fields;
+        Want(head.Manifest.ConfirmedDraft==captured && fields.Cells==5 && fields.Money==7 && fields.Inventory.Hxbit[0]==1,"the save has another hero");
+        Want(cold.Departure(q with { LootCut=Guid.NewGuid() })==null && cold.Departure(q with { LootCut=null })==null,"the hero of one cut answers for another");
+        Console.WriteLine("PASS the next game answers from the disk, HEAD has the hero of this cut");
     }
 
     static void RefusedExit()
@@ -226,7 +275,7 @@ public static partial class SharedLootFix1
         Me(peer);
         if(delayed!=null)Incoming(peer,delayed);
         SharedLootRun.Frame();
-        Want(guestExits==1,"did not release on saved + ASK");
+        Want(guestExits==1 && ToldToWait()==0,"did not release on saved + ASK");
         LobbySession.PairReturnToTitle();
         clockMs=6000;
         SharedLootRun.Frame();

@@ -7,6 +7,7 @@ namespace dc.en
 {
     sealed class Hero
     {
+        public nint HashlinkPointer;
         public bool destroyed, awake = true, initDone, _targetable;
         public dc.pr.Level? _level;
         public Cooldown? cd = new();
@@ -66,6 +67,7 @@ namespace TwinCells.Pairs
     static class PairNativeIO
     {
         public static bool Ready(dc.pr.Game game, Hero hero) => throw new InvalidOperationException("Pair restore outside pair mode");
+        public static void AdvanceConfirmation() { }
     }
     static class PairNativeDrops
     {
@@ -79,8 +81,25 @@ record LaunchIntent(PendingLaunchAction Action);
 
 sealed class NetNode
 {
-    public bool AwaitingContinuedWorld, AwaitingReadyHero;
-    public dc.pr.Game? ManualRestartDepartingWorld;
+    public bool AwaitingContinuedWorld, AwaitingReadyHero, RestartPending;
+    public dc.pr.Game? ManualRestartDepartingWorld, LastLiveWorld;
+    public int? HostBossRune;
+}
+
+static class GameDataSync
+{
+    internal static void SendBossRune(object user, NetNode net) => net.HostBossRune = 0;
+}
+
+static class RuntimeHitchWatch
+{
+    internal readonly struct Timer : IDisposable { public void Dispose() { } }
+    internal static Timer MeasureHero() => default;
+}
+
+static class ReviveInput
+{
+    internal static void ReleaseInteractAfterRevive(Hero? hero) { }
 }
 
 static class RunLaunchCoordinator
@@ -114,9 +133,12 @@ public partial class ModEntry : IOnHeroUpdate
 {
     // The extracted hero update also samples the optional QA level-load trace.
     // This replay exercises the Continue readiness path with tracing inactive.
-    private sealed class LevelLoad { public long WorldEnd; }
+    private sealed class LevelLoad { public long WorldEnd, GenEnd; public NetNode? Connection; public string Target = ""; }
     private static bool s_traceLevelLoads;
-    private LevelLoad? _levelLoad;
+    private LevelLoad? _levelLoad, _playerLoad;
+    private static void SampleInput(Hero hero) => throw new InvalidOperationException("Trace unexpectedly active in the Continue readiness replay");
+    private static string GetCurrentLevelId() => Room;
+    private static void CompletePlayerLevel(string target) => throw new InvalidOperationException("No level load is announced in this replay");
     private void ObserveLevelControl(LevelLoad load, dc.pr.Game game, Hero hero) =>
         throw new InvalidOperationException("Trace unexpectedly active in the Continue readiness replay");
 
@@ -127,15 +149,17 @@ public partial class ModEntry : IOnHeroUpdate
     private Hero? _ghostOwnerHero;
     private object? _ghost;
     private NetRole _netRole;
+    internal bool _cutIntroDue; // MarkReadyHero asks for the repair of a cut boss intro, Test-StoryScenes covers it
 
     private static void ApplyDebugHeroRuntimeOptions() { }
+    private static void ClearReviveHints() { }
     private void DisposeCoopGhostRuntime() => _ghost = null;
 
     private static ModEntry Create(nint pointer, int seed, bool host)
     {
         var live = new dc.pr.Game { HashlinkPointer = pointer, data = new() { gameSeed = seed } };
         var level = new dc.pr.Level { Owner = live, map = new() { id = Room } };
-        live.hero = new Hero { _level = level };
+        live.hero = new Hero { _level = level, HashlinkPointer = pointer + 10 };
         live.curLevel = level;
         dc.pr.Game.Class.ME = live;
         ModCore.Modules.Game.Instance.HeroInstance = live.hero;
@@ -154,7 +178,7 @@ public partial class ModEntry : IOnHeroUpdate
         entry.OnHeroInit();
         for (int i = 1; i < pendingReads; i++)
             ((IOnHeroUpdate)entry).OnHeroUpdate(0);
-        Check(_net!.AwaitingReadyHero && LobbySession.Commits == 0 && LobbySession.Marks == 0,
+        Check(_net!.AwaitingReadyHero && _net.LastLiveWorld == null && LobbySession.Commits == 0 && LobbySession.Marks == 0,
             "The pre-init samples must arm the retry without marking the run.");
 
         hero.initDone = true;
@@ -173,6 +197,7 @@ public partial class ModEntry : IOnHeroUpdate
             }
         }
 
+        Check(ReferenceEquals(_net.LastLiveWorld, live), "The ready Continue world must own the next pause restart.");
         if (LobbySession.Commits != 0)
             Check(LobbySession.CommittedSeed == seed && LobbySession.CommittedLevel == Room, "Published a different saved world.");
 
@@ -213,6 +238,9 @@ public partial class ModEntry : IOnHeroUpdate
             entry._ghostOwnerGame = level.Owner;
             entry.EnsureCoopRuntimeBootstrap();
             Check(entry._ghost != null, $"Ghost runtime was discarded for a {role} Game alias.");
+            entry._ghostOwnerHero = new Hero { HashlinkPointer = hero.HashlinkPointer };
+            entry.EnsureCoopRuntimeBootstrap();
+            Check(entry._ghost != null, $"Ghost runtime was discarded for a {role} Hero alias.");
             entry._ghostOwnerGame = new() { HashlinkPointer = 102 };
             entry.EnsureCoopRuntimeBootstrap();
             Check(entry._ghost == null, $"Ghost runtime was retained for a foreign {role} Game.");

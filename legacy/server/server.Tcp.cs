@@ -92,7 +92,7 @@ public sealed partial class NetNode
 
                 _log.Information("[NetNode] Client connected to {dest}", _destEp);
 
-                await SendLineSafe(BuildHelloLine()).ConfigureAwait(false);
+                await SendLineSafe(HelloOffer()).ConfigureAwait(false);
 
                 // Do not report a live room until WELCOME and ID pass the compatibility
                 // handshake. The old path showed "connected" for arbitrary TCP listeners.
@@ -114,7 +114,7 @@ public sealed partial class NetNode
                     MainThreadPump.EnqueueMainThreadCoalesced("net:client-connect-failed", () =>
                     {
                         if (IsCurrentNetworkSession())
-                            LobbySession.NotifyClientConnectFailed();
+                            LobbySession.NotifyClientConnectFailed(LobbySession.JoinFailure.Unreachable);
                     });
                     break;
                 }
@@ -167,12 +167,29 @@ public sealed partial class NetNode
                 // client rejected a perfectly valid launch it would never be offered again, and sat
                 // in the lobby. (The Steam path already sent WELCOME+ID before its cached state,
                 // which is why this reproduced far more readily over direct IP.)
-                _ = Task.Run(() => RecvLoop(connection.Stream, ct, assignedId, connection));
+                // Publish before starting the reader, even for an immediate EOF. A dead
+                // joiner must not occupy the serial accept loop until the host goes live.
+                using (var joining = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                {
+                    lock (_clientsLock)
+                    {
+                        if (!IsCurrentPeerLocked(connection)) continue;
+                        connection.JoinWait = joining;
+                    }
+                    try
+                    {
+                        _ = Task.Run(() => RecvLoop(connection.Stream, ct, assignedId, connection));
+                        if (_role == NetRole.Host && !await AwaitWorldReplay(connection, joining.Token).ConfigureAwait(false))
+                            continue;
+                    }
+                    finally
+                    {
+                        lock (connection) connection.JoinWait = null;
+                    }
+                }
 
                 if (_role == NetRole.Host)
                 {
-                    if (!await AwaitWorldReplay(connection, ct).ConfigureAwait(false))
-                        continue;
                     long replayGeneration;
                     string? baseline;
                     int? cachedBossRune;
@@ -464,6 +481,8 @@ public sealed partial class NetNode
         // The old instance owns the slot until its pending world/ghost state is gone.
         lock (_usedClientIds)
             _usedClientIds.Remove(sender.AssignedId);
+
+        lock (sender) sender.JoinWait?.Cancel();
 
         if (wasConnected)
         {

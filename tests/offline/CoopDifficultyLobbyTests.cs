@@ -42,18 +42,24 @@ public static class CoopDifficultyLobbyTests
         }
     }
 
+    // The tags of the base mod's NetNode.HandleLine (release IL 9853-14209), CSF and CoopLobby. The list lived in part 24's
+    // checks until NET13 B56 deleted its CCMB1 exchange.
+    private static readonly string[] PinnedTags =
+    {
+        "ANIM|","ATK|","BOSSCINE|","BOSSHEROTELE|","BOSSRUNE|","BOSSRUNE_UPDATE_CELLS|","BYE","CGDATA|","COOPID|","DIED","EXITCOMMIT|",
+        "EXITREADY|","GEN|","HEAD","HEAD|","HEADANIM|","HELLO","HP|","HPMULT|","HXSYNC|","ID|","INTERBREAK|","INTERCHEST|","INTERDOOR|","INTERELEV|",
+        "INTERELEVSTATE|","INTERPLATE|","INTERPORTAL|","INTERTELEPORT|","INTERVINELADDER|","INV","INV|","KICK","LAUNCHMODE|","LDESC|","LEVEL|","LGRAPH|",
+        "LOBBYSTATE|","LSEED|","PDOWN|","PING","PREVIVE|","READY|","RESTART|","RUNACK","RUNACK|","RUNCANCEL","RUNCANCEL|","RUNCOMMIT","RUNCOMMIT|",
+        "RUNEPROG|","RUNEXEC","RUNEXEC|","RUNQUEUED","RUNQUEUED|","RUNREADY","RUNREADY|","SEED|","SKIN","SKIN|","SPAWNANCHOR|","USER","USER|","WELCOME","ZROOM|",
+        "MOB","CSFJOIN1","CSFJ","CSFEPOCH|","MOBEPOCH|","CSFEL1|","CSFCINEANIM1|","CPCOL1|"
+    };
+
     public static void TestR10OptionsTagIsolation(TestContext test)
     {
         var root = test.Settings["RepoRoot"];
-        string combo = File.ReadAllText(Path.Combine(root, "tests/offline/parts/24-Combo/ComboFixChecks.cs"));
-        int start = combo.IndexOf("foreach(var tag in new[]{\"ANIM|\"", StringComparison.Ordinal);
-        int end = start < 0 ? -1 : combo.IndexOf("})", start, StringComparison.Ordinal);
-        True(start >= 0 && end > start, "read the pinned tag list");
         var lines = Directory.GetFiles(Path.Combine(root, "legacy/server"), "*.cs").Select(File.ReadAllText);
-        var comboTags = Regex.Matches(combo[start..end], @"""([A-Z][A-Z0-9_]*\|?)""")
-            .Select(match => match.Groups[1].Value);
         var tags = lines.SelectMany(line => Regex.Matches(line, @"""([A-Z][A-Z0-9_]*\|)""")
-            .Select(match => match.Groups[1].Value)).Concat(comboTags).Append("PAIR_")
+            .Select(match => match.Groups[1].Value)).Concat(PinnedTags).Append("PAIR_")
             .Append(CoopDifficultyRules.OptionsTag).Append(CoopDifficultyRules.AckTag)
             .Distinct(StringComparer.OrdinalIgnoreCase);
         foreach (var options in new[] { CoopDifficultyRules.OptionsTag, CoopDifficultyRules.AckTag })

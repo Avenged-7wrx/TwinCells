@@ -28,7 +28,7 @@ namespace DeadCellsMultiplayerMod
         internal static bool _multiplayerSaveHooksAttached;
         internal static bool _multiplayerSaveMenuOpening;
         internal static MultiplayerSaveMenuKind _multiplayerSaveMenuKind = MultiplayerSaveMenuKind.None;
-        private static bool IsMultiplayerSaveMenuOpen => _multiplayerSaveMenuKind != MultiplayerSaveMenuKind.None;
+        internal static bool IsMultiplayerSaveMenuOpen => _multiplayerSaveMenuKind != MultiplayerSaveMenuKind.None;
         internal static NetRole _multiplayerSaveMenuReturnRole = NetRole.None;
         internal static int? _multiplayerSaveImportTargetSlot;
         internal static int? _preferredMultiplayerSaveSlot;
@@ -128,7 +128,9 @@ namespace DeadCellsMultiplayerMod
 
             if (returnRole == NetRole.Host)
             {
-                ShowHostStatusMenu(self);
+                // The session can end while the chooser is open. Its lobby page must not come back without it.
+                if (NetRef is { IsHost: true }) ShowHostStatusMenu(self);
+                else ShowHostTransportMenu(self);
                 self.ShouldAutoHideConnectionUI(true);
             }
             else if (returnRole == NetRole.Client)
@@ -147,6 +149,11 @@ namespace DeadCellsMultiplayerMod
             {
                 AttachSaveChoiceActionBridge(self);
                 TryCaptureDefaultSaveTitle(self);
+
+                // #17434 resets the native Copy label's visibility on every reflow.
+                // Remove it once, before the indices change. Import owns its own label.
+                if (IsMultiplayerSaveMenuOpen && GetControlLabel(self, 1) is { } copy)
+                    self.fControlLabel.removeChild(copy);
 
                 switch (_multiplayerSaveMenuKind)
                 {
@@ -203,13 +210,27 @@ namespace DeadCellsMultiplayerMod
 
             if (!TryGetSelectedSourceSaveSlot(self, out var sourceSlot))
                 return;
-            if (!_multiplayerSaveImportTargetSlot.HasValue)
+            if (_multiplayerSaveImportTargetSlot is not { } targetSlot)
                 return;
-            if (!CopyOriginalSaveIntoMultiplayerSlot(sourceSlot, _multiplayerSaveImportTargetSlot.Value))
-                return;
+            if (MultiplayerSlotHasSave(targetSlot))
+                AskSaveQuestion(self, ReplaceQuestion(sourceSlot, targetSlot), () => ImportOriginalSave(self, sourceSlot, targetSlot));
+            else
+                ImportOriginalSave(self, sourceSlot, targetSlot);
+        }
 
-            _preferredMultiplayerSaveSlot = _multiplayerSaveImportTargetSlot.Value;
-            SetCurrentSaveSlot(_multiplayerSaveImportTargetSlot.Value);
+        private static void ImportOriginalSave(SaveChoice self, int sourceSlot, int targetSlot)
+        {
+            // The chooser can close or move on while the question is open.
+            if (_multiplayerSaveMenuKind != MultiplayerSaveMenuKind.OriginalSourceSelection || _multiplayerSaveImportTargetSlot != targetSlot)
+                return;
+            if (!CopyOriginalSaveIntoMultiplayerSlot(sourceSlot, targetSlot))
+            {
+                AskSaveQuestion(self, ImportFailedText(targetSlot), null);
+                return;
+            }
+
+            _preferredMultiplayerSaveSlot = targetSlot;
+            SetCurrentSaveSlot(targetSlot);
             _multiplayerSaveImportTargetSlot = null;
             SwitchSaveChoiceStore(self, MultiplayerSaveMenuKind.MultiplayerSlots);
             // The cosmetics reload resolves Save.fileName synchronously for the destination slot.
@@ -233,20 +254,9 @@ namespace DeadCellsMultiplayerMod
             if (_multiplayerSaveMenuKind == MultiplayerSaveMenuKind.OriginalSourceSelection)
                 return;
 
-            int? deletedMultiplayerSlot = null;
-            if (_multiplayerSaveMenuKind == MultiplayerSaveMenuKind.MultiplayerSlots &&
-                TryGetSelectedSaveSlot(self, out var selectedSlot))
-            {
-                deletedMultiplayerSlot = selectedSlot;
-            }
-
+            // This only opens the game's question. The co-op id goes with the file (HookStoryDelete), not when the player
+            // answers No.
             orig(self);
-
-            if (deletedMultiplayerSlot.HasValue)
-            {
-                MUser.ClearCoopId(deletedMultiplayerSlot.Value);
-                NotifyMultiplayerSaveSlotChanged();
-            }
         }
 
         internal static void Hook_SaveChoice_onDispose(Hook_SaveChoice.orig_onDispose orig, SaveChoice self)
@@ -285,6 +295,7 @@ namespace DeadCellsMultiplayerMod
             }
 
             orig(self);
+            if (self != null && _multiplayerSaveMenuKind == MultiplayerSaveMenuKind.MultiplayerSlots) RefreshImportControlLabel(self);
         }
 
         internal static dc.String Hook__Save_fileName(Hook__Save.orig_fileName orig, int? slot)
@@ -306,14 +317,19 @@ namespace DeadCellsMultiplayerMod
 
         private static void HookStoryDelete(Hook__Save.orig_delete orig, int? slot)
         {
+            int deleted;
             try
             {
                 if (TwinCells.Pairs.PairMode.Enabled) throw new InvalidOperationException("Cannot delete pair progress through slot API");
                 if (!ShouldUseMultiplayerSaveStore()) { orig(slot); return; }
+                deleted = ResolveSaveSlotNumber(slot);
                 lock (TwinCells.Story.ManualStoryRuntime.Gate)
-                    if (!TwinCells.Story.ManualStoryRuntime.Replaced(ResolveSaveSlotNumber(slot), null)) orig(slot);
+                    if (!TwinCells.Story.ManualStoryRuntime.Replaced(deleted, null)) orig(slot);
             }
-            catch(Exception ex) { StorageFailure(ex); }
+            catch(Exception ex) { StorageFailure(ex); return; }
+            MUser.ClearCoopId(deleted);
+            _importLabelOccupied = null; // the same slot is selected, but now it is empty
+            NotifyMultiplayerSaveSlotChanged();
         }
 
         internal static bool ShouldUseMultiplayerSaveStore()
@@ -399,7 +415,7 @@ namespace DeadCellsMultiplayerMod
                 self.title.set_text(MakeHLString(ResolveSavedGamesTitle()));
 
             SetControlLabelVisible(self, 0, true);
-            SetControlLabelVisible(self, 1, false);
+            _importLabelOccupied = null;
             EnsureImportControlLabel(self);
             TrySelectPreferredMultiplayerSlot(self);
             self.fControlLabel?.reflow();
@@ -413,7 +429,7 @@ namespace DeadCellsMultiplayerMod
                 self.title.set_text(MakeHLString(Localize("Choose original save to copy")));
 
             SetControlLabelVisible(self, 0, false);
-            SetControlLabelVisible(self, 1, false);
+            _multiplayerSaveImportControlLabel?.set_visible(false);
             self.fControlLabel?.reflow();
         }
 
@@ -513,7 +529,10 @@ namespace DeadCellsMultiplayerMod
         {
             if (_multiplayerSaveMenuKind != MultiplayerSaveMenuKind.MultiplayerSlots)
                 return false;
-            if (!TryResolveImportTargetSlot(self, out var targetSlot))
+            // The delete question is open: its Yes must still mean the co-op slot under it, never a solo save.
+            if (self?.controller is { } controller && !TwinCells.UI.CoopMenuInput.Owns(controller))
+                return false;
+            if (!TryResolveImportTargetSlot(self!, out var targetSlot))
                 targetSlot = ResolveSaveSlotNumber(null);
             if (targetSlot < 0)
                 targetSlot = 0;
@@ -521,7 +540,7 @@ namespace DeadCellsMultiplayerMod
             TwinCells.Story.ManualStoryRuntime.BeforeSwitch(targetSlot);
             _multiplayerSaveImportTargetSlot = targetSlot;
             _preferredMultiplayerSaveSlot = targetSlot;
-            SwitchSaveChoiceStore(self, MultiplayerSaveMenuKind.OriginalSourceSelection);
+            SwitchSaveChoiceStore(self!, MultiplayerSaveMenuKind.OriginalSourceSelection);
             return true;
         }
 
@@ -728,13 +747,13 @@ namespace DeadCellsMultiplayerMod
                 _multiplayerSaveImportControlLabel = existing;
                 RemoveDuplicateImportControlLabels(self, existing);
                 existing.set_visible(true);
-                existing.tfLabel?.set_text(MakeHLString(Localize("Copy your save in that slot")));
+                existing.tfLabel?.set_text(MakeHLString(ImportLabelText(self)));
                 existing.reflow();
                 self.fControlLabel.reflow();
                 return;
             }
 
-            var importLabel = new ControlLabel(CreateActionArray(CopyActionCode), MakeHLString(Localize("Copy your save in that slot")), null, null, null, null);
+            var importLabel = new ControlLabel(CreateActionArray(CopyActionCode), MakeHLString(ImportLabelText(self)), null, null, null, null);
             importLabel.set_visible(true);
             importLabel.reflow();
             _multiplayerSaveImportControlLabel = importLabel;
@@ -750,11 +769,10 @@ namespace DeadCellsMultiplayerMod
 
             for (var i = 0; i < children.length; i++)
             {
-                if (children.array[i] is not ControlLabel label)
+                if (children.getDyn(i) is not ControlLabel label)
                     continue;
 
-                var rawText = label.tfLabel?.rawText?.ToString();
-                if (string.Equals(rawText, Localize("Copy your save in that slot"), StringComparison.Ordinal))
+                if (IsImportLabel(label.tfLabel?.rawText?.ToString()))
                     return label;
             }
 
@@ -770,11 +788,10 @@ namespace DeadCellsMultiplayerMod
 
             for (var i = children.length - 1; i >= 0; i--)
             {
-                if (children.array[i] is not ControlLabel label || ReferenceEquals(label, keep))
+                if (children.getDyn(i) is not ControlLabel label || ReferenceEquals(label, keep))
                     continue;
 
-                var rawText = label.tfLabel?.rawText?.ToString();
-                if (!string.Equals(rawText, Localize("Copy your save in that slot"), StringComparison.Ordinal))
+                if (!IsImportLabel(label.tfLabel?.rawText?.ToString()))
                     continue;
 
                 controlParent.removeChild(label);
@@ -797,7 +814,8 @@ namespace DeadCellsMultiplayerMod
             if (children == null || index < 0 || index >= children.length)
                 return null;
 
-            return children.array[index] as ControlLabel;
+            // The raw HashlinkArray indexer yields HashlinkObject. getDyn (#71) unwraps its GameProxy.
+            return children.getDyn(index) as ControlLabel;
         }
 
         internal static ArrayBytes_Int CreateActionArray(int actionCode)
@@ -844,7 +862,7 @@ namespace DeadCellsMultiplayerMod
 
             for (var i = 0; i < saves.length; i++)
             {
-                if (saves.array[i] is not SaveWindow window || window.si == null || window.si.index != targetSlot)
+                if (saves.getDyn(i) is not SaveWindow window || window.si == null || window.si.index != targetSlot)
                     continue;
 
                 try
@@ -874,7 +892,7 @@ namespace DeadCellsMultiplayerMod
             if (selectedIndex < 0 || selectedIndex >= saves.length)
                 return false;
 
-            window = saves.array[selectedIndex] as SaveWindow;
+            window = saves.getDyn(selectedIndex) as SaveWindow;
             return window != null;
         }
 
@@ -927,6 +945,7 @@ namespace DeadCellsMultiplayerMod
 
         internal static bool CopyOriginalSaveIntoMultiplayerSlot(int sourceSlot, int targetSlot)
         {
+            _importKeptCopy = null;
             if (TwinCells.Pairs.PairMode.Enabled) return false;
             try
             {
@@ -947,8 +966,11 @@ namespace DeadCellsMultiplayerMod
                 EnsureMultiplayerSaveFolderExists();
                 var targetRelativePath = GetMultiplayerSaveRelativeFilePath(targetSlot);
                 lock (TwinCells.Story.ManualStoryRuntime.Gate)
+                {
+                    _importKeptCopy = BackUpMultiplayerSlot(targetSlot);
                     if (!TwinCells.Story.ManualStoryRuntime.Replaced(targetSlot, TwinCells.Story.V35StoryUsers.Copy(sourceBytes)))
                         dc.tool.File.Class.saveBytes.Invoke(MakeHLString(targetRelativePath), sourceBytes);
+                }
                 MUser.ClearCoopId(targetSlot);
                 return true;
             }
@@ -957,6 +979,122 @@ namespace DeadCellsMultiplayerMod
                 _log?.Warning("[NetMod] Failed to import original save into multiplayer slot: {Message}", ex.Message);
                 return false;
             }
+        }
+
+        internal static bool MultiplayerSlotHasSave(int slot) =>
+            dc.tool.File.Class.exists.Invoke(MakeHLString(GetMultiplayerSaveRelativeFilePath(slot)));
+
+        // The co-op save that an import replaces. SaveGuard's .bak files rotate at the next launch, and no menu restores them.
+        // The bytes come through the game's file layer because a save can also live in Steam Cloud. A failure stops the import.
+        // False: the slot is empty and there is nothing to copy.
+        internal static bool BackUpMultiplayerSlot(int slot)
+        {
+            var live = GetMultiplayerSaveRelativeFilePath(slot);
+            if (!dc.tool.File.Class.exists.Invoke(MakeHLString(live)))
+                return false;
+            var bytes = dc.tool.File.Class.getBytes.Invoke(MakeHLString(live)) ??
+                throw new System.IO.IOException("The co-op slot could not be read for its backup");
+            WriteSlotBackup(slot, TwinCells.Story.V35StoryUsers.Copy(bytes));
+            return true;
+        }
+
+        internal static void WriteSlotBackup(int slot, byte[] save)
+        {
+            var folder = GetAbsoluteSavePath(SaveBackupFolder);
+            IODirectory.CreateDirectory(folder);
+            var name = IOPath.Combine(folder, $"user_{slot}.{DateTime.Now:yyyyMMdd-HHmmss}");
+            System.IO.File.WriteAllBytes(name + ".dat", save);
+            var identity = IOPath.ChangeExtension(GetMultiplayerSaveLivePath(slot), ".coop.json");
+            if (System.IO.File.Exists(identity))
+                System.IO.File.Copy(identity, name + ".coop.json", overwrite: true);
+            _log?.Information("[NetMod] Co-op slot {Slot} copied to {Path} before the import", slot + 1, name + ".dat");
+        }
+
+        private const string SaveBackupFolder = MultiplayerSaveFolderName + "/backup";
+
+        private static string ReplaceQuestion(int sourceSlot, int targetSlot)
+        {
+            var saved = string.Empty;
+            try
+            {
+                var live = GetMultiplayerSaveLivePath(targetSlot);
+                if (System.IO.File.Exists(live))
+                    saved = " (" + System.IO.File.GetLastWriteTime(live).ToString("yyyy-MM-dd HH:mm") + ")";
+            }
+            catch
+            {
+            }
+            return SaveText(
+                $"Co-op slot {targetSlot + 1} already has a save{saved}. Solo slot {sourceSlot + 1} will replace it: the unlocks and the run of that co-op slot are lost.\n\nA copy of the old save stays in {SaveBackupFolder} in the save folder.",
+                $"В слоте кооператива {targetSlot + 1} уже есть сохранение{saved}. Одиночный слот {sourceSlot + 1} заменит его: открытия и забег этого слота пропадут.\n\nКопия старого сохранения останется в папке сохранений, в {SaveBackupFolder}.",
+                $"合作槽位 {targetSlot + 1} 已有存档{saved}。单人槽位 {sourceSlot + 1} 将替换它：该合作槽位的解锁内容和进行中的游戏将丢失。\n\n旧存档的副本会保留在存档文件夹的 {SaveBackupFolder} 中。",
+                $"La ranura cooperativa {targetSlot + 1} ya tiene una partida{saved}. La ranura individual {sourceSlot + 1} la reemplazará: se perderán los desbloqueos y la partida en curso de esa ranura cooperativa.\n\nUna copia de la partida anterior queda en {SaveBackupFolder}, en la carpeta de guardado.");
+        }
+
+        // Null: the last import stopped before it touched the slot. Otherwise it had begun to write, and the value says whether
+        // the slot had a save that was copied first. A slot with a story folder finishes a write that has begun by itself
+        // later (ManualStorySlot.FinishReplacement), and a plain slot can hold half a file.
+        private static bool? _importKeptCopy;
+
+        private static string ImportFailedText(int slot) => _importKeptCopy switch
+        {
+            null => SaveText(
+                "The save was not copied. The co-op slot is unchanged. See the log for details.",
+                "Сохранение не скопировано. Слот кооператива не изменён. Подробности в журнале.",
+                "存档未复制。合作槽位没有改变。详情请查看日志。",
+                "No se copió la partida. La ranura cooperativa no ha cambiado. Revisa el registro."),
+            true => SaveText(
+                $"The import did not finish. Co-op slot {slot + 1} can hold the old save, the new one or a damaged file.\n\nA copy of the old save is in {SaveBackupFolder} in the save folder. See the log for details.",
+                $"Импорт не завершён. В слоте кооператива {slot + 1} может быть старое сохранение, новое или повреждённый файл.\n\nКопия старого сохранения лежит в папке сохранений, в {SaveBackupFolder}. Подробности в журнале.",
+                $"导入未完成。合作槽位 {slot + 1} 中可能是旧存档、新存档或损坏的文件。\n\n旧存档的副本在存档文件夹的 {SaveBackupFolder} 中。详情请查看日志。",
+                $"La importación no terminó. La ranura cooperativa {slot + 1} puede tener la partida anterior, la nueva o un archivo dañado.\n\nHay una copia de la partida anterior en {SaveBackupFolder}, en la carpeta de guardado. Revisa el registro."),
+            false => SaveText(
+                $"The import did not finish. Check co-op slot {slot + 1} before you play. See the log for details.",
+                $"Импорт не завершён. Проверьте слот кооператива {slot + 1} перед игрой. Подробности в журнале.",
+                $"导入未完成。游戏前请检查合作槽位 {slot + 1}。详情请查看日志。",
+                $"La importación no terminó. Comprueba la ranura cooperativa {slot + 1} antes de jugar. Revisa el registro.")
+        };
+
+        // The neighbouring texts of the save chooser are in the packaged table in these languages too.
+        private static string SaveText(string en, string ru, string zh, string es) =>
+            LobbyText.Lang switch { "ru" => ru, "zh" => zh, "es" or "es-es" => es, _ => en };
+
+        // The game's own question box: it takes the controls from the chooser and works with every input device.
+        // No action: a message with one button.
+        private static void AskSaveQuestion(SaveChoice self, string text, Action? onYes)
+        {
+            var yes = new HlAction(() =>
+            {
+                try { onYes?.Invoke(); }
+                catch (Exception ex) { _log?.Warning("[NetMod] Save import failed: {Message}", ex.Message); }
+            });
+            _ = new Confirmation(self, MakeHLString(text), yes, onYes == null ? null! : new HlAction(() => { }),
+                MakeHLString(onYes == null ? Localize("OK") : SaveText("Replace", "Заменить", "替换", "Reemplazar")), null!, null!);
+        }
+
+        private static bool? _importLabelOccupied;
+
+        /// <summary>What the copy button does with the selected slot. An occupied slot is replaced, and the label says so.</summary>
+        private static string ImportLabelText(SaveChoice self) => Occupied(self) ? ReplaceLabelText : Localize("Copy your save in that slot");
+
+        private static bool Occupied(SaveChoice self) =>
+            TryGetSelectedSaveWindow(self, out var window) && window?.si is { exists: true };
+
+        private static string ReplaceLabelText => SaveText("Replace", "Заменить", "替换", "Reemplazar");
+
+        private static bool IsImportLabel(string? text) => text != null &&
+            (text == Localize("Copy your save in that slot") || text == ReplaceLabelText);
+
+        private static void RefreshImportControlLabel(SaveChoice self)
+        {
+            if (_multiplayerSaveImportControlLabel is not { } label)
+                return;
+            bool occupied = Occupied(self);
+            if (_importLabelOccupied == occupied) return;
+            _importLabelOccupied = occupied;
+            label.tfLabel?.set_text(MakeHLString(occupied ? ReplaceLabelText : Localize("Copy your save in that slot")));
+            label.reflow();
+            self.fControlLabel?.reflow();
         }
 
         internal static void SetCurrentSaveSlot(int slot)

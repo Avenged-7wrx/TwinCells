@@ -82,6 +82,15 @@ public static partial class BossReplicaOwnerChecks
         }
     }
 
+    static void HostAwardProbeSetup()
+    {
+        AwardProbeSetup();
+        // Host resends read the sprite even when this detached actor has no animation.
+        var sprite = typeof(dc.libs.heaps.slib.HSprite);
+        Fields(sprite, "_animManager", "lib", "groupName");
+        Patch(sprite, "get_anim", nameof(Skip));
+    }
+
     static void BeginStoryAwardHost(bool hostOn)
     {
         Call("ResetForFullGameDispose", "new independent host");
@@ -116,7 +125,7 @@ public static partial class BossReplicaOwnerChecks
 
     public static void HostAwardRuns()
     {
-        AwardProbeSetup();
+        HostAwardProbeSetup();
         Patch(typeof(InventItem), "getItemKind", nameof(ItemKind));
         Patch(typeof(HaxeProxy.Runtime.HaxeProxyBase), "ToString", nameof(StringValue));
         Patch(typeof(dc.pr.Game), "isBossRush", nameof(Skip));
@@ -180,12 +189,22 @@ public static partial class BossReplicaOwnerChecks
         Require(ReviewGame.HashlinkPointer != oldGame.HashlinkPointer, "launch reused the old native Game");
     }
 
+    // The restart hook reads the native enum parameters before calling User.newGame.
+    // A detached enum has no HashLink storage, so preserve both constructor arguments.
+    static bool RestartLaunchArgs(LaunchMode.NewGame __instance, bool __0, bool __1)
+    {
+        __instance.Param0 = __0;
+        __instance.Param1 = __1;
+        return false;
+    }
+
     public static void HostAwardRestart()
     {
-        AwardProbeSetup();
+        HostAwardProbeSetup();
         var gameData = Sync.Assembly.GetType("DeadCellsMultiplayerMod.GameDataSync", true)!;
         Patch(typeof(User), "pickDeathItem", nameof(Skip));
-        Patch(typeof(LaunchMode.NewGame).GetConstructor(new[] { typeof(bool), typeof(bool) })!, nameof(Skip));
+        Fields(typeof(LaunchMode.NewGame), "Param0", "Param1");
+        Patch(typeof(LaunchMode.NewGame).GetConstructor(new[] { typeof(bool), typeof(bool) })!, nameof(RestartLaunchArgs));
         foreach (var endpoint in new[] { "ResolveCurrentRunIsCustom", "ResolveCurrentRunStreamEnabled",
                                          "SendBossRune", "SendSerializerSync", "SendHeroSkin", "SendHeroHeadSkin" })
             Patch(gameData, endpoint, nameof(Skip));
@@ -208,14 +227,15 @@ public static partial class BossReplicaOwnerChecks
             {
                 Method(gameData, "BeginSameRunRestart").Invoke(null, new object[] { 4091 });
                 int launches = 0;
-                Hook_User.orig_newGame native = (_, seed, _, _, _, mode) =>
+                Hook_User.orig_newGame native = (_, seed, _, stream, custom, mode) =>
                 {
                     Require(seed == 4091 && mode is LaunchMode.NewGame, "wrong native restart launch");
+                    Require(!custom && stream == creditsFirst, "lost native restart flags");
                     NewStoryAwardGame(nativeRun, seed);
                     launches++;
                 };
                 Method(gameData, "user_hook_new_game").Invoke(null,
-                    new object?[] { native, awardUser, 4091, null, false, false, new LaunchMode.NewGame(false, false) });
+                    new object?[] { native, awardUser, 4091, null, false, false, new LaunchMode.NewGame(false, creditsFirst) });
                 Require(launches == 1, "native restart was not run once");
             }
             else NewStoryAwardGame(++independentAwardRun, 4091);
@@ -236,7 +256,7 @@ public static partial class BossReplicaOwnerChecks
 
     public static void CrossModeCarry()
     {
-        AwardProbeSetup();
+        HostAwardProbeSetup();
         var packet = HostWeaponPacket(12210);
         SetMenu(false);
         string offLive = EmptyHostOff();

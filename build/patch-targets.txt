@@ -286,14 +286,9 @@
 24-Combo	finalizer	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryApplyHostBossFinishingHit(dc.en.Mob,System.Int32)	ComboFixPatch::AfterBoss	?	800	-	-	ComboFixPatch::Install>ComboFixPatch::Patch
 24-Combo	finalizer	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryReplayIncomingSpecialHitReaction(dc.en.Mob,System.Double)	ComboFixPatch::AfterReplay	?	800	-	-	ComboFixPatch::Install>ComboFixPatch::Patch
 24-Combo	native	event:dc.en.Hook_Mob::onDirectHitFromHero	ComboFixPatch::SkipDirectHit	-	-	-	-	ComboFixPatch::Install>ComboFixPatch::AddHook
-24-Combo	native	event:dc.tool.atk.atkSources.Hook_HeroAttackSource::computePerksBonusMul	ComboFixPatch::AdjustPerks	-	-	-	-	ComboFixPatch::Install>ComboFixPatch::AddHook
-24-Combo	native	event:dc.ui.hud.Hook_ComboCount::setValue	ComboFixPatch::ObserveComboSetValue	-	-	-	-	ComboFixPatch::Install>ComboFixPatch::AddHook
-24-Combo	postfix	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::ReadAttackIntentDamage(dc.tool.atk.AttackData)	ComboFixPatch::AfterIntent	?	0	-	-	ComboFixPatch::Install>ComboFixPatch::Patch
 24-Combo	postfix	DeadCellsMultiplayerMod.ModEntry::OnFrameUpdate(System.Double)	ComboFixPatch::AfterFrame	?	400	-	-	ComboFixPatch::Install>ComboFixPatch::Patch
-24-Combo	postfix	NetNode::RejectIncompatiblePeer(System.String,System.String)	ComboFixWire::AfterReject	?	400	-	-	ComboFixWire::Install>ComboFixWire::Patch
 24-Combo	prefix	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryApplyHostBossFinishingHit(dc.en.Mob,System.Int32)	ComboFixPatch::BeforeBoss	?	800	-	-	ComboFixPatch::Install>ComboFixPatch::Patch
 24-Combo	prefix	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::TryReplayIncomingSpecialHitReaction(dc.en.Mob,System.Double)	ComboFixPatch::BeforeReplay	?	800	-	-	ComboFixPatch::Install>ComboFixPatch::Patch
-24-Combo	prefix	NetNode::HandleLine(System.String,System.Nullable`1<System.Int32>,System.String&)	ComboFixWire::BeforeHandleLine	?	800	-	CoopLobby.Cap.20261110	ComboFixWire::Install>ComboFixWire::Patch
 25-DeathSound	finalizer	DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization::RunWithAuthoritativeClientMobDie(dc.en.Mob,System.Action)	DeathSoundPatch::LeaveAuthoritativeDeath	?	-1	-	-	DeathSoundPatch::PatchManaged
 25-DeathSound	native	event:dc.en.Hook_Mob::playDamageSounds	DeathSoundPatch::ObserveMobDieSound	-	-	-	-	DeathSoundPatch::HookNative>DeathSoundPatch::HookEvent
 25-DeathSound	native	event:dc.en.mob.Hook_AxeStatue::playDamageSounds	DeathSoundPatch::ObserveAxeStatueDieSound	-	-	-	-	DeathSoundPatch::HookNative>DeathSoundPatch::HookEvent

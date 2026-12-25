@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using DeadCellsMultiplayerMod.Mobs.MobsSynchronization;
 
 public sealed partial class NetNode
 {
@@ -84,6 +85,10 @@ public sealed partial class NetNode
 
     public readonly struct RemoteAttack
     {
+        // Local reader time, and the slot's INV count at that point. Neither the wire nor
+        // part 19's comparison uses them.
+        internal long ReceivedAtTicks { get; init; }
+        internal int InventoryRevision { get; init; }
         public readonly int Id;
         public readonly string? Kind;
         public readonly int Slot;
@@ -138,6 +143,8 @@ public sealed partial class NetNode
 
     public readonly struct MobStateSnapshot
     {
+        // Local reader Stopwatch time. Neither state codec serializes this.
+        internal long ArrivalTicks { get; init; }
         public readonly int Index;
         public readonly int Generation;
         public readonly double X;
@@ -172,6 +179,15 @@ public sealed partial class NetNode
 
     public readonly struct MobMoveSnapshot
     {
+        // Follows the pose, even when its animation was carried from a prior MOVE.
+        internal long ArrivalTicks { get; init; }
+        // The explicit animation of a MOBMOVE2 row: its MOBANIM2 slot (zero without one), row flags and frame. The guest
+        // fills AnimPayload in when it knows the slot. AnimTime is the host time of the change, also under a newer pose.
+        internal byte AnimSlot { get; init; }
+        internal byte AnimFlags { get; init; }
+        internal ushort AnimFrame { get; init; }
+        internal double AnimTime { get; init; }
+        internal bool HasAnim => AnimSlot != 0 || !string.IsNullOrEmpty(AnimPayload);
         public readonly int Index;
         public readonly int Generation;
         public readonly double X;
@@ -190,10 +206,21 @@ public sealed partial class NetNode
             Y = y;
             Dir = dir;
             AnimPayload = animPayload ?? string.Empty;
-            Time = time;
+            Time = AnimTime = time;
             Dx = dx;
             Dy = dy;
         }
+
+        internal MobMoveSnapshot Bind(int index, int generation) => new(index, X, Y, Dir, AnimPayload, generation, Time, Dx, Dy)
+            { AnimSlot = AnimSlot, AnimFlags = AnimFlags, AnimFrame = AnimFrame };
+
+        // This pose with the animation of another row, or with none.
+        internal MobMoveSnapshot WithAnim(in MobMoveSnapshot source, string? payload = null) =>
+            new(Index, X, Y, Dir, payload ?? source.AnimPayload, Generation, Time, Dx, Dy)
+            {
+                ArrivalTicks = ArrivalTicks, AnimSlot = source.AnimSlot, AnimFlags = source.AnimFlags,
+                AnimFrame = source.AnimFrame, AnimTime = source.AnimTime
+            };
     }
 
     public readonly struct MobHit
@@ -207,6 +234,13 @@ public sealed partial class NetNode
         public readonly string Type;
         public readonly double DamageHint;
         public readonly string? Source;
+
+        // The 113 combat records. A guest strike (Legacy, Seq above 0) has its damage in DamageHint and its sender in
+        // UserId. In a verdict UserId is the actor, Hp the HP after the strike or -1, and DamageHint the HP it took.
+        internal HitOutcome Outcome { get; init; }
+        internal uint Seq { get; init; }
+        internal StrikeTerms Terms { get; init; }
+        internal ulong Time { get; init; }
 
         public MobHit(int userId, int mobIndex, int hp, double x, double y, string type = "", int generation = 0, double damageHint = 0.0)
             : this(userId, mobIndex, hp, x, y, type, generation, damageHint, null) { }
@@ -466,6 +500,8 @@ public sealed partial class NetNode
     {
         public readonly int ReviverId;
         public readonly int TargetId;
+        // Local PREVIVE reader clock only. The wire carries just the two IDs.
+        internal long ReceivedAtTicks { get; init; }
 
         public PlayerReviveRequest(int reviverId, int targetId)
         {

@@ -3,6 +3,159 @@
 Every change to a line format or Steam lobby key against DeadCellsMultiplayerMod 0.5.1 (commit 57af5cf, protocol 19)
 is recorded here (project plan section 5.6). The handshake selects the compatible protocol revision.
 
+## Beta 1.3, protocol 113
+
+- B54 changes the protocol number for HELLO, WELCOME, launch and both Steam metadata
+  pairs. Both seats must update together. The existing incompatibility notice applies
+  to 112, even with an identical build string. Earlier 113 test builds had no name of their own. Beta 1.3
+  identifies itself as `TwinCells-0.5.3-beta.1`.
+- PAIR keeps the `.loot6` Shared Loot format, including `LOOT_FENCE|scope|` and
+  `QUARANTINE`. Save and ledger formats are unchanged.
+- The live PAIR proof uses `TwinCells/pair/113`. A 112 proof is refused before a store
+  opens. The persistent pair key keeps its `TwinCells/pair/v1` domain.
+- Run endings use the existing records. An ending in Pair progress opens `PAIR_HOLD` like a
+  restart. The `RESTART|begin` that follows an ending carries a new run seed, and a
+  `RUNCOMMIT` of the same launch identity may repeat it. A seat whose PAIR exchange has
+  stopped still sends `PAIR_EXIT` on its return to the lobby. A guest without a world of a
+  finished run answers its `PAIR_ASK` with the profile of the last common save.
+- A host without its wire core (part 19 off or not started) sends
+  `WELCOME|0|CO-OP CORE OFF ON HOST [tc-core-off]<capabilities>` in place of WELCOME, the
+  lobby-full reject form. Guests on 113 show the cause.
+- The host announces a per-connection, per-transfer `CSFTICKET` before FINISH.
+  `MOBEPOCH|<16 lowercase hex digits>|` replaces the repeated ticket fields.
+- Reliable `MOBSTATE2` requires binary v4 in canonical Base64. Coordinates use
+  sixteenths of a pixel. Level time and velocities use 1/1024 units. See the
+  [wire contract](protocol-113.md#state-codec).
+- Both peers send unicast `ECHO` and `ECHOR` on the unreliable class. LINK reports
+  RTT on the sender's clock. B17 and B48 use a recent p95 for presentation only.
+- EXT113 lets HELLO and WELCOME end in extension tokens in a fixed order. See the
+  [extension tail](protocol-113.md#extension-tail-ext113).
+- B55 adds the required token `+move2`. An earlier 113 development build is refused in
+  either role. Mob movement is binary `MOBMOVE2` on the unreliable class. Reliable
+  `MOBANIM2` lines name its animations per ticket. The host does not send the text
+  `MOBMOVE` any more and a live guest does not take it. Animation speeds have
+  thousandths in both `MOBANIM2` and `MOBSTATE2`. See
+  [MOBMOVE2](protocol-113.md#b55--mobmove2-and-animation-dictionary).
+- B56 adds the required token `+hitres1`, which needs `+move2`. `MOBEVENT` now carries one event per entry. A guest
+  strike is `hit2` with a number, the finished damage, native tags, damage type, breach and side, and never an HP
+  value. The host repeats it through the native hit path and answers every strike with one `hitres`: actor, number,
+  outcome, applied damage, HP and host time. It reports its own damage with the same record. `hit|`, `die` and
+  `MOBHIT` are refused on a live link, and so is a line in the wrong direction. The fields for knockback and crowd
+  control exist and stay zero until B57 and B58. The `CCMB1` lines and `COOP_COMBO_PARTB_DISABLE` are gone. See
+  [strikes and verdicts](protocol-113.md#b56--guest-strikes-and-host-verdicts).
+- B57 adds the required token `+recoil1`, which needs `+hitres1`. The guest fills `kx,ky` of `hit2` with the bumps of its
+  weapon and may send a strike with damage 0 for a bump alone. Tag bits 0, 1, 6, 10, 11 and 15 to 28 now describe a
+  throw against a wall or another enemy: which one, its value, its duration and its order with the bump. Bit 2 marks a push with damage 0
+  that the host refuses together with the strike before it. `t` of `hitres`
+  is the host's clock at its last fixed step before the strike. See
+  [knockback](protocol-113.md#b57--knockback-as-motion).
+- B58 adds the required token `+cc1`, which needs `+recoil1`. The guest fills `stun,freeze,root,stone` of `hit2` with what its
+  weapon, shield, grenade or root trap did to the enemy, in milliseconds up to 10,000 and before any resistance. A strike with
+  damage 0 may carry them alone. The host applies them natively after the damage and the push. No line changes its shape and no
+  verdict reports them. The enemies behind a door that the guest has smashed get such a strike each, and an `INTERDOOR` line no longer
+  lets the door push or stun anybody. GAMEFIXB lets the same fields act on bosses and encounter parts, with their own resistance, and sends the
+  push of a kick that the enemy has blocked as a strike with damage 0. Not carried in 1.3: what powers, mutations, areas or a kill
+  do without a strike of their own (the pull of the grappling hook power, bubble shield, decoy, Homunculus, explosions of ice on
+  a kill), slow, shock, oil and time effects. See [crowd control](protocol-113.md#b58--guest-crowd-control).
+- B59 advertises the optional `+liftreq1` after the existing suffixes. When both sides have
+  it, the host answers each `CSFEL1` ACT. The requester's copies of STATE carry its
+  `Request` from the first moving tuple through the first stop, every other copy zero.
+  A refusal is the new host to guest kind `NACK`. ACT, STATE and NACK must then use the
+  exact key order and number text. The host's pose check for an ACT also accepts a guest whose
+  own start has carried it along the shaft. SUB, ACK, RIDE and `V=1` are unchanged. Without the
+  token on both sides the lines and their handling are those of `+csfelev1`. See the
+  [lift activation echo](protocol-113.md#b59--lift-activation-echo).
+- NET13 AUD4 adds the optional JSON number `LevelCounter` to the `CSFJLEVEL` header of a late join. It is the
+  host's `GameData.uniq` before it generated the floor. The guest counts levels from there, so the Challenge rift and
+  later floors get the host's seeds. A header with `CheckpointLayout` can now also name a side room or a rift of the
+  restored floor. It then has no route version.
+- LOOTA adds five Shared Loot lines for players in different rooms of one floor. They use
+  the ordered reliable LOOT stream and name the attempt (`coop.restart`), not a loot scope:
+  `LOOT_ROOM|attempt|level|room|ask`, `LOOT_GONE|occurrence`, `LOOT_SPENT|attempt|level|room|chest`,
+  `LOOT_SHARE|attempt|cells|bonusCells` and `LOOT_BACK|attempt|offer`. An earlier 113 test
+  build ignores them. The `.loot6` records, the ledger and the save format are unchanged. A guest whose
+  loot world is closed answers a `LOOT_GRANT` he has not used with `LOOT_DONE` `none`.
+  See the design decisions on rooms of one floor.
+- GAMEFIXC adds loot kind 5 to `LOOT_SPAWN` and `LOOT_OFFER`: a gem item, with an item image like
+  equipment and a money credit like a coin. `LOOT_SPENT` also names the fixtures `N` (nugget),
+  `W` and `H` (wall and floor with a gem), `K` (cursed chest), `G` and `F` (gold pile and camp fire, with `Q` and
+  the hits they have left) and `J` (gem item, with `Q` and its kind) next to the chest `C`, each with its cell. Three
+  lines are new. All of them use the ordered reliable LOOT stream and the attempt:
+  - `LOOT_BREAK|attempt|level|room|fixture`, guest to host: his copy broke, the host's copy pays for both. `QB`
+    after a wall or a floor means that he wears BetterSecrets. He repeats the line when the host enters that room,
+    until a `LOOT_SPENT` names the fixture.
+  - `LOOT_BANK|attempt|revision|balance|hostGain|peerGain|hostDebit|peerDebit`, host to guest while they
+    stand in different rooms. The fields are those of `LOOT_WALLET`.
+  - `LOOT_PURSE|attempt|number|amount`, guest to host at that time. Amount 0 is a `LOOT_GAIN` total,
+    otherwise the numbered purchase of a `LOOT_SPEND`.
+
+  An earlier 113 test build ignores the new lines and switches Shared Loot off at a loot kind it
+  does not know. The save format is unchanged.
+  See the design decisions on money on the floor.
+- STORYA adds three entries to the host's `RUNEPROG` list. They are the host's story, not
+  unlocks, and choose the scene that a guest plays instead of his own save:
+  `@kickback=1` when the next visit to the Time Keeper ends the host's run (King and Collector
+  killed, not kicked back yet, King outfit locked), `@collectormet=1` when the host has met the
+  Collector, `@tickpriest=1` when he has met the Tick Priest. Otherwise the value is 0.
+- STORYA adds events of the host's own scenes to `BOSSCINE`: `BOSSCINE|<level or ->|<event>`.
+  - `@run-ending`: a scene starts that ends the run (King, Queen, Dracula and Collector endings,
+    kick-back, homunculus exits). The guest shows a message and starts nothing.
+  - `@story-ending`: the same for the Collector ending in the King outfit, which ends on the
+    title screen.
+  - `@clock-tower`: the glitch in the Prisoners' Quarters takes the host to the Clock Room. The
+    guest goes there too. No `EXITCOMMIT` belongs to this trip.
+  - `@boss-intro` and `@boss-intro-end`: the host's boss scene starts and ends. The guest shows a
+    message while he waits for it.
+  - `@save-held` (XFIX2B): the answer to `LOOT_DEPART` while a scene, a dialog or a popup is open on
+    the host. The game saves no world then, so no `LOOT_SAVED` follows. The guest stays in the run and
+    reads why. If he has read it before and quits again, he leaves without a save. An earlier 113 test
+    build ignores the event and leaves without a save after its 5 s limit.
+- XFIX2B: a guest whose quit ends because one of the two has walked through a door stays in the run as
+  well. The host therefore takes a `LOOT_DEPART` with a higher number than the last one as a new quit.
+- LIFTA keeps every format. For the bank and castle lifts `INTERELEV` is sent once per ride, and its
+  point names the end of the ride instead of the current platform. `INTERELEVSTATE` is not sent for
+  them, and one that arrives is ignored. For an ordinary lift an ACT can also come without a press,
+  from a guest who stands at the other end of the shaft after the host was in another room. The host
+  answers it like any other. See
+  [separated players, bank and castle lifts](protocol-113.md#lifta--separated-players-bank-and-castle-lifts).
+- No format change: `KICK` and `BYE` now end every session that is left on purpose, and a Steam
+  host answers a guest it has dropped with `KICK`. See
+  [the end of a session](protocol-113.md#end-of-a-session).
+- PAIR records keep their format. A guest who gets PAIR_ASK for a floor he has not
+  reached yet answers when his hero stands on it, at most 90 s later. PAIR_HERO also
+  goes out while no transfer window is open. The owner of the save cannot pull the
+  record then, but he learns which save the partner can confirm.
+- The door transfer window is gone. It never opened in the game: `Hero.clean` detaches
+  the hero before the departing level is disposed. A pair save is transferred in the
+  lobby and inside a restart hold only.
+- Local pair files (never exchanged, ignored by Beta 1.2): `ANSWERED`,
+  `local-confirmation-1.json`, `local-confirmation-2.json`, `local-departure.json`
+  and `refused-load`. HEAD, generations, drafts, WAITING, PREVIOUS and
+  `local-confirmation.json` keep their format.
+  SAVES2: `local-departure.json` can also hold the hero of one Shared Loot cut (`Cut`), for a guest who left
+  before `PAIR_ASK`. Two interrupted loads of a verified save count like two refusals in `refused-load` and
+  no longer reject it. The other PC counts such a load too, when the connection ends before the partner stands in
+  the world. `refused-load` then ends with an `i`, which an older build reads as no refusal at all.
+- XFIXB adds the optional token `+rooms1` and the reliable line `CSFROOM`. While the host is announced in another room of
+  the floor, the guest owns the ordinary enemies of his room, and the two tell each other which of them are dead or wounded.
+  XFIX2A: the host's answer also names the living ones with their maximum. The format is the same.
+  See [the contract](protocol-113.md#xfixb--enemies-of-a-room-without-the-host).
+- GAMEFIXD adds two optional tokens and two reliable lines from the host to a guest. `CSFJWAIT` (`+joinwait1`) says that the
+  host cannot serve a world join yet, so its 120 s start again. `RUNCLOCK` (`+runclock1`) carries the host's run time and his
+  table of floor times. `INTERPORTAL` keeps its format, names the portal's cell and is repeated for a rift that is already
+  open. `close` is not sent any more. See
+  [waiting](protocol-113.md#gamefixd--waiting-for-a-busy-host), [the clock](protocol-113.md#gamefixd--run-clock) and
+  [the rift](protocol-113.md#gamefixd--rift-portals).
+
+## 0.5.2-beta.x (Beta 1.2.1, protocol 112)
+
+- **Compatible, no format change.** With `+csfelev2` in HELLO and WELCOME, the host also sends `CSFEL1` RIDE to subscribed guests. The guest uses the report to keep the host avatar on the local lift. Without the token, the host sends no RIDE.
+- Compatible, delivery class only, no format change. MOBDRAW now uses reliable delivery on TCP and
+  Steam. Guests batch visibility changes at 50 ms intervals and immediately publish current interest
+  on wire open, epoch change and guest Steam session recovery. ANIM and HEADANIM use ordered delivery
+  on TCP and remain unreliable on Steam. Both suppress duplicate head plays. Steam refreshes the
+  current head name every 300 ms and repeats only idle, run and walk body loops.
+
 ## 0.5.2-beta.1 (Beta 1.2, protocol 112)
 
 - **VERIFIED.** HELLO, WELCOME and both Steam lobby key pairs use protocol 112 and `TwinCells-0.5.2-beta.1`. The story preview adds `+story1r5`. Launch descriptors are checked against 112. Both peer roles require compatible builds and report a version mismatch to Beta 1.1 peers. [Product](../src/Identity/Product.cs#L14) · [Handshake](../legacy/server/server.NetNode.Handshake.cs#L47) · [Lobby](../src/Compat/PeerCompat.cs#L208) · [Refusal coverage](../tests/offline/Test-PatchedJoin.ps1#L233) · [Launch validation](../legacy/LaunchSync/RunLaunchCoordinator.cs#L921)
@@ -91,7 +244,7 @@ is recorded here (project plan section 5.6). The handshake selects the compatibl
 - **VERIFIED.** After proof, each record carries the connection digest, PairKey and revision. PAIR_HEAD announces HEAD, waiting draft and repair state. PAIR_WANT specifies object kind and offset. Each pull returns PAIR_BEGIN with the verified extent, followed by PAIR_CHUNK with offset, SHA-256 and up to 12 KiB raw Base64-encoded data, or PAIR_END at the declared length. The receiver persists a verified offset, validates ancestry and every component, and sends PAIR_ACK after durable publication. A fork exchanges PAIR_CONFLICT votes for both named tips. The host publishes the chosen payload at max+1 with two parents. [PairExchange.cs:126](../src/Pairs/PairExchange.cs#L126) · [PairStore.Exchange.cs:65](../src/Pairs/PairStore.Exchange.cs#L65)
 - **VERIFIED.** PAIR_ASK challenges a particular draft. PAIR_HERO offers that player's capture bound to the draft and challenge. Header, save and hero payloads use the same bounded pull loop. PAIR_SAFE opens content transfer only in matching local and remote windows. PAIR_PLAY and its receipt bind native launch to the agreed revision and CoopId. PAIR_EXIT moves a playing partner to the title for save-and-quit. PAIR_HOLD and PAIR_RELEASE coordinate both game processes at a confirmed same-run restart. [PairExchange.cs:165](../src/Pairs/PairExchange.cs#L165) · [LobbySession.Pair.cs:120](../legacy/UI/ConnectionUI/LobbySession.Pair.cs#L120)
 - **VERIFIED.** TCP and Steam keep identity and lobby control available while world admission is closed. Their initial replay skips the manual world's cached state in a pair lobby. PAIR records take their turn in each physical peer's bounded, framed inbox. The apply step checks that peer's handshake before handing PAIR records to its exchange worker. A published PT3R restart fence still retires the previous world while the pair gate is closed. [server.Tcp.cs](../legacy/server/server.Tcp.cs#L229) · [server.NetNode.Steam.cs](../legacy/server/server.NetNode.Steam.cs#L744) · [server.NetNode.Receive.cs](../legacy/server/server.NetNode.Receive.cs#L116) · [server.NetNode.Pair.cs](../legacy/server/server.NetNode.Pair.cs#L52)
-- **VERIFIED.** A door window belongs to the connection that committed the exit. It opens at departing-level disposal and closes on the first hero update in the next level. An active restart hold keeps its own transfer window. [LevelExitSync.cs](../legacy/UI/LevelExitSync.cs#L260) · [server.NetNode.Pair.cs](../legacy/server/server.NetNode.Pair.cs#L246)
+- A door window was specified between departing-level disposal and the first hero update in the next level. The game never opened it, and Beta 1.3 removed it. A restart hold has its own transfer window. [server.NetNode.Pair.cs](../legacy/server/server.NetNode.Pair.cs)
 - **VERIFIED (PAIR format, unreleased protocol 102).** `PAIR_PLAY|conn|key|rev|world|resume|optsRev` and `PAIR_PLAY_ACK|conn|key|rev|world|resume|optsRev` send `0` for `optsRev`. Receivers ignore its value. Format 1 manifests can declare one revision-1 Shared Loot extension in `Extensions`. The `mode-sharedloot.json` component uses the existing file digest and is capped at 4 KiB. Summary difficulty accepts 0–3 and mode accepts 0–1. Both default to 0 when absent from an older generation. [PairExchange.cs](../src/Pairs/PairExchange.cs#L242) · [PairStore.cs](../src/Pairs/PairStore.cs#L7)
 - **VERIFIED (part 2 fix 1, same protocol 102).** A receiver answers PAIR_ASK for any draft above its HEAD, also while it still pulls earlier generations, and ignores a question for a generation it already holds. `PAIR_NOHERO|conn|key|draft|challenge` tells the draft owner that this PC holds no captured or live personal record for that draft; the owner can then keep the draft aside and both PCs continue from the last confirmed HEAD. `PAIR_PLAY_NO|conn|key|rev|world` refuses a launch request whose copy changed in flight. `PAIR_NO|-|-|-` (before any proof) declines a partner's pair offer without closing the session. A late or repeated PAIR_HOLD/PAIR_RELEASE outside a run is ignored. PAIR_EXIT is accepted for the sender's advertised HEAD as well as the receiver's own, so a playing PC that still lags the partner's last published generation leaves the run too. The history proof covers only the remote generations above the local HEAD; a gap beyond 4,096 headers stays unproven and is shown as a fork. [PairExchange.cs](../src/Pairs/PairExchange.cs) · [server.NetNode.Pair.cs](../legacy/server/server.NetNode.Pair.cs)
 

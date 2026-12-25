@@ -14,6 +14,8 @@ using HarmonyLib;
 using HaxeProxy.Runtime;
 using Affect = Hashlink.Virtuals.virtual_a_t_uniqId_val_;
 using Game = dc.pr.Game;
+using ArrayObj = dc.hl.types.ArrayObj;
+using Proc = dc.libs.Process;
 using Type = System.Type;
 using Math = System.Math;
 
@@ -72,6 +74,7 @@ public static class HookSkipAudit
     static bool GameClass(ref dc.pr._Game __result) { __result = GameStatics; return false; }
     static readonly dc.pr._Game GameStatics = Blank<dc.pr._Game>();
     static bool GameMe(ref Game? __result) { __result = gameMe; return false; }
+    static bool SetGameMe(Game? __0) { gameMe = __0; return false; }
     static bool GameUser(ref User? __result) { __result = gameUser; return false; }
     static bool UserMainGame(ref Game? __result) { __result = mainGame; return false; }
     static bool ReadMainUser(object __instance, ref User? __result) { MainUser.TryGetValue(__instance, out __result); return false; }
@@ -85,8 +88,22 @@ public static class HookSkipAudit
         return false;
     }
     static bool Track(dc.Entity __0, bool? __1) { Tracks.Add((__0, __1)); return false; }
-    static bool Destroy() { destroys++; return false; }
-    static bool ProcessLive(ref bool __result) { __result = false; return false; }
+    static bool Destroy(Proc __instance)
+    {
+        destroys++;
+        if (__instance is Game game) game.destroyed = true;
+        return false;
+    }
+    static readonly List<Game> attached = new();
+    static int detaches;
+    static bool Child(int __0, ref object __result) { __result = attached[__0]; return false; }
+    static bool Detach(ArrayObj __instance, object __0, ref bool __result)
+    {
+        detaches++;
+        __result = ReferenceEquals(mainMe?.children, __instance) && attached.Remove((Game)__0);
+        __instance.length = attached.Count;
+        return false;
+    }
     static bool MainClass(ref dc._Main __result) { __result = MainStatics; return false; }
     static readonly dc._Main MainStatics = Blank<dc._Main>();
     static bool MainMe(ref Main? __result) { __result = mainMe; return false; }
@@ -113,6 +130,7 @@ public static class HookSkipAudit
         Getter(typeof(Affect), "val", nameof(AffectValue));
         Getter(typeof(Game), "Class", nameof(GameClass));
         Getter(typeof(dc.pr._Game), "ME", nameof(GameMe));
+        Setter(typeof(dc.pr._Game), "ME", nameof(SetGameMe));
         Getter(typeof(Game), "user", nameof(GameUser));
         Getter(typeof(User), "mainGame", nameof(UserMainGame));
         Getter(typeof(Main), "user", nameof(ReadMainUser));
@@ -123,7 +141,11 @@ public static class HookSkipAudit
         Getter(typeof(dc.Viewport), "tracked", nameof(Tracked));
         Prefix(Method(typeof(dc.Viewport), "track"), nameof(Track));
         Prefix(Method(typeof(dc.libs.Process), "destroy"), nameof(Destroy));
-        Getter(typeof(dc.libs.Process), "destroyed", nameof(ProcessLive));
+        MenuScene.Fields(typeof(Proc), "parent", "children", "paused", "destroyed", "onDisposeCb", "root", "delayer", "cd", "tw");
+        MenuScene.Fields(typeof(Game), "curCine", "controller", "log", "hud");
+        MenuScene.Fields(typeof(ArrayObj), "length");
+        Prefix(Method(typeof(ArrayObj), "getDyn"), nameof(Child));
+        Prefix(Method(typeof(ArrayObj), "remove"), nameof(Detach));
         Getter(typeof(Main), "Class", nameof(MainClass));
         Getter(typeof(dc._Main), "ME", nameof(MainMe));
         Getter(typeof(Main), "curProcess", nameof(CurrentProcess));
@@ -259,6 +281,8 @@ public static class HookSkipAudit
     {
         const string Hint = "Quit again within 10 s to close without the story save";
         const string HintRu = "Выйдите ещё раз в течение 10 с, чтобы закрыть игру без сохранения сюжета";
+        const string Reason = "Story progress is not saved yet. See the log for details.";
+        const string ReasonRu = "Сюжетный прогресс ещё не сохранён. Подробности в журнале.";
         var runtime = Find("TwinCells.Story.ManualStoryRuntime");
         var onExit = Method(runtime, "OnExit").CreateDelegate<Func<Hook_Main.orig_onExit, Main, bool>>();
         var failuresField = runtime.GetField("saveFailures", Any)!;
@@ -271,7 +295,7 @@ public static class HookSkipAudit
             Messages.Clear();
             int calls = 0;
             bool result = onExit(m => { calls++; if (bump) failuresField.SetValue(null, (long)failuresField.GetValue(null)! + 1); return native; }, main);
-            int shown = Messages.Count(m => m.StartsWith("Story save pending: ", StringComparison.Ordinal));
+            int shown = Messages.Count(m => m == (russian ? ReasonRu : Reason));
             // Only the mod's own refusal (story barrier or failed story save) asks for the second quit.
             int hints = Messages.Count(m => m == (russian ? HintRu : Hint));
             bool modRefused = !expected && (expectedOrig == 0 || bump);
@@ -374,21 +398,54 @@ public static class HookSkipAudit
             Set(pair, s, "Store", files);
             return s;
         }
-        void Load(string name, object? session, Func<Game?> native, int expectedOrig, int expectedDestroys, int expectedExits,
+        void Load(string name, object? session, Func<Game?> native, int expectedOrig, int expectedRetired, int expectedExits,
             dc.libs.Process? rebuilt = null, Game? prior = null)
         {
             Set(mode, null, "requested", true);
             Set(mode, null, "current", session);
             MainUser[main] = title;
             mainMe = main; curProcess = null; gameMe = prior;
-            Queued.Clear(); exits = 0; storageFailures = 0; destroys = 0;
-            int calls = 0;
-            var game = hook((m, launchMode) => { calls++; return native()!; }, main, Blank<LaunchMode.NewGame>());
+            Queued.Clear(); exits = storageFailures = destroys = detaches = 0;
+            attached.Clear();
+            main.children = MenuScene.New<ArrayObj>();
+            int calls = 0, updates = 0;
+            Game? built = null;
+            var game = hook((m, launchMode) => {
+                calls++;
+                if (native() is not { } child) return null!;
+                built = gameMe = child;
+                child.parent = main;
+                attached.Add(child);
+                main.children.length = attached.Count;
+                return child;
+            }, main, Blank<LaunchMode.NewGame>());
+            // #620 skips dead children. #622 sweeps those marked by destroy().
+            void Frame()
+            {
+                foreach (var child in attached.ToArray())
+                {
+                    if (!child.destroyed)
+                    {
+                        if (!child.paused) updates++;
+                        continue;
+                    }
+                    if (destroys != 1 || detaches != 0) continue; // a failed detach cannot count as destroy()
+                    attached.Remove(child);
+                    main.children.length = attached.Count;
+                    child.parent = null!;
+                    if (ReferenceEquals(gameMe,child)) gameMe = null;
+                }
+            }
+            Frame();
             var keys = string.Join(",", Queued.Select(q => q.Key));
             curProcess = rebuilt;
             foreach (var (_, action) in Queued.ToArray()) action();
-            Check($"{name} game={(game == null ? "null" : "live")} orig={calls} destroyed={destroys} storage={storageFailures} queued=[{keys}] exits={exits}",
-                game == null && calls == expectedOrig && destroys == expectedDestroys && storageFailures == 1 &&
+            Frame();
+            Check($"{name} game={(game == null ? "null" : "live")} orig={calls} destroyed={destroys} detached={detaches} updates={updates} storage={storageFailures} queued=[{keys}] exits={exits}",
+                game == null && calls == expectedOrig && destroys + detaches == expectedRetired && storageFailures == 1 &&
+                (expectedRetired == 0 ? built == null : built is { destroyed:true, parent:null }) &&
+                attached.Count == 0 && main.children.length == 0 && updates == 0 &&
+                ReferenceEquals(gameMe, prior) && prior?.destroyed != true && keys == "pair:failed-load" &&
                 exits == expectedExits && ReferenceEquals(MainUser[main], title));
         }
         try
@@ -398,13 +455,17 @@ public static class HookSkipAudit
             // Hero.init or readSave refuses inside orig (LoadFailed); GetGame's check then throws on the built Game.
             var inside = Session(false, true);
             Load("load refused inside orig destroys its built game", inside,
-                () => { Set(pair, inside, "NativeLoadFailed", true); return gameMe = Blank<Game>(); }, 1, 1, 1);
+                () => { Set(pair, inside, "NativeLoadFailed", true); return MenuScene.New<Game>(); }, 1, 1, 1);
+            var fallback = Session(false, true);
+            Load("load refused inside orig keeps the fallback title", fallback,
+                () => { Set(pair, fallback, "NativeLoadFailed", true); return MenuScene.New<Game>(); }, 1, 1, 0, Blank<dc.pr.TitleScreen>());
             var early = Session(false, true);
             Load("load refused before the Game keeps the earlier one", early,
-                () => { Set(pair, early, "NativeLoadFailed", true); return null; }, 1, 0, 1, null, Blank<Game>());
+                () => { Set(pair, early, "NativeLoadFailed", true); return null; }, 1, 0, 1, null, MenuScene.New<Game>());
             // The session was released during the transition: PairMode.Current throws and no owner is left.
             Load("released session leaves the stranded loader", null, () => Blank<Game>(), 0, 0, 1);
-            Load("released session keeps a rebuilt title", null, () => Blank<Game>(), 0, 0, 0, Blank<Game>());
+            Load("FIX1.2 released session leaves a live Game", null, () => Blank<Game>(), 0, 0, 1, Blank<Game>());
+            Load("released session keeps a rebuilt title", null, () => Blank<Game>(), 0, 0, 0, Blank<dc.pr.TitleScreen>());
         }
         finally
         {

@@ -1,13 +1,7 @@
+# The controls of the receipt checker, which scores rows of docs/shared-loot/SL4-ROWS.md in a native run. No DLL is involved.
 [CmdletBinding()]
-param([string]$Build, [string]$Sheet=(Join-Path $PSScriptRoot '../../docs/shared-loot/SL4-ROWS.md'),
-      [string]$Checker=(Join-Path $PSScriptRoot '../native/shared-loot/Compare-Receipts.ps1'), [string]$WorkDir=(Join-Path ([IO.Path]::GetTempPath()) "tc-sl4-rows-$PID"))
+param([string]$Checker=(Join-Path $PSScriptRoot '../native/shared-loot/Compare-Receipts.ps1'), [string]$WorkDir=(Join-Path ([IO.Path]::GetTempPath()) "tc-sl4-rows-$PID"))
 $ErrorActionPreference='Stop'
-if ($Build) {
-    $sha=(Get-FileHash -LiteralPath (Join-Path $Build 'mod/TwinCells/TwinCells.dll')).Hash
-    $sheetText=Get-Content -Raw -LiteralPath $Sheet
-    if ($sheetText -cnotmatch ('The mod SHA-256 is `'+$sha+'`')) { throw "Row sheet does not pin the tested DLL $sha" }
-    "PASS row sheet pins tested DLL $sha"
-}
 $null=New-Item -ItemType Directory -Force $WorkDir
 $scope='00000000000000000000000000000002:00000000000000000000000000000001.7.00000000000000000000000000000002.9.23.42'
 $manifest=Join-Path $WorkDir expected.csv

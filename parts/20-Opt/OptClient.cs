@@ -20,7 +20,7 @@ using TwinCells.Platform;using MS=DeadCellsMultiplayerMod.Mobs.MobsSynchronizati
 // observable except orig(self): IsSyncMob twice, EnsureMobTracked, UpdateClientMobAiAuthority only read. One Harmony
 // prefix (Priority.Last, on the plain managed class MobsSynchronization : System.Object) re-tests S with the same live
 // reads, calls orig itself and skips the body. Anything else, or any exception before orig, runs the original body.
-// What is saved per S mob-frame: 2 x IsSyncMob (2 settings locks + normalisation, the hostile/team proxy reads),
+// What is saved per S mob-frame: 2 x IsSyncMob (the snapshot checks and hostile/team proxy reads),
 // EnsureMobTracked with CoopSyncFixes' reflective identity prefix, 3 of 4 lock(Sync), RefreshClientNetworkAttackState,
 // TryLockClientMobAiAuthority. The 4 game-facing tests (role, by-type, cine/boss, skill) are the mod's own methods.
 //
@@ -46,9 +46,8 @@ using TwinCells.Platform;using MS=DeadCellsMultiplayerMod.Mobs.MobsSynchronizati
 // Switches: COOP_OPT_CLIENT_DISABLE=1 / COOP_OPT_DISABLE=1 (nothing is patched, CoopOpt.cs), COOP_OPT_SHADOW=all,
 // COOP_OPT_STATS=1 (one "[CoopOpt] client ..." line every 5 s).
 //
-// Known differences (documented, not game-observable): EnsureDataNormalizedUnsafe's write-back of out-of-range settings
-// (interpolation quality, HP multipliers, perk id) moves to the next other settings read (OnFrameUpdateCore reads
-// EnableMobsSync every frame; in practice the data is always in range after the first normalisation); fewer DCCM wrapper
+// The prefix and IsSyncMob read the same normalized snapshot and the live host option via MobSyncActive.
+// Known differences (documented, not game-observable): fewer DCCM wrapper
 // conversions and less garbage; IsSyncMobByType fills the mod's per-type cache also for types the original answers
 // through the hostile branch (pure, idempotent); an exception thrown by orig shows Harmony's replacement frame in its
 // stack trace; the host part's A1 prefixes on IsSyncMob / IsMobHostileToPlayers are not reached for S mobs on the client
@@ -72,7 +71,7 @@ public static class OptClient
     static Timer _timer;
 
     // ---- bound members (verified against the pinned 0.5.1 DLL at install) ----
-    static MethodInfo _hook;
+    static MethodInfo _hook,_csfLevelPrefix;
     static Type _origType;      // dc.en.Hook_Mob.orig_preUpdate (resolved by reflection, see OptClientRules.Invoker)
     static (MethodInfo Method,OptClientRules.GuardTarget Kind)[] _guarded;
     static Func<NetNode> _netRef;
@@ -81,10 +80,7 @@ public static class OptClient
     static Func<bool> _cine,_ready,_pending;
     static Func<int> _token;
     static Func<Level> _current;
-    static FieldInfo _fSync,_fTracked,_fIndices,_fLocked,_fActive,_fStart,_fLease,_fMobToId,_fSettingsRoot,_fConfig;
-    // captured at the first call (the mod's type initializer has run: one of its instances is calling us)
-    static object _settingsRoot;
-    static Config<MultiplayerSettingsData> _config;
+    static FieldInfo _fSync,_fTracked,_fIndices,_fLocked,_fActive,_fStart,_fLease,_fMobToId;
 
     public static bool FastPathOn{get{var p=_path;return _installed&&p!=null&&!p.Off;}}
     public static string SwitchOffReason=>_path?.OffReason;
@@ -189,14 +185,17 @@ public static class OptClient
         var skill=M("HasLocalQueuedOrChargingSkill",typeof(bool),typeof(Mob));
         var isHost=M("IsHost",typeof(bool),typeof(NetNode));
         var isClient=M("IsClient",typeof(bool),typeof(NetNode));
-        var byTypeLambda=OptCore.Method(ms.GetNestedType("<>c",BindingFlags.NonPublic)??throw new InvalidOperationException("MobsSynchronization.<>c not found"),"<IsSyncMobByType>b__656_0",false,typeof(bool),typeof(Type));
+        var byTypeLambda=OptCore.Method(ms.GetNestedType("<>c",BindingFlags.NonPublic)??throw new InvalidOperationException("MobsSynchronization.<>c not found"),"<IsSyncMobByType>b__660_0",false,typeof(bool),typeof(Type));
+        _csfLevelPrefix=OptCore.Method(typeof(global::CoopSyncFixes),nameof(global::CoopSyncFixes.MatchTrackedNativeLevel),
+            true,typeof(bool),typeof(Level),typeof(bool).MakeByRefType());
         var settings=typeof(MultiplayerSettingsStorage);
+        var mobSync=M("get_MobSyncActive",typeof(bool));
         var getEnable=OptCore.Method(settings,"get_EnableMobsSync",true,typeof(bool));
         var normalize=OptCore.Method(settings,"EnsureDataNormalizedUnsafe",true,typeof(MultiplayerSettingsData));
         var clamp=OptCore.Method(settings,"Clamp",true,typeof(double),typeof(double),typeof(double),typeof(double));
         var approx=OptCore.Method(settings,"Approximately",true,typeof(bool),typeof(double),typeof(double));
         var perk=OptCore.Method(settings,"NormalizePerkId",true,typeof(string),typeof(string));
-        var save=OptCore.Method(settings,"SaveUnsafe",true,typeof(void));
+        var load=OptCore.Method(settings,"LoadSnapshot",true,typeof(MultiplayerSettingsData.SettingsSnapshot));
         var data=typeof(MultiplayerSettingsData);
         MethodInfo D(string name,Type ret,params Type[] args)=>OptCore.Method(data,name,false,ret,args);
         var config=typeof(Config<MultiplayerSettingsData>);
@@ -252,8 +251,8 @@ public static class OptClient
         _fStart=ReadOnly(ms,"clientNetworkAttackStartFrame",typeof(Dictionary<Mob,double>));
         _fLease=ReadOnly(ms,"clientBossSkillCallbackLeaseMobs",typeof(HashSet<Mob>));
         _fMobToId=ReadOnly(ms,"MobToId",typeof(Dictionary<Mob,int>));
-        _fSettingsRoot=ReadOnly(settings,"SyncRoot",typeof(object));
-        _fConfig=ReadOnly(settings,"Config",typeof(Config<MultiplayerSettingsData>));
+        ReadOnly(settings,"SyncRoot",typeof(object));
+        ReadOnly(settings,"Config",typeof(Config<MultiplayerSettingsData>));
         // the snapshot's _version getters must exist on this runtime (fail closed)
         OptClientRules.VersionGetter<List<Mob>>();OptClientRules.VersionGetter<Dictionary<Mob,int>>();
         OptClientRules.VersionGetter<HashSet<Mob>>();OptClientRules.VersionGetter<Dictionary<Mob,double>>();
@@ -270,9 +269,9 @@ public static class OptClient
             // MobsSynchronization
             (isSync,Mir),(hostile,Mir),(byType,Mir),(byTypeLambda,Mir),(ensure,Mir),(ready,Mir),(find,Mir),
             (update,Mir),(refresh,Mir),(active,Mir),(tryLock,Mir),
-            // settings: get_EnableMobsSync -> EnsureDataNormalizedUnsafe and everything it calls (IL 62820-62906)
-            (getEnable,Mir),(normalize,Mir),(clamp,Mir),(approx,Mir),(perk,Mir),(save,Mir),(OptCore.Method(settings,"EnsureLegacyImportUnsafe",true,typeof(void)),Mir),(OptCore.Method(settings,"WriteLegacyImportMarker",true,typeof(void),typeof(string),typeof(string)),Mir),// M1 (migration design 2.2 row 20; port review risk 9): M0b's EnsureDataNormalizedUnsafe calls EnsureLegacyImportUnsafe (and it WriteLegacyImportMarker): both mirrored
-            (D("get_EnableMobsSync",typeof(bool)),Mir),
+            // B26: both paths use MobSyncActive -> get_EnableMobsSync. The cold path runs
+            // LoadSnapshot and normalization, including Config.Save on import/repair.
+            (mobSync,Mir),(getEnable,Mir),(load,Mir),(normalize,Mir),(clamp,Mir),(approx,Mir),(perk,Mir),(OptCore.Method(settings,"EnsureLegacyImportUnsafe",true,typeof(void)),Mir),(OptCore.Method(settings,"WriteLegacyImportMarker",true,typeof(void),typeof(string),typeof(string)),Mir),// M1 (migration design 2.2 row 20; port review risk 9): M0b's EnsureDataNormalizedUnsafe calls EnsureLegacyImportUnsafe (and it WriteLegacyImportMarker): both mirrored
             (D("get_MobsInterpolationQuality",typeof(double)),Mir),(D("set_MobsInterpolationQuality",typeof(void),typeof(double)),Mir),
             (D("get_MobsHpMultiplier",typeof(double)),Mir),(D("set_MobsHpMultiplier",typeof(void),typeof(double)),Mir),
             (D("get_BossesHpMultiplier",typeof(double)),Mir),(D("set_BossesHpMultiplier",typeof(void),typeof(double)),Mir),
@@ -299,13 +298,9 @@ public static class OptClient
     // Game thread, first prefix call: the static readonly instances (never reassigned after the type initializer).
     static OptClientState<Mob> Capture()
     {
-        var state=new OptClientState<Mob>(_fSync.GetValue(null),(List<Mob>)_fTracked.GetValue(null),(Dictionary<Mob,int>)_fIndices.GetValue(null),
+        return new OptClientState<Mob>(_fSync.GetValue(null),(List<Mob>)_fTracked.GetValue(null),(Dictionary<Mob,int>)_fIndices.GetValue(null),
             (HashSet<Mob>)_fLocked.GetValue(null),(HashSet<Mob>)_fActive.GetValue(null),(Dictionary<Mob,double>)_fStart.GetValue(null),
             (HashSet<Mob>)_fLease.GetValue(null),(Dictionary<Mob,int>)_fMobToId.GetValue(null));
-        var root=_fSettingsRoot.GetValue(null)??throw new InvalidOperationException("settings lock missing");
-        var config=(Config<MultiplayerSettingsData>)_fConfig.GetValue(null)??throw new InvalidOperationException("settings config missing");
-        _settingsRoot=root;_config=config;
-        return state;
     }
 
     // ---- guard (skeptic F3) ----
@@ -318,13 +313,8 @@ public static class OptClient
     {
         var m=p.PatchMethod;if(m==null)return null;
         if(p.owner!=OptClientRules.CsfOwner||m.Name!=OptClientRules.CsfLevelPrefix)return m.Name;
-        try
-        {
-            var csf=typeof(global::CoopSyncFixes);// M1 R13 (B11a): the typed CoopSyncFixes; SRC tested the body itself, not CSF's presence, so no Present here
-            if(m==csf.GetMethod(nameof(global::CoopSyncFixes.MatchTrackedNativeLevel),OptCore.S,null,new[]{typeof(Level),typeof(bool).MakeByRefType()},null))return m.Name;// M1 R13 (MANUAL; port review 1.4, risk 3): method identity instead of the IL length 74 (GetILAsByteArray, G6) and the assembly and FullName tests it implies
-        }
-        catch{}
-        return m.Name+"(unpinned body)";
+        // R13: exact identity of the typed CSF method resolved once in Bind.
+        return m==_csfLevelPrefix?m.Name:m.Name+"(unpinned body)";
     }
     static string GuardViolation(bool expectOwn)
     {
@@ -365,12 +355,7 @@ public static class OptClient
     struct Glue:OptClientRules.IEnv<Mob,Level>
     {
         public void Role(out bool host,out bool client){var net=_netRef();host=_isHost(net);client=_isClient(net);}
-        public bool MobsSyncEnabled()
-        {
-            bool taken=false;
-            try{Monitor.Enter(_settingsRoot,ref taken);var data=_config.Value;return data!=null&&data.EnableMobsSync && _netRef()?.HostMobSyncDisabled!=true;}
-            finally{if(taken)Monitor.Exit(_settingsRoot);}
-        }
+        public bool MobsSyncEnabled()=>MS.MobSyncActive;
         public bool Destroyed(Mob m)=>m.destroyed;
         public Level Level(Mob m)=>m._level;
         public bool SyncByType(Mob m)=>_byType(m);

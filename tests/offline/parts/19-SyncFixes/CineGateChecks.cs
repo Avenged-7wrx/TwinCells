@@ -21,7 +21,7 @@ using static CoopSyncFixes;
 // compiles them into the bound suite bound.SyncFixes against the CoopSyncFixes inside TwinCells.dll (mode cine-gate: the
 // shipped bytes, through TwinCells.dll's InternalsVisibleTo of TwinCells.Tests.Parts), and the suite's driver
 // (tests/offline/parts/19-SyncFixes/SyncFixesBound.cs, mode cine-gate-mutants) compiles this same file together with the
-// 38 parts/19-SyncFixes sources, where `CoopSyncFixes` names the source type (CS0436), for the 51 source mutants of
+// 39 parts/19-SyncFixes sources, where `CoopSyncFixes` names the source type (CS0436), for the 51 source mutants of
 // Alpha2's CineGate-Test-Mutants.ps1. Two more changes: CineGateCheckList writes one named result line per check
 // ("PASS <name>", or "FAIL " and Alpha2's failure text) into the list RunCineGateChecks is given, and RunCineGateChecks
 // takes that list. The 435 checks, their order, values and names are Alpha2's.

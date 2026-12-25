@@ -59,7 +59,8 @@ check("Standard nested Concierge final death", "StandardCloneFactory", "STANDARD
       lambda r: r["hp"] == "0/0" and r["locked"] == r["closed"] == "False" and r["callbacks"] == "2")
 for case, local in (("ContinuousWave", "0/0"), ("RetainedWave", "4/4")):
     check("Conjunctivius native part identity and GC", case, "WAVE-REPEAT", 8,
-          lambda r: r["nativeIdConfirmed"] == r["siblingGC"] == "True" and r["localGone"] == local
+          lambda r: r["bound"] == "3/3" and r["activeSame"] == "3/3"
+          and r["nativeIdConfirmed"] == r["siblingGC"] == "True" and r["localGone"] == local
           and r["currentLive"] == "3/3"
           and r["originalLive"] == ("0/3" if r["order"] == "option" else "3/3")
           and r["newRegistrations"] == r["nativeDisposals"] == r["originalDestroyed"]

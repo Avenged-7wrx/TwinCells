@@ -1,4 +1,6 @@
 using System.Runtime.InteropServices;
+using Stopwatch = System.Diagnostics.Stopwatch;
+using TwinCells.Diagnostics;
 using System.Globalization;
 using System.Reflection;
 using dc.pr;
@@ -14,6 +16,15 @@ using ModCore.Modules;
 
 namespace DeadCellsMultiplayerMod
 {
+    internal static class SteamMenuMetrics
+    {
+        internal static readonly PerfCounters.Histogram Gap = new("menuGapMs");
+        internal static readonly PerfCounters.Gauge Ready = new("lobbyReadyMs");
+        internal static readonly PerfCounters.Counter Cancelled = new("cancelCleanups");
+
+        static SteamMenuMetrics() => PerfCounters.Register("STEAM_MENU", Gap, Ready, Cancelled);
+    }
+
     internal static partial class LobbySession
     {
         public static void Initialize(ILogger logger)
@@ -36,7 +47,7 @@ namespace DeadCellsMultiplayerMod
                 _deathRestartCooldownUntil = DateTime.MinValue;
                 _cachedLevelDescSync = null;
                 _hostDisconnectCountdownActive = false;
-                _hostDisconnectCountdownGameRef = null;
+                _hostDisconnectCountdownGame = null;
                 _hostDisconnectCountdownUntil = DateTime.MinValue;
                 _lastHostDisconnectCountdown = -1;
                 _hostDisconnectSavePending = false;
@@ -72,7 +83,7 @@ namespace DeadCellsMultiplayerMod
             var net = NetRef;
             if (IsRestartInFlight(net) && !TryCompleteRestart(net!))
                 return;
-            _hostRefusalNotice = null;
+            _hostRefusalNotice = _lobbyLine = null;
             int consumeSequence = 0;
             int pendingBossDoor = 0;
             lock (Sync)
@@ -104,10 +115,7 @@ namespace DeadCellsMultiplayerMod
             ClearClientRestartPending();
 
             if (pendingBossDoor > 0)
-            {
                 NotifyClientLaunchQueued(pendingBossDoor, reserveForDoor: true);
-                return;
-            }
 
             if (consumeSequence > 0)
             {
@@ -202,7 +210,11 @@ namespace DeadCellsMultiplayerMod
 
             PrepareCurrentWorldForRestartTransition(game);
             Mobs.MobsSynchronization.MobsSynchronization.BeforeClientShaderLaunch();
-            main.launchGame(launchMode, null, null);
+            // A DefaultPause confirmation passes the same two nulls and can still be open.
+            // fast = true would read as the launch of a story exit, which the guest refuses.
+            _launchingRestart = true;
+            try { main.launchGame(launchMode, null, null); }
+            finally { _launchingRestart = false; }
         }
 
         internal static void PrepareCurrentWorldForRestartTransition(dc.pr.Game game)
@@ -221,21 +233,7 @@ namespace DeadCellsMultiplayerMod
             var reason = NetRef?.ManualRestartDepartingWorld is not null ? "host_manual_restart_prepare" : "client_restart_prepare";
             try { ModEntry.PrepareLevelProcessTeardown(game.curLevel, reason); } catch { }
 
-            try
-            {
-                var cine = game.curCine;
-                if (cine != null)
-                {
-                    try { ModEntry.TryAssignProcessController(cine, game); } catch { }
-                    try { cine.destroyed = true; } catch { }
-                    try { cine.disposeImmediately(); } catch { }
-                    if (ReferenceEquals(game.curCine, cine))
-                        game.curCine = null;
-                }
-            }
-            catch
-            {
-            }
+            TwinCells.UI.WorldScenes.Retire(game);
 
             try
             {
@@ -388,9 +386,32 @@ namespace DeadCellsMultiplayerMod
 
         public static void TickMenu(double dt)
         {
+            // Tweenie can replace a pending mask fade without invoking its factory (#2901).
+            if (_pendingClientLoad is { Creating: false, Fade.done: true } && dc.Main.Class.ME?.curProcess != null)
+                _pendingClientLoad = null;
+            TwinCells.UI.CoopMenuInput.Watch();
+            PollSteamMenuStart();
+            ReplaceLostSteamLobby();
+            if (NetRef is { LobbyClosed: true }) EndClosedLobby();
             if (restartPairNode != null) CheckPairRestart();
+            partnerExit?.Tick();
+            KeepPairPaused();
+            TickBossRushEntrance();
+            if (_inviteLeaves) LeaveForInvite();
             UpdateHostDisconnectCountdown();
             var net = NetRef;
+            // HOLD only confirms a checkpoint attempt. The host can still retry or decline.
+            if (net is { PauseRequestDeadline: > 0 })
+            {
+                if (net.RestartPending || !net.IsAlive || !net.PairTogether || !IsInActualRun() || ModEntry.IsLocalPlayerDowned())
+                    net.PauseRequestDeadline = 0;
+                else if (Environment.TickCount64 >= net.PauseRequestDeadline)
+                {
+                    net.PauseRequestDeadline = 0;
+                    MultiplayerUI.PushSystemMessage(PairText("The host hasn't answered yet.",
+                        "Хост пока не ответил.", "El anfitrión aún no ha respondido."));
+                }
+            }
             if (IsRestartInFlight(net))
             {
                 AdvanceRestart(net!);
@@ -399,7 +420,7 @@ namespace DeadCellsMultiplayerMod
             if (DateTime.UtcNow < _autoStartRetryAt)
                 return;
 
-            bool shouldStart = false;
+            bool shouldStart = false, soloContinue = false, hostRush = false;
             string? missingLevel = null;
             long launchSequence = 0;
 
@@ -411,7 +432,9 @@ namespace DeadCellsMultiplayerMod
                     // Re-arm when late prereqs (LGRAPH / BOSSRUNE) arrive after seed/exec.
                     // Arming is sole-writer via Reevaluate; claim still requires full readiness.
                     ReevaluateClientLaunchArmLocked();
-                    if (TryClaimClientAutoStartLocked())
+                    soloContinue = HostContinuesAloneLocked();
+                    hostRush = !soloContinue && LobbyFacesBossRushLocked(net);
+                    if (!soloContinue && !hostRush && TryClaimClientAutoStartLocked())
                     {
                         shouldStart = true;
                         if (_clientLevelGraphWaitExpired && net != null &&
@@ -427,6 +450,10 @@ namespace DeadCellsMultiplayerMod
                 }
             }
 
+            if (soloContinue)
+                LeaveSoloContinue();
+            if (hostRush)
+                LeaveHostMode(HostMode.BossRush);
             if (!shouldStart)
                 return;
 
@@ -674,15 +701,18 @@ namespace DeadCellsMultiplayerMod
                             ? Localize("Steam friend")
                             : friendLobby.PersonaName.Trim();
 
-                        UiButton(
-                            $"{displayName} - {Localize("Join")}",
-                            () =>
+                        ConnectionUI.AddPending(new ConnectionUI.PendingButton
+                        {
+                            Label = $"{displayName} - {Localize("Join")}",
+                            Help = Localize("Join this friend's Steam lobby"),
+                            Color = 0x59D5FF,
+                            Key = capturedLobbyId.ToString(),
+                            OnClick = () =>
                             {
                                 _steamFriendJoinPageActive = false;
                                 HandleSteamFriendLobbyJoinRequest(capturedLobbyId, capturedHostSteamId);
-                            },
-                            Localize("Join this friend's Steam lobby"),
-                            textColor: 0x59D5FF);
+                            }
+                        });
                     }
                 }
 
@@ -806,15 +836,11 @@ namespace DeadCellsMultiplayerMod
 
             _menuSelection = NetRole.Client;
             _menuTransport = ConnectionTransport.Steam;
-            _steamLobbyId = lobbyId;
+            // Keep the previous lobby ID available to TakeSteamCleanup until its node retires.
+            if ((NetRef ?? ModEntry._net) == null) _steamLobbyId = 0;
             _steamLobbyCode = string.Empty;
             _steamHostSteamId = hostSteamId;
             ApplySteamPersonaUsername();
-
-            // Enter the actual Steam lobby as well as opening the P2P session. We already know the
-            // host from the friends list, so this is non-blocking/best-effort and the network
-            // handshake remains the source of truth if Steam's lobby callback is delayed.
-            SteamConnect.JoinLobbyBestEffort(lobbyId);
 
             PrepareSteamJoinConnectionUiOnly(screen);
             var join = new SteamConnect.JoinLobbyResult
@@ -866,7 +892,7 @@ namespace DeadCellsMultiplayerMod
                         _mpIp = string.IsNullOrWhiteSpace(value) ? "127.0.0.1" : value;
                         SaveConfig();
                         ShowConnectionMenu(screen, role);
-                    }, noSpaces: true);
+                    }, noSpaces: true, padSet: TwinCells.UI.PadText.Address);
                 }, GetText.Instance.GetString("Edit IP"), fieldStyle: true);
 
                 UiButton($"{GetText.Instance.GetString("Port: ")}{_mpPort}", () =>
@@ -878,7 +904,7 @@ namespace DeadCellsMultiplayerMod
                         _mpPort = parsed;
                         SaveConfig();
                         ShowConnectionMenu(screen, role);
-                    }, noSpaces: true);
+                    }, noSpaces: true, padSet: TwinCells.UI.PadText.Digits);
                 }, GetText.Instance.GetString("Edit port"), fieldStyle: true);
 
                 var actionLabel = role == NetRole.Host
@@ -891,8 +917,9 @@ namespace DeadCellsMultiplayerMod
                         StartHostServerOnly();
                         if (NetRef is not { IsHost: true, IsAlive: true })
                         {
-                            ShowConnectionErrorPopup(screen, PairText("Could not start hosting.", "Не удалось создать лобби."),
-                                PairText("Check the port and try again.", "Проверьте порт и повторите попытку."),
+                            ShowConnectionErrorPopup(screen, PairText("Could not start hosting.", "Не удалось создать лобби.", "No se pudo crear la sala."),
+                                PairText("Check the port and try again.", "Проверьте порт и повторите попытку.",
+                                    "Comprueba el puerto e inténtalo de nuevo."),
                                 () => ShowConnectionMenu(screen, role));
                             return;
                         }
@@ -942,13 +969,117 @@ namespace DeadCellsMultiplayerMod
             }
         }
 
+        private static SteamMenuRequest? _steamPending;
+        private static object? _steamWaitPanel;
+        private static long _hostBegan, _hostFrame;
+        private static int _hostGeneration;
+
+        private sealed class SteamMenuRequest(NetNode.SteamStart start, Action publish)
+        {
+            internal readonly int Generation = _steamStartRequest;
+            internal readonly NetNode.SteamStart Start = start;
+            internal readonly Action Publish = publish;
+            internal bool Current => Generation == _steamStartRequest && _menuSelection == Start.Role &&
+                _menuTransport == ConnectionTransport.Steam && !ModEntry.ProcessExitStarted;
+        }
+
+        private static void BeginSteamMenuStart(NetRole role, Action publish)
+        {
+            CancelSteamMenuStart();
+            bool host = role == NetRole.Host;
+            var start = new NetNode.SteamStart(role, new Steamworks.CSteamID(host ? 0 : _steamHostSteamId),
+                host ? _mpPort : 0, host ? _steamLobbyVisibility : SteamConnect.SteamLobbyVisibility.FriendsOnly, _log);
+            if (host && (_hostBegan == 0 || _hostGeneration != _steamStartRequest)) MeasureSteamHostStart();
+            Volatile.Write(ref _steamPending, new SteamMenuRequest(start, publish));
+            if (ModEntry.ProcessExitStarted) CancelSteamMenuStart();
+        }
+
+        internal static void CancelSteamMenuStart()
+        {
+            var pending = Interlocked.Exchange(ref _steamPending, null);
+            if (pending == null) return;
+            pending.Start.Dispose();
+            SteamMenuMetrics.Cancelled.Add();
+        }
+
+        // TickMenu follows the normal owner-thread callback pump and main-thread queue drain.
+        private static void PollSteamMenuStart()
+        {
+            if (_hostFrame != 0)
+            {
+                long now = Stopwatch.GetTimestamp();
+                SteamMenuMetrics.Gap.Observe(Stopwatch.GetElapsedTime(_hostFrame, now).TotalMilliseconds);
+                // Include the frame doing the final SDK setup, clipboard and UI work.
+                _hostFrame = _hostBegan != 0 && _hostGeneration == _steamStartRequest ? now : 0;
+            }
+
+            // Only the owner may poll or dispose the candidate. ProcessExit can detach
+            // an idle request. A poll already in progress sees its shutdown flag below.
+            if (_steamPending == null) return;
+            var pending = Interlocked.Exchange(ref _steamPending, null);
+            if (pending == null) return;
+            var start = pending.Start;
+            if (pending.Current)
+            {
+                bool done;
+                try { done = start.Poll(); }
+                catch (Exception ex) { start.Error = ex.Message; done = true; }
+                if (!done && pending.Current)
+                {
+                    Volatile.Write(ref _steamPending, pending);
+                    if (ModEntry.ProcessExitStarted) CancelSteamMenuStart();
+                    return;
+                }
+            }
+
+            using (start)
+            {
+                if (!pending.Current) { SteamMenuMetrics.Cancelled.Add(); return; }
+                _steamWaitPanel = null;
+                long began = _hostBegan;
+                _hostBegan = 0;
+                if (!start.Ready)
+                {
+                    ShowSteamStartFailure(start.Role, start.Error);
+                    return;
+                }
+                start.Publish(pending.Publish);
+                if (start.Role == NetRole.Host && NetRef?.HostLobbyResult?.Success == true)
+                    SteamMenuMetrics.Ready.Set((int)Math.Ceiling(Stopwatch.GetElapsedTime(began).TotalMilliseconds));
+            }
+        }
+
+        private static void ShowSteamStartFailure(NetRole role, string error)
+        {
+            _log?.Warning("[NetMod][SteamWorkerError] {Error}", error);
+            ResetSteamState();
+            var screen = GetTitleScreen();
+            if (screen == null) return;
+            ShowConnectionErrorPopup(screen, PairText("Connection failed.", "Ошибка подключения.", "Error de conexión."),
+                PairText("Check the connection and try again.", "Проверьте подключение и повторите попытку.",
+                    "Comprueba la conexión e inténtalo de nuevo."),
+                () =>
+                {
+                    if (role == NetRole.Host) ShowHostTransportMenu(screen);
+                    else ShowJoinTransportMenu(screen);
+                });
+        }
+
+        private static void MeasureSteamHostStart()
+        {
+            _hostBegan = _hostFrame = Stopwatch.GetTimestamp();
+            _hostGeneration = _steamStartRequest;
+        }
+
         private static int _steamStartRequest;
         // The node that was current when the pending Steam lookup was selected.
         private static NetNode? _steamJoinReplaces;
 
         private static bool DeferSteamHandoff(NetRole role, Action resume)
         {
+            CancelSteamMenuStart();
             int request = ++_steamStartRequest;
+            if (role == NetRole.Host) MeasureSteamHostStart();
             // StartHostServerOnly reuses a live host. Every actual replacement must seal
             // its old bridge before sampling retirement or the synchronous factory can wait here.
             if (role != NetRole.Host || NetRef is not { IsAlive: true, IsHost: true })
@@ -957,7 +1088,7 @@ namespace DeadCellsMultiplayerMod
             if (retirement.IsCompleted) return false;
             _ = retirement.ContinueWith(_ => MainThreadPump.EnqueueMainThread(() =>
             {
-                if (request == _steamStartRequest && _menuSelection == role && _menuTransport == ConnectionTransport.Steam)
+                if (request == _steamStartRequest && _menuSelection == role && _menuTransport == ConnectionTransport.Steam && !ModEntry.ProcessExitStarted)
                     resume();
             }), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
             return true;
@@ -972,13 +1103,30 @@ namespace DeadCellsMultiplayerMod
             _steamJoinLobbyResolvePending = false;
             _steamJoinReplaces = null;
             _steamLobbyVisibility = visibility;
-            if (DeferSteamHandoff(NetRole.Host, () => StartSteamHost(screen, visibility))) return;
+            if (NetRef is { IsHost: true, IsAlive: true })
+            {
+                ++_steamStartRequest;
+                CancelSteamMenuStart();
+                PublishSteamHost(screen);
+                return;
+            }
+            PrepareSteamJoinConnectionUiOnly(screen);
+            if (DeferSteamHandoff(NetRole.Host, () => BeginSteamHost(screen))) return;
+            BeginSteamHost(screen);
+        }
+
+        private static void BeginSteamHost(TitleScreen screen)
+        {
             _steamLobbyId = 0;
             _steamLobbyCode = string.Empty;
             _steamHostSteamId = 0UL;
             ConnectionUI.NotifyConnectionsChanged();
             ApplySteamPersonaUsername();
+            BeginSteamMenuStart(NetRole.Host, () => PublishSteamHost(screen));
+        }
 
+        private static void PublishSteamHost(TitleScreen screen)
+        {
             StartHostServerOnly(bindAnyAddress: true);
             if (NetRef == null || !NetRef.IsAlive || !NetRef.IsHost)
             {
@@ -1028,7 +1176,7 @@ namespace DeadCellsMultiplayerMod
         {
             if (SteamConnect.TryOpenFriendsOverlay(out var error))
             {
-                MultiplayerUI.PushSystemMessage(Localize("Choose a friend playing this mod, then select Join Game"));
+                ShowSteamFriendsHint(screen);
                 return;
             }
 
@@ -1042,10 +1190,12 @@ namespace DeadCellsMultiplayerMod
 
         internal static void StartSteamJoin(TitleScreen screen)
         {
+            CancelSteamMenuStart();
             var request = ++_steamStartRequest;
             _menuSelection = NetRole.Client;
             _menuTransport = ConnectionTransport.Steam;
-            _steamLobbyId = 0;
+            // Keep the previous lobby ID available to TakeSteamCleanup until its node retires.
+            if ((NetRef ?? ModEntry._net) == null) _steamLobbyId = 0;
             _steamLobbyCode = string.Empty;
             _steamHostSteamId = 0UL;
             ApplySteamPersonaUsername();
@@ -1062,12 +1212,19 @@ namespace DeadCellsMultiplayerMod
 
         internal static void HandleSteamOverlayJoinRequest(ulong lobbyId)
         {
+            if (!AnswerInviteInWorld(lobbyId)) JoinInvitedLobby(lobbyId);
+        }
+
+        private static void JoinInvitedLobby(ulong lobbyId)
+        {
             _steamFriendJoinPageActive = false;
+            CancelSteamMenuStart();
             var request = ++_steamStartRequest;
             var screen = GetTitleScreen();
             if (screen == null)
             {
                 _pendingOverlayJoinLobbyId = lobbyId;
+                _pendingOverlayJoinUntil = Environment.TickCount64 + KeptInviteMs;
                 _log?.Information("[NetMod][Steam] Overlay join request queued: not at main menu (lobbyId={LobbyId})", lobbyId);
                 return;
             }
@@ -1076,7 +1233,8 @@ namespace DeadCellsMultiplayerMod
 
             _menuSelection = NetRole.Client;
             _menuTransport = ConnectionTransport.Steam;
-            _steamLobbyId = 0;
+            // Keep the previous lobby ID available to TakeSteamCleanup until its node retires.
+            if ((NetRef ?? ModEntry._net) == null) _steamLobbyId = 0;
             _steamLobbyCode = string.Empty;
             _steamHostSteamId = 0UL;
             ApplySteamPersonaUsername();
@@ -1107,7 +1265,7 @@ namespace DeadCellsMultiplayerMod
             SendUsernameToRemote();
         }
 
-        /// <summary>Clears title menu and shows ConnectionUI while the Steam lobby is resolved off-thread.</summary>
+        // Keep Back available throughout lookup, SDK retirement and transport startup.
         internal static void PrepareSteamJoinConnectionUiOnly(TitleScreen screen)
         {
             var prevSuppress = _suppressAutoButton;
@@ -1121,7 +1279,23 @@ namespace DeadCellsMultiplayerMod
                 _inClientWaitingMenu = false;
                 _inHostStatusMenu = false;
                 screen.ShouldAutoHideConnectionUI(true);
-                UiLobby();
+                bool host = _menuSelection == NetRole.Host;
+                var panel = _steamWaitPanel = new object();
+                UiBegin();
+                UiInfo(host ? PairText("Creating Steam lobby...", "Создание лобби Steam...", "Creando sala de Steam...") :
+                    PairText("Joining Steam lobby...", "Подключение к лобби Steam...", "Entrando en la sala de Steam..."), 0xF7FC65);
+                UiButton(Localize("Back"), () =>
+                {
+                    if (_steamWaitPanel != panel || _menuTransport != ConnectionTransport.Steam) return;
+                    _steamWaitPanel = null;
+                    if (_steamJoinReplaces != null && ReferenceEquals(_steamJoinReplaces, NetRef ?? ModEntry._net))
+                        StopNetworkFromMenu();
+                    else ResetSteamState();
+                    CancelSteamMenuStart();
+                    if (host) ShowSteamHostModeMenu(screen);
+                    else ShowJoinTransportMenu(screen);
+                });
+                UiCommit();
                 ConnectionUI.NotifyConnectionsChanged();
             }
             catch (Exception ex)
@@ -1149,6 +1323,7 @@ namespace DeadCellsMultiplayerMod
             _steamJoinLobbyResolvePending = false;
             _steamJoinReplaces = null;
 
+            if (!ok || join.HostSteamId == 0UL) _steamWaitPanel = null;
             if (fromOverlay)
                 _log?.Information("[NetMod][Steam] Overlay join result: ok={Ok} error={Error}", ok, join.Error ?? "(none)");
 
@@ -1174,7 +1349,7 @@ namespace DeadCellsMultiplayerMod
                 ShowConnectionErrorPopup(
                     screen,
                     Localize("Steam join failed"),
-                    Localize("Steam join failed. Check console logs."),
+                    InviteFailureText(join.Error),
                     () => ShowJoinTransportMenu(screen));
                 return;
             }
@@ -1203,13 +1378,25 @@ namespace DeadCellsMultiplayerMod
             {
                 _log?.Information("[NetMod][Steam] {Source} join: P2P-only (hostSteamId={HostSteamId})", fromOverlay ? "Overlay" : "Clipboard", join.HostSteamId);
             }
+            _steamHostSteamId = join.HostSteamId;
+            StartNetwork(NetRole.Client, screen, join);
+        }
+
+        private static void PublishSteamClient(TitleScreen screen, SteamConnect.JoinLobbyResult join)
+        {
+            _steamJoinLobbyResolvePending = false;
             _steamLobbyId = join.LobbyId;
             _steamLobbyCode = SteamConnect.BuildLobbyCodeFromLobbyId(_steamLobbyId);
-            _steamHostSteamId = join.HostSteamId;
+            if (!StartNetwork(NetRole.Client, screen))
+            {
+                ResetSteamState();
+                return;
+            }
+            // The resolver joined from its own process, which has ended. Pair progress checks the membership of this one.
+            SteamConnect.JoinLobbyBestEffort(join.LobbyId);
+            NetRef?.JoinWorkerLobby(join.LobbyId);
             ConnectionUI.NotifyConnectionsChanged();
             _log?.Information("[NetMod][Steam] Joined lobby: id={LobbyId} code={LobbyCode} hostSteamId={HostSteamId}", _steamLobbyId, _steamLobbyCode, _steamHostSteamId);
-
-            if (!StartNetwork(NetRole.Client, screen)) return;
             ShowClientWaitingMenu(screen);
             screen.ShouldAutoHideConnectionUI(true);
         }
@@ -1250,7 +1437,7 @@ namespace DeadCellsMultiplayerMod
             }
         }
 
-        internal static bool StartNetwork(NetRole role, TitleScreen screen)
+        internal static bool StartNetwork(NetRole role, TitleScreen screen, SteamConnect.JoinLobbyResult? steamJoin = null)
         {
             try
             {
@@ -1280,6 +1467,14 @@ namespace DeadCellsMultiplayerMod
                 }
                 else if (role == NetRole.Client)
                 {
+                    // First entry only schedules the transport. PublishSteamClient re-enters
+                    // without a target once the current request has a ready bridge.
+                    if (_menuTransport == ConnectionTransport.Steam && steamJoin is { HostSteamId: > 0 } join)
+                    {
+                        _steamJoinLobbyResolvePending = true;
+                        BeginSteamMenuStart(role, () => PublishSteamClient(screen, join));
+                        return false;
+                    }
                     TwinCells.Difficulty.CoopDifficultyHooks.EndRun("start-network");
                     PrepareLobbyForNewNetworkSession(clearRemoteCoopState: true);
                     if (_menuTransport == ConnectionTransport.Steam)
@@ -1308,8 +1503,9 @@ namespace DeadCellsMultiplayerMod
             {
                 _log?.Warning("[NetMod] Failed to start network: {Message}", ex.Message);
             }
-            ShowConnectionErrorPopup(screen, PairText("Connection failed.", "Ошибка подключения."),
-                PairText("Check the connection and try again.", "Проверьте подключение и повторите попытку."),
+            ShowConnectionErrorPopup(screen, PairText("Connection failed.", "Ошибка подключения.", "Error de conexión."),
+                PairText("Check the connection and try again.", "Проверьте подключение и повторите попытку.",
+                    "Comprueba la conexión e inténtalo de nuevo."),
                 () => ShowJoinTransportMenu(screen));
             return false;
         }
@@ -1376,6 +1572,7 @@ namespace DeadCellsMultiplayerMod
             var roleBefore = _role;
             try
             {
+                TwinCells.Pairs.PairNativeIO.KeepDepartingGuest();
                 EndNetworkSession(SessionExit.WorldExit);
                 _menuSelection = NetRole.None;
                 if (roleBefore == NetRole.Client) ForceExitToMainMenu();

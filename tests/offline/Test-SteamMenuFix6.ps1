@@ -1,14 +1,24 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Build, [string]$RefDir,
-    [ValidateSet('All','Rejected','Absent','HostExit','ClientExit','TitleHost','TitleClient','TitleCancel')][string]$Case = 'All')
+    [ValidateSet('All','Rejected','Absent','HostExit','ClientExit','TitleHost','TitleClient','TitleCancel','SwapGuest','SwapHost','SwapSame',
+        'Poll','InProcess','CancelBefore','CancelAfter','ReplaceAfter','WorkerHost','WorkerClient',
+        'WorkerCancelBefore','WorkerReplaceClient','WorkerFailureClient','OverlayOff','OverlayOn','LostLobby')][string]$Case = 'All')
 $ErrorActionPreference = 'Stop'
-if ($Case -eq 'All') {
+if ($Case -in 'All','Poll') {
     # Each first exit needs a fresh CLR and each SDK double has process-wide ownership.
-    foreach ($scenario in 'Rejected','Absent','HostExit','ClientExit','TitleHost','TitleClient','TitleCancel') {
-        & "$PSHOME/pwsh.exe" -NoProfile -NonInteractive -File $PSCommandPath -Build $Build -RefDir $RefDir -Case $scenario
-        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    $cases = @()
+    if ($Case -eq 'All') {
+        $cases += 'Rejected','Absent','HostExit','ClientExit','TitleHost','TitleClient','TitleCancel','SwapGuest','SwapHost','SwapSame'
     }
-    Write-Host 'PASS Steam handoff and menu, all 7 cases'
+    $cases += 'InProcess','CancelBefore','CancelAfter','ReplaceAfter','WorkerHost','WorkerClient',
+        'WorkerCancelBefore','WorkerReplaceClient','WorkerFailureClient','OverlayOff','OverlayOn','LostLobby'
+    $failed = @()
+    foreach ($scenario in $cases) {
+        & "$PSHOME/pwsh.exe" -NoProfile -NonInteractive -File $PSCommandPath -Build $Build -RefDir $RefDir -Case $scenario
+        if ($LASTEXITCODE) { $failed += $scenario }
+    }
+    if ($failed) { throw "Steam menu failed $($failed.Count)/$($cases.Count): $($failed -join ', ')" }
+    Write-Host "PASS Steam handoff and menu, all $($cases.Count) cases"
     exit 0
 }
 . (Join-Path $PSScriptRoot 'fixtures/RestartFixture.ps1')
@@ -28,5 +38,12 @@ switch -Wildcard ($Case) {
         }
     }
     'Title*' { $probe::TitleHandoff((New-TestServer), $Case -eq 'TitleHost', $Case -eq 'TitleCancel') }
+    'Swap*' { $probe::LobbySwap((New-TestServer), $Case -eq 'SwapHost', $Case -eq 'SwapSame') }
+    'LostLobby' { $probe::LostLobby((New-TestServer)) }
+    'Overlay*' {
+        $env:TEMP = $env:TMP = [IO.Directory]::CreateTempSubdirectory('steam-overlay-').FullName
+        $probe::OverlayMenu((New-TestServer), $Case -eq 'OverlayOn')
+    }
+    default { $probe::PollMenu((New-TestServer), $Case) }
 }
 Write-Host "PASS $Case"

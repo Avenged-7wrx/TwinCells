@@ -11,6 +11,33 @@ using DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI;
 using ModCore.Modules;
 using HaxeProxy.Runtime;
 using ModCore.Utilities;
+using TwinCells.Diagnostics;
+
+public sealed partial class NetNode
+{
+    // Include availability and the actual pose for legacy senders without a sequence.
+    internal (bool Present, long Sequence, double X, double Y, string? Level) RevivePose(int id)
+    {
+        lock (_sync)
+        {
+            if (!_remotes.TryGetValue(id, out var peer) || !peer.HasRemote || !peer.HasPosition)
+                return default;
+            return (true, peer.LastPositionSequence, peer.X, peer.Y, peer.LevelId);
+        }
+    }
+
+    // A finished handshake is not enough: the guest may still be in the lobby or loading.
+    internal bool HasRemoteInWorld()
+    {
+        lock (_sync)
+        {
+            foreach (var peer in _remotes.Values)
+                if (peer.HasRemote && peer.HasPosition)
+                    return true;
+            return false;
+        }
+    }
+}
 
 namespace DeadCellsMultiplayerMod
 {
@@ -178,6 +205,8 @@ namespace DeadCellsMultiplayerMod
 
         private void AbortLocalDiveStateForFakeDeath(Hero? hero, string reason)
         {
+            // First step after the conversion guard. The enclosing body is pinned by Pad.
+            _recovery.LocalDown();
             if (hero == null)
                 return;
 
@@ -299,6 +328,8 @@ namespace DeadCellsMultiplayerMod
             EnterLocalFakeDeath(hero, net);
         }
 
+        private RecoveryCounters _recovery;
+
         private void UpdateFakeDeathFlow(double dt)
         {
             // Network/down-state callbacks can indirectly pump another frame while a death cine is
@@ -358,7 +389,8 @@ namespace DeadCellsMultiplayerMod
             try
             {
                 var localId = net.id;
-                if (localId <= 0)
+                // The last report of a partner who has left this world can still be on its way.
+                if (localId <= 0 || net.PairPartnerOutside)
                     return;
                 for (int i = 0; i < states.Count; i++)
                 {
@@ -373,21 +405,37 @@ namespace DeadCellsMultiplayerMod
                         if (TryGetClientIndex(localId, state.UserId, out revivedIdx))
                             revivedClient = clients[revivedIdx];
 
-                        if (_remoteDowned.Remove(state.UserId))
+                        if (_reviveHoldTargetId == state.UserId) ClearReviveHold();
+                        bool wasDown = _remoteDowned.Remove(state.UserId);
+                        if (wasDown)
+                        {
+                            _recovery.RemoteUp(state.UserId);
                             combatStateChanged = true;
+                        }
                         _downedAnnouncements.Remove(state.UserId);
                         LocalDownEdge?.Invoke(net,state.UserId,null);
 
                         // Dispose the corpse first: its onDispose restores the visibility state it
                         // captured at death time, which may already be false after a pit/lava fall.
                         // The explicit recovery below must therefore run after the cinematic is gone.
+                        var disposeStart = _recovery.RemoteDisposal(state.UserId);
                         DisposeRemoteDownedCine(state.UserId);
+                        if (!wasDown) continue; // An extra UP must not reset the shell or extend grace.
+                        if (IsOtherLevel(state.LevelId))
+                        {
+                            // A door carried him to another map. The visibility grace of a revive
+                            // would draw him here for three seconds.
+                            _recovery.Forget(state.UserId);
+                            continue;
+                        }
+                        var restoreStart = RecoveryCounters.AfterDisposal(disposeStart);
                         BeginRemoteReviveVisibilityRecovery(
                             state.UserId,
                             revivedIdx,
                             revivedClient,
                             state.X,
                             state.Y);
+                        _recovery.RemoteRespawn(state.UserId, restoreStart);
                         continue;
                     }
 
@@ -395,10 +443,12 @@ namespace DeadCellsMultiplayerMod
 
                     if (!_remoteDowned.TryGetValue(state.UserId, out var existing))
                     {
+                        if (_reviveHoldTargetId == state.UserId) ClearReviveHold();
                         existing = new RemoteDownedState
                         {
                             UserId = state.UserId
                         };
+                        _recovery.RemoteDown(state.UserId);
                         _remoteDowned[state.UserId] = existing;
                         combatStateChanged = true;
                     }
@@ -439,6 +489,14 @@ namespace DeadCellsMultiplayerMod
             }
         }
 
+        private bool IsOtherLevel(string? remoteLevelId)
+        {
+            if (string.IsNullOrEmpty(remoteLevelId))
+                return false;
+            var localLevelId = GetCurrentLevelId();
+            return localLevelId.Length != 0 && !string.Equals(localLevelId, remoteLevelId, StringComparison.Ordinal);
+        }
+
         private void NotifyRemotePlayerDowned(NetNode net, int userId)
         {
             if (userId <= 0)
@@ -474,39 +532,168 @@ namespace DeadCellsMultiplayerMod
             return string.Empty;
         }
 
+        // PREVIVE has no episode id. Keep one local observation tied to this
+        // down, world and occupant. Repeated packets cannot extend its deadline.
+        private struct PendingRevive
+        {
+            internal int ReviverId;
+            internal long FirstSeen;
+            internal long DownStarted;
+            internal (int Seat, long World, long Admission) Scope;
+            internal NetNode? Connection;
+            internal string? Level;
+            internal (IntPtr Native, string? Fallback) LevelKey;
+            internal bool TestedPosition;
+            internal (bool Present, long Sequence, double X, double Y, string? Level) Pose;
+            internal (bool Present, double X, double Y) Corpse;
+            internal PerfCounters.Counter? Failure;
+        }
+
+        private PendingRevive _pendingRevive;
+        private string? _reviveValidationLevel;
+        internal string ReviveValidationLevel => _reviveValidationLevel ?? GetCurrentLevelId();
+
+        // GetCurrentLevelId converts the native string on every read. Reuse its
+        // value only within this pending slot while both sources stay unchanged.
+        private (IntPtr Native, string? Fallback) ReviveLevelKey()
+        {
+            try { return (me?._level?.map?.id?.HashlinkPointer ?? IntPtr.Zero, levelId); }
+            catch { return (IntPtr.Zero, levelId); }
+        }
+
+        private static class ReviveRetry
+        {
+            internal static readonly PerfCounters.Counter Resent = new("resent"),
+                Position = new("dropPosition"), Homunculus = new("dropHomunculus"),
+                Level = new("dropLevel"), Connection = new("dropConnection"),
+                NotDowned = new("dropNotDowned"), ReviverDown = new("dropReviverDown"),
+                Duplicate = new("dropDuplicate");
+
+            static ReviveRetry()
+            {
+                // PerfCounters accepts a group only once. B07 owns REVIVE.
+                PerfCounters.Register(FrameLog.Revive + "_RETRY", Resent, Position, Homunculus,
+                    Level, Connection, NotDowned, ReviverDown, Duplicate);
+            }
+        }
+
+        private void DropPendingRevive(PerfCounters.Counter reason)
+        {
+            if (_pendingRevive.ReviverId == 0) return;
+            _pendingRevive = default;
+            reason.Add();
+        }
+
         private void ConsumeReviveRequests(NetNode net)
         {
-            if (!_localFakeDead)
-            {
-                if (net.TryConsumePlayerReviveRequests(out var ignoredRequests))
-                    NetNode.ReleaseConsumedList(ignoredRequests);
-                return;
-            }
-
-            if (!net.TryConsumePlayerReviveRequests(out var requests))
+            if (_localFakeDead && _reviveHoldTargetId != 0) ClearReviveHold();
+            if (!net.TryConsumePlayerReviveRequests(out var requests) && _pendingRevive.ReviverId == 0)
                 return;
 
             try
             {
                 var localId = net.id;
-                for (int i = 0; i < requests.Count; i++)
+                var now = Stopwatch.GetTimestamp();
+                var levelKey = ReviveLevelKey();
+                var level = _reviveValidationLevel = _pendingRevive.Level != null && _pendingRevive.LevelKey == levelKey
+                    ? _pendingRevive.Level : GetCurrentLevelId();
+                // Visit the pending slot first, even on frames without new input.
+                for (int i = _pendingRevive.ReviverId == 0 ? 0 : -1; i < requests.Count; i++)
                 {
-                    var req = requests[i];
-                    if (req.TargetId != localId)
-                        continue;
+                    bool retry = i < 0;
+                    var incoming = retry ? default : requests[i];
+                    if (!retry && incoming.TargetId != localId) continue;
 
-                    if (_localDeadCine == null || !_localDeadCine.IsHomunculusNearCorpse(ReviveHomunculusBodyMaxDistancePx))
+                    var candidate = retry ? _pendingRevive : new PendingRevive
+                    {
+                        ReviverId = incoming.ReviverId, FirstSeen = now, Connection = net,
+                        DownStarted = _localFakeDeadStartedTicks
+                    };
+                    var request = retry ? candidate.FirstSeen : RecoveryCounters.Request();
+                    var id = candidate.ReviverId;
+                    if (retry) _pendingRevive = default;
+                    if (!_localFakeDead || candidate.DownStarted != _localFakeDeadStartedTicks)
+                    {
+                        ReviveRetry.NotDowned.Add();
                         continue;
-
-                    if (!IsReviverPositionValidForLocalCorpse(net, req.ReviverId))
+                    }
+                    // DOWN starts before PDOWN and the partner's 700 ms hold.
+                    // A stall before Hero.update cannot make an early packet valid.
+                    // Unstamped requests use this frame's time as before.
+                    var receivedAt = incoming.ReceivedAtTicks != 0 ? incoming.ReceivedAtTicks : now;
+                    if (!retry && (_pendingRevive.ReviverId == id ||
+                        (_localFakeDeadStartedTicks != 0 &&
+                         receivedAt - _localFakeDeadStartedTicks < (long)(Stopwatch.Frequency * ReviveHoldSeconds))))
+                    {
+                        ReviveRetry.Duplicate.Add();
                         continue;
+                    }
 
+                    if (!ReferenceEquals(net, candidate.Connection) || id == localId ||
+                        !net.TryGetRevivePeer(id, out var scope, out var peerLevel) ||
+                        (retry && scope != candidate.Scope))
+                    {
+                        ReviveRetry.Connection.Add();
+                        continue;
+                    }
+                    if ((retry && level != candidate.Level) ||
+                        (!string.IsNullOrEmpty(_localDownedLevelId) && level != _localDownedLevelId) ||
+                        (!string.IsNullOrEmpty(peerLevel) && level != peerLevel))
+                    {
+                        ReviveRetry.Level.Add();
+                        continue;
+                    }
+                    if (_remoteDowned.ContainsKey(id))
+                    {
+                        ReviveRetry.ReviverDown.Add();
+                        continue;
+                    }
+                    if (retry && now - candidate.FirstSeen > Stopwatch.Frequency / 2)
+                    {
+                        candidate.Failure!.Add();
+                        continue;
+                    }
+
+                    bool near = _localDeadCine != null &&
+                        _localDeadCine.IsHomunculusNearCorpse(ReviveHomunculusBodyMaxDistancePx);
+                    // Only failures survive in the slot. Near, liveness, scope
+                    // and expiry above still run even when the pose is unchanged.
+                    bool sameFailure = false;
+                    if (near)
+                    {
+                        var pose = net.RevivePose(id);
+                        var hasCorpse = _localDeadCine!.TryGetCorpsePixelPosition(out var x, out var y);
+                        var corpse = (hasCorpse, x, y);
+                        sameFailure = candidate.TestedPosition && candidate.Pose == pose && candidate.Corpse == corpse;
+                        candidate.TestedPosition = true;
+                        candidate.Pose = pose;
+                        candidate.Corpse = corpse;
+                    }
+                    if (!near || sameFailure || !IsReviverPositionValidForLocalCorpse(net, id))
+                    {
+                        // A second reviver can succeed now, but cannot evict the first.
+                        candidate.Failure = near ? ReviveRetry.Position : ReviveRetry.Homunculus;
+                        if (_pendingRevive.ReviverId != 0)
+                        {
+                            candidate.Failure.Add();
+                            continue;
+                        }
+                        candidate.Scope = scope;
+                        candidate.Level = level;
+                        candidate.LevelKey = levelKey;
+                        _pendingRevive = candidate;
+                        continue;
+                    }
+
+                    DropPendingRevive(ReviveRetry.NotDowned);
+                    using var accepted = _recovery.Accept(request);
                     ReviveLocalPlayer(net);
-                    return;
+                    if (!_localFakeDead) _recovery.Respawn();
                 }
             }
             finally
             {
+                _reviveValidationLevel = null;
                 NetNode.ReleaseConsumedList(requests);
             }
         }
@@ -520,7 +707,7 @@ namespace DeadCellsMultiplayerMod
             if (!net.TryGetRemotePosition(reviverId, out var reviverX, out var reviverY, out var reviverLevelId))
                 return false;
 
-            var localLevelId = GetCurrentLevelId();
+            var localLevelId = ReviveValidationLevel;
             if (!string.IsNullOrWhiteSpace(localLevelId) &&
                 !string.IsNullOrWhiteSpace(reviverLevelId) &&
                 !string.Equals(localLevelId, reviverLevelId, StringComparison.OrdinalIgnoreCase))
@@ -539,6 +726,7 @@ namespace DeadCellsMultiplayerMod
 
         private void PruneRemoteDownedStates(NetNode net)
         {
+            ReviveInput.ReleaseInteractAfterRevive(_localFakeDead ? null : me);
             if (_remoteDowned.Count == 0)
                 return;
 
@@ -558,6 +746,7 @@ namespace DeadCellsMultiplayerMod
 
             var now = Stopwatch.GetTimestamp();
             var staleAfterTicks = (long)(Stopwatch.Frequency * RemoteDownedStateStaleSeconds);
+            var outside = net.PairPartnerOutside; // still connected, but his body lies in no world
 
             _scratchStaleRemoteIds.Clear();
             foreach (var pair in _remoteDowned)
@@ -566,7 +755,7 @@ namespace DeadCellsMultiplayerMod
                 var timedOut = staleAfterTicks > 0 &&
                                state.UpdatedAtTicks > 0 &&
                                now - state.UpdatedAtTicks > staleAfterTicks;
-                if (!_scratchRemoteActiveIds.Contains(pair.Key) || timedOut)
+                if (outside || !_scratchRemoteActiveIds.Contains(pair.Key) || timedOut)
                     _scratchStaleRemoteIds.Add(pair.Key);
             }
 
@@ -579,23 +768,31 @@ namespace DeadCellsMultiplayerMod
                     var staleClient = clients[staleIdx];
                     if (staleClient != null)
                     {
-                        try { staleClient._targetable = true; } catch { }
+                        try { staleClient._targetable = !outside; } catch { }
                     }
                 }
 
+                if (_reviveHoldTargetId == staleId) ClearReviveHold();
+                _recovery.Forget(staleId);
                 DisposeRemoteDownedCine(staleId);
                 _remoteReviveVisibilityGraceUntilTicks.Remove(staleId);
                 if (_remoteDowned.Remove(staleId))
                     combatStateChanged = true;
                 _downedAnnouncements.Remove(staleId);
+                net.ReleaseDowned(staleId);
             }
 
             if (combatStateChanged)
                 global::DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization.NotifyPlayerCombatStateChanged("remote-down-pruned");
+            if (_sentHoldStart != 0) RetryReviveHold(net, now);
         }
 
         private bool HasAliveRemoteTeammate(NetNode net)
         {
+            // A partner in the pair lobby is connected, but not in this world. He cannot revive anyone here.
+            if (net.PairPartnerOutside)
+                return false;
+
             var localId = net.id;
             _scratchRemoteActiveIds.Clear();
             net.CopyRemoteUserIdsTo(_scratchRemoteActiveIds, includePrimary: false);
@@ -623,14 +820,105 @@ namespace DeadCellsMultiplayerMod
                 if (!_remoteDowned.TryGetValue(id, out var downed))
                     return true;
 
-                // Split parties still resend PDOWN. A dragged partner resets on level change
-                // without sending UP, so only trust a different map's report while fresh.
-                if (!string.Equals(localLevelId, downed.LevelId, StringComparison.Ordinal) &&
-                    Stopwatch.GetTimestamp() - downed.UpdatedAtTicks > (long)(Stopwatch.Frequency * 1.5))
+                // Split parties still resend PDOWN. A dragged partner stands up on the new map, but
+                // reports it only after his load, so trust a report from another map or room while
+                // it is fresh. The Castle towers share one level id and differ only by the room.
+                if (Stopwatch.GetTimestamp() - downed.UpdatedAtTicks > (long)(Stopwatch.Frequency * 1.5) &&
+                    (!string.Equals(localLevelId, downed.LevelId, StringComparison.Ordinal) ||
+                     (net.TryGetDownedRoom(id, downed.ReceivedAtTicks, out _, out var room) &&
+                      room.HasValue && _localLastDoorMarkerToken >= 0 && room.Value != _localLastDoorMarkerToken)))
                     return true;
             }
 
             return false;
+        }
+
+        // The host lies down and the partner who could revive him loses the connection. That is not
+        // a death: keep the body for as long as a pair restart waits for its partner, so that he can
+        // rejoin and revive. Behind a closed pair gate the pair rules end the run instead.
+        private const double LostPartnerWaitSeconds = 90.0;
+        // A partner who is back on the line gets the time after which the guest gives up a world join.
+        private const double JoiningPartnerWaitSeconds = 120.0;
+        private const double LostPartnerSkipHoldSeconds = 1.5;
+        // The first two hold the start of a fall, so a new fall never sees an old answer.
+        private long _partnerAliveInDown, _partnerWaitInDown, _partnerWaitUntilTicks, _partnerWaitHoldTicks;
+        private int _partnerWaitShown;
+        private bool _partnerJoining;
+
+        private bool AwaitLostPartner(NetNode net, long now)
+        {
+            // Everybody left is downed: this fall can no longer end with a lost partner.
+            if (_remoteDowned.Count != 0) _partnerAliveInDown = 0;
+            if (_partnerAliveInDown == 0 || _partnerAliveInDown != _localFakeDeadStartedTicks ||
+                !net.IsHost || !net.PairWorldOpen || net.RestartPending ||
+                // A pair partner who has left for the title comes back to the lobby, never into this world.
+                net.PairPartnerOutside)
+                return false;
+
+            if (_partnerWaitInDown != _localFakeDeadStartedTicks)
+            {
+                _partnerWaitInDown = _localFakeDeadStartedTicks;
+                _partnerWaitUntilTicks = now + (long)(Stopwatch.Frequency * LostPartnerWaitSeconds);
+                _partnerWaitHoldTicks = _partnerWaitShown = 0;
+                _partnerJoining = false;
+                Logger.Information("[NetMod][Downed] partner lost while the host is down; waiting {Seconds} s", (int)LostPartnerWaitSeconds);
+            }
+            var joining = NetNode.ConnectedClientCount > 0;
+            if (joining != _partnerJoining)
+            {
+                _partnerJoining = joining;
+                _partnerWaitShown = 0;
+                if (joining)
+                    _partnerWaitUntilTicks = System.Math.Max(_partnerWaitUntilTicks,
+                        now + (long)(Stopwatch.Frequency * JoiningPartnerWaitSeconds));
+                Logger.Information("[NetMod][Downed] lost partner joining={Joining}", joining);
+            }
+
+            // The pause menu does not open for a downed hero, so this hold is the host's way out.
+            // The button must be up once after the loss.
+            if (!ReviveInput.IsReviveHoldInputDown(me)) _partnerWaitHoldTicks = now;
+            var held = _partnerWaitHoldTicks != 0 &&
+                now - _partnerWaitHoldTicks >= (long)(Stopwatch.Frequency * LostPartnerSkipHoldSeconds);
+            var left = (_partnerWaitUntilTicks - now) / (double)Stopwatch.Frequency;
+            if (held || left <= 0)
+            {
+                _partnerAliveInDown = 0;
+                Logger.Information("[NetMod][Downed] wait for the lost partner ended ({Reason})", held ? "host" : "timeout");
+                MultiplayerUI.PushSystemMessage(TwinCells.UI.GameLanguage.Pick(
+                    "Your partner did not come back. The run starts again.",
+                    "Напарник не вернулся. Забег начинается заново.",
+                    "Tu compañero no volvió. La partida empieza de nuevo.",
+                    "队友没有回来。本局将重新开始。"));
+                // This was the reason. Skip the all-down message.
+                _allDownedGameOverShown = true;
+                _allDownedRestartAtTicks = now + (long)(Stopwatch.Frequency * AllDownedGameOverDelaySeconds);
+                return false;
+            }
+
+            // One line at a time: every ten seconds, then every second.
+            var step = left > 10 ? 10 : 1;
+            var shown = (int)Math.Ceiling(left / step) * step;
+            if (shown != _partnerWaitShown)
+            {
+                _partnerWaitShown = shown;
+                MultiplayerUI.PushSystemMessage(string.Format(CultureInfo.InvariantCulture, joining
+                    ? TwinCells.UI.GameLanguage.Pick(
+                        "Your partner is joining. The run ends in {0} s.",
+                        "Напарник подключается. Забег закончится через {0} с.",
+                        "Tu compañero se está conectando. La partida termina en {0} s.",
+                        "队友正在重新加入。本局将在 {0} 秒后结束。")
+                    : TwinCells.UI.GameLanguage.Pick(
+                        "Your partner lost connection. The run ends in {0} s.",
+                        "Напарник потерял связь. Забег закончится через {0} с.",
+                        "Tu compañero perdió la conexión. La partida termina en {0} s.",
+                        "队友已断开连接。本局将在 {0} 秒后结束。"), shown), step, 0.3);
+                MultiplayerUI.PushSystemMessage(TwinCells.UI.GameLanguage.Pick(
+                    "Hold the interact button to end it now.",
+                    "Удерживайте кнопку взаимодействия, чтобы закончить сейчас.",
+                    "Mantén el botón de interactuar para terminarla ahora.",
+                    "按住互动键可立即结束。"), step, 0.3);
+            }
+            return true;
         }
 
         private void CaptureAndFreezeLocalHeroPhysics(Hero hero)
@@ -655,6 +943,7 @@ namespace DeadCellsMultiplayerMod
 
         private void RestoreLocalHeroPhysics(Hero? hero)
         {
+            using var stage = RecoveryCounters.PhysicsTime();
             if (hero != null && _localDownedGravityCaptured)
             {
                 try { hero.hasGravity = _localDownedOriginalHasGravity; } catch { }
@@ -773,7 +1062,13 @@ namespace DeadCellsMultiplayerMod
             // player already has a downed-corpse cinematic, creating a second local/remote death
             // cinematic on the same frame can corrupt the HashLink cinematic scheduler and close
             // the client without a managed exception.
-            if (!HasAliveRemoteTeammate(net))
+            if (HasAliveRemoteTeammate(net) &&
+                (_partnerWaitInDown != _localFakeDeadStartedTicks || net.HasRemoteInWorld()))
+            {
+                _partnerAliveInDown = _localFakeDeadStartedTicks;
+                _partnerWaitInDown = 0;
+            }
+            else if (!AwaitLostPartner(net, now))
             {
                 var graceTicks = (long)(Stopwatch.Frequency * 1.25);
                 if (_localFakeDeadStartedTicks != 0 &&
@@ -786,7 +1081,9 @@ namespace DeadCellsMultiplayerMod
                 return;
             }
 
-            if (_localDeadCine == null &&
+            // The body waits for a running scene, like the body of a partner (EnsureRemoteDownedCine). A scene that walks the
+            // held hero gives up by itself after a few seconds (GameCinematic.walkUntil), so it always ends.
+            if (_localDeadCine == null && !SceneAimsCamera() &&
                 (_localDeadCineCreateAfterTicks == 0 || now >= _localDeadCineCreateAfterTicks))
             {
                 StartLocalDeadCine(me);
@@ -821,6 +1118,7 @@ namespace DeadCellsMultiplayerMod
             if (now >= _postReviveLockUntilTicks)
             {
                 _postReviveLockUntilTicks = 0;
+                _recovery.LocalResume();
                 return;
             }
 
@@ -829,12 +1127,27 @@ namespace DeadCellsMultiplayerMod
 
         private static void SnapHeroToDownedPosition(Hero hero, double x, double y, bool clampToGround = true)
         {
+            using var stage = RecoveryCounters.SnapTime();
             if (hero == null || !double.IsFinite(x) || !double.IsFinite(y))
                 return;
 
             // The target is already a validated history/teammate anchor. Avoid LevelMap ground
             // projection here because the native getGroundYr bridge is the startup-crash source.
             try { hero.setPosPixel(x, y); } catch { }
+        }
+
+        // Continue (#2036) writes both marks AFTER onHeroDie. Keep them through the lethal
+        // hit (#852:223) and only retire the existing native entry, outside cooldown.update.
+        private static void ClearCoopContinue(Hero hero)
+        {
+            if (hero.HashlinkObj == null || hero.destroyed) return;
+            hero.onDieDone = false;
+            const int key = 767557632;
+            if (hero.cd is not { fastCheck: { } map, cdList: { } list } ||
+                map.get(key) is not dc.tool._Cooldown.CdInst mark) return;
+            list.remove(mark);
+            mark.frames = 0;
+            map.remove(key);
         }
 
         private void ReviveLocalPlayer(NetNode net)
@@ -844,6 +1157,7 @@ namespace DeadCellsMultiplayerMod
 
             ResetAllDownedGameOverState();
             var hero = me;
+            ClearCoopContinue(hero);
             _localFakeDead = false;
             _localExitPenaltyApplied = false;
             _localFakeDeadStartedTicks = 0;
@@ -1099,15 +1413,79 @@ namespace DeadCellsMultiplayerMod
             return nearest;
         }
 
+        // ProcessReviveHold is pinned by ReviveCost. It calls ResetReviveHold
+        // after arming a new deadline on success, and without arming one on
+        // release, loss of target or failed payment. Record each deadline once.
+        private long _handledReviveDeadline, _sentHoldStart;
+
+        private bool AlreadySentThisHold => _sentHoldStart != 0 && _sentHoldStart == _reviveHoldStartedTicks;
+
+        // Run after stale bodies are removed, before the pinned hint/hold pair.
+        // ProcessReviveHold always clears every LightTip after a send. It owns
+        // first attempts only. Keep its deadline parked for a completed hold.
+        private void RetryReviveHold(NetNode net, long now)
+        {
+            if (!AlreadySentThisHold)
+            {
+                // ProcessReviveHold started a different target last frame.
+                _sentHoldStart = _handledReviveDeadline = _nextReviveAttemptTicks = 0;
+                return;
+            }
+            if (now < _handledReviveDeadline) return;
+            if (_localFakeDead || me == null || !ReviveInput.IsReviveHoldInputDown(me) ||
+                FindNearestReviveTarget() is not { } target || target.UserId != _reviveHoldTargetId ||
+                !net.TryGetDownedRoom(target.UserId, target.ReceivedAtTicks, out _, out _))
+            {
+                ClearReviveHold();
+                return;
+            }
+
+            _handledReviveDeadline = now + (long)(Stopwatch.Frequency * ReviveAttemptCooldownSeconds);
+            if (!TryConsumeOneFlask(me)) return;
+            net.SendPlayerReviveRequest(target.UserId);
+            _recovery.SendRequest(target.UserId, 0);
+            ReviveRetry.Resent.Add();
+        }
+
         private void ResetReviveHold()
         {
+            long cooldown = (long)(Stopwatch.Frequency * ReviveAttemptCooldownSeconds);
+            if (_reviveHoldStartedTicks != 0 && _nextReviveAttemptTicks != long.MaxValue &&
+                _nextReviveAttemptTicks != _handledReviveDeadline &&
+                _nextReviveAttemptTicks > _reviveHoldStartedTicks + cooldown)
+            {
+                _recovery.SendRequest(_reviveHoldTargetId, _reviveHoldStartedTicks);
+                _sentHoldStart = _reviveHoldStartedTicks;
+                _handledReviveDeadline = _nextReviveAttemptTicks;
+                _nextReviveAttemptTicks = long.MaxValue;
+                ReviveInput.ReleaseInteractAfterRevive(null);
+                return;
+            }
+
+            // A refusal is not a send. Back off without starting a new
+            // hold or marking an unpaid attempt as paid.
+            if (_reviveHoldStartedTicks != 0 && me != null &&
+                ReviveInput.IsReviveHoldInputDown(me) && FindNearestReviveTarget()?.UserId == _reviveHoldTargetId)
+            {
+                _handledReviveDeadline = _nextReviveAttemptTicks = Stopwatch.GetTimestamp() + cooldown;
+                return;
+            }
+            ClearReviveHold();
+        }
+
+        private void ClearReviveHold()
+        {
+            _sentHoldStart = _handledReviveDeadline = 0;
+            _nextReviveAttemptTicks = 0;
             _reviveHoldTargetId = 0;
             _reviveHoldStartedTicks = 0;
         }
 
         internal bool TryConsumeOneFlask(Hero hero)
         {
-            if (hero == null)
+            // FreeResend skips this body. Never let a missing latch or disabled
+            // hook turn an automatic retry into another native flask debit.
+            if (hero == null || AlreadySentThisHold)
                 return false;
 
             try
@@ -1146,8 +1524,19 @@ namespace DeadCellsMultiplayerMod
             }
         }
 
+        // Hero.onLevelChanged comes after the hero has his new cell, but before his sprite moves there.
+        private void ReportStoodUp(string levelId)
+        {
+            if (_net == null || _netRole == NetRole.None || me == null ||
+                !TryGetHeroLogicalPixelPosition(me, out var x, out var y))
+                return;
+            try { _net.SendPlayerDownState(false, x, y, levelId); } catch { }
+        }
+
         private void SendLocalDownedState(NetNode net, bool isDowned, bool force)
         {
+            if (force && isDowned) _recovery.Converted();
+            using var send = force && !isDowned ? RecoveryCounters.SendUp() : default;
             if (net == null || net.id <= 0)
                 return;
 
@@ -1202,7 +1591,10 @@ namespace DeadCellsMultiplayerMod
             bool clearDownedAnnouncements = true)
         {
             ResetAllDownedGameOverState();
+            if (_pendingRevive.ReviverId != 0) DropPendingRevive(ReviveRetry.NotDowned);
+            _recovery = default;
             var wasFakeDead = _localFakeDead;
+            if (wasFakeDead && me != null) ClearCoopContinue(me);
             var hadRemoteDowned = _remoteDowned.Count > 0;
             _localFakeDead = false;
             _localDeathConversionInProgress = false;
@@ -1229,7 +1621,8 @@ namespace DeadCellsMultiplayerMod
             _lastLocalDamageContextTicks = 0;
             RestoreLocalHeroPhysics(me);
             ResetSafeReviveAnchorHistory(string.Empty);
-            ResetReviveHold();
+            ClearReviveHold();
+            ReviveInput.ReleaseInteractAfterRevive(null);
             ClearReviveHints();
             if (clearRemoteDownedTracking)
                 _remoteDowned.Clear();
@@ -1287,7 +1680,7 @@ namespace DeadCellsMultiplayerMod
                 // Creating vanilla GameOver while both heroes are fake-dead can synchronously pause
                 // the game/cinematic scheduler and leave the client permanently Not Responding.
                 // Keep the presentation lightweight; the authoritative host queues the restart.
-                try { MultiplayerUI.PushSystemMessage("All players are down."); } catch { }
+                try { MultiplayerUI.PushSystemMessage(Localize("All players are down.")); } catch { }
                 _allDownedGameOverShown = true;
                 _allDownedRestartAtTicks = now + (long)(Stopwatch.Frequency * AllDownedGameOverDelaySeconds);
             }
@@ -1349,7 +1742,7 @@ namespace DeadCellsMultiplayerMod
 
         private static string Localize(string message)
         {
-            return GetText.Instance.GetString(message);
+            return TwinCells.UI.CoopText.Local(message, GetText.Instance.GetString(message));
         }
 
         private static string FormatLocalized(string format, params object[] args)
@@ -1367,6 +1760,7 @@ namespace DeadCellsMultiplayerMod
 
         private void ResetAllDownedGameOverState()
         {
+            using var stage = RecoveryCounters.ResetTime();
             _allDownedGameOverShown = false;
             _allDownedRestartQueued = false;
             _allDownedRestartAtTicks = 0;
@@ -1402,6 +1796,22 @@ namespace DeadCellsMultiplayerMod
             catch
             {
             }
+        }
+
+        // A world has ended without a restart boundary: at the title, or as the next User.newGame begins. Nobody lies down
+        // in the next one, on either PC. The partner needs no report, he clears his own tracking the same way.
+        internal static void ForgetEndedWorld()
+        {
+            _net?.ForgetEndedWorld();
+            MultiplayerUI.ForgetSentLife();
+            global::CoopTransitionGatePatch.EnsureSession(null); // the next world can start on the same passage
+            if (Instance is not { } instance)
+                return;
+
+            instance._endingWorld = null;
+            try { instance.ResetFakeDeathState(unlockLocalHero: false, sendNetworkUpState: false); }
+            catch { }
+            instance.ForgetBossScenes();
         }
 
         internal static void ResetDownedPlayersForRestart()

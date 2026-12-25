@@ -54,7 +54,7 @@ internal sealed partial class SharedLootRun
         {
             GateEntry.Gold or GateEntry.Gem => BeforeMoneyPickup(actor),
             GateEntry.Cell => BeforeCellPickup((GenericCell)actor, hero!),
-            GateEntry.Item => !native.Quarantined(actor),
+            GateEntry.Item => !native.Quarantined(actor) && !TicketPending((ItemDrop)actor),
             _ => true
         };
         try
@@ -62,6 +62,13 @@ internal sealed partial class SharedLootRun
             if (entry == GateEntry.Recycle) return EnterRecycle((ItemDrop)actor, hero);
             var action = entry == GateEntry.Item ? LootGateway.ItemAction((ItemDrop)actor, longPress) : GateAction.PickUp;
             var key = (actor.HashlinkPointer, actor.__uid);
+            if (allowed && TryLocal(hero, out _))
+            {
+                if (!net.IsHost) TakeAlone(actor, hero!, action);
+                // Alone in a room that has not been published yet, the host takes a gem without the ledger.
+                else if (action == GateAction.PickUp && actor is ItemDrop gem && LootEquipment.IsTreasure(gem.item) &&
+                    !NativeLoot.NoItemEffect(gem, hero!, action)) native.TookTreasure(gem);
+            }
             int order = NextOrder();
             if (!allowed)
             {
@@ -92,6 +99,12 @@ internal sealed partial class SharedLootRun
             return allowed ? default : new(GateRoute.Denied, entry, GateAction.None, null, 0, 0, 0, 0);
         }
     }
+
+    // The guest is with the host on this floor and has no ticket for its loot yet. A coin waits for it, and so does a gem.
+    // Native picks up most gems by themselves as soon as the hero stands on them (ItemDrop.fixedUpdate #10058 op1072..1217).
+    private bool TicketPending(ItemDrop drop) => !net.IsHost && candidate != null && connection != null && !channel.Faulted &&
+        !native.Enabled && !native.PartnerAway && LootEquipment.IsTreasure(drop.item) && !PairNativeDrops.OwnsActor(drop) &&
+        !native.IsPersonal((drop.HashlinkPointer,drop.__uid));
 
     private GateTicket EnterItem(ItemDrop drop,(IntPtr,int) key,GateAction action,GateRoute route,int order)
     {
@@ -209,11 +222,14 @@ internal sealed partial class SharedLootRun
         Store(order, GateEntry.Eject, GateAction.None, GateRoute.Native, key, 0, 0, new(WitnessKind.Eject, 0, 0, 0, 0, drop.isNew,
             0, 0, false, false, false, ejectArmed, ejectOutgoing, key.HashlinkPointer, key.__uid));
         ejections[ejectCount++] = order;
-        if (candidate != null && native.Enabled && channel.Settled && !native.StockAtActivation(drop))
+        if (candidate != null && (native.Enabled || !net.IsHost) && !native.StockAtActivation(drop))
         {
             try
             {
-                if (choiceContext is { } choice) StageDependent(choice,drop);
+                bool open = native.Enabled && channel.Operable;
+                if (!open && !net.IsHost) native.KeepOwn(drop); // offered as soon as the loot world opens
+                else if (!open) native.ShareSwap(drop); // the partner is still opening this room
+                else if (choiceContext is { } choice) StageDependent(choice,drop);
                 else candidate.Offer(null,0,native.ChildImage(drop),drop);
             }
             catch (Exception ex) { Fail(ex); }

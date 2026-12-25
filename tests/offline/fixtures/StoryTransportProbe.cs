@@ -72,20 +72,21 @@ public static partial class StoryTransportProbe
     public static void Lobby(Assembly mod,string build,string other)
     {
         mod.GetType("DeadCellsMultiplayerMod.SteamConnect")!.GetMethod("SetCompatibilityLobbyData",S)!.Invoke(null,[new CSteamID(1)]);
-        Check(LobbyData["dccm_protocol"]=="112" && LobbyData["tc_proto"]=="112" &&
+        Check(LobbyData["dccm_protocol"]=="113" && LobbyData["tc_proto"]=="113" &&
             LobbyData["tc_build"]==build && LobbyData["dccm_build"]==build,"both advertised identity pairs");
         var decide=mod.GetType("TwinCells.Compat.PeerCompat")!.GetMethod("DecideLobby",S)!;
         // INT8 merge 5 (protocol 108) advertised TwinCells-0.4.0-alpha, plain or with the story preview capability.
         const string int8="TwinCells-0.4.0-alpha";
-        foreach(var args in new[]{new[]{"112",build,"112",build},new[]{"112",build,"112",other},
-            new[]{"112",other,"112",build},new[]{"111",build,"112",build},new[]{"112",build,"111",build},
+        foreach(var args in new[]{new[]{"113",build,"113",build},new[]{"113",build,"113",other},
+            new[]{"113",other,"113",build},new[]{"112",build,"113",build},new[]{"113",build,"112",build},
+            new[]{"111",build,"113",build},new[]{"113",build,"111",build},
             new[]{"111","TwinCells-0.5.1-beta.1","111","TwinCells-0.5.1-beta.1"},
             new[]{"111","TwinCells-0.5.1-beta.1+story1r5","111","TwinCells-0.5.1-beta.1+story1r5"},
             new[]{"110","TwinCells-0.5.0-beta.1","110","TwinCells-0.5.0-beta.1"},new[]{"101",build,"101",build},new[]{"103",build,"103",build},new[]{"107",build,"107",build},
             new[]{"108",build,"108",build},new[]{"108",int8,"108",int8},new[]{"108",int8+"+story1r5","108",int8+"+story1r5"},new[]{"19",build,"19",build}})
         {
             var verdict=decide.Invoke(null,["TwinCells",args[0],args[1],args[2],args[3],"1",null])!.ToString();
-            Check((verdict=="Ok")==(args[0]=="112" && args[2]=="112" && args[1]==build && args[3]==build),"lobby compatibility "+verdict);
+            Check((verdict=="Ok")==(args[0]=="113" && args[2]=="113" && args[1]==build && args[3]==build),"lobby compatibility "+verdict);
         }
     }
 
@@ -126,6 +127,7 @@ public static partial class StoryTransportProbe
         Set(authority,"Sequence",1); Set(authority,"Epoch",5L); Set(authority,"Generation",6); Set(authority,"Floor",1);
         Set(authority,"Level","Throne"); Set(state,host?"Host":"Expected",authority);
         var ticket=Call(authority,"Ticket",Id(7).ToString("N"));
+        Set(ticket,"Index",7UL); Set(ticket,"Transfer",1L);
         if(host)
         {
             var peer=Empty(csf.GetNestedType("WirePeer",BindingFlags.NonPublic)!);

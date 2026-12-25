@@ -493,6 +493,11 @@ internal sealed partial class LootLedger
         }
     }
 
+    internal bool IsAvailable(string id)
+    {
+        lock (Gate) return Entries.TryGetValue(id,out var entry) && entry.State == LootState.Available;
+    }
+
     // Deferred native goldCombo and other native money gains are coalesced per player. A cumulative cursor
     // makes retries/out-of-order delivery harmless without a growing receipt per visual coin or payout.
     // Ordinary loot credits still live in their pickup COMMIT and MUST NOT also enter this stream.

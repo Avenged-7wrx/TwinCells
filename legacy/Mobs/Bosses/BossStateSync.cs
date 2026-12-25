@@ -78,6 +78,7 @@ public static class BossStateSync
             {
                 var phase = collector.phase;
                 parts.Add(PhasePrefix + phase.ToString(CultureInfo.InvariantCulture));
+                parts.Add("bcs:" + collector.stepPhase2.ToString(CultureInfo.InvariantCulture) + (collector.isSafe ? ":1" : ":0"));
             }
             catch
             {
@@ -227,12 +228,33 @@ public static class BossStateSync
             }
         }
 
+        // Reject impossible state before caching, interrupting a skill or entering native code.
+        // #9372 and #7642 throw on an absent phase. #29186 also names battleZone/spawn markers.
+        // #10511 advances twice. The other limits come from the native level-up steps.
+        if (phaseVal is int stage && mob switch
+        {
+            GardenerBoss or Collector => stage is < 1 or > 4,
+            KingsHand => stage is < 0 or > 2,
+            Giant or DookuBeast => stage is < 1 or > 3,
+            dc.en.mob.boss.death.Death => stage is < 0 or > 3,
+            Behemoth => stage is < 1 or > 6,
+            Beholder => stage is < 1 or > 7,
+            _ => false
+        }) phaseVal = null;
+
         // Identity-only records (bb/bid) bind the recipient but have no native state to
         // change. Only consult the local cinematic when there is a field to apply.
         if (!(phaseVal.HasValue || actionVal.HasValue || emergedVal.HasValue ||
               vulnerableVal.HasValue || platformsVal.HasValue)) return true;
-        // The cinematic owns phases/actions during a native introduction or transition.
-        if (DeadCellsMultiplayerMod.ModEntry.IsLocalBossIntroCineActive()) return false;
+        // The cinematic owns phases/actions. A Collector release can arrive while
+        // it runs, and the next state may describe an entirely different room.
+        bool intro = DeadCellsMultiplayerMod.ModEntry.IsLocalBossIntroCineActive();
+        if (mob is Collector collector)
+        {
+            bool observed = phaseVal.HasValue && CollectorRooms.TryObserve(collector, wire);
+            return !intro && (!observed || CollectorRooms.Reconcile(collector));
+        }
+        if (intro) return false;
 
         if (mob is GardenerBoss gardener)
         {
@@ -258,19 +280,6 @@ public static class BossStateSync
                             gardener.action = newAction;
                     }
                 }
-            }
-            catch
-            {
-                // ignore
-            }
-        }
-        else if (mob is Collector collector && phaseVal.HasValue)
-        {
-            try
-            {
-                var currentPhase = collector.phase;
-                if (currentPhase != phaseVal.Value)
-                    collector.phase = phaseVal.Value;
             }
             catch
             {
@@ -309,6 +318,8 @@ public static class BossStateSync
                         catch { aliveForInterrupt = false; }
                         if (!isFirstObservation && aliveForInterrupt)
                             BossReflection.TryInterruptMobSkills(mob);
+                        if (aliveForInterrupt)
+                            MobsSynchronization.MobsSynchronization.FollowBossLevel(mob, phaseVal.Value, !isFirstObservation);
                         BossSyncDiag.Trace("generic boss phase applied phase={Phase} type={Type}", phaseVal.Value, mob.GetType().Name);
                     }
                 }
@@ -436,7 +447,8 @@ public static class BossStateSync
     // Writes are deliberately narrower than reads. phase/combatPhase are plain behaviour ints, but
     // bossLevel is the counter vanilla itself compares against levelUpSteps to fire a level-up:
     // writing it on a replica risks running a second, local phase transition, which is precisely
-    // the "client advances the boss on its own" failure this sync exists to prevent. Reading it is
+    // the "client advances the boss on its own" failure this sync exists to prevent. The bosses whose
+    // replica has to change its phase go through FollowBossLevel instead. Reading it is
     // still worthwhile — it is what lets the client notice the host's phase change and drop a stale
     // looping attack.
     private static readonly string[] BossPhaseWriteMemberNames = { "phase", "combatPhase" };

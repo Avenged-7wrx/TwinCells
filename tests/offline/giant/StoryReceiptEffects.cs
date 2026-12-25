@@ -112,7 +112,7 @@ public static partial class BossReplicaOwnerChecks
                 SetMenu(false);
                 var boss = MakeReceiptRoom(type);
                 level.game = ReviewGame;
-                reviewAwardList = new dc.hl.types.ArrayObj();
+                reviewAwardList = NativeList();
                 ReviewGame.endGameAchievements = reviewAwardList;
                 reviewAwardValues = new object?[8];
                 catRequests = headWrites = 0;

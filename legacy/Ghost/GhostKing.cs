@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using dc;
 using dc.en;
 using dc.haxe.ds;
@@ -15,6 +16,8 @@ using dc.tool;
 using dc.tool._AnimationTrack;
 using dc.tool._Cooldown;
 using dc.tool.mainSkills;
+using DeadCellsMultiplayerMod.Tools;
+using Hashlink.Proxy;
 using Hashlink.Virtuals;
 using ModCore.Storage;
 using ModCore.Utilities;
@@ -413,7 +416,7 @@ namespace DeadCellsMultiplayerMod.Ghost.GhostBase
 
             try
             {
-                var levelId = localLevel.map?.id?.ToString() ?? string.Empty;
+                var levelId = LevelIdCache.Get(localLevel) ?? string.Empty;
                 if (levelId.StartsWith("T_", StringComparison.Ordinal))
                     return false;
             }
@@ -1064,8 +1067,45 @@ namespace DeadCellsMultiplayerMod.Ghost.GhostBase
             scarf = null;
         }
 
+        // A replaced sprite, clone or head must not be kept alive by the guard.
+        // Wrappers can alias a live HashlinkObj, but a recycled address cannot.
+        internal sealed class ValidatedGroup
+        {
+            internal HashlinkObj? Group;
+            internal string Name = string.Empty;
+        }
+
+        private ConditionalWeakTable<HashlinkObj, ValidatedGroup>? _validatedGroups;
+        private string? _validatedSkin, _validatedHeadSkin;
+        private (HashlinkObj? Skeleton, HashlinkObj? Group, ArrayBytes_Int? Bone) _headTrack;
+
+        internal static HashlinkObj? LiveIdentity(HaxeProxyBase? value)
+        {
+            var owner = value?.HashlinkObj;
+            return owner != null && owner.HashlinkPointer != 0 ? owner : null;
+        }
+
+        internal ConditionalWeakTable<HashlinkObj, ValidatedGroup> ValidatedGroups()
+        {
+            // Head-only changes do not pass through ApplyRemoteSkin.
+            if (_validatedGroups == null || _validatedSkin != RemoteSkinId || _validatedHeadSkin != RemoteHeadSkinId)
+            {
+                _validatedSkin = RemoteSkinId;
+                _validatedHeadSkin = RemoteHeadSkinId;
+                _validatedGroups = new();
+            }
+            return _validatedGroups;
+        }
+
+        internal void InvalidateRenderCaches()
+        {
+            _validatedGroups = null;
+            _headTrack = default;
+        }
+
         public override void disposeGfx()
         {
+            InvalidateRenderCaches();
             DisposeScarf();
             base.disposeGfx();
         }
@@ -1111,6 +1151,7 @@ namespace DeadCellsMultiplayerMod.Ghost.GhostBase
 
         public override void initGfx()
         {
+            InvalidateRenderCaches();
             if (IsUnsafePersistedInstance())
                 return;
 
@@ -1191,6 +1232,7 @@ namespace DeadCellsMultiplayerMod.Ghost.GhostBase
             if (string.Equals(RemoteSkinId, cleaned, StringComparison.Ordinal))
                 return;
 
+            InvalidateRenderCaches();
             RemoteSkinId = cleaned;
             if (this.spr != null)
             {
@@ -1293,18 +1335,22 @@ namespace DeadCellsMultiplayerMod.Ghost.GhostBase
         {
             var tracks = animationTracks;
             var groupName = spr?.groupName;
-            if (tracks == null || groupName == null)
-            {
-                return null;
-            }
+            var skeleton = LiveIdentity(tracks);
+            var group = LiveIdentity(groupName);
+            if (skeleton != null && group != null &&
+                ReferenceEquals(skeleton, _headTrack.Skeleton) && ReferenceEquals(group, _headTrack.Group) &&
+                LiveIdentity(_headTrack.Bone) != null)
+                return _headTrack.Bone;
 
-            var groupTracks = tracks.get(groupName) as StringMap;
-            if (groupTracks == null)
-            {
+            // Never cache a partial lookup. A track can become available after init.
+            _headTrack = default;
+            if (tracks == null || groupName == null || tracks.get(groupName) is not StringMap groupTracks)
                 return null;
-            }
 
-            return groupTracks.get("headBone".AsHaxeString()) as ArrayBytes_Int;
+            var bone = groupTracks.get("headBone".AsHaxeString()) as ArrayBytes_Int;
+            if (skeleton != null && group != null && LiveIdentity(bone) != null)
+                _headTrack = (skeleton, group, bone);
+            return bone;
         }
 
     }

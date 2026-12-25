@@ -1,9 +1,35 @@
 using dc;
 using dc.en;
 using dc.en.inter;
+using dc.en.inter.door;
 using dc.pr;
 
-namespace DeadCellsMultiplayerMod.Interaction;
+// Read the sticky ZROOM markers without consuming snapshots or waiting on the reader.
+// The host can stay in the same room while a peer leaves and comes back.
+public sealed partial class NetNode
+{
+    internal int InteractionPeers(string levelId, int token, int previous)
+    {
+        if (!Monitor.TryEnter(_sync)) return previous;
+        try
+        {
+            int mask = 0;
+            for (int n = -1; n < ClientIds.Length; n++)
+            {
+                int id = n < 0 ? 1 : ClientIds[n]; // 1 is the host, seen from a guest
+                if (_remotes.TryGetValue(id, out var peer) && peer.HasRoom &&
+                    peer.RoomId == token && peer.RoomLevelId == levelId &&
+                    (peer.AnnouncedLevelId == null || peer.AnnouncedLevelId == levelId))
+                    mask |= 1 << id;
+            }
+            return mask;
+        }
+        finally { Monitor.Exit(_sync); }
+    }
+}
+
+namespace DeadCellsMultiplayerMod.Interaction
+{
 
 /// <summary>
 /// Host-authoritative convergence for latching world mechanisms.
@@ -28,8 +54,11 @@ namespace DeadCellsMultiplayerMod.Interaction;
 /// two minutes into a level receives the current state on the next heartbeat.
 ///
 /// Only LATCHING mechanisms are re-asserted. Momentary ones (a pressure plate held down by weight)
-/// are deliberately excluded: re-triggering those every heartbeat would re-run their effect, and
-/// their durable consequence is the door, which the door broadcast already owns.
+/// are deliberately excluded: re-triggering those every heartbeat would re-run their effect. A plate
+/// that works only once is a latch too. The doors of a plate are in InteractionSync.ScriptedDoors.cs.
+///
+/// The host drops what a guest does while the two are in different rooms, and only the host repeats.
+/// So a guest says his own changes once more when the host's room marker shows that they met again.
 /// </remarks>
 public partial class InteractionSync
 {
@@ -72,9 +101,10 @@ public partial class InteractionSync
         if (vineLadder == null)
             return;
         var net = LobbySession.NetRef;
-        if (net == null || !net.IsAlive || !net.IsHost)
+        if (net == null || !net.IsAlive)
             return;
-        if (vineLadder._level is { } level) Latches(level, net).Ladders.Add(vineLadder);
+        if (vineLadder._level is { } level && Latches(level, net).Ladders.Add(vineLadder))
+            FixtureChanged(level);
     }
 
     private void RememberHostLatchedTeleport(Teleport? teleport)
@@ -82,9 +112,10 @@ public partial class InteractionSync
         if (teleport == null)
             return;
         var net = LobbySession.NetRef;
-        if (net == null || !net.IsAlive || !net.IsHost)
+        if (net == null || !net.IsAlive)
             return;
-        if (teleport._level is { } level) Latches(level, net).Teleports.Add(teleport);
+        if (teleport._level is { } level && Latches(level, net).Teleports.Add(teleport))
+            FixtureChanged(level);
     }
 
     /// <summary>
@@ -123,17 +154,87 @@ public partial class InteractionSync
         {
             return;
         }
-        _lastPersistentInteractionHeartbeatMs = now;
-
         var room = net.AddressInteraction(level);
         if (room.Wire == null)
             return;
+        _lastPersistentInteractionHeartbeatMs = now;
 
         var cache = GetInteractionCache(level);
         BroadcastLatchedButtons(net, level, cache.Buttons, room);
         BroadcastLatchedButtons(net, level, cache.TriggerButtons, room);
+        BroadcastSpentPlates(net, level, cache.PressurePlates, room);
         BroadcastLatchedVineLadders(net, level, room);
         BroadcastLatchedTeleports(net, level, room);
+        BroadcastShownPortals(net, level, cache.Portals, room);
+    }
+
+    private const int MeetingCheckMs = 100;
+    private long _nextMeetingCheckMs;
+
+    /// <summary>
+    /// Guest: once the host is in this room, repeat the switches, plates, ladders, teleporters, portals, doors and
+    /// broken floors of this PC. The host skips whatever has already happened on his side.
+    /// </summary>
+    private void RepeatToReturningHost(NetNode net)
+    {
+        var now = System.Environment.TickCount64;
+        if (now < _nextMeetingCheckMs || ModEntry.me?._level is not { } level || !IsNetReadyForSend(net))
+            return;
+        _nextMeetingCheckMs = now + MeetingCheckMs;
+
+        var room = net.AddressInteraction(level);
+        if (room.Wire == null)
+        {
+            _doorRoom = null;
+            return;
+        }
+        if (_doorRoom != room.Wire)
+        {
+            _doorRoom = room.Wire;
+            _doorToken = CoopBranchVisibilityPatch.TokenFor(level, out _);
+            _doorPeers = 0;
+        }
+
+        // Bit 1 is the host.
+        int here = net.InteractionPeers(BranchMapIdentity.IdOf(level.map)!, _doorToken, _doorPeers) & 1 << 1;
+        bool met = here != 0 && _doorPeers == 0;
+        _doorPeers = here;
+        if (met) RepeatLocalChanges(net, level, room);
+    }
+
+    private void RepeatLocalChanges(NetNode net, Level level, InteractionRoom room)
+    {
+        var cache = GetInteractionCache(level);
+        BroadcastLatchedButtons(net, level, cache.Buttons, room);
+        BroadcastLatchedButtons(net, level, cache.TriggerButtons, room);
+        BroadcastSpentPlates(net, level, cache.PressurePlates, room);
+        BroadcastLatchedVineLadders(net, level, room);
+        BroadcastLatchedTeleports(net, level, room);
+        BroadcastShownPortals(net, level, cache.Portals, room);
+        foreach (var door in cache.Doors)
+        {
+            try
+            {
+                if (!ReferenceEquals(door._level, level))
+                    continue;
+                if (door.broken)
+                    TrySendDoorEvent(door, "die");
+                else if (door is TriggeredDoor scripted)
+                {
+                    if (Scripted(level, net, scripted) is { Unconfirmed: true } state)
+                        SayScriptedDoor(scripted, state);
+                }
+                // The host's copy accepts this only from a door without a lock: the bank door and one that can be broken for a
+                // curse. The others he opens himself, with his own gold or key.
+                else if (!door._closed && (door is BankMoneyCheckDoor || door is MoneyDoor && door._breakable))
+                    TrySendDoorEvent(door, "open");
+            }
+            catch
+            {
+                // This door is going away. Go on with the others.
+            }
+        }
+        RepeatBrokenFloors(net, level, room);
     }
 
     /// <summary>
@@ -190,6 +291,28 @@ public partial class InteractionSync
         }
     }
 
+    private void BroadcastSpentPlates(NetNode net, Level level, List<PressurePlate> plates, InteractionRoom room)
+    {
+        for (var i = 0; i < plates.Count; i++)
+        {
+            var plate = plates[i];
+            // The pulley and trap plates only set off a trap. They have no lasting result.
+            if (plate == null || plate.GetType() != typeof(PressurePlate) || !IsSpent(plate) || !HasAddressableAnchor(plate))
+                continue;
+            try
+            {
+                if (!ReferenceEquals(plate._level, level))
+                    continue;
+                var (x, y) = GetEntityPixelPos(plate);
+                net.SendInterPressurePlate(net.id, x, y, ++_nextPressurePlateSequence, room);
+            }
+            catch (Exception ex)
+            {
+                _log.Warning(ex, "[InteractionSync] Plate state send failed");
+            }
+        }
+    }
+
     private void BroadcastLatchedVineLadders(NetNode net, Level level, InteractionRoom room)
     {
         if (!_latches.TryGetValue(level, out var state) || state.Ladders.Count == 0)
@@ -231,4 +354,5 @@ public partial class InteractionSync
                 "TeleportStateHeartbeat");
         }
     }
+}
 }

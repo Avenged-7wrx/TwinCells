@@ -12,6 +12,7 @@ internal interface ILootEffects
     string? GiveCells(int amount, bool disableStats);
     // Optional, local-only receipt. A grant, a secondary award and a returned item are not pickups.
     void ConfirmPickup(in LootRecord commit) { }
+    void ClaimRefusedAtLimit() { }
     void Release(string id);
     void Consume(string id);
     int SaleValue(string id) => -1;
@@ -26,6 +27,7 @@ internal interface ILootEffects
     bool BindChild(string id,int sequence,LootRecord offer,bool origin) => false;
     bool StageChild(string key,object actor,LootSpawn spawn) => false;
     void DiscardChild(string key) { }
+    void ReturnChild(string key) { }
 }
 
 internal sealed partial class LootChannel
@@ -54,10 +56,12 @@ internal sealed partial class LootChannel
             internal string? DoneLease, DoneOutcome;
             internal int DoneCredit, DoneCells, DoneChildren;
             internal Receipt? Secondary;
-            internal bool Delivered, Started;
+            internal bool Delivered, Started, BonusCells;
             internal int SaleValue, OfferedValue;
             internal List<Child>? Children;
             internal long Deadline;
+            // The host has walked out of the room of this grant. See HostMoves.
+            internal (LootLedger Ledger,LootSpawn Spawn)? Late;
 
             internal bool MatchesDone(LootRecord row) => row.Op == LootOp.Done && Id == row.Id &&
                 Request == row.Request && DoneLease == row.Lease && DoneOutcome == row.Outcome &&
@@ -72,6 +76,8 @@ internal sealed partial class LootChannel
             // These receipts live only on this floor. Replay the very same wire image,
             // taking the usual money-report and frame queue ordering on every send.
             internal string? Response;
+            // Guest: native has run this grant and may have paid it.
+            internal bool Used;
         }
         // Numeric money and equipment have no partner delivery to acknowledge. Their
         // occurrence slot is the whole terminal receipt on the receiving peer.
@@ -87,6 +93,7 @@ internal sealed partial class LootChannel
         private readonly LootReceiptPages<Decision> requests = new(2 * LootWire.RunReceipts);
         private readonly Dictionary<string,Decision> open = new(StringComparer.Ordinal);
         private readonly Dictionary<string,LootRecord> local = new(StringComparer.Ordinal);
+        private readonly System.Collections.BitArray refused = new(LootLedger.MaxWorldRequests);
         private readonly LootReceiptPages<ExchangeReceipt> executions = new(2 * LootWire.RunReceipts);
         private readonly LootReceiptPages<ExchangeReceipt> awards = new(LootLedger.MaxWorldRequests);
         private readonly Dictionary<string,(LootRecord Commit,bool Flag,long Deadline)> waitingCells = new(StringComparer.Ordinal);
@@ -229,12 +236,28 @@ internal sealed partial class LootChannel
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal bool Request(string id,ClaimAction action)
         {
-            if (intakeClosed || closingSave || Departing || !channel.Settled || !TryPublication(id,out var row) || local.ContainsKey(id) ||
-                local.Count >= LootWire.OutstandingClaims) return false;
+            if (intakeClosed || closingSave || Departing || !channel.Operable || !TryPublication(id,out var row) || local.ContainsKey(id))
+                return false;
+            // The host asks himself. Refuse here at his limit too: a touched item asks again on every frame, and each
+            // request costs a number of this run.
+            if (local.Count >= LootWire.OutstandingClaims || channel.IsHost && charged[1] >= LootWire.OutstandingClaims)
+            {
+                int slot = Sequence(row.Id)-1; // validated by TryPublication on this floor
+                if (!refused[slot])
+                {
+                    refused[slot] = true;
+                    effects.ClaimRefusedAtLimit();
+                }
+                return false;
+            }
+            // The same goes for an item that is still promised to the guest.
+            if (channel.IsHost && !channel.Ledger!.IsAvailable(id)) return false;
             if (serial >= LootWire.RunReceipts) { channel.Fault("receipt-capacity"); return false; }
             string key = NextKey();
             var claim = new LootRecord(LootOp.Claim,id,key,Revision:row.Revision,Action:action);
             local.Add(id,claim);
+            // This is the only way back to 16. Start a fresh episode even after a cut.
+            if (local.Count == LootWire.OutstandingClaims) refused.SetAll(false);
             if (channel.IsHost) hostIntents.Enqueue((claim,effects.CaptureBoundary()));
             else QueueRecord(claim);
             return !channel.Faulted;
@@ -272,7 +295,7 @@ internal sealed partial class LootChannel
 
         internal void AdvanceIntents(long deadline, int limit)
         {
-            for (int i=0;i<limit && hostIntents.TryPeek(out var next) && channel.Settled;i++)
+            for (int i=0;i<limit && hostIntents.TryPeek(out var next) && channel.Operable;i++)
             {
                 // Guarantee progress even when native disposal used the whole frame. Never pop a deferred request.
                 if (i != 0 && deadline != long.MaxValue && LootWire.Expired(deadline)) break;
@@ -310,7 +333,7 @@ internal sealed partial class LootChannel
 
         internal bool Offer(LootRecord? parent,int ordinal,LootSpawn spawn,object actor)
         {
-            if (!channel.Settled || !spawn.Valid || ordinal < 0 || ordinal >= LootWire.MaxChildren) return false;
+            if (!channel.Operable || !spawn.Valid || ordinal < 0 || ordinal >= LootWire.MaxChildren) return false;
             if (parent == null && serial >= LootWire.RunReceipts) { channel.Fault("receipt-capacity"); return false; }
             string request = parent?.Request ?? NextKey();
             string key = string.Create(CultureInfo.InvariantCulture,$"{request}:{ordinal}");
@@ -332,12 +355,12 @@ internal sealed partial class LootChannel
                 if (old.Offer == row && old.Publication != null) channel.Queue(old.Publication);
                 return;
             }
-            if (!channel.Settled) return;
+            if (!channel.Operable) return;
             if (offers.Count >= LootWire.RunReceipts) { channel.Fault("receipt-capacity"); return; }
             var child = new Child(row);
             if (row.Parent.StartsWith("swap:",StringComparison.Ordinal))
             {
-                if (row.Spawn.Kind != SliceKind.Equipment || row.Ordinal != 0 ||
+                if (!LootSpawn.HasItem(row.Spawn.Kind) || row.Ordinal != 0 ||
                     requests.Get(LootWire.RequestIndex(row.Parent.AsSpan(5))) != null) return;
                 offers.Add(row.Offer,child);
                 PublishChild(child,sender);
@@ -420,6 +443,14 @@ internal sealed partial class LootChannel
             }
             if (offers.Count != 0 && offers.TryGetValue(claim.Request+":0",out var swap) &&
                 swap.Offer.Parent.StartsWith("swap:",StringComparison.Ordinal)) return;
+            if (charged[sender] >= LootWire.OutstandingClaims)
+            {
+                // Keep no receipt and count no request, or repeated touches at the limit use up the floor.
+                var refusal = Refusal(claim,"cap");
+                if (sender == Self) Denied(refusal);
+                else QueueRecord(refusal);
+                return;
+            }
             if (requests.Count >= LootWire.RunReceipts || worldRequests >= LootLedger.MaxWorldRequests)
             { channel.Fault("receipt-capacity"); return; }
             var d = new Decision(claim);
@@ -427,9 +458,8 @@ internal sealed partial class LootChannel
             worldRequests++;
             var ledger = channel.Ledger!;
             var reason = "closed";
-            if (charged[sender] >= LootWire.OutstandingClaims) reason = "cap";
-            else if (!Departing && (!intakeClosed || sender == 1 || effects.ApplyingThrough(doorBoundary)) &&
-                (!closingSave || sender == 1 || effects.ApplyingThrough(saveBoundary)) && channel.Settled && TryPublication(claim.Id,out var row) && effects.CanReserve(claim.Id,claim.Action))
+            if (!Departing && (!intakeClosed || sender == 1 || effects.ApplyingThrough(doorBoundary)) &&
+                (!closingSave || sender == 1 || effects.ApplyingThrough(saveBoundary)) && channel.Operable && TryPublication(claim.Id,out var row) && effects.CanReserve(claim.Id,claim.Action))
             {
                 long now = milliseconds();
                 d.SaleValue = claim.Action == ClaimAction.Recycle ? effects.SaleValue(claim.Id) : 0;
@@ -446,11 +476,16 @@ internal sealed partial class LootChannel
                 }
                 reason = row.Revision != claim.Revision ? "stale" : "busy";
             }
-            ledger.TryGet(claim.Id,out var entry);
+            d.Reply = Refusal(claim,reason);
+            Reply(d);
+        }
+
+        private LootRecord Refusal(LootRecord claim,string reason)
+        {
+            channel.Ledger!.TryGet(claim.Id,out var entry);
             string availability = entry?.State switch { LootState.Available => "A", LootState.Reserved => "R",
                 LootState.Claimed => "C", LootState.Quarantined => "Q", _ => "T" };
-            d.Reply = new(LootOp.Deny,claim.Id,claim.Request,Revision:entry?.Revision ?? 1,Order:++order,Reason:reason,Availability:availability);
-            Reply(d);
+            return new(LootOp.Deny,claim.Id,claim.Request,Revision:entry?.Revision ?? 1,Order:++order,Reason:reason,Availability:availability);
         }
 
         private void Reply(Decision d)
@@ -473,7 +508,7 @@ internal sealed partial class LootChannel
                 if (grant == old.First && old.Response is { } done) QueueEncoded(done);
                 return;
             }
-            if (!channel.Settled || !local.TryGetValue(grant.Id,out var claim) || grant.Request != claim.Request ||
+            if (!channel.Operable || !local.TryGetValue(grant.Id,out var claim) || grant.Request != claim.Request ||
                 grant.Action != claim.Action || grant.Revision != claim.Revision+1 || !TryPublication(grant.Id,out var row)) return;
             // The host decision already owns the immutable grant and DONE.
             if (channel.IsHost) decision!.Started = true;
@@ -497,6 +532,8 @@ internal sealed partial class LootChannel
             }
             if (executions.Get(LootWire.RequestIndex(done.Request)) is not { Response:null } e ||
                 done.Id != e.First.Id || done.Lease != e.First.Lease) return;
+            if (done.Outcome == "applied") channel.economy!.Granted(done.Id,done.Credit);
+            e.Used = done.Outcome != "none";
             QueueEncoded(e.Response = EncodeRecord(done));
         }
 
@@ -507,7 +544,7 @@ internal sealed partial class LootChannel
             if (d == null || Member(d.Request) != sender || d.Id != done.Id) return;
             if (d.Reply.Op != LootOp.Grant)
             {
-                if (d.MatchesDone(done) || d.Reply.Op == LootOp.Quarantine && d.Reply.Lease == done.Lease) Reply(d);
+                if (SettleLate(d,done) || d.MatchesDone(done) || d.Reply.Op == LootOp.Quarantine && d.Reply.Lease == done.Lease) Reply(d);
                 return;
             }
             var g = d.Reply;
@@ -536,16 +573,18 @@ internal sealed partial class LootChannel
             var commit = new LootRecord(LootOp.Commit,g.Id,g.Request,g.Lease,revision,++order,sender,g.Action,Credit:done.Credit,Cells:done.Cells);
             d.Reply = commit;
             channel.Picked(commit,row.Spawn.Kind);
-            if (row.Spawn.Kind == SliceKind.Cell)
+            // The claim is settled. A delivery that waits for the partner's receipt must not use up the picker's limit.
+            charged[sender]--;
+            bool ownCells = row.Spawn.Kind == SliceKind.Cell && sender == Self;
+            if (ownCells) channel.share.Earn(done.Cells,row.Spawn.Flag,!channel.Alone);
+            if (row.Spawn.Kind == SliceKind.Cell && !(ownCells && channel.Alone))
             {
+                d.BonusCells = row.Spawn.Flag;
                 d.Deadline = checked(milliseconds()+LootLedger.LeaseDurationMs);
             }
-            else
-            {
-                open.Remove(g.Request);
-                charged[sender]--;
-            }
-            QueueRecord(commit); // ordered before any secondary outcome
+            else open.Remove(g.Request);
+            // Nobody has seen this item before the partner asks for the first snapshot of the room.
+            if (channel.ready || !channel.Alone) QueueRecord(commit); // ordered before any secondary outcome
             if (channel.Faulted) return;
             ConfirmLocal(in commit);
             Seal(commit.Id,Sequence(commit.Id),reserved:true);
@@ -562,6 +601,7 @@ internal sealed partial class LootChannel
                 SliceKind.Equipment => done.Cells == 0 && (action == ClaimAction.PickUp ? done.Credit == 0 && done.Children <= 4 :
                     action == ClaimAction.Recycle && (done.Children == 0 || done.Credit == 0)),
                 SliceKind.Gold or SliceKind.Gem => action == ClaimAction.PickUp && done.Children == 0 && done.Cells == 0 && (done.Credit == s.Value || s.Flag && done.Credit == 0),
+                SliceKind.Treasure => action == ClaimAction.PickUp && done.Children == 0 && done.Cells == 0 && done.Credit > 0,
                 SliceKind.Cell => action == ClaimAction.PickUp && done.Children == 0 && done.Credit == 0 && done.Cells == s.Value,
                 _ => false
             };
@@ -580,6 +620,7 @@ internal sealed partial class LootChannel
             awards.Add(slot,row.Spawn.Kind == SliceKind.Cell ? new(commit) : ConsumedWithoutAck);
             channel.Picked(commit,row.Spawn.Kind);
             ConfirmLocal(in commit);
+            channel.economy!.Decided(commit.Id,true);
             Seal(commit.Id,slot+1);
             if (commit.Recipient == Self || row.Spawn.Kind != SliceKind.Cell) return;
             if (!sealedCells.TryGetValue(commit.Id,out var seal) || seal != (commit.Request,commit.Lease))
@@ -593,8 +634,10 @@ internal sealed partial class LootChannel
             // prevents re-entrance. Only a proved absent hero can re-arm this work.
             waitingCells.Remove(commit.Id);
             string? outcome;
-            try { outcome = milliseconds() < deadline ? effects.GiveCells(commit.Cells,flag) : "unknown"; }
+            bool tried = milliseconds() < deadline;
+            try { outcome = tried ? effects.GiveCells(commit.Cells,flag) : "unknown"; }
             catch { outcome = "unknown"; }
+            if (channel.IsHost ? !tried : tried && outcome != null) channel.share.Take(channel.IsHost ? -commit.Cells : commit.Cells,flag);
             if (outcome == null && waitingCells.Count < LootWire.OutstandingClaims)
             {
                 waitingCells.Add(commit.Id,(commit,flag,deadline));
@@ -628,11 +671,7 @@ internal sealed partial class LootChannel
                 d.Reply.Op != LootOp.Commit || sender == d.Reply.Recipient || d.Reply.Id != applied.Id ||
                 d.Reply.Lease != applied.Lease || d.Delivered) return;
             d.Delivered = true;
-            if (applied.Outcome == "applied")
-            {
-                charged[d.Reply.Recipient]--;
-                open.Remove(applied.Request);
-            }
+            if (applied.Outcome == "applied") open.Remove(applied.Request);
             else Unknown(d,"unknown",true);
         }
 
@@ -641,13 +680,14 @@ internal sealed partial class LootChannel
             var r = d.Reply;
             // The bounded floor receipts (awards/sealedCells) fence replays. Only live leases use slots.
             if (!open.Remove(r.Request)) return;
-            charged[r.Recipient]--;
             if (r.Op == LootOp.Commit)
             {
+                if (r.Recipient == Self) channel.share.Undelivered(r.Cells,d.BonusCells);
                 d.Secondary = new(new(LootOp.Quarantine,r.Id,r.Request,r.Lease,r.Revision,++order,Part:"cells",Reason:reason));
                 if (send) QueueRecord(d.Secondary.Row);
                 return;
             }
+            charged[r.Recipient]--;
             if (!channel.Ledger!.Abort(r.Id,r.Lease,false,out var held)) throw new InvalidOperationException("lost native lease");
             d.Reply = new(LootOp.Quarantine,r.Id,r.Request,r.Lease,held.Revision,++order,Part:"pickup",Reason:reason);
             Quarantine(d.Reply);
@@ -680,6 +720,7 @@ internal sealed partial class LootChannel
             int slot = Sequence(r.Id)-1;
             if (r.Part != "pickup" || awards.Get(slot) != null) return;
             awards.Add(slot,new(r));
+            channel.economy!.Decided(r.Id,false);
             if (Member(r.Request) == Self && stagedOffers.Count != 0) DiscardOffers(r.Request);
             if (channel.IsHost && requests.Get(LootWire.RequestIndex(r.Request)) is { Children:not null } request)
                 foreach (var child in request.Children) effects.DiscardChild(child.Offer.Offer);
@@ -706,9 +747,26 @@ internal sealed partial class LootChannel
         internal void Cut()
         {
             CancelDoor();
+            AbandonWaiting();
+            while (open.Count != 0) Unknown(open.Values.First(),"cut",false);
+            foreach (var (id,claim) in local)
+            {
+                effects.Release(id);
+                // The COMMIT that removes this copy cannot reach a closed loot world. The hidden coin must not pay again.
+                if (!channel.IsHost && executions.Get(LootWire.RequestIndex(claim.Request)) is { Used:true }) channel.RemoveReplica(Sequence(id),id);
+            }
+            local.Clear();
+            hostIntents.Clear();
+            channel.economy?.ForgetGrants();
+        }
+
+        internal void AbandonWaiting()
+        {
             foreach (var delivery in waitingCells.Values)
             {
                 var commit = delivery.Commit;
+                // The host's own share of a guest pickup, touched while he was walking through a door. He still gets it.
+                if (channel.IsHost) channel.share.Take(-commit.Cells,delivery.Flag);
                 sealedCells.TryAdd(commit.Id,(commit.Request,commit.Lease));
                 int slot = Sequence(commit.Id)-1;
                 var receipt = awards.Get(slot);
@@ -716,10 +774,6 @@ internal sealed partial class LootChannel
                 receipt.Response = EncodeRecord(new(LootOp.Applied,commit.Id,commit.Request,commit.Lease,Part:"cells",Outcome:"unknown"));
             }
             waitingCells.Clear();
-            while (open.Count != 0) Unknown(open.Values.First(),"cut",false);
-            foreach (string id in local.Keys) effects.Release(id);
-            local.Clear();
-            hostIntents.Clear();
         }
 
         internal void RetireAttempt()
@@ -792,8 +846,9 @@ internal sealed partial class LootChannel
             if (line.AsSpan(0,start) is "LOOT_OFFER")
             {
                 var offerScope = !id.IsEmpty && id[0] == '~' ? LootWire.ExpandScope(id).AsSpan() : id;
-                if (!LootWire.TryRecord("LOOT_OFFER",line.AsSpan(start+1),offerScope,out var offer) || Member(offer.Offer) != sender ||
-                    !offers.TryGetValue(offer.Offer,out var child) || offer != child.Offer || child.Publication == null) return false;
+                if (!LootWire.TryRecord("LOOT_OFFER",line.AsSpan(start+1),offerScope,out var offer) || Member(offer.Offer) != sender) return false;
+                if (!offers.TryGetValue(offer.Offer,out var child)) return ReturnSwap(offer);
+                if (offer != child.Offer || child.Publication == null) return false;
                 channel.Queue(child.Publication);
                 return true;
             }
@@ -804,6 +859,7 @@ internal sealed partial class LootChannel
                 r.Op is not (LootOp.Claim or LootOp.Done)) return false;
             if (requests.Get(LootWire.RequestIndex(r.Request)) is not { } d)
                 return oldScope.SequenceEqual(exitScope) && DenyClosed(r);
+            if (Member(d.Request) == sender && SettleLate(d,r)) { Reply(d); return true; }
             if (Member(d.Request) != sender || d.Reply.Op == LootOp.Grant || d.Id != r.Id ||
                 !(d.MatchesClaim(r) || d.MatchesDone(r) || r.Op == LootOp.Done && d.Reply.Op == LootOp.Quarantine && r.Lease == d.Reply.Lease)) return false;
             Reply(d);

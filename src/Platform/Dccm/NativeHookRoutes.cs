@@ -1,43 +1,51 @@
 // Twin Cells. Copyright (c) 2026 Twin Cells contributors. MIT licence (see LICENSE).
 using System;
-using System.Collections.Generic;
-using System.Reflection;
-using System.Runtime.CompilerServices;
 using System.Threading;
 using HarmonyLib;
-using Hashlink.Reflection.Members;
-using Hashlink.Wrapper.Callbacks;
 using ModCore.Modules;
 
 namespace TwinCells.Platform;
 
 public static partial class HookHub
 {
-    static partial void TrackPadEvent(Delegate? handler) => NativeHookRoutes.Track(handler);
+    static partial void GuardPadEvent() => NativeHookRoutes.Prepare();
 }
 
+// DCCM owns the native entry and its trampoline for the session, and a caller that already entered can still use that trampoline.
+// Handlers that come and go during play change DCCM's handler list. These locks serialize the changes, never the calls themselves.
+//
+// Never set RedirectTarget on a live entry. DCCM's entry stub records every call on a 1024-slot return-pointer stack, and only its
+// CallbackCleanup takes that record off. The redirect skips the cleanup: the stack loses its order and slides below its pinned array,
+// the array's own header is overwritten and the next GC ends the process (0xC0000005 in coreclr). An entry without handlers calls the
+// original once by itself. DCCM sets the redirect when it creates an entry, and only AddHook and AddProcessor clear it. So a removal
+// must never be the first thing that happens to a function: RemoveHook would create such an entry and leave the redirect on.
 internal static class NativeHookRoutes
 {
-    // DCCM owns the native entry and trampoline for the session. Park only its callback redirect
-    // when the last subscriber leaves an exclusive route. A caller that already entered can
-    // still use the same trampoline. Serialize subscription changes, never the calls themselves.
-    private static readonly ConditionalWeakTable<object, Route> s_routes = new();
-    private static readonly Lazy<bool> s_prepared = new(Install);
-    [ThreadStatic] private static Delegate? t_handler;
+    // Each successful Harmony patch is permanent. A transient failure must leave the
+    // remaining steps retryable without registering a second lock or finalizer.
+    private static readonly object s_installGate = new();
+    private static int s_installed;
 
-    internal static void Prepare() => _ = s_prepared.Value;
-    internal static void Track(Delegate? handler) => t_handler = handler;
-
-    private static bool Install()
+    // The mob routes name their handler before they add it, and null afterwards. Only the locks matter.
+    internal static void Track(Delegate? handler)
     {
-        var manager = typeof(HashlinkHooks).Assembly.GetType("ModCore.Hooks.HashlinkHookManager", throwOnError: true)!;
-        var harmony = new Harmony("TwinCells.DualSense.NativeRoutes");
-        var unlock = Hook(nameof(Unlock));
-        harmony.Patch(AccessTools.DeclaredMethod(manager, "AddHook"), prefix: Hook(nameof(BeforeAdd)), finalizer: unlock);
-        harmony.Patch(AccessTools.DeclaredMethod(manager, "AddProcessor"), prefix: Hook(nameof(BeforeProcessor)), finalizer: unlock);
-        harmony.Patch(AccessTools.DeclaredMethod(manager, "RemoveHook"), prefix: Hook(nameof(Lock)),
-            postfix: Hook(nameof(AfterRemove)), finalizer: unlock);
-        return true;
+        if (handler != null) Prepare();
+    }
+
+    // Before every subscription that is made during play. The general HookHub.AddEvent path of a start stays as it is.
+    internal static void Prepare()
+    {
+        lock (s_installGate)
+        {
+            if (s_installed == 3) return;
+            var manager = typeof(HashlinkHooks).Assembly.GetType("ModCore.Hooks.HashlinkHookManager", throwOnError: true)!;
+            var harmony = new Harmony("TwinCells.DualSense.NativeRoutes");
+            foreach (string change in new[] { "AddHook", "AddProcessor", "RemoveHook" }[s_installed..])
+            {
+                harmony.Patch(AccessTools.DeclaredMethod(manager, change), prefix: Hook(nameof(Lock)), finalizer: Hook(nameof(Unlock)));
+                s_installed++;
+            }
+        }
     }
 
     private static HarmonyMethod Hook(string name) => new(AccessTools.DeclaredMethod(typeof(NativeHookRoutes), name));
@@ -52,66 +60,5 @@ internal static class NativeHookRoutes
     {
         if (__state)
             Monitor.Exit(__instance);
-    }
-
-    private static void BeforeAdd(object __instance, Delegate __0, out bool __state)
-    {
-        Lock(__instance, out __state);
-        // DCCM's own AddHook clears the redirect when it adds the handler.
-        if (t_handler == __0 && !s_routes.TryGetValue(__instance, out _) && Route.TryCapture(__instance) is { } created)
-            s_routes.Add(__instance, created);
-    }
-
-    private static void BeforeProcessor(object __instance, out bool __state)
-    {
-        Lock(__instance, out __state);
-        // A processor keeps this route, even when its event list is empty.
-        s_routes.Remove(__instance);
-    }
-
-    private static void AfterRemove(object __instance)
-    {
-        if (s_routes.TryGetValue(__instance, out var route))
-            route.Release();
-    }
-
-    private sealed class Route
-    {
-        private static readonly Type s_manager = typeof(HashlinkHooks).Assembly.GetType("ModCore.Hooks.HashlinkHookManager", true)!;
-        private static readonly FieldInfo s_hooks = AccessTools.DeclaredField(s_manager, "hooks");
-        private static readonly FieldInfo s_callback = AccessTools.DeclaredField(s_manager, "callback");
-        private static readonly FieldInfo s_function = AccessTools.DeclaredField(s_manager, "function");
-        private static readonly FieldInfo s_native = AccessTools.DeclaredField(s_manager, "hook");
-        private readonly List<Delegate> _handlers;
-        private readonly HlCallback _entry;
-        private readonly Delegate _adapter;
-        private readonly nint _original;
-
-        private Route(List<Delegate> handlers, HlCallback entry, Delegate adapter, nint original)
-        {
-            _handlers = handlers;
-            _entry = entry;
-            _adapter = adapter;
-            _original = original;
-        }
-
-        internal static Route? TryCapture(object manager)
-        {
-            if (s_hooks.GetValue(manager) is not List<Delegate> { Count: 0 } handlers ||
-                s_callback.GetValue(manager) is not HlCallback entry || entry.Target is not Delegate target ||
-                !ReferenceEquals(target.Target, manager) ||
-                s_function.GetValue(manager) is not HashlinkFunction body ||
-                target.Method.Name != $"hook_adapt_{body.FunctionIndex}" ||
-                s_native.GetValue(manager) is not NativeHooks.HookHandle native || native.Original == 0 ||
-                entry.RedirectTarget != native.Original)
-                return null;
-            return new Route(handlers, entry, target, native.Original);
-        }
-
-        internal void Release()
-        {
-            if (_handlers.Count == 0 && _entry.RedirectTarget == 0 && ReferenceEquals(_entry.Target, _adapter))
-                _entry.RedirectTarget = _original;
-        }
     }
 }

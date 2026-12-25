@@ -5,13 +5,23 @@
 # measured set with these rows exactly. Every canonical TC_* name survives (G11 checks canonicalCleared=0 apart), and so
 # do the COOP_PACK_* aliases, TC_MODULES_DISABLE / COOP_PACK_DISABLE, the TC_QA_* names, TC_PATCH_COUNTERS_DISABLE and
 # COOP_TWO_PLAYER_COLORS (the block sets it to 1 itself). Measured by G11 on the B2b build (m1-b02b), 2026-11-18.
-# Why each row is cleared (Launch-Coop.ps1): line 68 removes COOP_SYNC_DISABLE_* (row 19's 43 inner names, the row 2
+# Why each row is cleared (Launch-Coop.ps1): line 68 removes COOP_SYNC_DISABLE_* (row 19's 44 inner names, the row 2
 # alias COOP_SYNC_DISABLE_DEAD_CAMERA, row 18's COOP_SYNC_DISABLE_STEAM_INVITE_CONNECT_STRING), COOP_PROBE*,
 # COOP_STEAM_INVITE_* (COOP_STEAM_INVITE_NONCE) and COOP_QA_* (COOP_QA_PAD_STATE, COOP_QA_PACK_FAIL_AFTER,
-# COOP_QA_OPT_T3_SYMBOLIC); line 69 nulls COOP_NETWORK_REORDER_DISABLE, COOP_REVIVE_BOUNDARY_DISABLE (the row 14 alias),
+# COOP_QA_OPT_T3_SYMBOLIC, COOP_QA_RX_DROP); line 69 nulls COOP_NETWORK_REORDER_DISABLE, COOP_REVIVE_BOUNDARY_DISABLE (the row 14 alias),
 # COOP_INVENTORY_SLOTS_DISABLE, COOP_FLINT_GUARD_DISABLE, COOP_MOB_REGISTRATION_DISABLE, COOP_SHRINE_REPLICA_DISABLE,
 # COOP_RUNE_DROP_DISABLE and COOP_SHRINE_EARLY_DEATH_DISABLE. So the harness sets every row and variant switch after the
 # block (migration design 1.6 rule for H1).
+# B21: TC_MOB_PREDICTION_DISABLE and TC_MOB_HOST_CLOCK both survive unchanged.
+# No cleared or forced row is expected for either name.
+# B22: TC_MOB_FLYER_ALPHA also survives unchanged. No cleared or forced row.
+# B24: TC_MOB_TOMBSTONE_DIET survives unchanged. COOP_SYNC_DISABLE_RETENTION is still cleared.
+# B50: TC_RX_DECODE_OUTSIDE_LOCK survives unchanged. No cleared or forced row.
+# B49: TC_STEAM_POSE_LATEST_WINS survives unchanged. No cleared or forced row.
+# B16: TC_RX_FENCE_LOOP survives unchanged. No cleared or forced row.
+# B48: The launcher preserves TC_MOB_KILL_PENDING and leaves it unset by default. Unset means on since NET13 B56, 0 turns it off.
+# B36: TC_PLAYOUT_VARIANT and TC_PRESENCE_FRAME_CLOCK survive unchanged. No cleared or forced row.
+# B52: The launcher preserves TC_SEND_COALESCE and leaves it unset by default.
 # Columns (one TAB): name, kind, row, state (cleared = absent after the block; changed:<value> = another value).
 # B2 review round 1: G11 also unsets every name and records the ones the block sets by itself (state set:<value>): only
 # COOP_TWO_PLAYER_COLORS (Launch-Coop.ps1:71, the two-player palette; an inner name of row 19, no module switch). A
@@ -43,6 +53,7 @@ COOP_SYNC_DISABLE_DIE_BOUNDARY	inner	19	cleared
 COOP_SYNC_DISABLE_DOORS	inner	19	cleared
 COOP_SYNC_DISABLE_DUPLICATES	inner	19	cleared
 COOP_SYNC_DISABLE_ELEVATOR_DEADBAND	inner	19	cleared
+COOP_SYNC_DISABLE_ELEVATOR_REQUEST	inner	19	cleared
 COOP_SYNC_DISABLE_ELEVATOR_RIDE	inner	19	cleared
 COOP_SYNC_DISABLE_ELEVATORS	inner	19	cleared
 COOP_SYNC_DISABLE_ELITE_DEATH	inner	19	cleared
@@ -75,3 +86,4 @@ COOP_QA_PACK_FAIL_AFTER	qa	-	cleared
 COOP_PROBE	internal	-	cleared
 COOP_QA_OPT_T3_SYMBOLIC	retired	-	cleared
 COOP_TWO_PLAYER_COLORS	inner	19	set:1
+COOP_QA_RX_DROP	qa	-	cleared

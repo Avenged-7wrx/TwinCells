@@ -1,6 +1,8 @@
 using Steamworks;
 using DeadCellsMultiplayerMod.Tools;
+using System.Diagnostics;
 using System.Threading;
+using TwinCells.Diagnostics;
 
 
 namespace DeadCellsMultiplayerMod
@@ -9,6 +11,10 @@ namespace DeadCellsMultiplayerMod
     {
         private static readonly object s_steamCallbackPumpLock = new();
         private static int s_steamCallbackShutdown;
+        // Set under s_steamCallbackPumpLock right before the game unloads the Steam client. Every SDK call of the game
+        // process holds that lock and looks here first: a call into the unloaded DLL is an uncatchable 0xC0000005.
+        private static volatile bool s_steamGone;
+        internal static bool SteamGone => s_steamGone;
         private static bool s_steamProcessExitHookInstalled;
         private static bool s_steamMainThreadPumpLogged;
 
@@ -86,6 +92,13 @@ namespace DeadCellsMultiplayerMod
 
         private static void WriteOverlayJoinDiagnostic(string callbackType, string data)
         {
+            if (Environment.GetEnvironmentVariable(TwinCells.Platform.SwitchTable.ProbeName) != TwinCells.Platform.SwitchTable.On)
+                return;
+            MainThreadPump.EnqueueMainThread(() => SaveOverlayJoinDiagnostic(callbackType, data));
+        }
+
+        private static void SaveOverlayJoinDiagnostic(string callbackType, string data)
+        {
             try
             {
                 var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "dccm_overlay_join_fired.txt");
@@ -131,8 +144,9 @@ namespace DeadCellsMultiplayerMod
         private static void EnqueueAndProcessOverlayJoin(ulong lobbyId, string source)
         {
             var nowTicks = Environment.TickCount64;
+            // Steam also repeats an accepted invite in its launch data, any time later. That is no second accept.
             if (lobbyId == s_lastOverlayJoinLobbyId &&
-                nowTicks - s_lastOverlayJoinTicks < SteamOverlayJoinDedupMs)
+                (nowTicks - s_lastOverlayJoinTicks < SteamOverlayJoinDedupMs || source.StartsWith("SteamApps.", StringComparison.Ordinal)))
             {
                 Instance?.Logger.Debug("[NetMod][Steam] Ignoring duplicate overlay join request lobbyId={LobbyId} source={Source}", lobbyId, source);
                 return;
@@ -160,7 +174,7 @@ namespace DeadCellsMultiplayerMod
             return 0UL;
         }
 
-        internal static bool TryRunSteamCallbacksSerialized()
+        internal static bool TryRunSteamCallbacksSerialized(Action<long>? observe = null)
         {
             if (s_steamUnavailable || Volatile.Read(ref s_steamCallbackShutdown) != 0 ||
                 Environment.HasShutdownStarted ||
@@ -169,8 +183,12 @@ namespace DeadCellsMultiplayerMod
                 return false;
             }
             if (!Monitor.TryEnter(s_steamCallbackPumpLock))
+            {
+                observe?.Invoke(-1);
                 return false;
+            }
 
+            long start = Stopwatch.GetTimestamp();
             try
             {
                 if (s_steamUnavailable || Volatile.Read(ref s_steamCallbackShutdown) != 0) return false;
@@ -184,7 +202,9 @@ namespace DeadCellsMultiplayerMod
             }
             finally
             {
+                long elapsed = Stopwatch.GetTimestamp() - start;
                 Monitor.Exit(s_steamCallbackPumpLock);
+                observe?.Invoke(elapsed);
             }
         }
 
@@ -194,7 +214,7 @@ namespace DeadCellsMultiplayerMod
         internal static void PumpSteamCallbacksForOverlay()
         {
             var callbacksStart = RuntimeHitchWatch.Start();
-            TryRunSteamCallbacksSerialized();
+            TryRunSteamCallbacksSerialized(SteamP2PInProcessBridge.HasSdkOwner ? SteamTelemetry.ObserveCallbacks : null);
             var callbacksMs = RuntimeHitchWatch.GetElapsedMilliseconds(callbacksStart);
             if (callbacksMs >= RuntimeHitchWatch.InteractionSlowThresholdMs)
             {
@@ -228,26 +248,65 @@ namespace DeadCellsMultiplayerMod
             return TryEnsureSteamApiInitialized(source, logFailure: true);
         }
 
+        // Polls and writes still wait on the same monitor. Only callbacks can skip a busy turn.
+        internal readonly ref struct SteamIoLock
+        {
+            private readonly PerfCounters.Histogram _hold, _wait;
+            private readonly long _start, _waitTicks;
+
+            internal SteamIoLock(PerfCounters.Histogram hold, PerfCounters.Counter busy, PerfCounters.Histogram wait)
+            {
+                _hold = hold;
+                _wait = wait;
+                if (Monitor.TryEnter(s_steamCallbackPumpLock))
+                {
+                    _start = Stopwatch.GetTimestamp();
+                    _waitTicks = 0;
+                    return;
+                }
+                long before = Stopwatch.GetTimestamp();
+                busy.Add();
+                Monitor.Enter(s_steamCallbackPumpLock);
+                _start = Stopwatch.GetTimestamp();
+                _waitTicks = _start - before;
+            }
+
+            public void Dispose()
+            {
+                long end = Stopwatch.GetTimestamp();
+                Monitor.Exit(s_steamCallbackPumpLock);
+                _hold.Observe(Stopwatch.GetElapsedTime(_start, end).TotalMilliseconds);
+                if (_waitTicks != 0) _wait.Observe(_waitTicks * 1000.0 / Stopwatch.Frequency);
+            }
+        }
+
         internal static T RunSteamNetworkingSerialized<T>(Func<T> action)
         {
             if (action == null)
                 throw new ArgumentNullException(nameof(action));
 
             lock (s_steamCallbackPumpLock)
+            {
+                if (s_steamGone) throw new InvalidOperationException("Steam is already shut down");
                 return action();
+            }
         }
 
+        // The callers without a result only clean up or tell friends something. Both end with the Steam client.
         internal static void RunSteamNetworkingSerialized(Action action)
         {
             if (action == null)
                 return;
 
             lock (s_steamCallbackPumpLock)
-                action();
+                if (!s_steamGone) action();
         }
 
         private static bool TryEnsureSteamApiInitialized(string source, bool logFailure)
         {
+            if (s_steamGone)
+                return false;
+
             if (s_steamApiReady)
                 return true;
 
@@ -259,6 +318,8 @@ namespace DeadCellsMultiplayerMod
                 SteamConnect.PrepareSteamNativePathForRuntime();
                 lock (s_steamCallbackPumpLock)
                 {
+                    if (s_steamGone)
+                        return false;
                     if (s_steamApiReady)
                         return true;
                     if (SteamAPI.Init())
@@ -304,7 +365,19 @@ namespace DeadCellsMultiplayerMod
         private static void PollSteamLaunchData()
         {
             string steamLaunchCommand = string.Empty;
-            var launchCommandLength = SteamApps.GetLaunchCommandLine(out steamLaunchCommand, 2048);
+            string? connectParam;
+            int launchCommandLength;
+            // The game thread does not wait for the packet reader or a write. The next poll comes half a second later.
+            if (!Monitor.TryEnter(s_steamCallbackPumpLock))
+                return;
+            try
+            {
+                if (s_steamGone)
+                    return;
+                launchCommandLength = SteamApps.GetLaunchCommandLine(out steamLaunchCommand, 2048);
+                connectParam = SteamApps.GetLaunchQueryParam("connect_lobby");
+            }
+            finally { Monitor.Exit(s_steamCallbackPumpLock); }
             steamLaunchCommand = (steamLaunchCommand ?? string.Empty).Trim();
             if (launchCommandLength > 0 &&
                 !string.IsNullOrWhiteSpace(steamLaunchCommand) &&
@@ -320,7 +393,7 @@ namespace DeadCellsMultiplayerMod
                 }
             }
 
-            var connectLobby = (SteamApps.GetLaunchQueryParam("connect_lobby") ?? string.Empty).Trim();
+            var connectLobby = (connectParam ?? string.Empty).Trim();
             if (string.IsNullOrWhiteSpace(connectLobby) ||
                 string.Equals(connectLobby, s_lastSteamLaunchConnectLobbyParam, StringComparison.Ordinal))
                 return;
@@ -374,11 +447,18 @@ namespace DeadCellsMultiplayerMod
         /// managed network state - never Dead Cells objects - because by the time this runs the
         /// game's own objects may already be destroyed.
         /// </summary>
-        internal static void ShutdownMultiplayerForProcessExit(string reason)
+        /// <returns>Whether the session, the Steam bridge and the pair store were closed within <see cref="TeardownMs"/>.</returns>
+        internal static bool ShutdownMultiplayerForProcessExit(string reason)
         {
             if (Interlocked.Exchange(ref s_multiplayerShutdownStarted, 1) != 0)
-                return;
+            {
+                // The normal quit has done it in Hook__Api_shutdown. The second line shows that the exit came this far.
+                if (s_multiplayerShutdownDone)
+                    Instance?.Logger.Information("[NetMod][Session] multiplayer shutdown complete ({Reason})", reason);
+                return s_multiplayerShutdownDone;
+            }
 
+            var clock = Stopwatch.StartNew();
             try
             {
                 Interlocked.Exchange(ref s_steamCallbackShutdown, 1);
@@ -391,27 +471,40 @@ namespace DeadCellsMultiplayerMod
                     return TwinCells.Pairs.PairMode.Retiring;
                 });
                 var transports = NetNode.RetiringTransports;
-                var cleanup = Task.WhenAll(pairClosed, transports).ContinueWith(drained => {
+                // The bridge closes its sessions and leaves the lobby after its node is done with it. A host start in the menu
+                // can still own a bridge, or a lobby that nobody has taken. Leaving that one calls Steam at once, so it runs here too.
+                var bridge = Task.Run(() => {
+                    LobbySession.CancelSteamMenuStart();
+                    return SteamP2PInProcessBridge.PendingRetirement;
+                });
+                var cleanup = Task.WhenAll(pairClosed, transports, bridge).ContinueWith(drained => {
                     // Finish using the Steam pipe before unregistering the overlays. A native
                     // call already in progress keeps its wrappers until its owner returns.
                     try { lock (s_steamCallbackPumpLock) ReleaseSteamOverlayCallbacks(); }
                     finally { drained.GetAwaiter().GetResult(); }
                 }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
-                if (!cleanup.Wait(TimeSpan.FromSeconds(2)))
+                if (!cleanup.Wait(TeardownMs))
                 {
-                    Instance?.Logger.Warning("[NetMod][Session] multiplayer shutdown timed out ({Reason}) transport={Transport} pair={Pair} callbacks={Callbacks}",
-                        reason, transports.Status, pairClosed.Status, cleanup.Status);
-                    return;
+                    Instance?.Logger.Warning("[NetMod][Session] multiplayer shutdown timed out ({Reason}) transport={Transport} bridge={Bridge} pair={Pair} callbacks={Callbacks}",
+                        reason, transports.Status, bridge.Status, pairClosed.Status, cleanup.Status);
+                    return false;
                 }
+                s_multiplayerShutdownDone = true;
                 Instance?.Logger.Information("[NetMod][Session] multiplayer shutdown complete ({Reason})", reason);
+                return true;
             }
             catch (Exception ex)
             {
                 Instance?.Logger.Warning(ex, "[NetMod][Session] multiplayer shutdown failed ({Reason})", reason);
+                return false;
             }
+            // The pool may not get another turn, so wait for a counter window that is still claimed. A log that hangs must not
+            // hold the quit: the window gets what the teardown has left of its time, and is lost after that.
+            finally { Task.Run(PerfCounters.Finish).Wait((int)Math.Max(0, TeardownMs - clock.ElapsedMilliseconds)); }
         }
 
         private static int s_multiplayerShutdownStarted;
+        private static volatile bool s_multiplayerShutdownDone;
         internal static bool ProcessExitStarted => Volatile.Read(ref s_multiplayerShutdownStarted) != 0;
 
         // The callback pump, registration and release share the same lock.
@@ -423,5 +516,42 @@ namespace DeadCellsMultiplayerMod
 
         private static void OnSteamProcessExit(object? sender, EventArgs e) =>
             ShutdownMultiplayerForProcessExit("process_exit");
+
+        private const int TeardownMs = 2000, SteamRetireMs = 500;
+
+        // Boot.onExit runs this once the game has accepted the quit, and it unloads the Steam client. ProcessExit comes only
+        // after that, so the session ends here: the packet reader stops, and the goodbye and the lobby still have Steam.
+        // The game thread waits TeardownMs for the teardown and the last counters together, and SteamRetireMs for each of the
+        // two SDK locks. It makes no Steam call of its own before that. Without a limit are only its few log lines and the
+        // marker file of the save guard, so it depends on a disk that answers. So does the rest of the exit: the core mod
+        // writes a log line on this thread as well, right before the process ends.
+        private static void Hook__Api_shutdown(dc.steam.Hook__Api.orig_shutdown orig)
+        {
+            if (s_steamGone)
+                return;
+            bool retired = false;
+            try { retired = ShutdownMultiplayerForProcessExit("steam_shutdown") && TryRetireSteam(); }
+            catch (Exception ex) { Instance?.Logger.Warning(ex, "[NetMod][Steam] Steam shutdown hook failed"); }
+            if (retired)
+                orig();
+            else // Something may still be inside the client. The process ends now, and Steam closes the connection with it.
+                Instance?.Logger.Warning("[NetMod][Steam] Steam client left open for the process exit");
+        }
+
+        // False when a call still holds the SDK. Then nothing is marked, and the client has to stay loaded.
+        private static bool TryRetireSteam()
+        {
+            if (!Monitor.TryEnter(s_steamCallbackPumpLock, SteamRetireMs))
+                return false;
+            try
+            {
+                // The pad worker has a lock of its own, so that a vibration never waits behind the packet reader.
+                if (!TwinCells.Platform.DualSenseSdl.TryRetireSteam(SteamRetireMs))
+                    return false;
+                s_steamGone = true;
+                return true;
+            }
+            finally { Monitor.Exit(s_steamCallbackPumpLock); }
+        }
     }
 }

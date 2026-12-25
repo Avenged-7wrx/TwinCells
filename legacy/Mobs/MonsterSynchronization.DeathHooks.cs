@@ -31,9 +31,13 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
     {
         internal static void Hook_Mob_onDie(Hook_Mob.orig_onDie orig, Mob self)
         {
+            var killTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+            // The verdict of the killing strike goes in front of MOBDIE, also for a class that skips Mob.onDamage.
+            GuestStrikes.Finish(self);
             var lifecycleGeneration = 0;
             var lifecycleNetId = -1;
             var authoritativeClientDeath = false;
+            var owned = GuestOwns(self) && !ClientDeathAuthorized(self); // nobody has to confirm this death
             if (self != null && IsClient(LobbySession.NetRef) &&
                 ClientDeathAuthorized(self) &&
                 TryGetMobSyncId(self, out lifecycleNetId) &&
@@ -76,14 +80,19 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 isBossDeathCandidate = BossSyncHelpers.IsBossMob(self);
 
                 // A confirmed actor may enter native death and retire its own attached parts.
-                if (isClient && IsSyncMob(self) &&
+                if (isClient && !owned && IsSyncMob(self) &&
                     !ClientDeathAuthorized(self))
                 {
+                    if (TwinCells.Platform.SwitchTable.KillPending.Enabled && KillPending.Hold(self))
+                    {
+                        MarkSuppressedClientMobDie(self);
+                        return;
+                    }
                     MarkSuppressedClientMobDie(self);
                     try
                     {
                         if (self.life <= 0)
-                            self.life = GetClientAuthoritativeLifeFallback(self, 1);
+                            self.life = DisplayedClientLife(self, 1);
                     }
                     catch
                     {
@@ -105,7 +114,10 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             }
 
             var runtimeBirth = authoritativeClientDeath ? RuntimeDeathOwner(self) : null;
-            using (TwinCells.Modes.SharedLoot.SharedLootRun.Mob(authoritativeClientDeath ? lifecycleNetId : shouldSendDie ? dieSyncId : -1)) orig(self);
+            if (authoritativeClientDeath && TwinCells.Platform.SwitchTable.KillPending.Enabled)
+                KillPending.Confirm(self!, killTicks);
+            using (owned && OwnsRoom ? TwinCells.Modes.SharedLoot.SharedLootRun.KilledAlone() :
+                TwinCells.Modes.SharedLoot.SharedLootRun.Mob(authoritativeClientDeath ? lifecycleNetId : shouldSendDie ? dieSyncId : -1)) orig(self);
 
             if (self == null)
                 return;
@@ -132,10 +144,31 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (shouldSendDie)
             {
                 if (BossPartRoster.IsPart(self)) MarkHostMobRegistryDirtyForRuntimeSpawn();
-                PublishCompletedMobDeath(self, dieNet, dieSyncId, dieX, dieY, dieType, deathGeneration, isBossDeathCandidate);
+                PublishCompletedMobDeath(self, dieNet, dieSyncId, dieX, dieY, dieType, deathGeneration, isBossDeathCandidate, killTicks);
                 return;
             }
+            if (owned && NativeDeathCompleted(self))
+            {
+                RememberUsedPlan(self, self._level);
+                OwnedDeath?.Invoke(self);
+            }
             lock (Sync) RemoveTrackedMobLocked(self, "on_die");
+
+            // Keep the original predicate local to its only caller. The nested B48 type takes
+            // its former member slot before RegistryCore (OptClient pins IsSyncMobByType).
+            static bool ShouldSuppressClientBossDie(Mob? mob)
+            {
+                if (mob == null || !BossSyncHelpers.IsBossMob(mob))
+                    return false;
+
+                var net = LobbySession.NetRef;
+                if (!IsClient(net))
+                    return false;
+                if (!IsSyncMob(mob))
+                    return false;
+
+                return !ClientDeathAuthorized(mob);
+            }
         }
 
         private static void RunWithSuppressedMobDieSend(Action action)

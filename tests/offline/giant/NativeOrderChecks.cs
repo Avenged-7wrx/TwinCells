@@ -14,7 +14,8 @@ public static partial class BossReplicaOwnerChecks
     static readonly Dictionary<Entity,int> dispatches = new();
     static int disposed, registrations;
     static readonly int[] classIds = { 119001 };
-    static readonly int[] tentacleClassIds = { TentacleClass };
+    // #19693 reads the three __eclids from #38002:39695-39713 on register and unregister.
+    static readonly int[] tentacleClassIds = { TentacleClass, 32068, 38538 };
     static object? NativeField(object source, int index) => (source,index) switch {
         (Entity e,65) => e.isAlwaysUpdated, (Entity e,85) => e.isOutOfGame, (Entity e,115) => e.isFreeze,
         (Mob m,143) => m.aTarget, (Entity e,25) => e._level, (Entity e,51) => e.life, (Entity e,91) => e.destroyed, (Entity,21) => null,
@@ -85,7 +86,7 @@ public static partial class BossReplicaOwnerChecks
                 }
                 case "Call1":
                     if(a[1]==769)r[d]=NativeOps(769,0,11,r[a[2]]!);
-                    else if(a[1]==6000 && id==11625)r[d]=new ArrayObj();
+                    else if(a[1]==6000 && id==11625)r[d]=NativeList();
                     else { Require(a[1]==2356,"native call1");NativeOps(2356,0,21,r[a[2]]!); }
                     break;
                 case "Call2":{

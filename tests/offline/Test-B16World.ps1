@@ -1,12 +1,14 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Build, [Parameter(Mandatory)][string]$RefDir,
-    [ValidateSet('All','Identity','Tcp','Steam','TcpChange','SteamChange','TcpLoss','SteamLoss','LateJoin')][string]$Case='All',
+    [ValidateSet('All','Identity','Tcp','Steam','TcpChange','SteamChange','TcpLoss','SteamLoss','LateJoin','TcpCutQueued','TcpCutBound',
+        'TcpCutRepeat','SteamCutQueued','SteamCutBound','SteamCutRepeat','TcpCutLive')][string]$Case='All',
     [string]$WorkDir=(Join-Path ([IO.Path]::GetTempPath()) "tc-b16-world-$PID"))
 # Managed two-seat probes, memory transports only. Keep each Harmony configuration in its own process.
 $ErrorActionPreference='Stop'
 if ($Case -eq 'All') {
     $failures = 0
     $rows = 'Identity','Tcp','Steam','TcpChange','SteamChange','TcpLoss','SteamLoss','LateJoin',
+            'TcpCutQueued','TcpCutBound','TcpCutRepeat','SteamCutQueued','SteamCutBound','SteamCutRepeat','TcpCutLive',
             'BossHits','BossClaim','BossExpiry','BossMixed'
     foreach ($row in $rows) {
         $script = if ($row.StartsWith('Boss')) { "$PSScriptRoot/Test-SharedLootFix4.ps1" } else { $PSCommandPath }
@@ -40,7 +42,8 @@ try {
     if ($Case -eq 'Identity') {
         $failed = $checks.GetType('TwinCells.Tests.Offline.NativeMobIdentityScanTests',$true)::RunB16Identity()
     } else {
-        $failed = $checks.GetType('ChallengeSeedJoin',$true)::RunB16Join($Case.StartsWith('Steam'),$Case.EndsWith('Loss'),$Case.EndsWith('Change'),$Case -eq 'LateJoin')
+        $cut = if ($Case -match 'Cut(.+)$') { $Matches[1] } else { '' }
+        $failed = $checks.GetType('ChallengeSeedJoin',$true)::RunB16Join($Case.StartsWith('Steam'),$Case.EndsWith('Loss'),$Case.EndsWith('Change'),$Case -eq 'LateJoin',$cut)
     }
 } catch {
     Write-Output $_.Exception.GetBaseException().ToString()

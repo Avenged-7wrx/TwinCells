@@ -297,6 +297,7 @@ namespace DeadCellsMultiplayerMod
 
             if (_disposed || payload == null || payload.Length == 0)
             {
+                SteamTelemetry.RejectInvalid.Add();
                 error = "Steam P2P worker is not available";
                 return false;
             }
@@ -306,7 +307,11 @@ namespace DeadCellsMultiplayerMod
 
         public Task<bool> SendTrackedAsync(ulong steamId, EP2PSend sendType, int channel, byte[] payload)
         {
-            if (_disposed || steamId == 0 || payload.Length == 0) return Task.FromResult(false);
+            if (_disposed || steamId == 0 || payload.Length == 0)
+            {
+                SteamTelemetry.RejectInvalid.Add();
+                return Task.FromResult(false);
+            }
             WorkerCommand? tag = null;
             if (s_replay.Bridge == this && s_replay.Peer == steamId)
                 tag = new WorkerCommand { Type = WorkerCommandTypes.Send, SteamId = steamId, Channel = channel,
@@ -546,6 +551,13 @@ namespace DeadCellsMultiplayerMod
                     if (string.Equals(evt.Type, WorkerEventTypes.PeerClosed, StringComparison.Ordinal))
                     {
                         FinishClose(evt.SteamId, evt.Success);
+                        continue;
+                    }
+
+                    if (evt.Type == WorkerEventTypes.LobbyLost)
+                    {
+                        if (HostLobbyResult is { } lobby) lobby.Success = false; // ends invites and the published join string
+                        LobbyLost = true;
                         continue;
                     }
 
@@ -859,6 +871,7 @@ namespace DeadCellsMultiplayerMod
         {
             if (_disposed || peer == 0 || payload.Length == 0)
             {
+                SteamTelemetry.RejectInvalid.Add();
                 written = Task.FromResult(false);
                 return false;
             }
@@ -875,6 +888,10 @@ namespace DeadCellsMultiplayerMod
             try { return await _packets.Reader.WaitToReadAsync(timeout.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return true; }
         }
+
+        internal volatile bool LobbyLost; // set by the event reader, taken by the packet reader
+        internal void JoinLobby(ulong lobby) => TryWriteCommand(new WorkerCommand
+            { Type = WorkerCommandTypes.JoinLobby, Payload = lobby.ToString(CultureInfo.InvariantCulture) }, out _);
     }
 
     internal static class SteamP2PWorker
@@ -1080,6 +1097,7 @@ namespace DeadCellsMultiplayerMod
                                 WriteEvent(eventWriter, new WorkerEvent { Type = WorkerEventTypes.Traffic, Traffic = delta });
                             nextTraffic = Environment.TickCount64 + 1000;
                         }
+                        WatchLobby(eventWriter, hostLobbyId, localSteamId);
                     }
                 }
                 finally
@@ -1150,9 +1168,44 @@ namespace DeadCellsMultiplayerMod
             return delta;
         }
 
+        // Steam drops the lobby of a client that was offline for a while and reports nothing usable. A host that is
+        // logged on but no longer owns its lobby twice in a row has lost it.
+        internal static bool LobbyGone(ulong lobby, ulong local, ref int misses)
+        {
+            try
+            {
+                bool gone = local != 0 && SteamUser.BLoggedOn() && SteamMatchmaking.GetLobbyOwner(new CSteamID(lobby)).m_SteamID != local;
+                misses = gone ? misses + 1 : 0;
+                return misses >= 2;
+            }
+            catch (Exception) { return false; } // an optional observation must not fail the receive loop
+        }
+
+        private static long _nextLobbyCheck;
+        private static int _lobbyMisses;
+        private static void WatchLobby(StreamWriter output, ulong lobby, ulong local)
+        {
+            long now = Environment.TickCount64;
+            if (lobby == 0 || now < _nextLobbyCheck) return;
+            _nextLobbyCheck = now + 5000;
+            if (!LobbyGone(lobby, local, ref _lobbyMisses)) return;
+            _nextLobbyCheck = long.MaxValue;
+            WriteEvent(output, new WorkerEvent { Type = WorkerEventTypes.LobbyLost, LobbyId = lobby });
+        }
+
+        private static ulong _joinedLobby;
+
         private static void HandleOrderedCommand(WorkerCommand command, StreamWriter output, string role,
             ulong host, ulong lobby, ref bool running, HashSet<ulong> failedPeers)
         {
+            if (command.Type == WorkerCommandTypes.JoinLobby)
+            {
+                if (ulong.TryParse(command.Payload, out _joinedLobby))
+                    try { SteamMatchmaking.JoinLobby(new CSteamID(_joinedLobby)); } catch { }
+                return;
+            }
+            if (command.Type == WorkerCommandTypes.Stop && _joinedLobby != 0)
+                try { SteamMatchmaking.LeaveLobby(new CSteamID(_joinedLobby)); } catch { }
             if (command.Type == "pairMember")
             {
                 var fields = command.SendType.Split('/');
@@ -1311,6 +1364,7 @@ namespace DeadCellsMultiplayerMod
             }
 
             _traffic.SentLines += Network.NetTrafficDiagnostics.Lines(payloadBytes, true);
+            _traffic.SentPackets++;
             _traffic.SentBytes += payloadBytes.Length;
             return true;
         }

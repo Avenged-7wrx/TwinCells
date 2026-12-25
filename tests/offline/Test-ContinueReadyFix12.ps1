@@ -16,7 +16,7 @@ function Read-Source([string]$path) {
 
 function Read-Method([string]$source, [string]$name, [string]$endBefore) {
     $symbol = [regex]::Escape($name)
-    $match = [regex]::Match($source, "(?ms)^ {8}(?:private|internal|public|void) [^\r\n]*\b$symbol\([^)]*\)\r?\n {8}\{.*?^ {8}\}")
+    $match = [regex]::Match($source, "(?ms)^ {8}(?:private|internal|public|void) [^\r\n]*\b$symbol\([^)]*\)(?:\r?\n {8}\{.*?^ {8}\}| =>[^;]*;)")
     if (!$match.Success) { throw "Missing $name" }
     if (!$endBefore) { return $match.Value }
     $end = $match.Value.IndexOf("            $endBefore", [StringComparison]::Ordinal)
@@ -32,6 +32,7 @@ $entry = @(
     Read-Method $entrySource 'IOnHeroUpdate.OnHeroUpdate' $timers
     Read-Method $entrySource 'EnsureCoopRuntimeBootstrap' 'if (_ghost == null)'
     if ($entrySource.Contains('private static bool IsSameGame(')) { Read-Method $entrySource 'IsSameGame' }
+    if ($entrySource.Contains('private static bool HasHeroRuntime(')) { Read-Method $entrySource 'HasHeroRuntime' }
 )
 $capture = Read-Method (Read-Source 'legacy/UI/ConnectionUI/RunLaunchFlow.MultiplayerLaunch.cs') 'CaptureContinuedWorld'
 $fixture = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'fixtures/ContinueReadyReplay.cs')

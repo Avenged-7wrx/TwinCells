@@ -24,6 +24,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         /// </summary>
         internal static void NotifyPlayerCombatStateChanged(string reason)
         {
+            using var notifyTime = RecoveryCounters.CombatChange();
             // Do not sweep, wake, unlock or rewrite every enemy when a player goes down/revives.
             // Vanilla and the conservative post-update aTarget repair handle reacquisition safely.
             lock (Sync)
@@ -36,6 +37,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 clientCachedAttackTargetByMob.Clear();
                 hostLastSentContactTargetUserIdByMob.Clear();
             }
+            RecoveryCounters.AfterNotify();
         }
 
         private static void ResetPlayerCombatStateRepairLocked()
@@ -54,6 +56,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (revision == Volatile.Read(ref s_lastProcessedPlayerCombatStateRevision))
                 return;
 
+            var repairStart = Tools.RuntimeHitchWatch.Start();
             string reason;
             lock (Sync)
             {
@@ -78,6 +81,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 if (TryRepairHostMobAfterPlayerCombatStateChange(s_playerCombatRepairMobsScratch[i]))
                     repaired++;
             }
+            RecoveryCounters.Repair(repairStart, s_playerCombatRepairMobsScratch.Count, repaired);
             s_playerCombatRepairMobsScratch.Clear();
 
             if (repaired > 0)
@@ -103,6 +107,11 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             {
                 return false;
             }
+
+            // The one-shot down/revive pass can run before the next preUpdate.
+            if (BossSyncHelpers.IsBossMob(mob) && HasLocalQueuedOrChargingSkill(mob) &&
+                mob.aTarget is { destroyed: false, life: > 0 })
+                return false;
 
             var cleared = TryClearHostMobInvalidPlayerTargets(mob);
             if (TryGetCurrentHostAttackTarget(mob, out var current))
@@ -152,10 +161,12 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 return;
             }
 
+            // Plain OldSkill.update (#1527) has no null-target interrupt. A rendered
+            // frame without a fixed step can go straight to Collector #29165:62.
+            if (HasLocalQueuedOrChargingSkill(mob))
+                return;
             TryClearHostMobInvalidPlayerTargets(mob);
             if (TryGetCurrentHostAttackTarget(mob, out _))
-                return;
-            if (HasLocalQueuedOrChargingSkill(mob))
                 return;
 
             Entity? survivor = null;

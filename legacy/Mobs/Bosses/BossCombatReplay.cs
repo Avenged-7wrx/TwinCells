@@ -6,23 +6,17 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization;
 
 public partial class MobsSynchronization
 {
-    private static void ApplyIncomingDamageIntent(Mob mob, PendingMobHitApply update, bool isHost)
+    private static HostStrikes.Result ApplyIncomingDamageIntent(Mob mob, in PendingMobHitApply update)
     {
         // A positive hint is an attack input. Only the native target can accept it,
         // interrupt a skill, reject it in this phase, or start its death cinematic.
-        // An earlier hit may have just started a phase. Acknowledge current life without
-        // writing the batch snapshot. A positive hit on an already charging boss still goes native.
-        if (isHost && update.IsBoss && (update.IdleAtBatchStart || update.DamageHint <= 0.0) &&
+        // An earlier hit may have just started a phase. The strike is refused then, and the boss keeps its life.
+        // A positive hit on an already charging boss still goes native.
+        if (update.IsBoss && (update.IdleAtBatchStart || update.DamageHint <= 0.0) &&
             HasLocalQueuedOrChargingSkill(mob))
-            return;
+            return default;
 
-        if (isHost)
-            ReplayPeerHit(mob, update, legacyFinish: false);
-        else
-        {
-            TryWakeMobForForcedSimulation(mob);
-            TryReplayIncomingSpecialHitReaction(mob, update.DamageHint);
-        }
+        return ReplayPeerHit(mob, update, legacyFinish: false);
     }
 
     internal static bool ClientDeathAuthorized(Mob? target)
@@ -90,7 +84,27 @@ public partial class MobsSynchronization
         if (mob is dc.en.mob.boss.giant.HandBase hand && IsGiantGridSkill(attack.SkillId) &&
             DecodeGiantGrid(attack.GridPattern) is { } grid)
             hand.shootGrid = grid;
-        TryQueueClientMobAttack(mob, attack.SkillId, attack.RequiresTargetInArea, attack.Data, attack.TargetUserId, attack.Dir);
+        if (MobSyncTrace.EntityDebug)
+        {
+            try
+            {
+                MobSyncTrace.Cue("client", attack.Index, attack.Generation, attack.Type, attack.SkillId, attack.AttackSeq,
+                    GetCurrentFrame(mob), attack.X, attack.Y, GetWorldX(mob) - attack.X, GetWorldY(mob) - attack.Y);
+            }
+            catch (Exception)
+            {
+                // A retired or uninitialized proxy must still reach the normal replay guards.
+                MobSyncTrace.Attacks.Truncated.Add();
+            }
+        }
+
+        var previous = AttackPresentation.Current;
+        AttackPresentation.Current = (mob, attack, false);
+        try
+        {
+            TryQueueClientMobAttack(mob, attack.SkillId, attack.RequiresTargetInArea, attack.Data, attack.TargetUserId, attack.Dir);
+        }
+        finally { AttackPresentation.Current = previous; }
     }
 
     private static bool IsGiantGridSkill(string skillId)
@@ -108,10 +122,19 @@ public partial class MobsSynchronization
     private void Hook_Mob_beforeTryToPreventDeath(Hook_Mob.orig_beforeTryToPreventDeath orig,
         Mob self, AttackData attack, double previousLife)
     {
+        GuestStrikes.Record(self, attack, previousLife);
         orig(self, attack, previousLife);
         if (self.life > 0 || previousLife <= 0 || !IsClient(LobbySession.NetRef) ||
-            ClientDeathAuthorized(self) || !OwnsStoryDeath(self) || !IsSyncMob(self))
+            ClientDeathAuthorized(self) || GuestOwns(self) || !OwnsStoryDeath(self) || !IsSyncMob(self))
             return;
+
+        if (CombatRules.Shared(self))
+        {
+            // An elite waits for the host at one HP. Its full HP would make the bar jump back.
+            self.life = 1;
+            GuestStrikes.Pin();
+            return;
+        }
 
         // Entity.applyAttackResult checks life immediately after this callback and
         // before dispatching the concrete boss's tryToPreventDeath, then calls onDamage.

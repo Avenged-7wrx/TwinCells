@@ -1,3 +1,4 @@
+using DeadCellsMultiplayerMod.Mobs.MobsSynchronization;
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -57,7 +58,6 @@ public static partial class SharedLootFix1
         Stub(typeof(LevelExitSync), "TriggerExitTransition", typeof(SharedLootFix1), nameof(Transition));
         var exits = Blank<LevelExitSync>();
         Set(exits, "_log", Serilog.Log.Logger);
-        Set(exits, "_pairDoor", new PairDoorWindow());
         var hero = Blank<Hero>();
         NativeFixtureExit();
         void Exit() => AccessTools.Method(typeof(LevelExitSync), "ConsumeExitTransitionCommits")
@@ -68,7 +68,7 @@ public static partial class SharedLootFix1
             prefix: new HarmonyMethod(typeof(CoopSyncFixes), "ValidateWireReceive"),
             postfix: new HarmonyMethod(typeof(CoopSyncFixes), "PreserveWireRelay"),
             finalizer: new HarmonyMethod(typeof(CoopSyncFixes), "ReleaseWireReceive"));
-        var prefix = $"MOBEPOCH|{ticket.Run},{ticket.Epoch},{ticket.Generation},{ticket.Floor},{ConnectionNonce()}|";
+        var prefix = IndexedPrefix;
         string Death(int id) => prefix + MobWireCodec.BuildMobDieLine(new NetNode.MobDie(1, id, 4, 5, 23, BeholderType)).TrimEnd();
         const string commit = "EXITCOMMIT|6|4|5|fixture|next";
         void Retry(double frame) => MobCall("RetryUnresolvedBossDies", frame, 23);
@@ -174,17 +174,24 @@ public static partial class SharedLootFix1
 
     static int replayCount;
     static readonly List<string> hitAcks = new(), hitLines = new();
-    public static bool CaptureBossAck(IReadOnlyList<NetNode.MobEventUpdate> __0)
+    static bool CaptureBossAck(ref NetNode.MobEventUpdate __0, ref bool __result)
     {
-        foreach (var ev in __0) hitAcks.AddRange(ev.Events);
-        hitLines.Add(MobWireCodec.BuildMobEventsLine(__0).TrimEnd());
-        return false;
+        hitAcks.Add(__0.Events[0].Substring(0, __0.Events[0].LastIndexOf('|'))); // without the host clock
+        hitLines.Add(MobWireCodec.BuildMobEventsLine(new[] { __0 }).TrimEnd());
+        return !(__result = true);
     }
-    public static bool StartBossCharge(Mob __0, double __1)
+    static bool StartBossCharge(Mob __0, double __1)
     {
         replayCount++;
-        __0.life = System.Math.Max(0, __0.life - (int)__1);
+        int before = __0.life;
+        __0.life = System.Math.Max(0, before - (int)__1);
         PairNativeFixture.Set(__0, Blank(AccessTools.Property(typeof(Mob), "queuedSkill").PropertyType), "queuedSkill");
+        // HostStrikes.Answer inside the native damage callback: the replay is answered, the verdict leaves.
+        var replay = AccessTools.Field(typeof(HostStrikes), "t_replay");
+        var run = (HostStrikes.Replay)replay.GetValue(null);
+        run.Result = new(true, before - __0.life);
+        replay.SetValue(null, run);
+        MS.SendVerdict(server.Net, __0, run.Actor, run.Seq, before - __0.life, 0, __0.life);
         return false;
     }
     static void BossHits()
@@ -192,18 +199,24 @@ public static partial class SharedLootFix1
         SeatOn(server);
         ModEntry.clientIds[0] = 2;
         CsfCall("GrantPeerWire", server.Net, 2, socketPeer, header, true);
+        var states = AccessTools.Field(typeof(CoopSyncFixes),"WireStates").GetValue(null);
+        var wire = states.GetType().GetMethod("GetOrCreateValue").Invoke(states,new object[]{server.Net});
+        var slot = Get<IDictionary>(wire,"Peers")[2];
+        var mapping = Get<object>(slot,"Ticket");
+        Set(slot,"Connection",socketPeer); Set(mapping,"Index",(ulong)wireTransfer); Set(mapping,"Transfer",wireTransfer);
+        Set(mapping,"Restart",server.Net.LootRestartGeneration); Set(mapping,"Admission",server.Net.WireAdmission);
         Stub(typeof(MS), "TryWakeMobForForcedSimulation", typeof(PairNativeFixture), nameof(PairNativeFixture.Skip));
         StubMob("TryReplayIncomingSpecialHitReaction", nameof(StartBossCharge));
         Stub(typeof(MS), "TryApplyHostMobHitCombatRefresh", typeof(PairNativeFixture), nameof(PairNativeFixture.Skip));
         Stub(typeof(MS), "QueueHostMobDirty", typeof(PairNativeFixture), nameof(PairNativeFixture.Skip));
         Stub(typeof(MS), "TryGetChargingOldSkillId", typeof(PairNativeFixture), nameof(PairNativeFixture.Skip));
         Stub(typeof(MS), "TryGetChargingNewSkillId", typeof(PairNativeFixture), nameof(PairNativeFixture.Skip));
-        Stub(typeof(NetNode), "SendMobEvents", typeof(SharedLootFix1), nameof(CaptureBossAck));
+        Stub(typeof(NetNode), "SendCombatRow", typeof(SharedLootFix1), nameof(CaptureBossAck));
         Hooks.Patch(AccessTools.Method(typeof(NetNode), "TryHandleMobTrafficLineCore"),
             prefix: new HarmonyMethod(typeof(CoopSyncFixes), "ValidateWireReceive"),
             postfix: new HarmonyMethod(typeof(CoopSyncFixes), "PreserveWireRelay"),
             finalizer: new HarmonyMethod(typeof(CoopSyncFixes), "ReleaseWireReceive"));
-        var prefix = $"MOBEPOCH|{ticket.Run},{ticket.Epoch},{ticket.Generation},{ticket.Floor},{ConnectionNonce()}|";
+        var prefix = IndexedPrefix;
         void InstallBoss(Mob actor)
         {
             var reverse = (IDictionary)MobField("MobToId");
@@ -212,14 +225,14 @@ public static partial class SharedLootFix1
             reverse.Clear(); reverse[actor] = 43;
             list.Clear(); list.Add(actor);
         }
-        int failures = 0;
+        int failures = 0, strikes = 0;
         foreach (var pair in new[] { (15, 7), (7, 15), (100, 7) })
         {
             SeatOn(peer);
             var replica = Boss(43);
             replica.life = 1; // Even speculative low HP must be corrected by the host.
             var hits = new[] { pair.Item1, pair.Item2 }.Select(damage => prefix + MobWireCodec.BuildMobEventsLine(
-                new[] { new NetNode.MobEventUpdate(43, 4, 5, 1, new[] { $"hit|{100 - damage}|{damage}" }, BeholderType, 23) }).TrimEnd()).ToArray();
+                new[] { new NetNode.MobEventUpdate(43, 4, 5, 1, new[] { $"hit2|{++strikes}|{damage}|0|0|0|-|0|0|0|0|0|0" }, BeholderType, 23) }).TrimEnd()).ToArray();
             SeatOn(server);
             var boss = Boss(43);
             InstallBoss(boss);
@@ -233,7 +246,10 @@ public static partial class SharedLootFix1
             Deliver(peer, hitLines.Select(line => prefix + line).ToArray());
             MobCall("ConsumeIncomingMobHits", peer.Net);
             Console.WriteLine($"W03 guest->host batch={pair} replays={replayCount} life={boss.life} guest={replica.life} acknowledgements={string.Join(",", hitAcks)}");
-            if (replayCount != 1 || boss.life != expected || replica.life != expected || !hitAcks.SequenceEqual(new[] { $"hit|{expected}", $"hit|{expected}" })) failures++;
+            // The first strike starts a charge, so the second one is refused and changes no HP on either seat. HP zero
+            // announces nothing: only MOBDIE may end the replica.
+            if (replayCount != 1 || boss.life != expected || replica.life != (expected == 0 ? 1 : expected) || !hitAcks.SequenceEqual(new[] {
+                $"hitres|2|{strikes - 1}|hit|{pair.Item1}|0|{expected}", $"hitres|2|{strikes}|{(expected == 0 ? "gone" : "none")}|0|0|-" })) failures++;
         }
         Want(failures == 0, "queued hit restored pre-consume HP");
     }

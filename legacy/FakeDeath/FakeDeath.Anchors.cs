@@ -281,9 +281,21 @@ namespace DeadCellsMultiplayerMod
 
         private void Hook_Hero_onTeleportation(Hook_Hero.orig_onTeleportation orig, Hero hero)
         {
-            if (DownedAnchorPatch.Ready && !DownedAnchorPatch.Disabled &&
-                (ReferenceEquals(hero, me) || (me != null && hero.HashlinkPointer == me.HashlinkPointer)))
-                ResetSafeReviveAnchorHistory(string.Empty);
+            if (me != null && (ReferenceEquals(hero, me) || hero.HashlinkPointer == me.HashlinkPointer))
+            {
+                if (DownedAnchorPatch.Ready && !DownedAnchorPatch.Disabled)
+                    ResetSafeReviveAnchorHistory(string.Empty);
+                try
+                {
+                    if (_net is { } net && hero.spr is { } sprite)
+                        _localTeleport.Arm(sprite.x, sprite.y, net.MotionNow());
+                }
+                catch (Exception ex)
+                {
+                    _localTeleport = default;
+                    LogVisualSyncFailureOnce("teleport", ex);
+                }
+            }
             orig(hero);
         }
 

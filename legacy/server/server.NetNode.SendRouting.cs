@@ -6,6 +6,38 @@ using DeadCellsMultiplayerMod.Network;
 
 public sealed partial class NetNode
 {
+    // Game-thread state belongs to this connection. The world adapter exposes the
+    // admitted wire epoch even with Shared Loot off. No ledger or coop key is needed.
+    private PairLootWorld? _drawWorld;
+    internal CsfLootEpoch LastDrawEpoch;
+    internal long NextDrawFlushTicks;
+
+    // Steam callbacks run on workers. Only the game thread invalidates the ticket.
+    private int _drawResync;
+    private void RequestDrawResync()
+    {
+        Volatile.Read(ref _mobAnimNames)?.Repeat(); // the recovered path may have dropped a MOBANIM2 as well
+        Volatile.Write(ref _drawResync, 1);
+    }
+    internal bool TakeDrawResync() =>
+        Volatile.Read(ref _drawResync) != 0 && Interlocked.Exchange(ref _drawResync, 0) != 0;
+
+    internal bool TryReadDrawEpoch(out CsfLootEpoch epoch)
+    {
+        epoch = default;
+        // The adapter reads under _sync. Leave the dirty queue intact on contention
+        // so frame presentation never waits for the reader.
+        if (!Monitor.TryEnter(_sync)) return false;
+        try
+        {
+            if (RestartPending) return false;
+            _drawWorld ??= new PairLootWorld(this, string.Empty);
+            if (_drawWorld.TryRead(out var world)) epoch = world.Ticket;
+            return true;
+        }
+        finally { Monitor.Exit(_sync); }
+    }
+
     private void CloseClientConnection()
     {
         try { _stream?.Close(); } catch { }
@@ -23,7 +55,7 @@ public sealed partial class NetNode
         if (trimmed.Length == 0)
             return false;
 
-        if (IsPositionLine(trimmed))
+        if (IsPositionLine(trimmed) || IsEchoLine(trimmed))
             return true;
 
         return trimmed.StartsWith("MOTIONEDGE|", StringComparison.Ordinal) ||
@@ -31,8 +63,7 @@ public sealed partial class NetNode
                trimmed.StartsWith("HEADANIM|", StringComparison.OrdinalIgnoreCase) ||
                trimmed.StartsWith("MOBSTATE|", StringComparison.OrdinalIgnoreCase) ||
                trimmed.StartsWith("MOBSTATE2|", StringComparison.OrdinalIgnoreCase) ||
-               trimmed.StartsWith("MOBMOVE|", StringComparison.OrdinalIgnoreCase) ||
-               trimmed.StartsWith("MOBDRAW|", StringComparison.OrdinalIgnoreCase) ||
+               IsMoveBody(trimmed) ||
                trimmed.StartsWith("INTERELEVSTATE|", StringComparison.OrdinalIgnoreCase);
     }
 
@@ -45,7 +76,7 @@ public sealed partial class NetNode
         if (trimmed.Length == 0)
             return false;
 
-        if (IsPositionLine(trimmed))
+        if (IsPositionLine(trimmed) || IsEchoLine(trimmed))
             return true;
 
         // A keep-alive whose predecessor is still in flight carries no information: the write that
@@ -58,12 +89,12 @@ public sealed partial class NetNode
         // congested. Full MOBSTATE bootstrap/resync chunks, HP, hits, deaths and control
         // messages must remain reliable and ordered.
         return trimmed.StartsWith("MOTIONEDGE|", StringComparison.Ordinal) ||
-               trimmed.StartsWith("ANIM|", StringComparison.OrdinalIgnoreCase) ||
-               trimmed.StartsWith("HEADANIM|", StringComparison.OrdinalIgnoreCase) ||
-               trimmed.StartsWith("MOBMOVE|", StringComparison.OrdinalIgnoreCase) ||
-               trimmed.StartsWith("MOBDRAW|", StringComparison.OrdinalIgnoreCase) ||
+               IsMoveBody(trimmed) ||
                trimmed.StartsWith("INTERELEVSTATE|", StringComparison.OrdinalIgnoreCase);
     }
+
+    private static bool IsEchoLine(string line) =>
+        line.StartsWith("ECHO|", StringComparison.Ordinal) || line.StartsWith("ECHOR|", StringComparison.Ordinal);
 
     private static bool IsPositionLine(string line)
     {
@@ -157,7 +188,7 @@ public sealed partial class NetNode
             return Task.CompletedTask;
         }
 
-        NetTrafficDiagnostics.TryFlush(_log, _role.ToString());
+        NetTrafficDiagnostics.TryFlush(_log, NetTrafficDiagnostics.RoleName(_role));
 
         if (transport.Role == NetRole.Host)
             return BroadcastLineSafe(line);
@@ -168,60 +199,104 @@ public sealed partial class NetNode
         return SendLineToStreamSafe(_stream, _sendLock, line);
     }
 
-    internal async Task BroadcastLineSafe(string line)
+    // ClientIds has three slots. Call-local snapshots keep dictionary order even on
+    // concurrent or nested broadcasts. No endpoint is held past the call by a cache.
+    [System.Runtime.CompilerServices.InlineArray(3)]
+    private struct BroadcastSlots<T>
     {
-        if (PairWorldBlocked(_pairLink?.Peer, line)) return;
-        if (IsReplayWorldLine(line))
-        {
-            Task sent;
-            lock (_hostCacheSync)
-                sent = PublishHostWorldLocked(line);
-            await sent.ConfigureAwait(false);
-            return;
-        }
-        bool tagged = NeedsBranchSupport(line);
-        var bridge = _steamBridge;
-        if (_useSteamTransport && bridge != null)
-        {
-            List<SteamClientConnection> steamSnapshot;
-            lock (_clientsLock)
-            {
-                steamSnapshot = new List<SteamClientConnection>(_steamClients.Count);
-                foreach (var c in _steamClients.Values)
-                    steamSnapshot.Add(c);
-            }
-            if (steamSnapshot.Count == 0) return;
-            var sendType = ResolveSteamSendType(line);
-            var channel = SteamP2PChannelHostToClient;
-            var encoded = ProtocolWire.EncodeLine(line, MaxProtocolLineChars);
-            if (!encoded.Success)
-            {
-                _log.Warning("[NetNode] Rejected Steam broadcast: {Error}", encoded.Error);
-                return;
-            }
-            var bytes = encoded.Bytes;
-            var oldExit = ExitForPeer(line, false);
-            var oldBytes = ReferenceEquals(line, oldExit) ? bytes : ProtocolWire.EncodeLine(oldExit, MaxProtocolLineChars).Bytes;
-            foreach (var client in steamSnapshot)
-            {
-                if ((!tagged || client.BranchSupport) && !PairWorldBlocked(client, line))
-                    TrySendSteamPayload(bridge, client.SteamId.m_SteamID, sendType, channel, client.BranchSupport ? bytes : oldBytes, client);
-            }
-            return;
-        }
+        private T _first;
+    }
 
-        List<ClientConnection> snapshot;
+    private int SnapshotPeers<T>(Dictionary<int, T> table, ref BroadcastSlots<T> peers)
+    {
+        int count = 0;
         lock (_clientsLock)
+            foreach (var peer in table.Values)
+                peers[count++] = peer;
+        return count;
+    }
+
+    internal Task BroadcastLineSafe(string line)
+    {
+        try
         {
-            snapshot = new List<ClientConnection>(_clients.Count);
-            foreach (var c in _clients.Values)
-                snapshot.Add(c);
+            if (PairWorldBlocked(_pairLink?.Peer, line)) return Task.CompletedTask;
+            if (IsReplayWorldLine(line))
+            {
+                lock (_hostCacheSync)
+                    return PublishHostWorldLocked(line);
+            }
+
+            bool tagged = NeedsBranchSupport(line);
+            var bridge = _steamBridge;
+            if (_useSteamTransport && bridge != null)
+            {
+                BroadcastSlots<SteamClientConnection> clients = default;
+                int count = SnapshotPeers(_steamClients, ref clients);
+                if (count == 0) return Task.CompletedTask;
+                if (_batchSends)
+                {
+                    BroadcastSlots<Task> writes = default;
+                    int n = 0;
+                    for (int i = 0; i < count; i++)
+                    {
+                        var peer = clients[i];
+                        if (tagged && !peer.BranchSupport) continue;
+                        var write = SendLineToSteamClientSafe(peer, line);
+                        if (!write.IsCompletedSuccessfully) writes[n++] = write;
+                    }
+                    return n switch
+                    {
+                        0 => Task.CompletedTask,
+                        1 => writes[0],
+                        _ => Task.WhenAll(writes[..n])
+                    };
+                }
+                var sendType = ResolveSteamSendType(line);
+                var encoded = ProtocolWire.EncodeLine(line, MaxProtocolLineChars);
+                if (!encoded.Success)
+                {
+                    _log.Warning("[NetNode] Rejected Steam broadcast: {Error}", encoded.Error);
+                    return Task.CompletedTask;
+                }
+                // Both bridges can retain these arrays through retries after admission.
+                var bytes = encoded.Bytes;
+                var oldExit = ExitForPeer(line, false);
+                var oldBytes = ReferenceEquals(line, oldExit) ? bytes : ProtocolWire.EncodeLine(oldExit, MaxProtocolLineChars).Bytes;
+                for (int i = 0; i < count; i++)
+                {
+                    var client = clients[i];
+                    if ((!tagged || client.BranchSupport) && !PairWorldBlocked(client, line))
+                        TrySendSteamPayload(bridge, client.SteamId.m_SteamID, sendType, SteamP2PChannelHostToClient,
+                            client.BranchSupport ? bytes : oldBytes, client);
+                }
+                return Task.CompletedTask;
+            }
+
+            BroadcastSlots<ClientConnection> snapshot = default;
+            int total = SnapshotPeers(_clients, ref snapshot);
+            BroadcastSlots<Task> pending = default;
+            int used = 0;
+            for (int i = 0; i < total; i++)
+            {
+                var client = snapshot[i];
+                if (tagged && !client.BranchSupport) continue;
+                var task = SendLineToClientSafe(client, line);
+                if (total == 1) return task;
+                if (!task.IsCompletedSuccessfully) pending[used++] = task;
+            }
+            return used switch
+            {
+                0 => Task.CompletedTask,
+                1 => pending[0],
+                _ => Task.WhenAll(pending[..used])
+            };
         }
-        if (snapshot.Count == 0) return;
-        var tasks = new Task[snapshot.Count];
-        for (var i = 0; i < snapshot.Count; i++)
-            tasks[i] = tagged && !snapshot[i].BranchSupport ? Task.CompletedTask : SendLineToClientSafe(snapshot[i], line);
-        await Task.WhenAll(tasks).ConfigureAwait(false);
+        catch (Exception ex)
+        {
+            // As with the old async wrapper, synchronous failures reach the caller through its Task.
+            return Task.FromException(ex);
+        }
     }
 
     private async Task SendKnownUsersToSteamClientSafe(SteamClientConnection connection, long replayGeneration)
@@ -264,18 +339,294 @@ public sealed partial class NetNode
         internal int Capacity => ProtocolWire.FramedLength(Line) + Wallet.Capacity;
     }
 
+    // Retain the encoded offer even on a miss. Keep the producer's retry and
+    // LINK's per-attempt refusal when immediate admission fails.
+    private bool TryWriteTcpPosition(NetworkStream? stream, SemaphoreSlim? gate, byte[] bytes, long sequence,
+        ClientConnection? peer = null)
+    {
+        if (_disposed || stream == null || gate == null) return false;
+        var queue = peer?.TcpWrites ?? _tcpClientWrites;
+        if (!_batchSends) return EnterTcpPosition(queue, stream, gate, bytes, sequence, peer);
+        lock (_clientsLock)
+        {
+            if (peer == null && !ReferenceEquals(_stream, stream)) return false;
+            bool idle = Volatile.Read(ref queue.Count) == 0 && gate.CurrentCount != 0;
+            // With an idle writer the parked pose waits only for this frame's own packet, so the
+            // producer keeps its cadence as after a direct write. A lost one still asks for a retry.
+            return DrainForPosition(peer) && (EnterTcpPosition(queue, stream, gate, bytes, sequence, peer) || idle);
+        }
+    }
+
+    private bool EnterTcpPosition(TcpWriteQueue queue, NetworkStream stream, SemaphoreSlim gate, byte[] bytes, long sequence,
+        ClientConnection? peer)
+    {
+        long admission = Volatile.Read(ref _pairAdmissionGeneration);
+        if (!queue.Realtime.TryEnterPose(this, gate, stream, bytes, sequence, admission, queue.Turn)) return false;
+        Interlocked.Increment(ref _positionAdmissions);
+        _ = CompleteTcpPosition(stream, gate, bytes, sequence, peer, queue.Realtime, admission);
+        return true;
+    }
+
+    internal sealed class TcpRealtimeBuffer
+    {
+        private const int Lines = 4;
+        private const int Capacity = 16 * 1024;
+        private readonly byte[] _wire = new byte[Capacity];
+        private struct Entry
+        {
+            internal Stream Stream;
+            internal string Line;
+            internal long Admission;
+            internal int Size;
+            internal TcpRealtimeCounters.Tag Tag;
+        }
+        private Entry[] _pending = new Entry[Lines], _sending = new Entry[Lines];
+        private int _count, _bytes, _taken;
+        // Batching parks a sample behind the reliable write offered before it. A later sample joins
+        // the same turn, so a growing FIFO cannot keep movement waiting. Always null without batching.
+        private Task? _after;
+        private bool Ready => _after is not { IsCompleted: false };
+        // ProtocolWire produces immutable bytes once per fan-out. Retain the same array,
+        // bounded like the other entries, until this connection's writer takes ownership.
+        private struct Pose
+        {
+            internal Stream Stream;
+            internal byte[] Bytes;
+            internal long Sequence, Admission, World, Supersessions;
+        }
+        private Pose _pose, _sendingPose;
+
+        internal bool TryEnterPose(NetNode owner, SemaphoreSlim gate, Stream stream, byte[] bytes,
+            long sequence, long admission, Task? after = null)
+        {
+            lock (this)
+            {
+                if (after == null && gate.Wait(0))
+                {
+                    _pose = default; // This direct retry already supersedes any missed offer.
+                    Take();
+                    return true;
+                }
+                TcpRealtimeCounters.PoseSkipped.Add();
+                if (_count == 0 && _pose.Bytes == null) _after = after;
+                _pose = default;
+                if (bytes.Length <= Capacity)
+                {
+                    _pose = new Pose { Stream = stream, Bytes = bytes, Sequence = sequence,
+                        Admission = admission, World = Interlocked.Read(ref owner._positionWorld),
+                        Supersessions = owner.PositionSupersessions };
+                    MakeRoom(0, 0);
+                }
+                return false;
+            }
+        }
+
+        // Serialize the failed try-lock and append with the release check. Otherwise a final
+        // offer can miss its only wakeup. No monitor spans an encode, socket write or await.
+        internal bool TryEnter(SemaphoreSlim gate, Stream stream, string? line = null, long admission = 0, int size = 0,
+            Task? after = null)
+        {
+            lock (this)
+            {
+                if (after == null && gate.Wait(0))
+                {
+                    Take();
+                    return true;
+                }
+                if (_count == 0 && _pose.Bytes == null) _after = after;
+                if (line == null)
+                    TcpRealtimeCounters.PoseSkipped.Add();
+                else
+                    Append(stream, line, admission, size);
+                return false;
+            }
+        }
+
+        private void Append(Stream stream, string line, long admission, int size)
+        {
+            // The classifier sees the inner tag via WireEpoch. Keep the whole addressed line.
+            var body = InnerMobLine(line).TrimStart();
+            TcpRealtimeCounters.Tag tag;
+            if (IsMoveBody(body)) tag = TcpRealtimeCounters.Move;
+            else if (body.StartsWith("MOTIONEDGE|", StringComparison.Ordinal)) tag = TcpRealtimeCounters.Edge;
+            else if (body.StartsWith("INTERELEVSTATE|", StringComparison.OrdinalIgnoreCase)) tag = TcpRealtimeCounters.Lift;
+            else
+            {
+                bool pose = IsPositionLine(line);
+                if (body.StartsWith("PING", StringComparison.OrdinalIgnoreCase)) TcpRealtimeCounters.PingSkipped.Add();
+                else if (pose) TcpRealtimeCounters.PoseSkipped.Add();
+                // A relayed pose is dropped on a busy socket, but not because batching has just
+                // flushed this frame's own packet ahead of it.
+                if (!pose || Ready) return;
+                tag = TcpRealtimeCounters.Move;
+            }
+
+            if (size > Capacity - (_pose.Bytes?.Length ?? 0))
+            {
+                tag.Dropped.Add();
+                return;
+            }
+            MakeRoom(1, size);
+            _pending[_count++] = new Entry { Stream = stream, Line = line, Admission = admission, Size = size, Tag = tag };
+            _bytes += size;
+            tag.Buffered.Add();
+        }
+
+        private void MakeRoom(int lines, int size)
+        {
+            if (_pose.Bytes != null)
+            {
+                lines++;
+                size += _pose.Bytes.Length;
+            }
+            while (_count + lines > Lines || _bytes + size > Capacity)
+            {
+                _pending[0].Tag.Dropped.Add();
+                _bytes -= _pending[0].Size;
+                _count--;
+                Array.Copy(_pending, 1, _pending, 0, _count);
+                _pending[_count] = default;
+            }
+        }
+
+        private void Take()
+        {
+            if (!Ready) return;
+            _sendingPose = _pose;
+            _pose = default;
+            _taken = _count;
+            if (_taken == 0) return;
+            (_sending, _pending) = (_pending, _sending);
+            _count = _bytes = 0;
+        }
+
+        internal void EnterReliable()
+        {
+            lock (this) Take();
+        }
+
+        private int EncodeAt(string line, int offset)
+        {
+            int end = offset + Encoding.UTF8.GetBytes(line.AsSpan(), _wire.AsSpan(offset));
+            if (!line.EndsWith('\n')) _wire[end++] = (byte)'\n';
+            return end;
+        }
+
+        internal ReadOnlyMemory<byte> Encode(string line, int size) =>
+            size <= Capacity ? _wire.AsMemory(0, EncodeAt(line, 0)) : ProtocolWire.EncodeLine(line, MaxProtocolLineChars).Bytes;
+
+        internal async ValueTask Flush(NetNode owner, Stream stream, ClientConnection? peer, CancellationToken token)
+        {
+            int size = 0;
+            for (int i = 0; i < _taken; i++)
+            {
+                var item = _sending[i];
+                _sending[i] = default;
+                if (owner._disposed || !ReferenceEquals(item.Stream, stream) ||
+                    !owner.PairWriteAllowed(item.Admission, peer, item.Line))
+                    item.Tag.Skipped.Add();
+                else
+                    size = EncodeAt(item.Line, size);
+            }
+            _taken = 0;
+            var pose = _sendingPose;
+            _sendingPose = default;
+            if (size != 0)
+            {
+                var bytes = _wire.AsMemory(0, size);
+                await stream.WriteAsync(bytes, token).ConfigureAwait(false);
+                NetTrafficDiagnostics.RecordSent(bytes.Span);
+                await stream.FlushAsync(token).ConfigureAwait(false);
+            }
+            // The prefix can park across a reconnect or world cut. Never consume a forced
+            // refresh here: only the next game-thread sample owns that flag.
+            if (pose.Bytes == null || owner._disposed || !ReferenceEquals(pose.Stream, stream) ||
+                !ReferenceEquals(stream, peer?.Stream ?? owner._stream) ||
+                pose.Admission != Volatile.Read(ref owner._pairAdmissionGeneration) ||
+                pose.World != Interlocked.Read(ref owner._positionWorld) || !owner.PairWorldAllowed(peer)) return;
+            Interlocked.Increment(ref owner._positionAdmissions);
+            try
+            {
+                await stream.WriteAsync(pose.Bytes.AsMemory(), token).ConfigureAwait(false);
+                NetTrafficDiagnostics.RecordSent(pose.Bytes);
+                await stream.FlushAsync(token).ConfigureAwait(false);
+                Interlocked.Increment(ref owner._positionWrites);
+                TcpRealtimeCounters.PoseFlushed.Add();
+            }
+            catch
+            {
+                owner.PositionWriteFailed(pose.Sequence);
+                throw;
+            }
+        }
+
+        // Let any waiting reliable head take the gate first. It drains the pending prefix.
+        // Otherwise finish the tail even if no more lines arrive, independent of the caller's fence.
+        internal async Task Release(NetNode owner, Stream stream, SemaphoreSlim gate, ClientConnection? peer, bool held = true)
+        {
+            while (true)
+            {
+                lock (this)
+                {
+                    try
+                    {
+                        if (held) gate.Release();
+                        held = true;
+                        // A parked reliable head takes the latest due pose in EnterReliable.
+                        if ((_count == 0 && _pose.Bytes == null) || !Ready || !gate.Wait(0)) return;
+                        // Only leave a newer sample to the producer if the gate is idle.
+                        // The FIFO can retake it between offers even without a realtime prefix.
+                        if (_count == 0 && _pose.Supersessions != owner.PositionSupersessions)
+                        {
+                            var queue = peer?.TcpWrites ?? owner._tcpClientWrites;
+                            lock (queue)
+                            {
+                                // Count includes the head between Dequeue and WaitAsync.
+                                // Even the last reliable writer may flush one extra due pose.
+                                if (queue.Count == 0)
+                                {
+                                    _pose = default;
+                                    gate.Release();
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                    catch (ObjectDisposedException) { return; }
+                    Take();
+                }
+                try
+                {
+                    await Flush(owner, stream, peer, owner._cts?.Token ?? CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) { }
+                catch (ObjectDisposedException) { }
+                catch (Exception ex)
+                {
+                    NetTrafficDiagnostics.RecordSendError();
+                    owner._log.Warning("[NetNode] send error: {msg}", ex.Message);
+                }
+            }
+        }
+    }
+
     internal sealed class TcpWriteQueue : IThreadPoolWorkItem
     {
         internal readonly Queue<TcpWrite> Pending = new();
+        internal readonly TcpRealtimeBuffer Realtime = new();
         internal NetNode? Owner;
         internal byte[]? Buffer;
         internal Task Tail = Task.CompletedTask;
         internal Task? Retirement;
+        internal TaskCompletionSource? Active;
         internal int Count;
         internal int Chars;
+        // The reliable write that realtime offered now has to follow. The caller holds _clientsLock.
+        internal Task? Turn => _batchSends && Volatile.Read(ref Count) != 0 ? Tail : null;
         void IThreadPoolWorkItem.Execute() => _ = Owner!.DrainReliableTcp(this);
     }
 
+    private const int MaxTcpQueueLines = 8192;
     private TcpWriteQueue _tcpClientWrites = new();
 
     private Task SendLineToStreamSafe(NetworkStream? stream, SemaphoreSlim? sendLock, string line,
@@ -284,6 +635,9 @@ public sealed partial class NetNode
         var admission = queuedAdmission ?? Volatile.Read(ref _pairAdmissionGeneration);
         if (stream == null || sendLock == null || _disposed || string.IsNullOrEmpty(line) || !PairWriteAllowed(admission, peer, line))
             return Task.CompletedTask;
+        if (_batchSends)
+            return OfferFrameLine(peer, line, IsDroppableTcpRealtimeLine(line), admission,
+                queuedAdmission.HasValue, stream, sendLock);
         if (IsDroppableTcpRealtimeLine(line))
             return WriteTcpLine(stream, sendLock, line, peer, admission, realtime: true);
 
@@ -293,14 +647,26 @@ public sealed partial class NetNode
     private Task QueueReliableTcpLine(NetworkStream stream, SemaphoreSlim sendLock, string line,
         ClientConnection? peer, long admission,LootWalletSuffix wallet = default)
     {
+        // PAIR loot also enters directly, including wallet-only packets.
+        if (_batchSends)
+            return OfferFrameLine(peer, wallet.Scope == null ? line : wallet.AppendTo(line),
+                false, admission, false, stream, sendLock);
+        return EnqueueReliableTcp(stream, sendLock, line, peer, admission, wallet);
+    }
+
+    private Task EnqueueReliableTcp(NetworkStream stream, SemaphoreSlim sendLock, string line,
+        ClientConnection? peer, long admission, LootWalletSuffix wallet)
+    {
         // Keep direct reliable traffic (including MOBDIE) bounded per connection. Only the
         // head of each FIFO can wait behind an in-flight realtime write on the socket.
+        // The entry bound lets a busy fight (about 400 lines a second) outlive a stall of 20 s,
+        // when the socket itself gives up. The byte bound limits the memory.
         var queue = peer?.TcpWrites ?? _tcpClientWrites;
         lock (queue)
         {
             if (queue.Retirement != null) return queue.Retirement;
             int capacity = ProtocolWire.FramedLength(line) + wallet.Capacity;
-            if (queue.Count >= 512 || capacity > 4 * MaxProtocolLineChars - queue.Chars)
+            if (queue.Count >= MaxTcpQueueLines || capacity > 4 * MaxProtocolLineChars - queue.Chars)
                 return RetireTcpWriterLocked(queue, peer, stream, "reliable queue full");
             var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             queue.Pending.Enqueue(new(stream, sendLock, line, peer, admission, completion,wallet));
@@ -324,27 +690,46 @@ public sealed partial class NetNode
             lock (queue)
             {
                 write = queue.Pending.Dequeue();
+                queue.Active = write.Completion;
                 retirement = queue.Retirement;
             }
             Exception? failure = null;
             try
             {
-                if (retirement == null && !await WriteTcpLine(write.Stream, write.Gate, write.Line,
-                        write.Peer, write.Admission, realtime: false, queue,write.Wallet).ConfigureAwait(false) &&
-                    !_disposed && _cts?.IsCancellationRequested != true)
-                    lock (queue) retirement = RetireTcpWriterLocked(queue, write.Peer, write.Stream, "reliable write failed");
+                if (retirement != null || !await WriteTcpLine(write.Stream, write.Gate, write.Line,
+                        write.Peer, write.Admission, realtime: false, queue,write.Wallet).ConfigureAwait(false))
+                {
+                    if (retirement == null && !_disposed && _cts?.IsCancellationRequested != true)
+                        lock (queue) retirement = RetireTcpWriterLocked(queue, write.Peer, write.Stream, "reliable write failed");
+                }
                 if (retirement != null) await retirement.ConfigureAwait(false);
             }
             catch (Exception ex) { failure = ex; }
-            lock (queue)
+            if (!_batchSends)
             {
-                // Include the in-flight write in both bounds. Complete its own fence even if a
-                // later line is parked. Enqueue can schedule again only after our last dequeue.
-                queue.Chars -= write.Capacity;
-                if (failure == null) write.Completion.SetResult();
-                else write.Completion.SetException(failure);
-                if (--queue.Count == 0) return;
+                if (FinishTcpWrite(queue, write, failure)) return;
+                continue;
             }
+            // Turn is read under the same lock, so a sample cannot park on this write after its wakeup.
+            bool last;
+            lock (_clientsLock) last = FinishTcpWrite(queue, write, failure);
+            if (!last) continue; // The next head takes a parked prefix in EnterReliable.
+            _ = queue.Realtime.Release(this, write.Stream, write.Gate, write.Peer, held: false);
+            return;
+        }
+    }
+
+    private static bool FinishTcpWrite(TcpWriteQueue queue, in TcpWrite write, Exception? failure)
+    {
+        lock (queue)
+        {
+            // Count the in-flight head against both bounds. Each write owns its
+            // fence even when a successor is parked, cancelled or superseded.
+            queue.Chars -= write.Capacity;
+            queue.Active = null;
+            if (failure == null) write.Completion.TrySetResult();
+            else write.Completion.TrySetException(failure);
+            return --queue.Count == 0;
         }
     }
 
@@ -363,8 +748,13 @@ public sealed partial class NetNode
     private async Task<bool> WriteTcpLine(NetworkStream stream, SemaphoreSlim sendLock, string line,
         ClientConnection? peer, long admission, bool realtime, TcpWriteQueue? writer = null,LootWalletSuffix wallet = default)
     {
+        var queue = writer ?? peer?.TcpWrites ?? _tcpClientWrites;
+        var pending = queue.Realtime;
+        int size = realtime ? Encoding.UTF8.GetByteCount(line) + (line.EndsWith('\n') ? 0 : 1) : 0;
         ReadOnlyMemory<byte> bytes;
-        if (writer != null && line.Length > 0 && ProtocolWire.FramedLength(line) + wallet.Capacity <= 8192 && Encoding.UTF8.GetByteCount(line) <= 8192 - wallet.Capacity - (line.EndsWith('\n') ? 0 : 1))
+        if (realtime && line.Length > 0 && size <= MaxProtocolLineChars)
+            bytes = default; // Encode in gate-owned storage only after writing any older prefix.
+        else if (writer != null && line.Length > 0 && ProtocolWire.FramedLength(line) + wallet.Capacity <= 8192 && Encoding.UTF8.GetByteCount(line) <= 8192 - wallet.Capacity - (line.EndsWith('\n') ? 0 : 1))
         {
             var buffer = writer.Buffer ??= new byte[8192];
             int prefix = Encoding.UTF8.GetBytes(wallet.InCommit ? line.AsSpan(0,line.Length-1) : line.AsSpan(),buffer);
@@ -388,20 +778,23 @@ public sealed partial class NetNode
         {
             if (realtime)
             {
-                locked = await sendLock.WaitAsync(0).ConfigureAwait(false);
+                locked = pending.TryEnter(sendLock, stream, line, admission, size, queue.Turn);
                 if (!locked) return true;
             }
             else
             {
                 await sendLock.WaitAsync(token).ConfigureAwait(false);
                 locked = true;
+                pending.EnterReliable();
             }
+            await pending.Flush(this, stream, peer, token).ConfigureAwait(false);
             // A retired world is a successful discard. It must not retire the socket or its control FIFO.
             // A rejected RUNCOMMIT queues its ACK, then immediately retires PLAY. Let
             // that exact FIFO entry precede PAIR_EXIT, only on the original link and stream.
             if (!PairWriteAllowed(admission, peer, line) &&
                 !(ReferenceEquals(stream, _stream) && ReferenceEquals(line, _pairLink?.ResyncAck)))
                 return true;
+            if (bytes.IsEmpty) bytes = pending.Encode(line, size);
             await stream.WriteAsync(bytes, token).ConfigureAwait(false);
             NetTrafficDiagnostics.RecordSent(bytes.Span);
             await stream.FlushAsync(token).ConfigureAwait(false);
@@ -416,10 +809,7 @@ public sealed partial class NetNode
         }
         finally
         {
-            if (locked)
-            {
-                try { sendLock.Release(); } catch (ObjectDisposedException) { }
-            }
+            if (locked) _ = pending.Release(this, stream, sendLock, peer);
         }
         return false;
     }
@@ -431,6 +821,10 @@ public sealed partial class NetNode
         var bridge = _steamBridge;
         if (bridge == null)
             return client.RetireAfterWriteFailure(this);
+        if (_batchSends)
+            return OfferFrameLine(client, line, (sendType ?? ResolveSteamSendType(line)) == EP2PSend.k_EP2PSendUnreliable,
+                Volatile.Read(ref _pairAdmissionGeneration), sendType.HasValue, bridge: bridge,
+                account: client.SteamId.m_SteamID, channel: SteamP2PChannelHostToClient);
         var encoded = ProtocolWire.EncodeLine(line, MaxProtocolLineChars);
         if (!encoded.Success)
         {
@@ -455,6 +849,10 @@ public sealed partial class NetNode
     {
         if (_steamBridge == null || steamId == 0UL)
             return Task.CompletedTask;
+        // A host answers a refused account here. It has no seat, so there is no frame to join.
+        if (_batchSends && _role == NetRole.Client)
+            return OfferFrameLine(null, line, sendType == EP2PSend.k_EP2PSendUnreliable,
+                Volatile.Read(ref _pairAdmissionGeneration), false, bridge: _steamBridge, account: steamId, channel: channel);
 
         var encoded = ProtocolWire.EncodeLine(line, (int)Math.Min((uint)MaxProtocolLineChars, SteamMaxPacketSizeBytes));
         if (!encoded.Success)
@@ -474,7 +872,23 @@ public sealed partial class NetNode
         EP2PSend mode, int channel, byte[] bytes, SteamClientConnection? peer)
     {
         bool accepted;
-        if (peer == null)
+        if (_batchSends)
+        {
+            // The background keepalive is independent of the frame pump.
+            lock (_clientsLock)
+            {
+                if (_finalControlWrite != null || _disposed || !ReferenceEquals(bridge, _steamBridge) ||
+                    (peer != null && !IsCurrentPeerLocked(peer)) || InboxFor(peer)?.SendClosed == true) return;
+                var dest = _sendPeers?[peer?.AssignedId ?? 1];
+                if (dest != null)
+                {
+                    if (dest.Closed && ReferenceEquals(dest.Peer, peer)) return;
+                    FlushPeer(dest, NetTrafficDiagnostics.FlushReason.Urgent);
+                }
+                accepted = bridge.TrySend(steamId, mode, channel, bytes, out _);
+            }
+        }
+        else if (peer == null)
             accepted = bridge.TrySend(steamId, mode, channel, bytes, out _);
         else
         {
@@ -517,6 +931,7 @@ public sealed partial class NetNode
                 _steamClientIdsBySteam.Clear();
                 lock (_usedClientIds) _usedClientIds.Clear();
             }
+            NotifyHostLobbyLost();
             return;
         }
         SteamClientConnection? peer = null;

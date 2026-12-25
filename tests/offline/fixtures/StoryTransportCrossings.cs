@@ -286,6 +286,7 @@ public static partial class StoryTransportProbe
                 Set(authority,"RunNonce",Id(111).ToString("N")); Set(authority,"Epoch",6L); Set(authority,"RunId",10L);
                 Set(authority,"Sequence",2); Set(authority,"Level","PrisonStart");
                 var ticket=Call(authority,"Ticket",Id(7).ToString("N"));
+                Set(ticket,"Index",8UL); Set(ticket,"Transfer",2L); Set(ticket,"Restart",1L);
                 if(host) Set(((IDictionary)Get(state,"Peers"))[2]!,"Ticket",ticket);
                 else Set(state,"ClientTicket",ticket);
                 var d=mod.GetType("DeadCellsMultiplayerMod.RunLaunchCoordinator")!.GetField(host?"_hostDescriptor":"_remoteDescriptor",S)!;
@@ -448,7 +449,7 @@ public static partial class StoryTransportProbe
         // Since the co-op difficulty merge (M2 BETA1 B1) RunLaunchDescriptor.TryValidate requires CoopDifficulty Easy..Hard
         // and a valid CoopMode: Normal (2) and Ordinary (0), as a host's New run sends them.
         var descriptor = Data(mod.GetType("DeadCellsMultiplayerMod.PortableCore.RunLaunchDescriptor",true)!,
-            new { SessionId=Id(3), RunId=10, Sequence=2, ProtocolVersion=112, RunSeed=456, LaunchKind="dc.LaunchMode+NewGame",
+            new { SessionId=Id(3), RunId=10, Sequence=2, ProtocolVersion=113, RunSeed=456, LaunchKind="dc.LaunchMode+NewGame",
                 InitialLevelId="PrisonStart", Route="", BossSequence="", TargetArena="PrisonStart", CoopDifficulty=2, CoopMode=0 });
         var commit = (string)mod.GetType("DeadCellsMultiplayerMod.RunLaunchWireCodec",true)!
             .GetMethod("BuildCommitLine",S)!.Invoke(null,[descriptor])!;

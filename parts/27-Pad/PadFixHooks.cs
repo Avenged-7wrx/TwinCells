@@ -281,7 +281,8 @@ public static class PadFixHooks
         catch{Uninstall();throw;}
     }
     static void Add(EventInfo e,Delegate handler,MethodBase probe){Added.Add((e,handler));HookHub.AddEvent(ModuleId.Pad,e,handler,probe);}// M1 HOOK (migration design 1.4 item 6): the event (s.Event's designator) and the counted probe (the boundary's Invoke, which the emitted handler calls) come from each call site (D-M1-23 b)
-    // Rollback of a failed install (removing a handler that was never added is harmless).
+    // Rollback of a failed install. Added holds only handlers whose add was at least tried. A removal must not be the first thing
+    // that happens to a function: DCCM creates its entry then, with the redirect on (see NativeHookRoutes).
     public static void Uninstall()
     {
         for(int i=Added.Count-1;i>=0;i--){try{HookHub.Remove(ModuleId.Pad,Added[i].Event,Added[i].Handler);}catch{}}

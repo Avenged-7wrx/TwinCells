@@ -94,8 +94,14 @@ public static partial class PairTests
             retry.ArmLoad();
         }
         using var cold=f.Store(A.Value[4..],A,B);
-        Equal(merged.Manifest.Parent,cold.Head!.Hash,"ordinary interrupted load returned to its prior checkpoint");
-        True(File.Exists(StoryReceipt(cold,cold.Head.Hash)),"original losing branch receipt retained at its own address");
+        Equal(merged.Hash,cold.Head!.Hash,"a second interrupted load keeps the verified checkpoint");
+        True(!File.Exists(Path.Combine(cold.Root,"loading-v2")),"the marker is used up");
+        // The journal of this branch is empty. The merge repeats the bytes of the voted tip, so the way back leads behind it.
+        var back=cold.EarlierRun()?.Manifest;
+        True(back!=null && back.Generation<merged.Manifest.Generation-1,"an empty journal takes away the way back, offered "+back?.Generation);
+        True(cold.StepBack() && cold.Head!.Manifest.Parent==merged.Hash && cold.Head.Files[PairStore.World].AsSpan().SequenceEqual(
+            cold.Read(cold.SelectedStoryBranch(merged.Hash,followVotes:true).ElementAt(2)!).Files[PairStore.World]),"and it can be taken");
+        True(File.Exists(StoryReceipt(cold,merged.Manifest.Parent!)),"original losing branch receipt retained at its own address");
     }
 
     public static void TestPairStoryIgnoresRetiredComponentsAndReceipts(TestContext ctx)

@@ -77,20 +77,14 @@
 23-BranchVisibility	parts	CoopBranchVisibilityPatch::DownedLevelTestTranspiler	branch-corpse	the transpiler on ModEntry.ApplyRemoteDownedGhostPositions and FindNearestReviveTarget: a downed partner in another branch is neither drawn nor revivable here (SRC CoopBranchVisibilityPatch.cs:128-129, 285-303); counted through its helpers (build/transpilers.tsv slots 13, 14)
 23-BranchVisibility	parts	CoopBranchVisibilityPatch::AfterKingHeadFx	branch-head	the postfix on Kinghead.UpdateHeadFxWithKingContext: the head flames are shown again once the avatar is visible (SRC CoopBranchVisibilityPatch.cs:130, 325-343)
 23-BranchVisibility	parts	CoopBranchVisibilityPatch::AfterFrame	branch-marker	the postfix on ModEntry.OnFrameUpdate: the minimap marker of a hidden partner (SRC CoopBranchVisibilityPatch.cs:131, 346-351)
-# M1 B7a: part 24. Two sub-features, its Part A and Part B (SRC ComboFixPatch.cs:18-36; Part B has its own switch COOP_COMBO_PARTB_DISABLE):
-# the three DynamicMethod handlers count through their probes (build/partspass-rules.tsv addevent-probe); the frame postfix is installed
-# with Part A (it also ticks Part B's wire).
+# M1 B7a: part 24, its Part A (SRC ComboFixPatch.cs:18-36; NET13 B56 deleted Part B): the DynamicMethod handler counts through its probe
+# (build/partspass-rules.tsv addevent-probe).
 24-Combo	parts	ComboFixPatch::BeforeReplay	combo-part-a	the prefix (First) on MobsSynchronization.TryReplayIncomingSpecialHitReaction: a replay depth (SRC ComboFixPatch.cs:217, 341-350)
 24-Combo	parts	ComboFixPatch::AfterReplay	combo-part-a	the finalizer (First) on TryReplayIncomingSpecialHitReaction (SRC ComboFixPatch.cs:217, 351-359)
 24-Combo	parts	ComboFixPatch::BeforeBoss	combo-part-a	the prefix (First) on MobsSynchronization.TryApplyHostBossFinishingHit: a boss-finish depth (SRC ComboFixPatch.cs:218, 360)
 24-Combo	parts	ComboFixPatch::AfterBoss	combo-part-a	the finalizer (First) on TryApplyHostBossFinishingHit (SRC ComboFixPatch.cs:218, 361)
-24-Combo	parts	ComboFixPatch::AfterFrame	combo-part-a	the postfix on ModEntry.OnFrameUpdate: the wire tick and the stats line (SRC ComboFixPatch.cs:219, 403-413)
+24-Combo	parts	ComboFixPatch::AfterFrame	combo-part-a	the postfix on ModEntry.OnFrameUpdate: the stats line (SRC ComboFixPatch.cs:219, 403-413)
 24-Combo	parts	ComboFixPatch::SkipDirectHit	combo-part-a	the native Hook_Mob.onDirectHitFromHero handler (a DynamicMethod: SkipDirectHit, then orig unless skipped): a replayed partner hit stays out of the local combo (SRC ComboFixPatch.cs:225, 273-286, 429-441)
-24-Combo	parts	ComboFixPatch::AfterIntent	combo-part-b	the postfix (Last) on MobsSynchronization.ReadAttackIntentDamage: the client's own combo in its hit hint (SRC ComboFixPatch.cs:222, 365-400)
-24-Combo	parts	ComboFixPatch::ObserveComboSetValue	combo-part-b	the native Hook_ComboCount.setValue handler (a DynamicMethod: ObserveComboSetValue, then orig): k from the game's HUD call (SRC ComboFixPatch.cs:228, 299-308, 490-504)
-24-Combo	parts	ComboFixPatch::AdjustPerks	combo-part-b	the native Hook_HeroAttackSource.computePerksBonusMul handler (a DynamicMethod: orig, then AdjustPerks): the host keeps its own combo out of a replayed hit (SRC ComboFixPatch.cs:229, 288-297, 451-487)
-24-Combo	parts	ComboFixWire::BeforeHandleLine	combo-part-b	the prefix (First, after CoopLobby.Cap.20261110) on NetNode.HandleLine: consumes the CCMB1| capability lines (SRC ComboFixWire.cs:49, 58, 62-84)
-24-Combo	parts	ComboFixWire::AfterReject	combo-part-b	the postfix on NetNode.RejectIncompatiblePeer: a client's accepted WELCOME starts a connection epoch (SRC ComboFixWire.cs:50, 59)
 # M1 B7b: part 26. One sub-feature (port review 6.1, 6.2: the nickname labels at about half size, alpha 0.65, centred over their player).
 26-Nameplate	parts	NameplatePatch::AfterNicknameScale	nameplate-look	the postfix on GhostHero.GetNicknameScale: the base scale times COOP_NAMEPLATE_SCALE (default 0.5) (SRC NameplatePatch.cs:108, 208-217)
 26-Nameplate	parts	NameplatePatch::AfterUpdateLabels	nameplate-look	the postfix (Last) on GhostHero.UpdateLabels: each label centred over its player, bottom edge kept, alpha COOP_NAMEPLATE_ALPHA (default 0.65) (SRC NameplatePatch.cs:110, 218-254)

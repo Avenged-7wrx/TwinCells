@@ -85,6 +85,8 @@ internal static class NativeHero
     internal static HeroRecord Capture(PlayerId owner, Game game,HashSet<IntPtr>? privateObjects = null)
     {
         var h = game.hero ?? throw new InvalidDataException("Missing native local hero");
+        if (PairMode.Bound is { Host:false }) PairNativeDrops.ObserveClaims();
+        using var scroll = UI.WorldWindows.CountScroll(h);
         var record = new HeroRecord(1, owner.Value, new(Pack(h.inventory), BlueprintIds(h.blueprints), h.cells, game.data.money,
             Healing(h).healings, h.life, h.maxLife, h.tacticTier, h.brutalityTier, h.survivalTier, h.curseCounter,
             game.data.heroInfection,h.goldCombo,NativeProjection.Counters(game.data),NativeHeroBody.Pack(game,privateObjects ?? new())),

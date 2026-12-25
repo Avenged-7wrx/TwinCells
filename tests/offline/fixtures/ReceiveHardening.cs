@@ -89,25 +89,25 @@ public static class ReceiveHardening
         int id = host ? 2 : 1;
         object? peer = host ? AddPeer(node, false, id) : null;
         string user = $"USER|{id}|Ёж 🦔";
-        string events = MobWireCodec.BuildMobEventsLine([new NetNode.MobEventUpdate(3, 10, 20, -1,
-            host ? ["hit|42|4", "die"] : ["attack|jump|0|0|0|0|2|-1", "die"], "Враг", 7)]).TrimEnd();
-        int dropped = 0, corrupted = 0, partitions = 0;
+        // A host drops a repeated strike, so each round has its own number of the same length.
+        string Events(int round) => MobWireCodec.BuildMobEventsLine([new NetNode.MobEventUpdate(3, 10, 20, -1,
+            [host ? $"hit2|{1000 + round}|42|0|0|0|-|0|0|0|0|0|0" : "attack|jump|0|0|0|0|2|-1"], "Враг", 7)]).TrimEnd();
+        int dropped = 0, corrupted = 0, partitions = 0, bytes = Encoding.UTF8.GetByteCount(user + "\r\n\n" + Events(0) + "\n");
         foreach (bool reversed in new[] { false, true })
         {
-            string first = reversed ? events : user, last = reversed ? user : events;
-            string wire = first + "\r\n\n" + last + "\n";
-            for (int split = 1; split <= Encoding.UTF8.GetByteCount(wire); ++split)
+            for (int split = 1; split <= bytes; ++split)
             {
+                string events = Events(partitions), first = reversed ? events : user, last = reversed ? user : events;
+                string wire = first + "\r\n\n" + last + "\n";
                 Feed(node, false, wire, peer, id, split);
                 var a = node.RunOneReceive(false);
                 var b = node.RunOneReceive(false);
                 Check(node.RunOneReceive(false) == null, "extra frame");
                 if (a != first || b != last) corrupted++;
                 bool attack = host
-                    ? node.TryConsumeMobHits(out var hits) && hits.Count == 1 && hits[0].UserId == id && hits[0].Hp == 42
-                    : node.TryConsumeMobAttacks(out var attacks) && attacks.Count == 1 && attacks[0].SkillId == "jump";
-                bool die = node.TryConsumeMobDies(out var dies) && dies.Count == 1 && dies[0].Type == "Враг";
-                if (!attack || !die) dropped++;
+                    ? node.TryConsumeMobHits(out var hits) && hits.Count == 1 && hits[0].UserId == id && hits[0].DamageHint == 42 && hits[0].Type == "Враг"
+                    : node.TryConsumeMobAttacks(out var attacks) && attacks.Count == 1 && attacks[0].SkillId == "jump" && attacks[0].Type == "Враг";
+                if (!attack || node.TryConsumeMobDies(out _)) dropped++;
                 partitions++;
             }
         }
@@ -494,8 +494,8 @@ public static class ReceiveHardening
             Cases("BOSSHEROTELE|1|#|#|1", "BossHeroTeleportEvents");
             Cases("SPAWNANCHOR|#|#|PrisonStart", "SpawnAnchor");
             Cases("EXITCOMMIT|1|#|#|PrisonStart|Ossuary", "ExitTransitionCommits");
-            // Legacy binary versions have no motion tail. Version 1 also lacks generation.
-            foreach (byte version in new byte[] { 1, 2 })
+            // Version 1 lacks generation and versions 1-2 lack motion. All are archive-only.
+            foreach (byte version in new byte[] { 1, 2, 3 })
             foreach (bool x in new[] { true, false })
             foreach (string value in invalid.Append("-10000000"))
             {
@@ -505,15 +505,18 @@ public static class ReceiveHardening
                 writer.Write(version);
                 writer.Write((ushort)1);
                 writer.Write(5);
-                if (version == 2) writer.Write(7);
+                if (version >= 2) writer.Write(7);
                 writer.Write(x ? v : 1);
                 writer.Write(x ? 1 : v);
                 writer.Write(1);
                 writer.Write(8);
                 writer.Write(9);
+                if (version == 3) { writer.Write(1d); writer.Write(0d); writer.Write(0d); }
                 for (int j = 0; j < 3; j++) writer.Write((ushort)0);
+                bool archive = MobWireBinary.TryParseMobStatesBinary(buffer.ToArray(), new());
+                Check(archive == (value == "-10000000"), "archive binary validation");
                 bool got = Delivered("MOBSTATE2|" + Convert.ToBase64String(buffer.ToArray()), "MobStates");
-                if (value == "-10000000") { Check(got, "valid old binary"); valid++; }
+                if (value == "-10000000") { Check(!got, "archive not admitted live"); valid++; }
                 else if (got) leaked.Add($"MOBSTATE2-v{version}");
                 else binary++;
             }
@@ -529,24 +532,34 @@ public static class ReceiveHardening
                 foreach (string value in invalid.Append("10000000"))
                 for (int i = 0; i < 5; i++)
                 {
-                    double V(int index) => index == i ? double.Parse(value, CultureInfo.InvariantCulture) : 1;
+                    // Both signs of out-of-range values and nonfinite source data
+                    // must fail at production. Use each actual positive v4 bound.
+                    double V(int index) => index != i ? 1 : value == "10000000" && i >= 3
+                        ? int.MaxValue / 1024d : double.Parse(value, CultureInfo.InvariantCulture);
                     var changed = new NetNode.MobStateSnapshot(5, V(0), V(1), 1, 8, 9, "idle", "Bat", "", 7, V(2), V(3), V(4));
-                    var control = new NetNode.MobStateSnapshot(6, 3, 4, 1, 8, 9, "", "");
-                    Check(MobWireBinary.TryBuildMobStatesBinary(badFirst ? [changed, control] : [control, changed], out var raw),
-                        "binary writer");
-                    var parsed = new List<NetNode.MobStateSnapshot>();
-                    bool accepted = MobWireBinary.TryParseMobStatesBinary(raw, parsed);
-                    bool got = Delivered("MOBSTATE2|" + Convert.ToBase64String(raw!), "MobStates");
-                    if (value == "10000000")
+                    var control = new NetNode.MobStateSnapshot(6, 3, 4, 1, 8, 9, "", "", generation: 7);
+                    bool encoded = MobWireBinary.TryBuildMobStatesBinary(badFirst ? [changed, control] : [control, changed], out var raw);
+                    if (value != "10000000")
                     {
-                        Check(accepted && got && parsed.Count == 2, "valid binary");
-                        valid++;
+                        if (encoded) leaked.Add("MOBSTATE2-writer"); else binary++;
+                        continue;
                     }
-                    else if (accepted || got || parsed.Count != 0) leaked.Add("MOBSTATE2");
+                    var parsed = new List<NetNode.MobStateSnapshot>();
+                    Check(encoded && MobWireBinary.TryParseMobStatesBinary(raw, parsed) && parsed.Count == 2 &&
+                        Delivered("MOBSTATE2|" + Convert.ToBase64String(raw!), "MobStates"), "valid binary");
+                    valid++;
+                    // Forge second-row failures as well as first-row failures. Any i32 velocity is legal.
+                    if (i >= 3) continue;
+                    int offset = 3 + (badFirst ? 0 : 47) + (i == 2 ? 25 : 8 + 4*i);
+                    if (i == 2) BitConverter.GetBytes(10240000001UL).CopyTo(raw!, offset);
+                    else BitConverter.GetBytes(160000001).CopyTo(raw!, offset);
+                    if (MobWireBinary.TryParseMobStatesBinary(raw, parsed) || parsed.Count != 0 ||
+                        Delivered("MOBSTATE2|" + Convert.ToBase64String(raw!), "MobStates")) leaked.Add("MOBSTATE2");
                     else binary++;
                 }
             }
             Cases("MOBEVENT|" + Pair("5,#,#,1,7,Bat§hit|4", "6,3,4,1,7,Bat§hit|5"), "MobHits");
+            if (!host) Cases("MOBEVENT|" + Pair("5,#,#,1,7,Bat§hitres|1|0|hit|1|0|9|0", "6,3,4,1,7,Bat§hitres|1|0|hit|1|0|9|0"), "MobHits");
         }
         Cases($"PDOWN|{sender}|1|#|#|PrisonStart|#|#|idle", "PlayerDownStates");
         Cases($"EXITREADY|{sender}|#|#|1|1|0|1|PrisonStart", "ExitReadyStates");

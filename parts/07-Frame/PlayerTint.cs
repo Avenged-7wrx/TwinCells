@@ -20,7 +20,7 @@ using MobSync = DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchroniza
 // handler chain (about 1 KB of garbage and several microseconds) although only 1-4 sprites per frame are player
 // bodies. Measured: about half of all hook dispatches of a play session.
 //
-// This module takes that one handler over: it removes the owner's draw handler and applies the same
+// This module takes over the prepared draw handler on its first render and applies the same
 // multiplication once per frame around Boot.render (the function inside which all sprite draws happen). Which
 // sprites are tinted and with which player id comes from the owner's own BodyTints table (it keeps refreshing it
 // every frame); the id-to-palette rule and the multipliers are the owner's (PlayerPaletteId with its
@@ -32,9 +32,8 @@ using MobSync = DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchroniza
 // and sources). A body sprite with its own h2d filter would differ too; the game puts filters only on UI roots.
 // All draws of the scene go through Boot.render (the forced renders of loading screens included).
 //
-// HSprite.draw stays hooked by the framework with an empty handler list. That is the framework's ordinary state
-// after any mod removes a handler; a call then costs about 1.3 microseconds and almost no garbage (measured).
-// Nothing in the framework itself is changed by this part.
+// Previously the empty HSprite.draw route after takeover cost about 1.3 microseconds per draw.
+// The owner now prepares its adapter without subscribing while this render adapter is waiting.
 //
 // Fail-safe: an error during the takeover or the tint, body sprites that cannot be read for 120 tinted frames in a
 // row, or the owner's handler found active again puts the owner's handler back (adding a handler that is still
@@ -92,6 +91,8 @@ public static class PlayerTint
                 il.BeginExceptionBlock();
                 for(int i=0;i<types.Length;i++)il.Emit(OpCodes.Ldarg,(short)i);
                 il.Emit(OpCodes.Callvirt,origInvoke);
+                if(ModEntry.TraceLevelLoads)
+                    il.Emit(OpCodes.Call,typeof(PlayerTint).GetMethod(nameof(AfterPresent),BindingFlags.Static|BindingFlags.NonPublic)!);
                 il.BeginFinallyBlock();
                 il.Emit(OpCodes.Call,typeof(PlayerTint).GetMethod(nameof(AfterRender),BindingFlags.Static|BindingFlags.NonPublic));      // never throws
                 il.EndExceptionBlock();il.Emit(OpCodes.Ret);
@@ -105,6 +106,13 @@ public static class PlayerTint
         }
     }
 
+    // A throwing render goes directly to the existing finally. Nested renders do not present.
+    static void AfterPresent()
+    {
+        try{if(RenderDepth==1)ModEntry.InputPresented();}
+        catch(Exception){ /* A probe failure must not escape the render adapter. */ }
+    }
+
     // Looks for the owner's draw handler; takes it over once it exists. Game thread (inside Boot.render).
     static void TryTakeOver()
     {
@@ -115,6 +123,8 @@ public static class PlayerTint
                 OwnerType=ModuleHost.Present(ModuleId.SyncFixes)?typeof(global::CoopSyncFixes):null;// M1 FIND (migration design 2.3 R4, B10b): FindType = Present(part) ? its type : null; the every-30-frames look and the 3,600-frame limit stay
             if(OwnerType==null){if(Interlocked.Increment(ref WaitFrames)>3600)State=Mode.OwnerAbsent;return;}      // no CoopSyncFixes in this installation
         }
+        // Keep the fail-safe available even if a member or palette check throws.
+        RemovedOwnerHook=global::CoopSyncFixes.BodyDrawHook;
         if(!OwnerChecked)
         {
             // Checked once: only the exact pinned build is taken over; any other build keeps its own draw handler.
@@ -135,10 +145,11 @@ public static class PlayerTint
         }
         var hook=global::CoopSyncFixes.BodyDrawHook;// M1 REFL (R4, B10b): the owner's draw handler read typed (parity-sigmap.tsv REFL binding of OwnerDrawHook)
         if(hook==null){if(Interlocked.Increment(ref WaitFrames)>3600)State=Mode.OwnerAbsent;return;}               // the owner never installed its colours
-        // Remembered before the removal: if the removal throws half-way, GiveBack can still put the handler back
-        // (adding a handler that is still registered is a no-op in the hook manager).
-        RemovedOwnerHook=hook;
-        HookHub.Remove(ModuleId.Frame,DrawEvent,hook);// M1 HOOK (migration design 1.4 item 7): CoopSyncFixes' draw handler taken over (HookHub journals the takeover)
+        if(global::CoopSyncFixes.BodyDrawHookInstalled)
+        {
+            HookHub.Remove(ModuleId.Frame,DrawEvent,hook);
+            global::CoopSyncFixes.BodyDrawHookInstalled=false;
+        }
         State=Mode.TakenOver;
         try{Serilog.Log.Information("[CoopFrameFix] Player colours now applied once per frame; twoPlayerProfile={Pair}",PairProfile);}catch{}
     }
@@ -150,7 +161,7 @@ public static class PlayerTint
         try
         {
             if(restored)Serilog.Log.Warning("[CoopFrameFix] Player colour takeover switched off, owner handler restored: {Error}",error.GetBaseException().Message);
-            else Serilog.Log.Error("[CoopFrameFix] Player colour takeover switched off and the owner handler could NOT be restored (players are not coloured until restart): {Error}",error.GetBaseException().Message);
+            else Serilog.Log.Error("[CoopFrameFix] Player colour takeover switched off and the owner handler could NOT be restored (will retry on the next render): {Error}",error.GetBaseException().Message);
         }
         catch{}
     }
@@ -158,10 +169,21 @@ public static class PlayerTint
     // every state. Returns false only when a removed handler could not be added again.
     static bool PutOwnerHandlerBack()
     {
-        var hook=RemovedOwnerHook;RemovedOwnerHook=null;State=Mode.Failed;
-        if(hook==null)return true;                       // nothing was removed
-        try{HookHub.AddEvent(ModuleId.Frame,DrawEvent,hook);return true;}// M1 HOOK (1.4 item 7): the give-back of the taken-over handler, no probe (build/partspass-rules.tsv addevent-giveback)
-        catch{Interlocked.Increment(ref Faults);return false;}
+        var hook=RemovedOwnerHook;State=Mode.Failed;
+        if(hook==null)return true;
+        try
+        {
+            NativeHookRoutes.Prepare();
+            HookHub.AddEvent(ModuleId.Frame,DrawEvent,hook);
+            global::CoopSyncFixes.BodyDrawHookInstalled=true;
+            RemovedOwnerHook=null;
+            return true;
+        }
+        catch
+        {
+            try{HookHub.Remove(ModuleId.Frame,DrawEvent,hook);global::CoopSyncFixes.BodyDrawHookInstalled=false;}catch{}
+            Interlocked.Increment(ref Faults);return false;
+        }
     }
     static long OwnerCountSum(){var counts=OwnerDrawCounts;long sum=0;if(counts!=null)for(int i=0;i<counts.Length;i++)sum+=counts[i];return sum;}
 
@@ -175,6 +197,7 @@ public static class PlayerTint
             try { MobSync.BeginMobDraw(); } catch { }
             if(Used>0)Restore();                                       // never expected: a previous render that ended without its restore
             var state=State;
+            if(state==Mode.Failed&&RemovedOwnerHook!=null)PutOwnerHandlerBack();
             if(state!=Mode.TakenOver&&state!=Mode.Waiting)return;
             try{Tint(state);}
             catch(Exception error){Restore();GiveBack(error);}

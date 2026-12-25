@@ -9,7 +9,7 @@ using HarmonyLib;
 using HaxeProxy.Runtime;
 using ModCore.Utilities;
 using R=CoopPartyHudRules;
-using TwinCells.Platform;using MultiplayerUI=DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI;
+using TwinCells.Platform;using TwinCells.UI;using MultiplayerUI=DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI;
 // CoopPartyHud (Alpha2 U16, OWNER-DECISIONS "Partner HUD rework", layout B). Rules and wire: CoopPartyHudRules.cs,
 // CoopPartyHudWire.cs; pins: CoopPartyHudPins.cs.
 //
@@ -31,6 +31,8 @@ using TwinCells.Platform;using MultiplayerUI=DeadCellsMultiplayerMod.Multiplayer
 // Texts: the plain name goes to ui.Text.set_text, which escapes [<>&] itself (f@3411); every set_text is followed by
 // onResize (f@3413: font and scale for the current pixel scale) before measuring, as the base does; a 1 s tick lays the
 // panel out again when a text's scale, font or size changed from outside (CoopPartyHudRules.MetricsChanged).
+// Size: the rules lay the panel out in units of 1080p. Panel.K (TwinCells.UI.HudScale) is the text's step against 1080p:
+// the plate is drawn scaled by K, measured texts are divided by it and places are multiplied by it.
 // Fail-safe: every body in try/catch; the FIRST fault switches the part off for the session and reverts every panel to
 // the base plate (CoopPartyHudRules.Gate). Kill switch COOP_PARTY_HUD_DISABLE=1: nothing is patched (base plate, no wire).
 public static class CoopPartyHudPatch
@@ -68,6 +70,7 @@ public static class CoopPartyHudPatch
         public dc.h2d.Object Layer;public dc.h2d.Graphics G;public dc.ui.Text Name,Hp;public readonly dc.ui.Text[] Stat=new dc.ui.Text[3];
         public string NameText,RawName;public int NameColor=-1;public double NameScale=R.NameScale,Width=R.BaseWidth,NameWidth,NameRoom,HpWidth;public bool Widened,Overflow,StatsDropped;public int FitTries;
         public int Life=int.MinValue,Max=int.MinValue;public string HpText;public int HpColor=-1;
+        public double K=1;
         public bool StatsShown,StatsVisible;public R.Stats ShownStats=new R.Stats(-1,-1,-1);public readonly int[] StatColor={-1,-1,-1};public readonly double[] StatWidth=new double[3];
         public int RemoteId,LocalId=-1;public long ColorMs;public bool NeedLayout=true,Reverted;public string RevertReason;public long Layouts,Draws,MetricRelayouts;
         // Text metrics the last layout used: per text (name, HP, stat 0..2) scaleX, scaleY, raw width, raw height.
@@ -234,6 +237,7 @@ public static class CoopPartyHudPatch
         p.Hp=MakeText("0 / 0",R.HpTextColor(100),R.HpScale,p.Layer);
         for(int i=0;i<3;i++){p.Stat[i]=MakeText("0",R.StatFallback(i),R.StatScale,p.Layer);p.Stat[i].set_visible(false);}
         p.BaseChip.set_visible(false);p.BaseLabel.set_visible(false);p.BaseStatus.set_visible(false);
+        SetScale(p,HudScale.Current());
         Layout(p);Draw(p);
         Converted++;
         Info("convert:"+p.SlotIndex,60000,"Panel built for slot {Slot}: width {Width}, base plate hidden",p.SlotIndex,F(p.Width));
@@ -309,6 +313,12 @@ public static class CoopPartyHudPatch
             if(c!=p.NameColor){p.NameColor=c;p.Name.set_textColor(c);}
             RefreshStatColors(now);
             for(int i=0;i<3;i++)if(StatColors[i]!=p.StatColor[i]){p.StatColor[i]=StatColors[i];p.Stat[i].set_textColor(StatColors[i]);}
+            double k=HudScale.Current();
+            if(k!=p.K)
+            {
+                p.Name.onResize();p.Hp.onResize();for(int i=0;i<3;i++)p.Stat[i].onResize();
+                SetScale(p,k);relayout=true;
+            }
             // Text scale or font changed from outside (ui.Text.onResize after a window / UI-scale change): lay out again.
             if(!relayout&&R.MetricsChanged(p.Laid,Metrics(p))){relayout=true;p.MetricRelayouts++;}
         }
@@ -393,25 +403,30 @@ public static class CoopPartyHudPatch
     }
 
     // ================= panel: layout and drawing =================
-    static double Width(dc.ui.Text t){int w=TextWidth(t);return w<=0?0:w*t.scaleX;}
-    static double Height(dc.ui.Text t){int h=TextHeight(t);return h<=0?0:h*t.scaleY;}
-    static void Place(dc.h2d.Object o,double x,double y){if(o.x!=x)o.x=x;if(o.y!=y)o.y=y;o.posChanged=true;}
+    static double Width(Panel p,dc.ui.Text t){int w=TextWidth(t);return w<=0?0:w*t.scaleX/p.K;}
+    static double Height(Panel p,dc.ui.Text t){int h=TextHeight(t);return h<=0?0:h*t.scaleY/p.K;}
+    static void Place(Panel p,dc.h2d.Object o,double x,double y){x*=p.K;y*=p.K;if(o.x!=x)o.x=x;if(o.y!=y)o.y=y;o.posChanged=true;}
+    static void SetScale(Panel p,double k)
+    {
+        p.K=k;p.G.scaleX=k;p.G.scaleY=k;p.G.posChanged=true;
+        try{(p.Flow as dc.h2d.Flow)?.set_needReflow(true);}catch{}
+    }
     static void Layout(Panel p)
     {
         p.Layouts++;
         bool show=p.StatsShown;
-        for(int i=0;i<3;i++)p.StatWidth[i]=show?Width(p.Stat[i]):0;
+        for(int i=0;i<3;i++)p.StatWidth[i]=show?Width(p,p.Stat[i]):0;
         double stats=R.StatsWidth(p.StatWidth[0],p.StatWidth[1],p.StatWidth[2],show);
-        var fit=R.FitName(scale=>{if(p.Name.customScale!=scale){p.Name.customScale=scale;p.Name.onResize();}return Width(p.Name);},stats);
+        var fit=R.FitName(scale=>{if(p.Name.customScale!=scale){p.Name.customScale=scale;p.Name.onResize();}return Width(p,p.Name);},stats);
         if(p.Name.customScale!=fit.Scale){p.Name.customScale=fit.Scale;p.Name.onResize();}
         bool widthChanged=p.Width!=fit.Width;
         p.NameScale=fit.Scale;p.Width=fit.Width;p.NameWidth=fit.NameWidth;p.NameRoom=fit.Room;p.Widened=fit.Widened;p.Overflow=fit.Overflow;p.FitTries=fit.Tries;p.StatsDropped=fit.StatsDropped;
         if(fit.Overflow)Info("overflow:"+p.SlotIndex,60000,"Name of slot {Slot} wider than the widest panel ({Width} > {Room}) at scale {Scale}",p.SlotIndex,F(fit.NameWidth),F(fit.Room),F(fit.Scale));
         else if(fit.StatsDropped)Info("drop:"+p.SlotIndex+":"+p.Width,60000,"Stats of slot {Slot} hidden so the full name fits: panel {Width} at scale {Scale}",p.SlotIndex,F(p.Width),F(fit.Scale));
         else if(fit.Widened)Info("widen:"+p.SlotIndex+":"+p.Width,60000,"Panel of slot {Slot} widened to {Width} for a long name (scale {Scale})",p.SlotIndex,F(p.Width),F(fit.Scale));
-        Place(p.Name,R.Pad,R.CenterY(R.RowTop,R.RowBottom,Height(p.Name),9));
+        Place(p,p.Name,R.Pad,R.CenterY(R.RowTop,R.RowBottom,Height(p,p.Name),9));
         bool visible=R.StatsVisible(show,fit.StatsDropped);
-        for(int i=0;i<3;i++)if(visible)Place(p.Stat[i],R.StatX(i,p.Width,p.StatWidth[0],p.StatWidth[1],p.StatWidth[2]),R.CenterY(R.RowTop,R.RowBottom,Height(p.Stat[i]),10));
+        for(int i=0;i<3;i++)if(visible)Place(p,p.Stat[i],R.StatX(i,p.Width,p.StatWidth[0],p.StatWidth[1],p.StatWidth[2]),R.CenterY(R.RowTop,R.RowBottom,Height(p,p.Stat[i]),10));
         if(visible!=p.StatsVisible){p.StatsVisible=visible;for(int i=0;i<3;i++)p.Stat[i].set_visible(visible);}
         PlaceHp(p);
         if(widthChanged){Draw(p);try{(p.Flow as dc.h2d.Flow)?.set_needReflow(true);}catch{}}
@@ -419,8 +434,8 @@ public static class CoopPartyHudPatch
     }
     static void PlaceHp(Panel p)
     {
-        p.HpWidth=Width(p.Hp);
-        Place(p.Hp,R.HpX(p.Width,p.HpWidth),R.CenterY(R.BarY,R.BarY+R.BarH,Height(p.Hp),R.BarY-2));
+        p.HpWidth=Width(p,p.Hp);
+        Place(p,p.Hp,R.HpX(p.Width,p.HpWidth),R.CenterY(R.BarY,R.BarY+R.BarH,Height(p,p.Hp),R.BarY-2));
         Measure(p.Hp,p.Laid,HpMetric);
     }
     static void AfterLifeBar(object __0,int __1,int __2)
@@ -532,7 +547,7 @@ public static class CoopPartyHudPatch
         var panels=new List<object>();
         foreach(var w in Live)if(w.TryGetTarget(out var p))
             panels.Add(new Dictionary<string,object>{["slot"]=p.SlotIndex,["remoteId"]=p.RemoteId,["name"]=p.NameText,["nameColor"]=p.NameColor,["nameScale"]=p.NameScale,["nameWidth"]=p.NameWidth,
-                ["nameRoom"]=p.NameRoom,["width"]=p.Width,["widened"]=p.Widened,["overflow"]=p.Overflow,["fitTries"]=p.FitTries,["hp"]=p.HpText,["hpWidth"]=p.HpWidth,["life"]=p.Life,["maxLife"]=p.Max,
+                ["nameRoom"]=p.NameRoom,["width"]=p.Width,["scale"]=p.K,["widened"]=p.Widened,["overflow"]=p.Overflow,["fitTries"]=p.FitTries,["hp"]=p.HpText,["hpWidth"]=p.HpWidth,["life"]=p.Life,["maxLife"]=p.Max,
                 ["statsShown"]=p.StatsShown,["statsVisible"]=p.StatsVisible,["statsDropped"]=p.StatsDropped,["stats"]=p.StatsShown?p.ShownStats.ToString():null,["statColors"]=p.StatColor.ToArray(),["statWidths"]=p.StatWidth.ToArray(),
                 ["reverted"]=p.Reverted,["revertReason"]=p.RevertReason,["layouts"]=p.Layouts,["metricRelayouts"]=p.MetricRelayouts,["draws"]=p.Draws});
         var peers=Peers.Select(kv=>(object)new Dictionary<string,object>{["id"]=kv.Key,["stats"]=kv.Value.Stats.ToString(),["known"]=kv.Value.Known,["capable"]=R.Capable(kv.Value.SeenMs,now),

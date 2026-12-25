@@ -7,6 +7,7 @@ using System.Linq;
 using System.Reflection;
 using System.Threading;
 using DeadCellsMultiplayerMod;
+using DeadCellsMultiplayerMod.Tools;
 using HarmonyLib;
 using R=CoopDiagRules;
 using TwinCells.Diagnostics;using TwinCells.Platform;using MS=DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization;using GK=DeadCellsMultiplayerMod.Ghost.GhostBase.GhostKing;using KWM=DeadCellsMultiplayerMod.Ghost.KingWeaponsManager;
@@ -141,6 +142,11 @@ public static class CoopDiagHooks
             else if(thread!=gameThread)return;
             long now=Stopwatch.GetTimestamp();
             CoopDiagWatchdog.Tracker.Frame(now,out long gap,out bool ended);
+            bool online=ModEntry._net is { IsAlive:true };
+            if(ModEntry.TraceLevelLoads)CoopDiagTimers.CaptureModTime(now);
+            var hitch=RuntimeHitchWatch.Frame(now,gap,online);
+            if(hitch!=null)CoopDiagLog.Info(hitch);
+            if(online)PerfCounters.Tick(now);
             double gapMs=gap*TickMs;
             frameNo++;Frames++;winFrames++;Interlocked.Exchange(ref CoopDiagWatchdog.LastFrameNumber,frameNo);
             if(gapMs>winMaxGap)winMaxGap=gapMs;if(gapMs>MaxGapMsEver)MaxGapMsEver=gapMs;
@@ -152,6 +158,16 @@ public static class CoopDiagHooks
             if(frameNo%6==1)
             {
                 CoopDiagSnapshot.Sample();
+                var info=RuntimeHitchWatch.Session(CoopDiagSnapshot.SessionActive
+                    ? CoopDiagSnapshot.Role=="solo" ? (object)__instance : ModEntry._net
+                    : null);
+                if(info!=null)
+                {
+                    CoopDiagLog.Info(info);
+                    // Only the existing new-session edge, after the last end-init patch transaction.
+                    if(online && ModEntry._net is { } owner && ReferenceEquals(owner,LobbySession.NetRef))
+                        SessionPrejit.Start(owner);
+                }
                 CoopDiagWatchdog.LastLevel=CoopDiagSnapshot.Level;CoopDiagWatchdog.LastCine=CoopDiagSnapshot.CineType??"-";CoopDiagWatchdog.LastRole=CoopDiagSnapshot.Role;
                 // A session or run just started: do not wait out the idle (one-minute) period.
                 long soon=now+(long)(Period*(double)Stopwatch.Frequency);
@@ -258,7 +274,7 @@ public static class CoopDiagHooks
 public static class CoopDiagLog
 {
     static string Esc(string s)=>s==null?"":s.Replace("{","{{").Replace("}","}}");
-    public static void Info(string line){try{Serilog.Log.Information(Esc(line));}catch{}}
-    public static void Warn(string line){try{Serilog.Log.Warning(Esc(line));}catch{}}
-    public static void Error(string line){try{Serilog.Log.Error(Esc(line));}catch{}}
+    public static void Info(string line){try{RuntimeHitchWatch.CountLine();Serilog.Log.Information(Esc(line));}catch{}}
+    public static void Warn(string line){try{RuntimeHitchWatch.CountLine();Serilog.Log.Warning(Esc(line));}catch{}}
+    public static void Error(string line){try{RuntimeHitchWatch.CountLine();Serilog.Log.Error(Esc(line));}catch{}}
 }

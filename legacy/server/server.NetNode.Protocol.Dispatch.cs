@@ -20,6 +20,7 @@ public sealed partial class NetNode
 
         Volatile.Write(ref _framedRunSequence, descriptor.Sequence);
         FenceStoryLaunch(descriptor);
+        if (descriptor.BossRush) GameDataSync.MarkBossRushLaunch(this);
         if (!paired && descriptor.LaunchKind == RunLaunchDescriptor.NewGameKind)
             GameDataSync.ClearRemoteRoomAuthority(this);
     }

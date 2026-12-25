@@ -22,7 +22,7 @@ using TwinCells.Platform;
 //   GhostHero.UpdateLabels()  public instance void (IL 57441, 311 bytes): postfix, Priority.Last. Per label (the
 //     partner's avatar and the local hero, see NameplateRules) whose entity, sprite and parent are set and whose parent
 //     is the entity's sprite (the label SetLabel made): x, y from
-//     NameplateRules.Place, alpha = Alpha (only if different), posChanged = true. hook_boot_update (IL 34166) has no
+//     NameplateRules.Place, alpha = Alpha (only if different), posChanged on movement. hook_boot_update (IL 34166) has no
 //     exception handler, so the whole postfix body is inside try/catch: a throw here would skip
 //     ProcessCameraSpectateInput and TickRemoteKingSubLevelTransitionGuard.
 // The dictionary is read only. The postfix acknowledges placement on GhostHero.LabelState.
@@ -236,15 +236,24 @@ public static class NameplatePatch
         if(king==null||label==null)return;
         var sprite=king.spr;if(sprite==null)return;
         var parent=label.parent;if(parent==null)return;
-        if(parent.HashlinkPointer!=sprite.HashlinkPointer){Interlocked.Increment(ref _labelsKept);return;}
-        int width=_textWidth(label),bottom=_textHeight(label);      // initGlyphs when needed, then calcWidth / calcHeight
+        if(parent.HashlinkObj==null||!ReferenceEquals(parent.HashlinkObj,sprite.HashlinkObj)){Interlocked.Increment(ref _labelsKept);return;}
+        // LayoutCurrent already skips stable labels. Facing and alpha can request a
+        // new placement while the glyph metrics from the last measurement are valid.
+        bool ready=label.calcDone;
+        int width=ready?label.calcWidth:_textWidth(label);
+        int bottom=ready?label.calcHeight:_textHeight(label);
         NameplateRules.Box(label.calcXMin,width,label.realMaxWidth,out var xMin,out var boxWidth);
-        double scaleX=label.scaleX,scaleY=label.scaleY;int dir=king.dir;
+        double scaleX=label.scaleX,scaleY=label.scaleY;int dir=scaleX<0?-1:1;// UpdateLabels mirrored the text with the drawn sprite
         var layout=NameplateRules.Place(xMin,boxWidth,bottom,scaleX,scaleY,dir,_scale);
         if(!layout.Ok){Interlocked.Increment(ref _labelsKept);return;}
-        label.x=layout.X;label.y=layout.Y;
+        // The label inherits sprite and camera movement through its parent transform.
+        // Compare the actual child offset so external displacement is repaired too.
+        if(label.x!=layout.X||label.y!=layout.Y)
+        {
+            label.x=layout.X;label.y=layout.Y;
+            label.posChanged=true;
+        }
         if(label.alpha!=_alpha)label.alpha=_alpha;
-        label.posChanged=true;
         state.RememberPlacement();
         Interlocked.Increment(ref _labelsPlaced);
         var key=label.HashlinkPointer;

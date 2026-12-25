@@ -20,6 +20,8 @@ public static partial class BossReplicaOwnerChecks
     static readonly Type coordinator=Sync.Assembly.GetTypes().Single(t=>t.Name=="RunLaunchCoordinator");
     static readonly Type physicalLobby=Sync.Assembly.GetTypes().Single(t=>t.Name=="LobbySession");
     static object? CoordinatorCall(string name,params object?[] args)=>Method(coordinator,name).Invoke(null,args);
+    static object HostDescriptor(int seed, int sequence) =>
+        CoordinatorCall("CreateOrReuseHostDescriptor",seed,sequence,"new","offline-story",0d,0,0,(ulong)0,0,2,0,0,0,0,null,null,(ulong)0,null)!;
     static object RunField(string name)=>physicalDescriptor!.GetType().GetProperty(name,Any)!.GetValue(physicalDescriptor)!;
     static bool PhysicalSetting {
         get=>(bool)Sync.Assembly.GetType("DeadCellsMultiplayerMod.MultiplayerSettingsStorage",true)!.GetProperty("EnableMobsSync",Any)!.GetValue(null)!;
@@ -41,7 +43,7 @@ public static partial class BossReplicaOwnerChecks
     {
         level.map.id=ReviewMap;level.map.seed=0;Hero.life=100;Hero.destroyed=false;
         // A missing room list means unknown branch topology to the Beta interaction gate.
-        level.map.rooms ??= Blank<dc.hl.types.ArrayObj>();
+        level.map.rooms ??= NativeList();
         if(level.entities==null){Bucket(59051);level.entities=Buckets[59051];}
         Require((int)Call("ComputeLevelIdentityToken",level)! ==Generation,"fixture generation diverged from physical map");
     }
@@ -56,7 +58,7 @@ public static partial class BossReplicaOwnerChecks
         if (capturedHost is { } recorded) physicalDescriptor = recorded.Descriptor;
         else {
             CoordinatorCall("OnRoleChanged",NetRole.Client,NetRole.Host);
-            physicalDescriptor=CoordinatorCall("CreateOrReuseHostDescriptor",4091,1,"new","offline-story",0d,0,0,(ulong)0,0,2,0,0,0,0,null,null,(ulong)0,null);
+            physicalDescriptor=HostDescriptor(4091,1);
         }
         CoordinatorCall("OnRoleChanged",NetRole.Host,NetRole.Client);
         object?[] accepted={physicalDescriptor,null,true,null,false,false}; // Established in-run guest, no pending PAIR offer.
@@ -84,7 +86,7 @@ public static partial class BossReplicaOwnerChecks
         PhysicalLevel();
         Require(!MenuSwitch() && !PhysicalSetting, "host menu did not turn mob sync off");
         CoordinatorCall("OnRoleChanged", NetRole.Client, NetRole.Host);
-        var descriptor=CoordinatorCall("CreateOrReuseHostDescriptor",4091,1,"new","offline-story",0d,0,0,(ulong)0,0,2,0,0,0,0,null,null,(ulong)0,null)!;
+        var descriptor=HostDescriptor(4091,1);
         var peer=new object();
         object?[] stamp={net,peer,"ID|2",2}; // Transport subslot 2 in build/patch-methods.tsv.
         Fix("StampConnectionId",stamp);
@@ -102,12 +104,12 @@ public static partial class BossReplicaOwnerChecks
         Require(Call("RebuildMobArray", level) is true, "host did not rebuild the room");
         net.SendLevelSeed("offline-story",0d);
         net.SendLevelGraph("offline-story","{\"LevelId\":\"offline-story\",\"Seq\":1}");
-        object?[] world={net,context,null,null};
+        object?[] world={net,context,null,null,null};
         var hostHeader=Fix("CaptureWorld",world) ?? throw new Exception("host did not capture its physical world");
-        string snapshot=(string)world[3]!;
+        string graph=(string)world[3]!, snapshot=(string)world[4]!;
         string hostRun=(string)Field(hostHeader.GetType(),"HostRunNonce").GetValue(hostHeader)!;
-        capturedHost=(descriptor,(string)stamp[2]!,peer,context,hostHeader,(string)world[2]!);
-        bool graphHash = Equals(Fix("HashText",world[2]),Field(hostHeader.GetType(),"GraphHash").GetValue(hostHeader));
+        capturedHost=(descriptor,(string)stamp[2]!,peer,context,hostHeader,graph);
+        bool graphHash = Equals(Fix("HashText",graph),Field(hostHeader.GetType(),"GraphHash").GetValue(hostHeader));
         bool manifestHash = Equals(Fix("HashText",snapshot),Field(hostHeader.GetType(),"MobHash").GetValue(hostHeader));
         int generation = (int)Field(hostHeader.GetType(),"Generation").GetValue(hostHeader)!;
         Require(graphHash && manifestHash && generation==Generation,"host capture diverged from its native room");
@@ -134,7 +136,24 @@ public static partial class BossReplicaOwnerChecks
         Console.WriteLine($"PHYSICAL-PEERS hostActive={hostParts.Count(Active)} rows={hostRows} hostFlag={payload["MobSyncDisabled"]} guestOption={PhysicalSetting} before={before} after={after} wave={requested} frames=180");
         Require(PhysicalSetting && before == 3 && after == 3 && requested == 3, "native parts or wave were suppressed");
     }
-    static void PhysicalReceive(string json,string run)
+    static void DeliverTicket(object header, string nonce)
+    {
+        object Read(string name) => Field(header.GetType(),name).GetValue(header)!;
+        long transfer = (long)Read("TransferId");
+        var binding = $"CSFTICKET|{transfer:x16}|{Read("HostRunNonce")}|{Read("Epoch")}|{Read("Generation")}|{Read("Floor")}|{nonce}|{transfer}";
+        Require(Fix("ReadWireTicket",net,binding) is true,"ticket control not consumed");
+    }
+
+    // A rebuilt guest room does not imply a new host authority. W01 scopes the
+    // death journals to the connection and epoch, including replacement transfers.
+    static void RebuildOnTicket()
+    {
+        RecreateClientRoom(false,true);
+        PhysicalLevel();
+        previousSnapshot=null;
+    }
+
+    static void PhysicalReceive(string json,string run,bool sameTicket=false)
     {
         PhysicalHandshake(); PhysicalLevel();Console.WriteLine($"PHYSICAL-START previous={previousSnapshot!=null} registry={Field(Sync,"s_levelIdentityReady").GetValue(null)}");
         void Ingest(string line){object?[] args={net,line,null,false,null};Fix("ReadWorldLine",args);}
@@ -145,7 +164,10 @@ public static partial class BossReplicaOwnerChecks
         var original=json;
         // The host may announce its authority before the first transfer. The cold
         // admission fixtures also exercise the other order, before the first notice.
-        if(previousSnapshot!=null)physicalEpoch++;
+        if(previousSnapshot!=null) {
+            if(sameTicket) Fix("RepeatClientActivation",net,Lookup("WorldJoins")!);
+            else physicalEpoch++;
+        }
         int floor=800;
         if(capturedHost is { } frozen) {
             physicalEpoch=(long)Field(frozen.Header.GetType(),"Epoch").GetValue(frozen.Header)!;
@@ -190,7 +212,9 @@ public static partial class BossReplicaOwnerChecks
         var approval=new JObject{["generation"]=Generation,["revision"]=(long)doc["Revision"]!,["transfer"]=physicalTransfer,
             ["hash"]=(string)Fix("HashText",json)!,["x"]=4,["y"]=6,["level"]="offline-story"};
         string data="|"+nonce+"|"+physicalEpoch+"|"+approval.ToString(Formatting.None);
-        Ingest("CSFJACCEPT"+data);GameFrame();Ingest("CSFJFINISH"+data);
+        Ingest("CSFJACCEPT"+data);GameFrame();
+        DeliverTicket(header, (string)Field(ctx.GetType(),"Nonce").GetValue(ctx)!);
+        Ingest("CSFJFINISH"+data);
         Require((bool)Field(state.GetType(),"Complete").GetValue(state)! && (bool)Fix("WireConsumeReady",net)!,"wire handshake incomplete");
         previousSnapshot=original;previousRecords=records;
         Console.WriteLine($"PHYSICAL-TRANSFER n={physicalTransfer} validated={records.Length} actualGeneration={Generation} applied={Admitted(state)} complete=True");

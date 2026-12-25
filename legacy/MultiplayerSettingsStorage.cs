@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Runtime.CompilerServices;
+using SettingsSnapshot = DeadCellsMultiplayerMod.MultiplayerSettingsData.SettingsSnapshot;
 using ModCore.Storage;
 using TwinCells.Difficulty;
 
@@ -20,7 +22,27 @@ public enum DebugModuleId
 
 public sealed class MultiplayerSettingsData
 {
-    public bool EnableMobsSync { get; set; } = true;
+    // Keep the public JSON shape. The immutable frame view copies the flags directly,
+    // so loading it cannot call an unrelated (possibly patched) settings getter.
+    internal sealed class SettingsSnapshot(MultiplayerSettingsData data)
+    {
+        internal readonly bool EnableMobsSync = data._enableMobsSync;
+        internal readonly bool SyncVerticalPosition = data._syncVerticalPosition;
+        internal readonly bool DebugPlayerImmortal = data._debugPlayerImmortal;
+        internal readonly bool DebugUseExplorersRune = data._debugUseExplorersRune;
+        internal readonly bool DebugMobsSyncTrace = data._debugMobsSyncTrace;
+        internal readonly bool DebugBossSyncTrace = data._debugBossSyncTrace;
+        internal readonly bool ShowPerfLogs = data._showPerfLogs;
+        internal readonly double MobsInterpolationQuality = data.MobsInterpolationQuality;
+        internal readonly double MobsHpMultiplier = data.MobsHpMultiplier;
+        internal readonly double BossesHpMultiplier = data.BossesHpMultiplier;
+        internal readonly string DebugStartPerkId = data.DebugStartPerkId;
+    }
+
+    private bool _enableMobsSync = true, _syncVerticalPosition, _debugPlayerImmortal, _debugUseExplorersRune;
+    private bool _debugMobsSyncTrace, _debugBossSyncTrace, _showPerfLogs;
+
+    public bool EnableMobsSync { get => _enableMobsSync; set => _enableMobsSync = value; }
 
     public double MobsInterpolationQuality { get; set; } = 0.20;
 
@@ -30,7 +52,7 @@ public sealed class MultiplayerSettingsData
 
     public string CoopDifficulty { get; set; } = nameof(TwinCells.Difficulty.CoopDifficulty.Normal);
 
-    public bool SyncVerticalPosition { get; set; } = false;
+    public bool SyncVerticalPosition { get => _syncVerticalPosition; set => _syncVerticalPosition = value; }
 
     public bool GuideEnabled { get; set; } = true;
 
@@ -54,15 +76,15 @@ public sealed class MultiplayerSettingsData
 
     public bool ModuleConnectionUIEnabled { get; set; } = true;
 
-    public bool DebugPlayerImmortal { get; set; } = false;
+    public bool DebugPlayerImmortal { get => _debugPlayerImmortal; set => _debugPlayerImmortal = value; }
 
-    public bool DebugUseExplorersRune { get; set; } = false;
+    public bool DebugUseExplorersRune { get => _debugUseExplorersRune; set => _debugUseExplorersRune = value; }
 
-    public bool DebugMobsSyncTrace { get; set; } = false;
+    public bool DebugMobsSyncTrace { get => _debugMobsSyncTrace; set => _debugMobsSyncTrace = value; }
 
-    public bool DebugBossSyncTrace { get; set; } = false;
+    public bool DebugBossSyncTrace { get => _debugBossSyncTrace; set => _debugBossSyncTrace = value; }
 
-    public bool ShowPerfLogs { get; set; } = false;
+    public bool ShowPerfLogs { get => _showPerfLogs; set => _showPerfLogs = value; }
 
     public string DebugStartPerkId { get; set; } = MultiplayerSettingsStorage.NoStartPerkValue;
 }
@@ -80,7 +102,21 @@ public static class MultiplayerSettingsStorage
 
     private static readonly object SyncRoot = new();
     private static readonly Config<MultiplayerSettingsData> Config = new(ConfigName);
-    private static bool? _isDebugSectionEnabledCache;
+    private static readonly Lazy<bool> DebugSection = new(ResolveDebugSectionEnabledUnsafe);
+    private static volatile SettingsSnapshot? _snapshot;
+
+    // First load (also after a failed save) is serialized with config writers.
+    // Once published, a snapshot has no reference to the mutable Config.Value.
+    private static SettingsSnapshot LoadSnapshot()
+    {
+        lock (SyncRoot)
+        {
+            if (_snapshot == null)
+                EnsureDataNormalizedUnsafe();
+            return _snapshot!;
+        }
+    }
+
     // Zero until first read. The guide can then check the live toggle without the settings lock.
     private static volatile int _guideEnabledCache;
 
@@ -181,25 +217,13 @@ public static class MultiplayerSettingsStorage
         }
     }
 
-    public static bool IsDebugSectionEnabled
-    {
-        get
-        {
-            lock (SyncRoot)
-            {
-                _isDebugSectionEnabledCache ??= ResolveDebugSectionEnabledUnsafe();
-                return _isDebugSectionEnabledCache.Value;
-            }
-        }
-    }
+    public static bool IsDebugSectionEnabled => DebugSection.Value;
 
     public static bool EnableMobsSync
     {
-        get
-        {
-            lock (SyncRoot)
-                return EnsureDataNormalizedUnsafe().EnableMobsSync;
-        }
+        // Harmony users (including Shared Loot checks) intercept this getter.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        get => (_snapshot ?? LoadSnapshot()).EnableMobsSync;
         set
         {
             lock (SyncRoot)
@@ -216,11 +240,7 @@ public static class MultiplayerSettingsStorage
 
     public static double MobsInterpolationQuality
     {
-        get
-        {
-            lock (SyncRoot)
-                return EnsureDataNormalizedUnsafe().MobsInterpolationQuality;
-        }
+        get => (_snapshot ?? LoadSnapshot()).MobsInterpolationQuality;
         set
         {
             lock (SyncRoot)
@@ -238,11 +258,7 @@ public static class MultiplayerSettingsStorage
 
     public static double MobsHpMultiplier
     {
-        get
-        {
-            lock (SyncRoot)
-                return EnsureDataNormalizedUnsafe().MobsHpMultiplier;
-        }
+        get => (_snapshot ?? LoadSnapshot()).MobsHpMultiplier;
         set
         {
             lock (SyncRoot)
@@ -260,11 +276,7 @@ public static class MultiplayerSettingsStorage
 
     public static double BossesHpMultiplier
     {
-        get
-        {
-            lock (SyncRoot)
-                return EnsureDataNormalizedUnsafe().BossesHpMultiplier;
-        }
+        get => (_snapshot ?? LoadSnapshot()).BossesHpMultiplier;
         set
         {
             lock (SyncRoot)
@@ -282,11 +294,7 @@ public static class MultiplayerSettingsStorage
 
     public static bool SyncVerticalPosition
     {
-        get
-        {
-            lock (SyncRoot)
-                return EnsureDataNormalizedUnsafe().SyncVerticalPosition;
-        }
+        get => (_snapshot ?? LoadSnapshot()).SyncVerticalPosition;
         set
         {
             lock (SyncRoot)
@@ -303,11 +311,7 @@ public static class MultiplayerSettingsStorage
 
     public static bool DebugPlayerImmortal
     {
-        get
-        {
-            lock (SyncRoot)
-                return EnsureDataNormalizedUnsafe().DebugPlayerImmortal;
-        }
+        get => (_snapshot ?? LoadSnapshot()).DebugPlayerImmortal;
         set
         {
             lock (SyncRoot)
@@ -324,11 +328,7 @@ public static class MultiplayerSettingsStorage
 
     public static bool DebugUseExplorersRune
     {
-        get
-        {
-            lock (SyncRoot)
-                return EnsureDataNormalizedUnsafe().DebugUseExplorersRune;
-        }
+        get => (_snapshot ?? LoadSnapshot()).DebugUseExplorersRune;
         set
         {
             lock (SyncRoot)
@@ -345,11 +345,7 @@ public static class MultiplayerSettingsStorage
 
     public static bool DebugMobsSyncTrace
     {
-        get
-        {
-            lock (SyncRoot)
-                return EnsureDataNormalizedUnsafe().DebugMobsSyncTrace;
-        }
+        get => (_snapshot ?? LoadSnapshot()).DebugMobsSyncTrace;
         set
         {
             lock (SyncRoot)
@@ -366,11 +362,7 @@ public static class MultiplayerSettingsStorage
 
     public static bool DebugBossSyncTrace
     {
-        get
-        {
-            lock (SyncRoot)
-                return EnsureDataNormalizedUnsafe().DebugBossSyncTrace;
-        }
+        get => (_snapshot ?? LoadSnapshot()).DebugBossSyncTrace;
         set
         {
             lock (SyncRoot)
@@ -387,11 +379,7 @@ public static class MultiplayerSettingsStorage
 
     public static bool ShowPerfLogs
     {
-        get
-        {
-            lock (SyncRoot)
-                return EnsureDataNormalizedUnsafe().ShowPerfLogs;
-        }
+        get => (_snapshot ?? LoadSnapshot()).ShowPerfLogs;
         set
         {
             lock (SyncRoot)
@@ -408,11 +396,7 @@ public static class MultiplayerSettingsStorage
 
     public static string DebugStartPerkId
     {
-        get
-        {
-            lock (SyncRoot)
-                return EnsureDataNormalizedUnsafe().DebugStartPerkId;
-        }
+        get => (_snapshot ?? LoadSnapshot()).DebugStartPerkId;
         set
         {
             lock (SyncRoot)
@@ -503,7 +487,10 @@ public static class MultiplayerSettingsStorage
     public static void Save()
     {
         lock (SyncRoot)
+        {
+            EnsureDataNormalizedUnsafe();
             SaveUnsafe();
+        }
     }
 
     private static MultiplayerSettingsData EnsureDataNormalizedUnsafe()
@@ -546,8 +533,11 @@ public static class MultiplayerSettingsStorage
             changed = true;
         }
 
+        // Publish only normalized data, including after the one-time import.
         if (changed)
-            SaveUnsafe();
+            Config.Save();
+        if (changed || _snapshot == null)
+            _snapshot = new SettingsSnapshot(data);
 
         return data;
     }
@@ -612,7 +602,7 @@ public static class MultiplayerSettingsStorage
 
             var data = Newtonsoft.Json.JsonConvert.DeserializeObject<MultiplayerSettingsData>(result.Json) ?? new MultiplayerSettingsData();
             Config.Value = data;
-            SaveUnsafe();
+            Config.Save();
             WriteLegacyImportMarker(markerPath, "done imported");
             Serilog.Log.Information(
                 "[TwinCells.Settings] Imported legacy settings {Source:l}: imported={Imported} excluded={Excluded} failed={Failed} unknown={Unknown}",
@@ -684,7 +674,18 @@ public static class MultiplayerSettingsStorage
 
     private static void SaveUnsafe()
     {
-        Config.Save();
+        try
+        {
+            Config.Save();
+            _snapshot = new SettingsSnapshot(Config.Value!);
+        }
+        catch
+        {
+            // Some settings roll back in their setters. Read the resulting state
+            // under SyncRoot on the next access, after the caller has unwound.
+            _snapshot = null;
+            throw;
+        }
     }
 
     private static bool Approximately(double left, double right)

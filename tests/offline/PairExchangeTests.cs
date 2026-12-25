@@ -136,6 +136,81 @@ public static partial class PairTests
         }
     }
 
+    // The live link hash binds a proof to the protocol. Both nonces travel in PAIR_ID, so the
+    // hash of a peer on another protocol can be rebuilt from the wire alone.
+    private static string LiveLink(int protocol, PlayerId a, PlayerId b, string hostId, string clientId) => PairFiles.Hash([
+        ..System.Text.Encoding.ASCII.GetBytes("TwinCells/pair/"+protocol), ..Convert.FromHexString(new PairIdentity(a,b).Key),
+        ..Convert.FromBase64String(hostId.Split('|')[3]), ..Convert.FromBase64String(clientId.Split('|')[3])]);
+
+    public static void TestPairLiveDomainFollowsProtocol(TestContext ctx)
+    {
+        using var f = new Fixture(ctx);
+        PairProof Open(bool host, PlayerId id) => new(host,LanIdentity.Open(Path.Combine(f.Path,id.Value[4..],"identity"),id.Value[4..]),
+            Path.Combine(f.Path,id.Value[4..],"pins"));
+        foreach (int protocol in new[] { 112, TwinCells.Identity.Product.Protocol })
+        {
+            using var host = Open(true,A);
+            using var client = Open(false,B);
+            string hostId = host.Id, clientId = client.Id;
+            var fromHost = host.Identify(clientId.Split('|'));
+            var fromClient = client.Identify(hostId.Split('|'));
+            string link = LiveLink(protocol,A,B,hostId,clientId);
+            Action accept = () => {
+                foreach (var (side,line) in new[] { (host,fromClient), (client,fromHost) })
+                {
+                    var fields = line.Split('|');
+                    fields[1] = link; // the only field of the proof that names the protocol
+                    side.Accept(fields);
+                }
+            };
+            if (protocol == 112)
+            {
+                Reject<InvalidDataException>(accept);
+                Reject<InvalidDataException>(() => client.Accept([..fromHost.Split('|')[..1],link,..fromHost.Split('|')[2..]]));
+                True(host.Connection != link && client.Connection != link,"112 link differs");
+            }
+            else accept();
+        }
+    }
+
+    public static void TestPairMixedProtocolOpensNoStore(TestContext ctx)
+    {
+        using var f = new Fixture(ctx);
+        var saved = Seed(f,A,B,1);
+        using var mixed = new Cable(f,A,B);
+        string hostId = mixed.Trace[0], clientId = mixed.Trace[1];
+        True(hostId.StartsWith("PAIR_ID|host|") && clientId.StartsWith("PAIR_ID|client|"),"offers");
+        // Deliver both offers, then answer the host as a 112 build with the same identity would.
+        mixed.Step(); mixed.Step();
+        var old = mixed.Wire.Single(x => x.ToHost && x.Line.StartsWith("PAIR_PROOF|")).Line.Split('|');
+        old[1] = LiveLink(112,A,B,hostId,clientId);
+        Reject<InvalidDataException>(() => mixed.Host.Receive(string.Join('|',old)));
+        True(mixed.Left == null && mixed.Host.View.Status != PairCopy.Ready,"refused before a store is bound");
+        using (var same = f.Store(A.Value[4..],A,B)) Equal(saved.Hash,same.Head!.Hash,"HEAD untouched");
+    }
+
+    // The pair key and everything on disk outlive a protocol change. No live link may leak into them.
+    public static void TestPairStoreHasNoLiveDomain(TestContext ctx)
+    {
+        using var f = new Fixture(ctx);
+        Seed(f,B,A,3);
+        string link, key;
+        using (var ab = new Cable(f,A,B))
+        {
+            ab.Synced();
+            var proof = ab.Trace.First(x => x.StartsWith("PAIR_PROOF|")).Split('|');
+            (link,key) = (proof[1],proof[2]);
+        }
+        Equal("a86a5b1b07a86b2c45d9633c484354179f7d48f55a2bd9640f37c25ce0971525",key,"persistent key");
+        var files = Directory.GetFiles(f.Path,"*",SearchOption.AllDirectories);
+        True(files.Length > 4,"both stores written");
+        foreach (var file in files)
+        {
+            var text = System.Text.Encoding.Latin1.GetString(File.ReadAllBytes(file));
+            True(!file.Contains(link) && !text.Contains(link) && !text.Contains("TwinCells/pair/11"),"live link stored in "+Path.GetFileName(file));
+        }
+    }
+
     public static void TestPairWireOnlyAndNewerClient(TestContext ctx)
     {
         using var f = new Fixture(ctx);

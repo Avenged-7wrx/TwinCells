@@ -138,7 +138,12 @@ namespace DeadCellsMultiplayerMod
                 // An earlier ordinary reconcile can also have set the same-run seed marker.
                 lock (currentNet.RestartSync)
                     if (!sameRunRestart || currentNet.Restart.Phase != TwinCells.Restart.RestartPhase.Loading ||
-                        restartSeed != currentNet.Restart.RunSeed) return;
+                        restartSeed != currentNet.Restart.RunSeed)
+                    {
+                        if (gdata is LaunchMode.NewBossRushGame && currentNet.Restart.Phase == TwinCells.Restart.RestartPhase.Collecting)
+                            LobbySession.SkipBossRushFactory(currentNet);
+                        return;
+                    }
             }
 
             // A Boss Rush entry is ALSO a newGame raised from inside a live run, so it looks
@@ -175,6 +180,7 @@ namespace DeadCellsMultiplayerMod
                         LobbySession.RejectNativeClientRestart(currentNet);
                         return;
                     }
+                    committedSeed = LobbySession.TakeNextRunSeed(currentNet, committedSeed);
                     if (!LobbySession.BeginNativeHostRestart(currentNet, committedSeed))
                     {
                         ReturnAfterSkippedNewGame(currentNet, "restart:unclaimed-host-launch");
@@ -198,9 +204,9 @@ namespace DeadCellsMultiplayerMod
             {
                 if (sameRunRestart)
                 {
-                    effectiveCustomMode = ResolveCurrentRunIsCustom();
-                    effectiveStreamEnabled = ResolveCurrentRunStreamEnabled();
-                    effectiveLaunch = new LaunchMode.NewGame(effectiveCustomMode, effectiveStreamEnabled);
+                    // #8397 disposed the old world. #5644 may already have read the guest's own slot.
+                    effectiveCustomMode = newGame.Param0;
+                    effectiveStreamEnabled = newGame.Param1;
                 }
                 else if (LobbySession.TryGetAuthoritativePendingNewGameLaunch(out var selectedCustom, out var selectedStreamEnabled))
                 {
@@ -222,6 +228,7 @@ namespace DeadCellsMultiplayerMod
             gdata = effectiveLaunch;
 
             Seed = sameRunRestart ? restartSeed : lvl;
+            ModEntry.ForgetEndedWorld(); // needs the old hero
             ModEntry.me = null!;
             ModEntry.ResetClientSlots();
             ModEntry.kingInitialized = false;
@@ -426,9 +433,15 @@ namespace DeadCellsMultiplayerMod
                 if (sameRunRestart && gdata is LaunchMode.NewGame)
                     Mobs.MobsSynchronization.MobsSynchronization.ResetStoryAchievementRun();
             }
-            catch (Exception) when (sameRunRestart && net != null && LobbySession.IsRestartInFlight(net))
+            catch (Exception ex) when (sameRunRestart && net?.RestartPending == true ||
+                TwinCells.Pairs.PairMode.Bound?.ProfileLaunch == true)
             {
-                LobbySession.FailNativeRestart(net, "native-new-game");
+                (_log ?? Serilog.Log.Logger).Error(ex, "[NetMod][Restart] User.newGame failed role={Role} seed={Seed}",
+                    net?.IsHost == true ? "host" : "client", lvl);
+                // #5646:156 and #5644:79 still return User.game after this hook. Reject that object
+                // inside GetGame, before the profile completes or a queued entry save can run.
+                if (TwinCells.Pairs.PairMode.Bound is { ProfileLaunch:true } pair) pair.NativeLoadFailed = true;
+                if (net?.RestartPending == true) LobbySession.FailNativeRestart(net, "native-new-game");
             }
             finally
             {
@@ -447,7 +460,11 @@ namespace DeadCellsMultiplayerMod
             if (net?.RestartPending == true) return;
             // Nothing claims a pause Restart's departing world now (as in LaunchAfterPairCheckpoint's catch).
             if (net != null) net.ManualRestartDepartingWorld = null;
-            if (TwinCells.Pairs.PairMode.Enabled) return;
+            if (TwinCells.Pairs.PairMode.Enabled)
+            {
+                if (net is { IsHost: true, PairWorldOpen: false }) TwinCells.Pairs.PairNativeIO.PartnerLostAtLaunch();
+                return;
+            }
             MainThreadPump.EnqueueCriticalMainThreadCoalesced(key, () =>
             {
                 if (dc.Main.Class.ME is { curProcess: null }) LobbySession.ForceExitToMainMenu();
@@ -742,6 +759,7 @@ namespace DeadCellsMultiplayerMod
             {
                 if (sender.IsSupersededNetworkSession() || sequence <= _restartSeedFloor || (levelId == RestartLevel && sender.RestartPending))
                     return;
+                _newestSeed = System.Math.Max(_newestSeed, sequence);
                 if (sequence > 0)
                 {
                     if (_lastAppliedLevelSeedSequenceByLevelId.TryGetValue(levelId, out var appliedSeq) && sequence <= appliedSeq)

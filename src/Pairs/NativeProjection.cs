@@ -18,7 +18,7 @@ internal static class NativeProjection
     internal static void WriteHero(Hook_Hero.orig_serialize orig, Hero hero, Serializer writer)
     {
         if (!Writing) { orig(hero,writer); return; }
-        if (hero.HashlinkPointer != Source?.hero?.HashlinkPointer) throw new InvalidDataException("Foreign native hero in pair world");
+        if (hero.HashlinkPointer != Source?.hero?.HashlinkPointer) throw NativeHeroBody.Refusal("Foreign native hero in pair world",hero,hero.__uid);
         SawHero = true;
     }
 

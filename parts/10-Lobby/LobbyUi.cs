@@ -218,6 +218,7 @@ public static class LobbyUi
             if(LobbyModel.Players.Count>2){_overflow=true;LobbyCore.Info("LobbyUi: {Count} players in the lobby, original panel shown",LobbyModel.Players.Count);Leave(ui);return;}
             _view.Apply();
         }
+        _view.Publish();
         if(frame)_view.Tick(dt);
     }
     static string[] _statusLines = Array.Empty<string>();
@@ -230,7 +231,8 @@ public static class LobbyUi
         {
             if(b==null)continue;
             bs.Add(new LobbyUiButton{Label=(string)LobbyUiNative.BLabel.GetValue(b)??"",Help=(string)LobbyUiNative.BHelp.GetValue(b)??"",
-                Enabled=(bool)LobbyUiNative.BEnabled.GetValue(b),Color=(int)LobbyUiNative.BColor.GetValue(b),OnClick=LobbyUiNative.BOnClick.GetValue(b) as Action});
+                Enabled=(bool)LobbyUiNative.BEnabled.GetValue(b),Color=(int)LobbyUiNative.BColor.GetValue(b),OnClick=LobbyUiNative.BOnClick.GetValue(b) as Action,
+                OwnHelp=b is ConnectionUI.PendingButton{OwnHelp:true}});
         }
         string mode=null,difficulty=null,continueDifficulty=null,notice=null,pairHead=null;
         var status = new List<string>();
@@ -298,7 +300,7 @@ public static class LobbyUi
     {
         if(_renderHooked||_renderEvent==null||_renderHook==null)return;
         try{HookHub.AddEvent(ModuleId.Lobby,HookHub.Event(typeof(dc.Hook_Boot),nameof(dc.Hook_Boot.render)),_renderHook,HookHub.Method(typeof(LobbyUi),nameof(BeforeRender)));_renderHooked=true;}// M1 HOOK: as HookRender (after Commit HookHub journals it late)
-        catch{try{HookHub.Remove(ModuleId.Lobby,_renderEvent,_renderHook);}catch{}throw;}   // removing an absent handler is a no-op
+        catch{try{HookHub.Remove(ModuleId.Lobby,_renderEvent,_renderHook);}catch{}throw;}   // an add that threw can have registered it. HookRender has created DCCM's entry, so a removal is safe (see NativeHookRoutes)
     }
     // Reflection + DynamicMethod only (no hook registered): notes\ui\bindcheck.ps1 validates it offline.
     internal static Delegate BuildRenderAdapter(out EventInfo ev)

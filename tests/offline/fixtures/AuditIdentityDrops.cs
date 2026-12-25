@@ -36,7 +36,7 @@ public static partial class PairNativeFixture
         var level=host.curLevel;
         var ordinary=Blank<GoldOre>();ordinary.value=37;Attach(ordinary,level);
         // Level.serialize writes savedEntities. The native reload rebuilds the active entity list.
-        var saved=new dc.hl.types.ArrayObj();
+        var saved=VmList();
         for (int i=0;i<level.entities.length;i++) saved.push(level.entities.getDyn(i));
         Set(level,saved,"savedEntities");
         var pickGold=PickupHandler<Hook_GoldOre.hook_pickUp>(typeof(Hook_GoldOre.orig_pickUp));

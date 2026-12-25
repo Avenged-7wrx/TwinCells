@@ -126,7 +126,8 @@ namespace TwinCells.Tests.Offline
             string Count(string kind) => kind + "=" + rows.Count(c => c[0] == kind);
             // M2 BETA1 B4: + canonical TC_SHARED_LOOT_DISABLE; TC_QA_SHARED_LOOT moved from qa to retired
             // M2 B11 GC: + inner COOP_FRAME_GCROOT_DISABLE (row 7)
-            TestContext.Equal("canonical=35 alias=34 inner=110 innerPrefix=4 qa=4 internal=2 retired=3",
+            // NET13 B56: COOP_COMBO_PARTB_DISABLE moved from inner to retired
+            TestContext.Equal("canonical=35 alias=34 inner=124 innerPrefix=4 qa=5 internal=2 retired=4",
                 string.Join(" ", new[] { "canonical", "alias", "inner", "innerPrefix", "qa", "internal", "retired" }.Select(Count)), "Describe() counts");
             // every name a row reads but does not declare is declared by another row
             foreach (var r in SwitchTable.Rows)
@@ -134,12 +135,19 @@ namespace TwinCells.Tests.Offline
                     TestContext.True(SwitchTable.Rows.Any(o => o.Number != r.Number && o.Inner.Contains(name)), "row " + r.Number + " reads " + name + ", which another row declares");
             // the global, QA, counter and retired names of 1.6
             foreach (var want in new[] { "canonical\tall\tTC_MODULES_DISABLE", "alias\tall\tCOOP_PACK_DISABLE", "qa\t-\tTC_QA_MODULE_FAIL_AFTER", "qa\t-\tCOOP_QA_PACK_FAIL_AFTER",
-                                         "qa\t-\tTC_QA_FAULT", "qa\t-\tTC_QA_STALL", "canonical\t-\tTC_PATCH_COUNTERS_DISABLE", "internal\t-\tCOOP_PROBE",
+                                         "qa\t-\tTC_QA_FAULT", "qa\t-\tTC_QA_STALL", "qa\t-\tCOOP_QA_RX_DROP", "canonical\t-\tTC_PATCH_COUNTERS_DISABLE", "internal\t-\tCOOP_PROBE",
                                          "canonical\t-\tTC_DIFFICULTY_DISABLE", "canonical\t-\tTC_SHARED_LOOT_DISABLE",
-                                         "retired\t-\tCOOP_PACK_SHARED_PROXY_DISABLE", "retired\t-\tCOOP_QA_OPT_T3_SYMBOLIC", "retired\t-\tTC_QA_SHARED_LOOT", "inner\t10\tCOOP_LOBBY_VERSION_DISABLE",
-                                         "inner\t19\tCOOP_SYNC_DISABLE_COLORS", "inner\t19\tCOOP_SYNC_DISABLE_BRANCHES", "innerPrefix\t19\tCOOP_SYNC_DISABLE_" })
+                                         "inner\t-\tTC_RX_ADAPTIVE_DRAIN", "inner\t-\tTC_RX_FENCE_LOOP", "inner\t-\tTC_RX_DECODE_OUTSIDE_LOCK",
+                                         "inner\t-\tTC_REMOTE_WEAPON_FTIME", "inner\t-\tTC_HELD_HIT_MAX_MS",
+                                         "inner\t-\tTC_PLAYOUT_VARIANT", "inner\t-\tTC_PRESENCE_FRAME_CLOCK",
+                                         "inner\t-\tTC_MOB_PREDICTION_DISABLE", "inner\t-\tTC_MOB_HOST_CLOCK",
+                                         "inner\t-\tTC_MOB_FLYER_ALPHA", "inner\t-\tTC_MOB_TOMBSTONE_DIET",
+                                         "inner\t-\tTC_MOB_KILL_PENDING", "inner\t-\tTC_STEAM_POSE_LATEST_WINS",
+                                         "inner\t-\tTC_SEND_COALESCE",
+                                         "retired\t-\tCOOP_PACK_SHARED_PROXY_DISABLE", "retired\t-\tCOOP_QA_OPT_T3_SYMBOLIC", "retired\t-\tTC_QA_SHARED_LOOT", "retired\t-\tCOOP_COMBO_PARTB_DISABLE", "inner\t10\tCOOP_LOBBY_VERSION_DISABLE",
+                                         "inner\t19\tCOOP_SYNC_DISABLE_COLORS", "inner\t19\tCOOP_SYNC_DISABLE_BRANCHES", "inner\t19\tCOOP_SYNC_DISABLE_ELEVATOR_REQUEST", "innerPrefix\t19\tCOOP_SYNC_DISABLE_" })
                 TestContext.True(lines.Contains(want), "Describe() has " + want.Replace("\t", "<TAB>"));
-            TestContext.Equal(43, SwitchTable.Rows[18].Inner.Count(n => n.StartsWith("COOP_SYNC_DISABLE_", StringComparison.Ordinal)), "CSF's 43 COOP_SYNC_DISABLE_* names (1.6 row 19)");
+            TestContext.Equal(44, SwitchTable.Rows[18].Inner.Count(n => n.StartsWith("COOP_SYNC_DISABLE_", StringComparison.Ordinal)), "CSF's 43 COOP_SYNC_DISABLE_* names (1.6 row 19) and NET13 B59's ELEVATOR_REQUEST");
         }
 
         // ---------------------------------------------------------------- values and precedence
@@ -321,6 +329,33 @@ namespace TwinCells.Tests.Offline
             env["TC_SHARED_LOOT_DISABLE"] = "1";
             var off = SwitchTable.Read(n => env.TryGetValue(n, out var v) && Reaches(n) ? v : null);
             TestContext.True(!off.SharedLootLobby && off.SharedLootOffBy == "TC_SHARED_LOOT_DISABLE", "the kill switch survives the launcher");
+        }
+
+        // NET13 AUD4: one line names every inner setting of row "-" that is set, with the value the game really uses.
+        public static void TestExperimentsLine(TestContext ctx)
+        {
+            TestContext.True(Read().Experiments == null, "nothing set, no line");
+            TestContext.True(Read("TC_SEND_COALESCE", "", "TC_GUIDE_DISABLE", "1", "COOP_FRAME_STATS", "1").Experiments == null,
+                "an empty value, a module switch and a part's own setting are no experiments");
+            TestContext.Equal("experiments: TC_PLAYOUT_VARIANT=B TC_MOB_FLYER_ALPHA=1",
+                Read("TC_MOB_FLYER_ALPHA", "1", "TC_PLAYOUT_VARIANT", "B").Experiments, "values in table order");
+            TestContext.Equal("experiments: TC_PLAYOUT_VARIANT=A (b ignored) TC_MOB_FLYER_ALPHA=0 (true ignored)",
+                Read("TC_MOB_FLYER_ALPHA", "true", "TC_PLAYOUT_VARIANT", "b").Experiments, "unrecognised values name the default in effect");
+            TestContext.Equal("experiments: TC_SEND_COALESCE=0", Read("TC_SEND_COALESCE", "0").Experiments, "the default written out");
+            TestContext.Equal("experiments: TC_PLAYOUT_VARIANT=A", Read("TC_PLAYOUT_VARIANT", "A").Experiments, "control arm");
+            TestContext.Equal("experiments: TC_HELD_HIT_MAX_MS=1000", Read("TC_HELD_HIT_MAX_MS", "1").Experiments, "1 is the one-second trial");
+            TestContext.Equal("experiments: TC_HELD_HIT_MAX_MS=1250", Read("TC_HELD_HIT_MAX_MS", "1250").Experiments, "milliseconds");
+            TestContext.Equal("experiments: TC_HELD_HIT_MAX_MS=0 (-5 ignored)", Read("TC_HELD_HIT_MAX_MS", "-5").Experiments, "bad number");
+            TestContext.Equal("experiments: TC_MOB_PREDICTION_DISABLE=1 TC_MOB_HOST_CLOCK=0 (1 ignored)",
+                Read("TC_MOB_HOST_CLOCK", "1", "TC_MOB_PREDICTION_DISABLE", "1").Experiments, "the host clock needs prediction");
+            TestContext.Equal("experiments: TC_SPECTATE_FOLLOW=1 TC_PARTNER_BODY_PHYSICS_DISABLE=1",
+                Read("TC_SPECTATE_FOLLOW", "1", "TC_PARTNER_BODY_PHYSICS_DISABLE", "1").Experiments, "the two settings with their own section");
+            TestContext.Equal(0, Read("TC_PLAYOUT_VARIANT", "b").Notes.Count, "the notes of the module switches stay as they are");
+            TestContext.True(Read("TC_MODULES_DISABLE", "1", "TC_MOB_FLYER_ALPHA", "1").Experiments != null, "also with all modules off");
+            // Every inner name of row "-" is covered. A new one cannot be forgotten.
+            foreach (var name in SwitchTable.Describe().Select(l => l.Split('\t')).Where(c => c[0] == "inner" && c[1] == "-").Select(c => c[2]))
+                TestContext.Equal("experiments: " + name + "=" + (name switch { "TC_PLAYOUT_VARIANT" => "A (1 ignored)", "TC_HELD_HIT_MAX_MS" => "1000", _ => "1" }),
+                    Read(name, "1").Experiments, "value of " + name);
         }
 
         // ---------------------------------------------------------------- QA switches (D-M1-10)

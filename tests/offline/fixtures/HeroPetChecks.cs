@@ -97,7 +97,7 @@ public static class HeroPetChecks
 
     private static void Install()
     {
-        FieldsOn(typeof(Entity), "__uid cx cy xr yr dir life maxLife destroyed onDieDone visible isOnScreen isOutOfGame lastOutOfGame onScreenRecent _level _team spr");
+        FieldsOn(typeof(Entity), "__uid cx cy xr yr dir life maxLife destroyed onDieDone initDone visible isOnScreen isOutOfGame lastOutOfGame onScreenRecent _level _team spr");
         Replace(typeof(HaxeProxy.Runtime.HaxeProxyBase), "get_HashlinkPointer", nameof(Pointer));
         FieldsOn(typeof(Mob), "elite type loots hidden queuedSkill queuedOldSkill aTarget nemesisTarget");
         FieldsOn(typeof(Level), "__uid map teamMob teamHero");
@@ -222,10 +222,10 @@ public static class HeroPetChecks
     private static void ClosureName()
     {
         var c = ms.GetNestedType("<>c", BindingFlags.NonPublic);
-        var lambda = c?.GetMethod("<IsSyncMobByType>b__656_0", Any);
+        var lambda = c?.GetMethod("<IsSyncMobByType>b__660_0", Any);
         Check("by-type closure keeps its pinned name", lambda != null && lambda.ReturnType == typeof(bool) &&
             lambda.GetParameters().Select(p => p.ParameterType).SequenceEqual(new[] { typeof(Type) }),
-            lambda == null ? "MobsSynchronization+<>c::<IsSyncMobByType>b__656_0 missing" : "MobsSynchronization+<>c::<IsSyncMobByType>b__656_0 Boolean(Type)");
+            lambda == null ? "MobsSynchronization+<>c::<IsSyncMobByType>b__660_0 missing" : "MobsSynchronization+<>c::<IsSyncMobByType>b__660_0 Boolean(Type)");
     }
 
     // Every concrete GameProxy Mob type through the built by-type cache: only the hero item actors change.
@@ -263,6 +263,15 @@ public static class HeroPetChecks
         var enemy = resolve.Invoke(null, new object[] { Enemy }) != null;
         Check("client has no replica constructor for host pets", rows.All(r => r.EndsWith("=none", StringComparison.Ordinal)) && enemy,
             string.Join(" ", rows) + $" {Enemy.Name}={(enemy ? "ctor" : "none")}");
+
+        // Every class that no row can show on the guest's PC. The actors of a hero stay his. The giant's parts come from the roster of the encounter. The
+        // game bears a FlyingCrow and a ShopMimic for the hero of its own PC. Nothing in the pinned bytecode constructs a CastleFly or an EliteSideKick
+        // (#27720 and #6825 have no caller, and Mob.create #5077 refuses the second). Any other name here is an enemy that the guest cannot see.
+        var unbuildable = typeof(Mob).Assembly.GetTypes().Where(t => !t.IsAbstract && typeof(Mob).IsAssignableFrom(t) && resolve.Invoke(null, new object[] { t }) == null)
+            .Select(t => t.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray();
+        string[] known = { "AdeleScytheGhost", "CastleFly", "Decoy", "EliteSideKick", "Eye", "FlyingCrow", "Hand", "HandBase", "PetMob", "S_Cat", "S_LilStaphy",
+            "S_ProtectorMushroom", "SecondaryHand", "ShopMimic" };
+        Check("every other enemy can be built from a row", unbuildable.SequenceEqual(known), $"[{string.Join(",", unbuildable)}]");
     }
 
     private static void ClientPet(Type type)
@@ -365,6 +374,7 @@ public static class HeroPetChecks
         var mob = NewMob(Enemy, teamMob);
         // (Its preUpdate is not driven here: the host target pass after orig needs the running game's hero.)
         int registered = RegisterEntity(mob);
+        mob.initDone = true; // Entity.init #783 op 26, after registration and before publication.
         int entries = RegistryEntries();
         bool tracked = Tracked(mob), id = HasNetId(mob);
         int maxLife = mob.maxLife;

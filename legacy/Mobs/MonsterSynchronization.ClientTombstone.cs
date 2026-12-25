@@ -214,6 +214,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
             if (BirthIsDead(syncId)) return false;
             if (IsEncounterPart(effectiveType)) return BossPartRoster.TryMaterialize(syncId, out recovered);
+            if (!CanBuildReplica(syncId)) return false;
             var replica = CreateClientMobReplica(effectiveType, useX, useY, out bool waitingForOwner);
             if (replica == null)
             {
@@ -222,6 +223,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     if (tomb.OwnerWaitDeadline == 0) tomb.OwnerWaitDeadline = Environment.TickCount64 + OwnedReplicaWaitMs;
                     return false;
                 }
+                ReplicaFailed(syncId);
                 tomb.RecreateFailCount++;
                 MobSyncTrace.LogClientTombstoneRecovery(syncId, effectiveType, false, "replica_create_failed");
                 return false;
@@ -234,6 +236,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             // otherwise keep the tombstone and let the next miss retry after the cooldown.
             if (!IdToMob.TryGetValue(syncId, out var boundMob) || !ReferenceEquals(boundMob, replica))
             {
+                DiscardFailedOwnedReplica(replica);
+                ReplicaFailed(syncId);
                 tomb.RecreateFailCount++;
                 MobSyncTrace.LogClientTombstoneRecovery(syncId, effectiveType, false, "rebind_not_ready");
                 return false;
@@ -293,12 +297,15 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
         private static void LogRemoveAttemptLocked(Mob? mob, int syncId, string reason)
         {
-            MobSyncTrace.LogRemoveAttempt(
-                syncId,
-                reason,
-                ReadMobDestroyedSafe(mob),
-                authoritativeClientMobDieDepth,
-                GetMobSyncRoleLabelLocked());
+            if (MobSyncTrace.EntityDebug)
+            {
+                MobSyncTrace.LogRemoveAttempt(
+                    syncId,
+                    reason,
+                    ReadMobDestroyedSafe(mob),
+                    authoritativeClientMobDieDepth,
+                    GetMobSyncRoleLabelLocked());
+            }
             LogFocusSyncLifecycleLocked(syncId, "REMOVE", reason);
         }
 
@@ -310,21 +317,19 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             string reason)
         {
             s_diagResolveFails++;
-            var frame = GetCurrentFrame(null);
-            var shouldLog = syncId == ClientFocusDesyncSyncId ||
-                            frame - s_diagLastResolveFailLogFrame >= 15.0 ||
-                            s_diagLastResolveFailSyncId != syncId;
-            if (shouldLog)
+            if (MobSyncTrace.EntityDebug)
             {
-                s_diagLastResolveFailLogFrame = frame;
-                s_diagLastResolveFailSyncId = syncId;
-                MobSyncTrace.LogResolveFail(
-                    syncId,
-                    hasIdToMob,
-                    hasMobToId,
-                    destroyed,
-                    s_levelIdentityToken,
-                    reason);
+                var frame = GetCurrentFrame(null);
+                var eligible = syncId == ClientFocusDesyncSyncId ||
+                               frame - s_diagLastResolveFailLogFrame >= 15.0 ||
+                               s_diagLastResolveFailSyncId != syncId;
+                if (eligible)
+                {
+                    s_diagLastResolveFailLogFrame = frame;
+                    s_diagLastResolveFailSyncId = syncId;
+                }
+                MobSyncTrace.LogResolveFail(syncId, hasIdToMob, hasMobToId, destroyed,
+                    s_levelIdentityToken, reason, eligible);
             }
 
             LogFocusSyncLifecycleLocked(syncId, "RESOLVE_FAIL", reason);

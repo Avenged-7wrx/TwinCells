@@ -3,6 +3,7 @@ using DeadCellsMultiplayerMod.MultiplayerModUI.Connection;
 using DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI;
 using DeadCellsMultiplayerMod.PortableCore;
 using ModCore.Modules;
+using TwinCells.Compat;
 
 namespace DeadCellsMultiplayerMod;
 
@@ -32,6 +33,7 @@ internal static partial class LobbySession
 
     internal static void ResetRunLaunchCompatStateLocked()
     {
+        ClearRefusal();
         _serverSeedSequence = 0;
         _remoteSeedSequence = 0;
         _consumedRemoteSeedSequence = 0;
@@ -79,6 +81,17 @@ internal static partial class LobbySession
         return sequence;
     }
 
+    // Only the local press owns this reservation. EXITCOMMIT hands it to the native selector or scene.
+    internal static (int Sequence, int Cx, int Cy)? ReservedBossRushDoor;
+
+    internal static void ReleaseUnusedBossRushDoor()
+    {
+        if (ReservedBossRushDoor is not { } door) return;
+        ReservedBossRushDoor = null;
+        if (RunLaunchCoordinator.GetDisplacingHostSequence() == door.Sequence)
+            ReleaseHostDoorLaunch("bossrush_door_left");
+    }
+
     internal static bool PrecommitHostBossRushRunSeed(
         string bossRushType,
         int doorCx,
@@ -110,10 +123,12 @@ internal static partial class LobbySession
             }
         }
 
-        if (sequence <= 0)
+        var previous = RunLaunchCoordinator.GetCurrentHostDescriptor();
+        bool changedDoor = sequence > 0 && previous?.Sequence == sequence && previous.Route != bossRushType;
+        if (sequence <= 0 || changedDoor)
         {
-            // An expired door commit can still displace the live run: resume it before the new commit replaces it.
-            ReleaseHostDoorLaunch("bossrush_precommit_expired");
+            // Resume the displaced run before replacing its reservation, even between two hero ticks.
+            ReleaseHostDoorLaunch(changedDoor ? "bossrush_door_left" : "bossrush_precommit_expired");
             seed = ForceGenerateServerSeed("bossrush_door_precommit");
             sequence = RegisterHostRunSeed(seed, launchKind, "bossrush_door_precommit");
 
@@ -472,36 +487,128 @@ internal static partial class LobbySession
         });
     }
 
-    // Twin Cells host refusal notice (review R2-2): shown in ShowHostStatusMenu; cleared when a compatible peer
-    // connects, when hosting stops and when a run starts.
-    internal static string? _hostRefusalNotice;
-    private static DateTime _lastHostRefusalToastUtc; // default = DateTime.MinValue; no initialiser, so .cctor is unchanged
-
-    private static void ShowHostRefusalNotice(string text)
+    // The title and the pending ConnectionUI model can both disappear between dispatch and commit.
+    // Main thread only. Keep the latest refusal independently of either, scoped to this join.
+    private sealed class RefusalNotice(bool host, string title, string detail, string body)
     {
-        if (!_inHostStatusMenu && IsInActualRun())
+        internal readonly bool Host = host;
+        internal readonly string Title = title, Detail = detail, Body = body;
+        internal NetNode? Owner = NetRef;
+        internal int Request = _steamStartRequest;
+        internal long RetryAt;
+        internal bool Hosted; // this PC was the host of the session that ended
+        internal bool Lan;    // a join over LAN, so OK leads back to its address page
+
+        // A solo run can leave the flag set at the title, before Steam creates a guest session.
+        internal bool InRun => (Host || NetRef != null) && IsInActualRun();
+    }
+
+    private static RefusalNotice? _pendingRefusal, _drawingRefusal;
+    private static string? _steamRefusalTitle;
+    internal static string? _hostRefusalNotice;
+    private static string? _hostRefusalDetail;
+    private static DateTime _lastHostRefusalToastUtc;
+
+    private static void ClearRefusal()
+    {
+        _pendingRefusal = _drawingRefusal = null;
+        _steamRefusalTitle = null;
+        _hostRefusalNotice = _hostRefusalDetail = null;
+    }
+
+    internal static void RetireHostRefusal()
+    {
+        if (_pendingRefusal is not { Host: false }) ClearRefusal();
+    }
+
+    private static string SameVersion(bool russian) => russian
+        ? "Обоим игрокам нужна одна и та же версия Twin Cells."
+        : "Both players need the same version of Twin Cells.";
+
+    private static void QueueRefusal(RefusalNotice notice)
+    {
+        _pendingRefusal = notice;
+        notice.RetryAt = Environment.TickCount64 + 250;
+        MainThreadPump.EnqueueMainThreadCoalesced("ui:protocol-mismatch", TryShowPendingRefusal);
+    }
+
+    private static void TryShowPendingRefusal()
+    {
+        if (_pendingRefusal is not { } notice) return;
+        if (!ReferenceEquals(notice.Owner, NetRef) || notice.Request != _steamStartRequest)
         {
+            ClearRefusal();
+            return;
+        }
+        if (notice.InRun)
+        {
+            if (!notice.Host) return;
             var now = DateTime.UtcNow;
-            if ((now - _lastHostRefusalToastUtc).TotalSeconds >= 30.0)
+            if ((now - _lastHostRefusalToastUtc).TotalSeconds >= 30)
             {
                 _lastHostRefusalToastUtc = now;
-                MultiplayerUI.PushSystemMessage(text, 8.0, 1.5);
+                MultiplayerUI.PushSystemMessage(notice.Body + " " + notice.Detail, 8.0, 1.5);
+                ClearRefusal();
             }
-
+            return;
+        }
+        // A departing world still owns the old title. The next title clears the flag.
+        if (IsMultiplayerSaveMenuOpen || _menuRebuildDepth > 0 || (ClosingClientWorld && !notice.Host) ||
+            GetTitleScreen() is not { } screen)
+            return;
+        if (notice.Host)
+        {
+            if (_inHostStatusMenu) ShowHostStatusMenu(screen);
             return;
         }
 
-        _hostRefusalNotice = text;
-        if (!_inHostStatusMenu)
-            return;
-        MainThreadPump.EnqueueMainThreadCoalesced("ui:host-refusal-notice", () =>
+        screen.clearMenu();
+        UiBegin();
+        _drawingRefusal = notice;
+        ConnectionUI.AddPendingInfo(notice.Title, 0xFF9090);
+        if (notice.Detail.Length != 0) UiInfo(notice.Detail, 0xE0E0E0);
+        if (notice.Body.Length != 0) UiInfo(notice.Body, 0xE0E0E0);
+        UiButton(Localize("OK"), () =>
         {
-            if (!_inHostStatusMenu || IsMultiplayerSaveMenuOpen)
-                return;
-            var screen = GetTitleScreen();
-            if (screen != null)
-                ShowHostStatusMenu(screen);
-        });
+            screen.clearMenu();
+            if (notice.Hosted) ShowHostTransportMenu(screen);
+            else if (notice.Lan) ShowConnectionMenu(screen, NetRole.Client);
+            else ShowJoinTransportMenu(screen);
+        }, Localize(notice.Hosted ? "Back to hosting options" : "Return to join menu"));
+        _steamFriendJoinPageActive = _inClientWaitingMenu = _inHostStatusMenu = false;
+        screen.ShouldAutoHideConnectionUI(true);
+        UiCommit();
+    }
+
+    // Main thread only. End a guest session and say why in the menu, once.
+    // A run or a first load owns a native world and returns through the title. The notice waits for it.
+    private static void LeaveClientLobby(string title, string detail = "", string body = "")
+    {
+        // The player has already accepted another invite. That join goes on, and this reason is not about it.
+        if (RetireForSelectedSteamJoin()) return;
+        bool world;
+        lock (Sync) world = _inActualRun || ClientLoadingLocked();
+        if (world) HandleWorldExit();
+        else DisconnectFromMenu(null!, restoreTitle: false);
+        QueueRefusal(new RefusalNotice(false, title, detail, body));
+    }
+
+    // GEN and LAUNCHMODE precede RUNCOMMIT, and a restart turns this action into NewGame before its commit is
+    // replayed. A committed run that is still LoadSave comes from a slot save. Only its host can play it, also
+    // after the Boss Rush door, which commits its own kind.
+    private static bool HostContinuesAloneLocked() =>
+        _structuredLaunchCommitArrived && !TwinCells.Pairs.PairMode.Enabled &&
+        RunLaunchCoordinator.GetPendingLaunchIntent().Action == PendingLaunchAction.LoadSave &&
+        RunLaunchCoordinator.GetCurrentRemoteDescriptor() is { LaunchKind: not RunLaunchDescriptor.NewGameKind };
+
+    private static void LeaveSoloContinue()
+    {
+        _log?.Information("[NetMod][RunLaunch] Leaving the lobby: the host continues a slot save alone");
+        LeaveClientLobby(
+            PairText("You can't join this run.", "К этому забегу нельзя присоединиться."),
+            PairText("The host is playing a continued solo save.", "Хост продолжает своё одиночное сохранение."),
+            PairText("Ask the host to start a new run or use Pair progress together.",
+                "Попросите хоста начать новый забег или играйте в режиме \"Прогресс пары\"."));
     }
 
     internal static void NotifyProtocolMismatch(
@@ -512,55 +619,54 @@ internal static partial class LobbySession
         NetRole localRole)
     {
         var russian = TwinCells.UI.GameLanguage.IsRussian();
-        var remoteLabel = string.IsNullOrWhiteSpace(remoteBuild) ? (russian ? "неизвестно" : "unknown") : remoteBuild.Trim();
-        var detail = russian
+        var remote = string.IsNullOrWhiteSpace(remoteBuild) ? (russian ? "неизвестно" : "unknown") : remoteBuild.Trim();
+        var remoteLabel = LobbyUiPageRules.Value(remote.Length > 48 ? remote[..45] + "..." : remote);
+        var detail = localRole == NetRole.Host
+            ? string.Create(CultureInfo.InvariantCulture, $"{(russian ? "Отказано" : "Refused")}: {remoteLabel} (p{remoteProtocol})   {(russian ? "Вы" : "You")}: {localBuild} (p{localProtocol})")
+            : russian
             ? string.Create(CultureInfo.InvariantCulture, $"Другой игрок: {remoteLabel} (протокол {remoteProtocol}). Вы: {localBuild} (протокол {localProtocol}).")
             : string.Create(CultureInfo.InvariantCulture, $"Other player: {remoteLabel} (protocol {remoteProtocol}). You: {localBuild} (protocol {localProtocol}).");
 
         // Twin Cells (M0b, project plan section 6): classify the peer and show the Twin Cells refusal text in the game's
         // language. Callers run on the main thread (NetNode.HandleLine is dispatched there), so the language read is safe.
-        var kind = TwinCells.Compat.PeerCompat.Classify(remoteProtocol, remoteLabel);
-        var title = TwinCells.Compat.PeerCompat.Title(kind, russian);
-        var body = TwinCells.Compat.PeerCompat.Body(kind, russian);
+        var kind = PeerCompat.Classify(remoteProtocol, remote);
+        // Our own protocol and build, yet refused: the line has no capability token, so part 19 does not run there.
+        if (kind == PeerKind.Same) kind = PeerKind.CoreUnavailable;
+        var title = PeerCompat.Title(kind, russian);
+        var body = kind == PeerKind.OtherTwinCellsBuild ? SameVersion(russian) : PeerCompat.Body(kind, russian);
         _log?.Warning(
-            "[TwinCells.Compat] Refused peer: side={Side:l} kind={Kind:l} remoteProtocol={RemoteProtocol} remoteBuild={RemoteBuild:l} localProtocol={LocalProtocol} localBuild={LocalBuild:l}",
+            "[TwinCells.Compat] Refused peer: side={Side:l} kind={Kind:l} remoteProtocol={RemoteProtocol} remoteBuild={RemoteBuild:l} localProtocol={LocalProtocol} localBuild={LocalBuild:l} stage={Stage:l}",
             localRole == NetRole.Client ? "client" : "host",
-            TwinCells.Compat.PeerCompat.LogName(kind),
+            PeerCompat.LogName(kind),
             remoteProtocol,
-            remoteLabel,
+            remote,
             localProtocol,
-            localBuild);
+            localBuild,
+            NetRef?.RefusalStage ?? "tcp");
 
+        ShowRefusal(localRole == NetRole.Host, title, detail, body);
+    }
+
+    // This game cannot serve any peer, so there is no other build to name.
+    internal static void NotifyCoreUnavailable(string? disabledBy, NetRole localRole)
+    {
+        var russian = TwinCells.UI.GameLanguage.IsRussian();
+        ShowRefusal(localRole == NetRole.Host, PeerCompat.Title(PeerKind.CoreUnavailable, russian),
+            (russian ? "Причина: " : "Reason: ") + (disabledBy ?? PeerCompat.CoreNotStarted(russian)),
+            PeerCompat.LocalCoreBody(russian, disabledBy != null));
+    }
+
+    private static void ShowRefusal(bool host, string title, string detail, string body)
+    {
         ConnectionUI.NotifyConnectionsChanged();
 
-        // Host notice (review R2-2). The HUD system message queue is only drained inside a run, so in the lobby it
-        // would show nothing and then appear, stale, at the start of the next run. Outside a run the notice is one info
-        // line in the host status menu (latest refusal only); inside a run it is a HUD message, at most one per 30 s.
-        // The client gets no HUD message: its popup below already shows the text.
-        if (localRole != NetRole.Client)
+        var notice = new RefusalNotice(host, title, detail, body);
+        if (notice.Host)
         {
-            ShowHostRefusalNotice(title + ". " + body);
-            return;
+            _hostRefusalNotice = body;
+            _hostRefusalDetail = detail;
         }
-
-        MainThreadPump.EnqueueMainThreadCoalesced("ui:protocol-mismatch", () =>
-        {
-            var screen = GetTitleScreen();
-            if (screen == null)
-                return;
-
-            screen.clearMenu();
-            UiBegin();
-            UiInfo(title, 0xFF9090);
-            UiInfo(detail, 0xE0E0E0);
-            UiInfo(body, 0xE0E0E0);
-            UiButton(GetText.Instance.GetString("OK"), () =>
-            {
-                screen.clearMenu();
-                ShowJoinTransportMenu(screen);
-            }, Localize("Return to join menu"));
-            screen.ShouldAutoHideConnectionUI(true);
-            UiCommit();
-        });
+        QueueRefusal(notice);
+        if (notice.Host && IsInActualRun()) TryShowPendingRefusal();
     }
 }

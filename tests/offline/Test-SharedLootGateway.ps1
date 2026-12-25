@@ -1,11 +1,17 @@
 # SL5 batch 1 gateway regressions (project plan, SL5 batch 1, section 3): R1-R6 and R8 from the real PAIR menu on both simulated PCs.
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Build, [string]$RefDir,
-      [string]$HlbootDat=(Join-Path $PSScriptRoot '../../../TwinCells-verification-inputs/hlboot.dat'),
+      [string]$HlbootDat,
       [string]$WorkDir=(Join-Path ([IO.Path]::GetTempPath()) "tc-loot-gate-$PID"),
-      [ValidateSet('All','GateOrder','GateDeny','GateExclusions','GateRecycle','GateEquipment','GatePointer','ImageUnknown','ImageDuplicate','ImageMissing','Costs','R6CellDivergent','R6HostLinkLoss','R6HostNotification','R6FirstScope','R6GorgerReset','R6GorgerExit','R6GorgerOff','R6GorgerLive','TxHost','TxClient','TxSave','TxDepart','TxDepartAsk','TxDepartDeadline','TxDepartCross','TxDepartEnd','TxDepartLink','TxDepartFault','TxDepartOvertake','TxDepartLegacy','TxDepartOld','TxDepartStale','TxAbort','TxCancel','TxAfter','TxBounds','TxRecut','TxTimeout','TxPickerMenuCancel','TxLocalSaleHost','TxLocalSaleClient','TxWalletHost','TxWalletClient','TxWalletReconnect','TxWalletCosts','TxRestart','TxDoor','TxCut','TxDeferred','TxChoices','TxNoEffect','TxPickerGoldHost','TxPickerGoldClient','TxPickerGemHost','TxPickerGemClient','TxPickerCellHost','TxPickerCellClient','TxPickerCellDoor','TxPickerDoorOrder','TxPickerDoorLateDone','TxPickerDoorLinkLoss','TxPickerDoorReturn','TxPickerGemBacklog','TxPickerEquipmentHost','TxPickerEquipmentClient','TxPickerMenuHost','TxPickerMenuClient','TxPickerMenuEarly','TxCosts','TxProfile','TxGemCut','TxEquipmentHost','TxEquipmentClient')][string]$Case='All',
+      [ValidateSet('All','GateOrder','GateDeny','GateExclusions','GateRecycle','GateEquipment','GatePointer','ImageUnknown','ImageDuplicate','ImageMissing','Costs','R6CellDivergent','R6HostLinkLoss','R6HostNotification','R6FirstScope','R6GorgerReset','R6GorgerExit','R6GorgerOff','R6GorgerLive','TxHost','TxClient','TxSave','TxDepart','TxDepartAsk','TxDepartDeadline','TxDepartCross','TxDepartEnd','TxDepartLink','TxDepartFault','TxDepartOvertake','TxDepartLegacy','TxDepartOld','TxDepartStale','TxDepartLost','TxDepartLostDisk','TxDepartLostAsk','TxAbort','TxCancel','TxAfter','TxBounds','TxRecut','TxTimeout','TxPickerMenuCancel','TxPickerMenuQuitHost','TxLocalSaleHost','TxLocalSaleClient','TxWalletHost','TxWalletClient','TxWalletReconnect','TxWalletDeathGold','TxWalletGuestGold','TxWalletGuestFault','TxWalletCosts','TxRestart','TxDoor','TxCut','TxDeferred','TxChoices','TxNoEffect','TxPickerGoldHost','TxPickerGoldClient','TxPickerGemHost','TxPickerGemClient','TxPickerCellHost','TxPickerCellClient','TxPickerCellDoor','TxPickerDoorOrder','TxPickerDoorLateDone','TxPickerDoorLinkLoss','TxPickerDoorReturn','TxPickerGemBacklog','TxPickerEquipmentHost','TxPickerEquipmentClient','TxPickerMenuHost','TxPickerMenuClient','TxPickerMenuEarly','TxPickerMenuSave','TxPickerMenuSaveLater','TxPickerFloorContinueHost','TxPickerChestContinueHost','TxCosts','TxProfile','TxGemCut','TxEquipmentHost','TxEquipmentClient','TxAloneDoor','TxAlonePortal','TxAloneRoom','TxAloneCut','TxAloneRestart','TxAloneRejoin','TxAloneRejoinNext','TxRoomHostAlone','TxRoomGuestAlone','TxRoomSameTime','TxRoomStale','TxRoomCells','TxRoomLostCells','TxRoomReturn','TxRoomFixtures','TxRoomWallet','TxRoomDoor','TxRoomSave','TxRoomWire','TxRoomIdle','TxRoomCrossing','TxRoomLateGrant','TxRoomChest','TxRoomBoth','TxRoomNextFloor','TxRoomFirstFloor','TxRoomRestart','TxRoomRift','TxRoomMenu','TxRoomKill','TxRoomFight','TxRoomBoss','TxRoomGem','TxRoomGemSave','TxRoomGemTicket','TxRoomGemApart','TxRoomNugget','TxRoomNuggetApart','TxRoomNuggetTicket','TxRoomPile','TxRoomWall','TxRoomWallApart','TxRoomWallSeen','TxRoomSecrets','TxRoomFire','TxRoomYolo','TxRoomGift','TxRoomDoorSpent','TxRoomDoorBreak','TxRoomDoorGift','TxRoomPurse','TxRoomPurseLate','TxRoomMoneyOff','TxRoomMoneyWire','TxRoomMoneyLink','TxQuitGuestApart','TxQuitHostApart','TxQuitInviteGuest','TxQuitInviteHost','TxQuitUncut','TxQuitSaved','TxQuitOff','TxQuitEnded','TxQuitAfterGuest','TxQuitOffEarly','TxQuitHostFinished','TxQuitSceneHost','TxQuitSceneShort','TxQuitSceneTwice','TxQuitSceneBegins','TxQuitSceneCheckpoint','TxQuitSceneOwnGuest','TxQuitSceneOwnHost','TxQuitSceneBoth','TxQuitSceneForced','TxQuitSceneNative','TxQuitSceneDoor','TxQuitSceneDoorTwice','TxQuitSceneGuestDoor','TxQuitSceneCrossing','TxQuitSceneCrossingAway','TxQuitSceneBack','TxQuitScenePopup','TxQuitSceneAlone')][string]$Case='All',
       [int]$Generation=0, [switch]$ReversePlayers)
 $ErrorActionPreference='Stop'
+# Nested transaction cases run in a fresh process. Use the same detached
+# bytecode as Test-PairNative when the parent didn't pass an explicit path.
+if (!$HlbootDat -and ($Case -like '*Continue*' -or $Case -eq 'R6CellDivergent')) {
+    $cfg=Get-Content -Raw (Join-Path $PSScriptRoot '../../build/local.json') | ConvertFrom-Json
+    $HlbootDat=Join-Path (Split-Path $cfg.SteamApi64 -Parent) 'hlboot.dat'
+}
 $exe=Join-Path $PSHOME 'pwsh.exe'
 if ($Case -eq 'All') {
     $failures=0
@@ -95,7 +101,7 @@ try {
     Assert-Value ($ack.Accepted) 'real RUNCOMMIT refused'
     $fixture::ArmClient($seat.Client.Node,$right.Session)
     $mainActions['game:difficulty-client-run'].Invoke()
-    if($caseName -eq 'R6FirstScope'){$fixture::HoldClientEpoch()}else{$fixture::ClientCommitted()}
+    if($caseName -eq 'R6FirstScope'){$fixture::HoldClientEpoch()}elseif($caseName -in 'TxRoomFirstFloor','TxWalletGuestGold','TxWalletGuestFault'){$fixture::HoldGuest()}else{$fixture::ClientCommitted()}
     $clientCoordinator=Save-Coordinator
     Restore-Coordinator $hostCoordinator
     Feed $hostSide @($ackLine) $seat
@@ -134,6 +140,8 @@ try {
             $fixture::AfterAbort($fromHost,[bool]$ReversePlayers)
         }
     }elseif($tx){
+        # These two end in the save and Continue of the pair, whose codec follows the pinned serializers.
+        if($caseName -like '*Continue*'){$fixture.Assembly.GetType('PairShapeChecks',$true)::Run([IO.Path]::GetFullPath($HlbootDat))}
         $fixture::TransactionCase($caseName)
         if ($caseName -eq 'TxBounds') {
             foreach ($endpoint in $left,$right) {
@@ -163,7 +171,7 @@ try {
             Assert-Value (@($pairTrace | Where-Object { $_ -cmatch '^PAIR_HERO\|' }).Count -gt 0) 'no addressed answer'
             $fixture::DepartContinue()
         }
-        if($caseName -eq 'TxWalletReconnect'){ . "$PSScriptRoot/fixtures/SharedLootRelink.ps1" }
+        if($caseName -in 'TxWalletReconnect','TxAloneRejoin','TxAloneRejoinNext'){ . "$PSScriptRoot/fixtures/SharedLootRelink.ps1" }
     }else{$fixture::GatewayCase($caseName)}
     Write-Output "PASS $caseName generation=$Generation"
 } catch {

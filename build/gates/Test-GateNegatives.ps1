@@ -176,7 +176,7 @@ param(
 # type-origin.tsv whose parts/20-Opt types are relabelled src (part 20 counted as not built); the part-literal seed renames one of
 # part 20's #US literals in a DLL copy; the G9 SRC-text and re-pointing seeds turn rules.OptHost's Rules file back into an in:src
 # entry in their suites copy (no rules row reads SRC any more); the later-row seed drops ReviveCost.names (Diag.optguard moved in).
-# M1 B11b (the remaining B11 items): G-PATCH legacyPins=79 (+ part 20's relied-on row of the <IsSyncMobByType>b__656_0 closure, risk
+# M1 B11b (the remaining B11 items): G-PATCH legacyPins=79 (+ part 20's relied-on row of the <IsSyncMobByType>b__660_0 closure, risk
 # 10), so the legacy-pin seeds append row 80. New cases: G6's DLL-side transitional rule (gap G10-B11-3: a DLL copy with a method
 # renamed TypeIfPresent or TypeAnyState is counted without -M1Exit and is the one violation with it); G-PARITY without part 20's R13
 # MANUAL row or its gate-sink row; G-PATCH's CSF replica row with another hash, the closure row with the next ordinal, and the new
@@ -678,7 +678,11 @@ try {
   # route seed" lines (the normal G6 run: guarded=348).
   # B12 adds two part-19 references for the elevator draw height (guarded=350 before this seed).
   # M2 CoopGuide adds one contained cross-part reference to the part 19 join query.
-  Invoke-Gate 'G6-guarded-own-folder' 0 'G6.ps1' @('-Dll', $Dll, '-RepoRoot', $r) '^G6: PASS .* guarded=354$'
+  # NET13 adds ten elevator references and a world join warning in part 19 (362 plus the three seeded sites).
+  # NET13 B07 reads CoopSyncFixes.HeldTransitionFrames in part 03 (363 plus three seeded sites).
+  # NET13 B30 (+1), B25 (+1) and B29 (+6) bring guarded to 371. B59 adds eleven in part 19's elevator files (382), LIFTA two more (384). The fixture adds three sites.
+  # The last NET13 jobs bring it to 399.
+  Invoke-Gate 'G6-guarded-own-folder' 0 'G6.ps1' @('-Dll', $Dll, '-RepoRoot', $r) '^G6: PASS .* guarded=402$'
   $r = New-RepoCopy 'repo-guarded-cross'
   New-Item -ItemType Directory -Force -Path (Join-Path $r 'parts\10-Lobby') | Out-Null
   Set-Content -LiteralPath (Join-Path $r 'parts\10-Lobby\Seeded.cs') -Encoding utf8 -Value 'static class LobbyColorSeed { const string Text = "colour choice off: in-run body tint is owned by CoopSyncFixes"; }'
@@ -779,8 +783,8 @@ try {
   Invoke-Gate 'G-IL-legacy-seed-type-without-origin' 1 'G-IL.ps1' (GilLegacyArgs $Dll 'gil-legacy-no-origin' $to) 'type without origin .*: DeadCellsMultiplayerMod\.ModEntry' (Join-Path $WorkDir 'gil-legacy-no-origin\G-IL-legacy.txt')
   $gp = New-BuildFolderCopy 'gparity-baseline'
   # M1 B4a: exit 0 is the PASS verdict; the worker half passes with the reviewed rows of build/gates/parity-worker.txt
-  # B11 LOW removes the sleep callback. See the four reviewed changes in parity-worker.txt.
-  Invoke-Gate 'G-PARITY-baseline' 0 'G-PARITY.ps1' (GParityArgs $gp 'gparity-baseline-report') '^G-PARITY worker: PASS anchor=3D574B49 methods=175/175 identical=164 entries=17 identity=3 manual=14 unexplained=0 mismatch=0 unused=0$'
+  # B11 LOW removes the sleep callback. See the four reviewed changes in parity-worker.txt. NET13 STEAMEXIT changes ActiveAppId.
+  Invoke-Gate 'G-PARITY-baseline' 0 'G-PARITY.ps1' (GParityArgs $gp 'gparity-baseline-report') '^G-PARITY worker: PASS anchor=3D574B49 methods=175/175 identical=163 entries=18 identity=3 manual=15 unexplained=0 mismatch=0 unused=0$'
   # a src type relabelled as a part: the part's R-opt types are missing and the type is new, so parts=1 fails
   $gp = New-BuildFolderCopy 'gparity-type-as-part'
   # M1 B5a: parts 1, 2, 14 and 18 are built, so the type is relabelled into the unbuilt part 03 (parts=5). M1 B5b: parts 3
@@ -825,7 +829,13 @@ try {
   # INT6 added five entries. GC2's part 07 receiver replaces four rows with nine (1062 + 5).
   # M2 CoopGuide adds eight guide types (including compiler helpers) and one part 19 query.
   # M3A adds the guide scope enum. M3B pins the emitted marker and persistence closure types.
-  Invoke-Gate 'G-PARITY-seed-worker-anchor' 1 'G-PARITY.ps1' (GParityArgs $gp 'gparity-worker-anchor-report') '^G-PARITY: FAIL parts=31 unexplained=0 allowlist=1170 unused=0 worker=fail$'
+  # NET13 B07 adds six Diag entries and one Frame entry to the 1260 reviewed rows.
+  # NET13 B19 and FIX33 add two part 19 methods, bringing the reviewed list to 1269.
+  # NET13 B30 (LiftMethodOwner), FIX20 (WaitForManifestBindings) and FIX23 (BeforeRouteSub, BeginWireRebuild,
+  # FlushGuestBranchHits) add five rows, bringing the reviewed list to 1274; NET13 B26 adds 18 (parts 14 and 20) and B24 7 (part 19), 1299.
+  # NET13 B27 adds SendWireFanout and B25 101 rows (all part 19), bringing the count to 1401. B29 adds 13 rows for tint and cinematic routing (1414); FIXCINE adds the part 19 facing type and event field (1416); B50 adds 6 for the reader decode (1422); B31 adds 3 tint rows (1425). B54 adds 43 net ticket rows (1468). HOT1 (7 rows, separate rooms) brings the merged list to 1476. AUD1 (2 rows, join leases) brings the merged list to 1478. B59 (41 rows, lift requests) brings the merged list to 1519. B55 (11 rows, MOBMOVE2) brings the merged list to 1530. AUD4 (7 rows, restored rooms and level counter) brings the merged list to 1537. LIFTA brings the merged list to 1556. UIA brings the merged list to 1676. B56B brings the merged list to 1757. XFIXB (76 rows, enemies of a room without the host) brings the merged list to 1834. GAMEFIXA brings the merged list to 1835. GAMEFIXD brings the merged list to 1879. XFIX2A brings the merged list to 1883. XFIX4 brings the merged list to 1886.
+  # The last NET13 jobs bring the list to 1905.
+  Invoke-Gate 'G-PARITY-seed-worker-anchor' 1 'G-PARITY.ps1' (GParityArgs $gp 'gparity-worker-anchor-report') '^G-PARITY: FAIL parts=31 unexplained=0 allowlist=1905 unused=0 worker=fail$'
   # an honest edit of the built worker: one #US character of the simple name ("TwinCells" -> "TwinCellz", pin moved)
   $gp = New-BuildFolderCopy 'gparity-worker-edit'
   $wDll = Join-Path $gp 'mod\TwinCells\TwinCells.SteamWorker.dll'
@@ -863,8 +873,9 @@ try {
   # One invalid rule adds one list error. All reviewed product rows remain accounted for: at M2 BETA1 B0 the 834 INT8/STORY
   # rows + the three Q2 seed rows of crash fix 2 = 837; M2 BETA1 B1 adds the 27 m2-sl5 rows = 864; M2 BETA1 B2 adds the
   # 14 m2-dualsense rows (731 + 14 = 745 on that line) = 878.
-  # The invalid rule adds one error and leaves all 1170 combined entries accounted for.
-  Invoke-Gate 'G-PARITY-seed-errors-count' 1 'G-PARITY.ps1' ((GParityArgs $gp 'gparity-errors-report') + @('-Rules', $rules)) '^G-PARITY: FAIL parts=31 unexplained=0 allowlist=1170 unused=0 errors=1$'
+  # NET13 B19, FIX33, B30, FIX20, FIX23, B26, B24, B27 and B25 raise the list to 1401. B29 adds 13, FIXCINE 2 and B50 6 (1422); B31 adds 3 tint rows (1425). B54 adds 43 net ticket rows (1468). HOT1 (7 rows, separate rooms) brings the merged list to 1476. AUD1 (2 rows, join leases) brings the merged list to 1478. B59 (41 rows, lift requests) brings the merged list to 1519. B55 (11 rows, MOBMOVE2) brings the merged list to 1530. AUD4 (7 rows, restored rooms and level counter) brings the merged list to 1537. LIFTA brings the merged list to 1556. UIA brings the merged list to 1676. B56B brings the merged list to 1757. XFIXB (76 rows, enemies of a room without the host) brings the merged list to 1834. GAMEFIXA brings the merged list to 1835. GAMEFIXD brings the merged list to 1879. XFIX2A brings the merged list to 1883. XFIX4 brings the merged list to 1886. The invalid rule still adds one error.
+  # The last NET13 jobs bring the list to 1905.
+  Invoke-Gate 'G-PARITY-seed-errors-count' 1 'G-PARITY.ps1' ((GParityArgs $gp 'gparity-errors-report') + @('-Rules', $rules)) '^G-PARITY: FAIL parts=31 unexplained=0 allowlist=1905 unused=0 errors=1$'
   # M1 B9b (gap G-B9-1 of offline verification): part 25's ShrineNames reads part 16's receipt list and Receipt.ReplicaPointer typed
   # through the two REFL bindings of parity-sigmap.tsv (cached FieldInfo fields of SRC); without the ShrineReplicaPointer row, or with
   # it naming another member of Receipt, REFL does not explain the read
@@ -1020,8 +1031,14 @@ try {
   # retired TC_QA_SHARED_LOOT is no canonical name, and the launcher block clears neither).
   # M2 CoopGuide: TC_GUIDE_DISABLE is the 35th canonical name.
   # Beta 1.1 GC adds COOP_FRAME_GCROOT_DISABLE to the inner names of part 07.
-  Invoke-Gate 'G11-baseline' 0 'G11.ps1' (@('-Dll', $Dll) + $g11) '^G11: PASS names=35 aliases=34 inner=110 launcherCleared=58 canonicalCleared=0 literals=235/235 later=0 excluded=5$'
-  Invoke-Gate 'G11-table-valid' 0 'G11.ps1' (@('-Dll', (New-SwitchTableDll 'g11-valid' $SwitchOk)) + $g11Stand) '^G11: PARTIAL names=2 aliases=2 inner=2 launcherCleared=2 canonicalCleared=0 literals=0/0 later=0 excluded=5$'
+  # NET13 B03 adds COOP_QA_RX_DROP to the QA names cleared by the launcher block.
+  # NET13 B23 adds TC_HELD_HIT_MAX_MS, B21 two mob prediction switches, B22 TC_MOB_FLYER_ALPHA and B24 TC_MOB_TOMBSTONE_DIET.
+  # The launcher passes them through, along with B50's TC_RX_DECODE_OUTSIDE_LOCK, B49's TC_STEAM_POSE_LATEST_WINS
+  # and B16's TC_RX_FENCE_LOOP. NET13 B48 adds TC_MOB_KILL_PENDING and B36 adds TC_PLAYOUT_VARIANT and TC_PRESENCE_FRAME_CLOCK.
+  # B52 adds TC_SEND_COALESCE. The launcher leaves it unchanged. B59 adds COOP_SYNC_DISABLE_ELEVATOR_REQUEST for 125 inner
+  # switches. The launcher block clears it with the other COOP_SYNC_DISABLE_* names (60).
+  Invoke-Gate 'G11-baseline' 0 'G11.ps1' (@('-Dll', $Dll) + $g11) '^G11: PASS names=35 aliases=34 inner=124 launcherCleared=60 canonicalCleared=0 literals=234/234 later=0 excluded=6$'
+  Invoke-Gate 'G11-table-valid' 0 'G11.ps1' (@('-Dll', (New-SwitchTableDll 'g11-valid' $SwitchOk)) + $g11Stand) '^G11: PARTIAL names=2 aliases=2 inner=2 launcherCleared=2 canonicalCleared=0 literals=0/0 later=0 excluded=6$'
   Invoke-Gate 'G11-seed-duplicate' 1 'G11.ps1' (@('-Dll', (New-SwitchTableDll 'g11-dup' ($SwitchOk + "alias`t2`tCOOP_LOBBY_DISABLE"))) + $g11Stand) 'switch-unique\s+COOP_LOBBY_DISABLE'
   Invoke-Gate 'G11-seed-inner-prefix' 1 'G11.ps1' (@('-Dll', (New-SwitchTableDll 'g11-prefix' ($SwitchOk + "innerPrefix`t1`tTC_CORPSE_"))) + $g11Stand) 'switch-prefix\s+canonical TC_CORPSE_ROTATION_DISABLE'
   Invoke-Gate 'G11-seed-reserved' 1 'G11.ps1' (@('-Dll', (New-SwitchTableDll 'g11-reserved' ($SwitchOk + "canonical`t1`tTC_CORPSE_MODE"))) + $g11Stand) 'switch-reserved\s+canonical TC_CORPSE_MODE'
@@ -1063,7 +1080,7 @@ Invoke-Gate 'G11-seed-launcher-forced' 1 'G11.ps1' @('-Dll', $Dll, '-Launcher', 
   $litFlint = New-G11File 'g11-literals-flint.txt' ($litHeader + @($litData | Where-Object { $_.Split("`t")[5] -ceq '06-Flint' }) + $litExcl)
   $expFlint = New-G11File 'g11-expect-flint.tsv' (@([IO.File]::ReadAllLines($expOk)) + "COOP_FLINT_GUARD_DISABLE`tinner`t6`tcleared")
   $flintTable = ($SwitchOk + "inner`t6`tCOOP_FLINT_GUARD_DISABLE" | ForEach-Object { '"' + $_.Replace("`t", '\t') + '"' }) -join ', '
-  foreach ($fc in @(@('g11-flint-part', '[CoopFlintFix] guard installed', 0, '^G11: PARTIAL names=2 aliases=2 inner=3 launcherCleared=3 canonicalCleared=0 literals=3/3 later=0 excluded=5$'),
+  foreach ($fc in @(@('g11-flint-part', '[CoopFlintFix] guard installed', 0, '^G11: PARTIAL names=2 aliases=2 inner=3 launcherCleared=3 canonicalCleared=0 literals=3/3 later=0 excluded=6$'),
                     @('g11-flint-prefix-glued', '[CoopFlintFix]guard installed', 1, "literal-missing\s+logPrefix '\[CoopFlintFix\]' \(prefix, parts\.json row 6\) is loaded by no type of: 06-Flint$"))) {
     $fd = Join-Path $WorkDir $fc[0]
     $fdll = New-TinyDll $fd 'TwinCells' ("namespace TwinCells.Platform { public static class SwitchTable { public static string[] Describe() => new string[] { $flintTable }; } } " +
@@ -1097,9 +1114,12 @@ Invoke-Gate 'G11-seed-launcher-forced' 1 'G11.ps1' @('-Dll', $Dll, '-Launcher', 
   # (parts 3 and 5). M1 B6a: 55 -> 69 found (parts 4, 6, 8, 9). M1 B6b: 69 -> 82 found (parts 11, 12, 13, 15). M1 B7a: 82 -> 99 found (parts 21, 22, 23, 24). M1 B7b: 99 -> 113 found (parts 26, 27, 29). M1 B8a: 113 -> 140 found (parts 7, 10). M1 B8b: 140 -> 148 found (parts 28, 30)
   # M1 B11a: part 20 is built, so -M1Exit passes on the given build (236 found); the failure needs an unbuilt part: a copy of
   # type-origin.tsv with part 20's types relabelled src makes its 22 rows fail (214/236, as at the B10 merge)
-  Invoke-Gate 'G11-m1exit-literals' 0 'G11.ps1' (@('-Dll', $Dll, '-M1Exit') + $g11) "^G11: PASS names=35 aliases=34 inner=110 launcherCleared=58 canonicalCleared=0 literals=235/235 later=0 excluded=5$"
+  # NET13 B21-B24, B50, B49, B16, B48, B36, B52 and B59 bring inner to 125 without adding Alpha2 contract literals.
+  # NET13 B56 retires COOP_COMBO_PARTB_DISABLE (inner 124) and excludes CCMB1| (234 check rows, 6 exclusions).
+  Invoke-Gate 'G11-m1exit-literals' 0 'G11.ps1' (@('-Dll', $Dll, '-M1Exit') + $g11) "^G11: PASS names=35 aliases=34 inner=124 launcherCleared=60 canonicalCleared=0 literals=234/234 later=0 excluded=6$"
   $toNo20 = New-G11File 'g11-type-origin-no-opt.tsv' @([IO.File]::ReadAllLines($typeOriginReal) | ForEach-Object { if ($_.EndsWith("`tparts/20-Opt")) { $_.Substring(0, $_.Length - 'parts/20-Opt'.Length) + 'src' } else { $_ } })
-  Invoke-Gate 'G11-seed-m1exit-unbuilt' 1 'G11.ps1' (@('-Dll', $Dll, '-M1Exit', '-TypeOrigin', $toNo20) + $g11) "^G11: FAIL names=35 aliases=34 inner=110 launcherCleared=58 canonicalCleared=0 literals=213/235 later=0 excluded=5$"
+  # NET13 B21-B24, B50, B49, B16, B48, B36 and B52 switches belong to TwinCells and B59's to part 19, so omitting part 20 keeps all 124 inner names and loses 22 literals.
+  Invoke-Gate 'G11-seed-m1exit-unbuilt' 1 'G11.ps1' (@('-Dll', $Dll, '-M1Exit', '-TypeOrigin', $toNo20) + $g11) "^G11: FAIL names=35 aliases=34 inner=124 launcherCleared=60 canonicalCleared=0 literals=212/234 later=0 excluded=6$"
 
   # ---------- G9 (M1 B2b): the part suites, and the sensitivity port of Alpha2's Test-GateSensitivity.ps1 D2-D4 ----------
   # Every case hands G9 a copy of tests/offline/parts (with its own suites.json; the repository folder is only read) and
@@ -1498,12 +1518,12 @@ Invoke-Gate 'G11-seed-launcher-forced' 1 'G11.ps1' @('-Dll', $Dll, '-Launcher', 
   # DS2-C3d adds 101 distinct native targets and slots over Beta 1, including three opt-in warnings.
   # Beta 1.1 P14 adds Game.serialize and Game.unserialize for host world health.
   # GcRootTail.BeforeScan added one DCCM target, patch method and slot; M2 B11 GC2 made it a DCCM event receiver (none of them).
-  Invoke-Gate 'G-PATCH-baseline' 0 'G-PATCH.ps1' (GPatchArgs $BuildOut 'gpatch-baseline' $null) '^G-PATCH \(build\): targets=362 typed=161 dccm=3 worker=17 patchMethods=460 slots=460 subSlots=66 transpilers=22 reported=14 selfAsserted=8 .* legacyPins=81 changed=0 notBuilt=0 nameOnly=66 PASS$'
+  Invoke-Gate 'G-PATCH-baseline' 0 'G-PATCH.ps1' (GPatchArgs $BuildOut 'gpatch-baseline' $null) '^G-PATCH \(build\): targets=359 typed=160 dccm=3 worker=17 patchMethods=455 slots=455 subSlots=66 transpilers=22 reported=14 selfAsserted=8 .* legacyPins=78 changed=0 notBuilt=0 nameOnly=64 PASS$'
   Invoke-Gate 'G-PATCH-copy-baseline' 0 'G-PATCH.ps1' (GPatchArgs $BuildOut 'gpatch-copy-baseline' (New-GPatchData 'gpatch-data-baseline')) ' PASS$'
   # M1 B9b: rows 19 and 20 are the module folders without a compiled part (2; B9a: 3 with row 25). M1 B10a: row 20 alone (1).
   # M1 B11a: every module folder is built, so -M1Exit passes on the given build; the failure needs a part counted as not built: a
   # copy of the build folder whose type-origin.tsv relabels part 20's types src (its installs then have no compiled type either)
-  Invoke-Gate 'G-PATCH-M1Exit' 0 'G-PATCH.ps1' (GPatchArgs $BuildOut 'gpatch-m1exit' $null @('-M1Exit')) '^G-PATCH \(build\): .* notBuilt=0 nameOnly=66 PASS$'
+  Invoke-Gate 'G-PATCH-M1Exit' 0 'G-PATCH.ps1' (GPatchArgs $BuildOut 'gpatch-m1exit' $null @('-M1Exit')) '^G-PATCH \(build\): .* notBuilt=0 nameOnly=64 PASS$'
   $noOpt = New-BuildFolderCopy 'gpatch-no-opt-build'
   $noOptTo = Join-Path $noOpt 'type-origin.tsv'
   [IO.File]::WriteAllLines($noOptTo, [string[]]@([IO.File]::ReadAllLines($noOptTo) | ForEach-Object { if ($_.EndsWith("`tparts/20-Opt")) { $_.Substring(0, $_.Length - 'parts/20-Opt'.Length) + 'src' } else { $_ } }))
@@ -1576,10 +1596,10 @@ Invoke-Gate 'G11-seed-launcher-forced' 1 'G11.ps1' @('-Dll', $Dll, '-Launcher', 
   $pinHash = $pinHash.Split("`t")[1]
   $gd = New-GPatchData 'gpatch-data-pin-ok' @(@{ file = 'legacy-pins.tsv'; append = "relied-on`t30-TransitionGate`tNetNode::BuildWelcomeLine|String()`t$pinHash`tseeded" })
   # M1 B11a: the appended row is row 79 (78 rows: B10's 36, part 20's 41 replica rows and CSF's MatchTrackedNativeLevel). M1 B11b: row 80
-  # (+ part 20's relied-on row of the <IsSyncMobByType>b__656_0 closure, risk 10)
-  Invoke-Gate 'G-PATCH-legacy-pin-ok' 0 'G-PATCH.ps1' (GPatchArgs $BuildOut 'gpatch-pin-ok' $gd) ' legacyPins=82 changed=0 .* PASS$'
+  # (+ part 20's relied-on row of the <IsSyncMobByType>b__660_0 closure, risk 10). NET13 B56 dropped three rows of part 24: row 79 again.
+  Invoke-Gate 'G-PATCH-legacy-pin-ok' 0 'G-PATCH.ps1' (GPatchArgs $BuildOut 'gpatch-pin-ok' $gd) ' legacyPins=79 changed=0 .* PASS$'
   $gd = New-GPatchData 'gpatch-data-pin-changed' @(@{ file = 'legacy-pins.tsv'; append = "relied-on`t30-TransitionGate`tNetNode::BuildWelcomeLine|String()`t$('F' * 64)`tseeded" })
-  Invoke-Gate 'G-PATCH-seed-legacy-pin' 1 'G-PATCH.ps1' (GPatchArgs $BuildOut 'gpatch-pin-changed' $gd) '^legacy-pin\s+build/legacy-pins\.tsv row 82\s+NetNode::BuildWelcomeLine\|String\(\) body hash [0-9A-F]{16}, pinned FFFFFFFFFFFFFFFF \(changed\)'
+  Invoke-Gate 'G-PATCH-seed-legacy-pin' 1 'G-PATCH.ps1' (GPatchArgs $BuildOut 'gpatch-pin-changed' $gd) '^legacy-pin\s+build/legacy-pins\.tsv row 79\s+NetNode::BuildWelcomeLine\|String\(\) body hash [0-9A-F]{16}, pinned FFFFFFFFFFFFFFFF \(changed\)'
   # M1 B6b: part 13's twin row (row 1; SRC PerfPatches.cs:77-79's run-time twin check moved to the build, migration design 2.2 row 13):
   # a twin member whose body differs from IsBossMob's fails (the stand-in twin NetNode::BuildWelcomeLine plays a changed
   # IsBossEncounterCombatant body), and so does the twin row's own hash changed
@@ -1595,12 +1615,12 @@ Invoke-Gate 'G11-seed-launcher-forced' 1 'G11.ps1' @('-Dll', $Dll, '-Launcher', 
   $gd = New-GPatchData 'gpatch-data-twin-self' @(@{ file = 'legacy-pins.tsv'; pattern = '\tDeadCellsMultiplayerMod\.Mobs\.Bosses\.BossSyncHelpers::IsBossEncounterCombatant\|Boolean\(dc\.en\.Mob\)\t'; replacement = "`tDeadCellsMultiplayerMod.Mobs.Bosses.BossSyncHelpers::IsBossMob|Boolean(dc.en.Mob)`t" })
   Invoke-Gate 'G-PATCH-seed-twin-self' 1 'G-PATCH.ps1' (GPatchArgs $BuildOut 'gpatch-twin-self' $gd) '^row\s+build/legacy-pins\.tsv row 1\s+a twin row''s twin member DeadCellsMultiplayerMod\.Mobs\.Bosses\.BossSyncHelpers::IsBossMob\|Boolean\(dc\.en\.Mob\) is its own member'
   # M1 B11b (B11pre-14 / B11a-14: seeds for CoopSyncFixes' replica row; port review risk 10): CSF's MatchTrackedNativeLevel row
-  # (row 78, a part body hashed without its leading counter) with another hash fails as changed; the closure row of risk 10 (row 79)
+  # (row 75, a part body hashed without its leading counter) with another hash fails as changed; the closure row of risk 10 (row 76)
   # naming the next ordinal (what a lambda added before it in MobsSynchronization would make of the name) resolves to no method
   $gd = New-GPatchData 'gpatch-data-csf-replica' @(@{ file = 'legacy-pins.tsv'; pattern = '(?m)^(replica\t20-Opt\tCoopSyncFixes::MatchTrackedNativeLevel\|Boolean\(dc\.pr\.Level,Boolean&\)\t)[0-9A-F]{64}'; replacement = "`${1}$('0' * 64)" })
-  Invoke-Gate 'G-PATCH-seed-csf-replica-hash' 1 'G-PATCH.ps1' (GPatchArgs $BuildOut 'gpatch-csf-replica' $gd) '^legacy-pin\s+build/legacy-pins\.tsv row 78\s+CoopSyncFixes::MatchTrackedNativeLevel\|Boolean\(dc\.pr\.Level,Boolean&\) body hash 3D9017FC45559F1F, pinned 0000000000000000 \(changed\)'
-  $gd = New-GPatchData 'gpatch-data-closure-ordinal' @(@{ file = 'legacy-pins.tsv'; pattern = '<IsSyncMobByType>b__656_0\|'; replacement = '<IsSyncMobByType>b__656_1|' })
-  Invoke-Gate 'G-PATCH-seed-closure-ordinal' 1 'G-PATCH.ps1' (GPatchArgs $BuildOut 'gpatch-closure-ordinal' $gd) '^legacy-pin\s+build/legacy-pins\.tsv row 79\s+DeadCellsMultiplayerMod\.Mobs\.MobsSynchronization\.MobsSynchronization/<>c::<IsSyncMobByType>b__656_1\|Boolean\(System\.Type\): 0 method\(s\) with that signature and a body, not one'
+  Invoke-Gate 'G-PATCH-seed-csf-replica-hash' 1 'G-PATCH.ps1' (GPatchArgs $BuildOut 'gpatch-csf-replica' $gd) '^legacy-pin\s+build/legacy-pins\.tsv row 75\s+CoopSyncFixes::MatchTrackedNativeLevel\|Boolean\(dc\.pr\.Level,Boolean&\) body hash 3D9017FC45559F1F, pinned 0000000000000000 \(changed\)'
+  $gd = New-GPatchData 'gpatch-data-closure-ordinal' @(@{ file = 'legacy-pins.tsv'; pattern = '<IsSyncMobByType>b__660_0\|'; replacement = '<IsSyncMobByType>b__660_1|' })
+  Invoke-Gate 'G-PATCH-seed-closure-ordinal' 1 'G-PATCH.ps1' (GPatchArgs $BuildOut 'gpatch-closure-ordinal' $gd) '^legacy-pin\s+build/legacy-pins\.tsv row 76\s+DeadCellsMultiplayerMod\.Mobs\.MobsSynchronization\.MobsSynchronization/<>c::<IsSyncMobByType>b__660_1\|Boolean\(System\.Type\): 0 method\(s\) with that signature and a body, not one'
   # M1 B11 fixes round 1 (verifier findings "part 20's replica and relied-on rows are not required by any correctness gate", "no
   # completeness rule for replica rows"; plant pl17 passed G-PATCH with legacyPins=77): GPatch.cs RequiredPins. A dropped replica row
   # (MobsSynchronization.IsWithinRangeBox, A3's callee), CSF's dropped MatchTrackedNativeLevel row and the closure row of risk 10
@@ -1608,7 +1628,7 @@ Invoke-Gate 'G11-seed-launcher-forced' 1 'G11.ps1' @('-Dll', $Dll, '-Launcher', 
   foreach ($rq in @(
       @('gpatch-required-range-dropped', '(?m)^replica\t20-Opt\tDeadCellsMultiplayerMod\.Mobs\.MobsSynchronization\.MobsSynchronization::IsWithinRangeBox\|[^\r\n]*\r?\n', '', '^legacy-pin\s+build/legacy-pins\.tsv\s+built part 20-Opt has 0 replica row\(s\) of DeadCellsMultiplayerMod\.Mobs\.MobsSynchronization\.MobsSynchronization::IsWithinRangeBox\|Boolean\(dc\.en\.Mob,dc\.Entity,Double,Double\), not 1 \(a required pin: SRC OptHostRules\.cs:184'),
       @('gpatch-required-csf-dropped', '(?m)^replica\t20-Opt\tCoopSyncFixes::MatchTrackedNativeLevel\|[^\r\n]*\r?\n', '', '^legacy-pin\s+build/legacy-pins\.tsv\s+built part 20-Opt has 0 replica row\(s\) of CoopSyncFixes::MatchTrackedNativeLevel\|Boolean\(dc\.pr\.Level,Boolean&\), not 1'),
-      @('gpatch-required-closure-kind', '(?m)^relied-on(\t20-Opt\tDeadCellsMultiplayerMod\.Mobs\.MobsSynchronization\.MobsSynchronization/<>c::<IsSyncMobByType>b__656_0\|)', 'replica$1', '^legacy-pin\s+build/legacy-pins\.tsv\s+built part 20-Opt has 0 relied-on row\(s\) of DeadCellsMultiplayerMod\.Mobs\.MobsSynchronization\.MobsSynchronization/<>c::<IsSyncMobByType>b__656_0\|Boolean\(System\.Type\), not 1'))) {
+      @('gpatch-required-closure-kind', '(?m)^relied-on(\t20-Opt\tDeadCellsMultiplayerMod\.Mobs\.MobsSynchronization\.MobsSynchronization/<>c::<IsSyncMobByType>b__660_0\|)', 'replica$1', '^legacy-pin\s+build/legacy-pins\.tsv\s+built part 20-Opt has 0 relied-on row\(s\) of DeadCellsMultiplayerMod\.Mobs\.MobsSynchronization\.MobsSynchronization/<>c::<IsSyncMobByType>b__660_0\|Boolean\(System\.Type\), not 1'))) {
     $gd = New-GPatchData "$($rq[0])-data" @(@{ file = 'legacy-pins.tsv'; pattern = $rq[1]; replacement = $rq[2] })
     Invoke-Gate "G-PATCH-seed-$($rq[0].Substring(7))" 1 'G-PATCH.ps1' (GPatchArgs $BuildOut "$($rq[0])-report" $gd) $rq[3]
   }
@@ -1749,9 +1769,10 @@ Invoke-Gate 'G11-seed-launcher-forced' 1 'G11.ps1' @('-Dll', $Dll, '-Launcher', 
   Invoke-MapGen 'map-seed-114-under-28' 1 $mr @() @('^problem: rewrites: M2a-receive-backpressure says ''must still fire'' in M2a for 19-SyncFixes 28-cinematic-presentation on NetNode::TryHandleFastPathLine\(System\.String,System\.Nullable`1<System\.Int32>\), where docs/retirement\.tsv retires it \(''deleted in M2a''\)')
   $mr = New-MapData 'map-seed-same-milestone-status' @(@{ file = 'docs\rewrite-targets.tsv'; pattern = "(?m)^(M2a-frame-scheduler\tM2a\tDeadCellsMultiplayerMod\.ModEntry::PresentRemotePresence\(\)\t04-DialogPresence\t-\t)deleted\t"; replacement = "`${1}absorbed`t" })
   Invoke-MapGen 'map-seed-same-milestone-status' 1 $mr @() @('^problem: rewrites: M2a-frame-scheduler says ''absorbed'' in M2a for 04-DialogPresence live-partner-in-dialog on DeadCellsMultiplayerMod\.ModEntry::PresentRemotePresence\(\), where docs/retirement\.tsv retires it \(''deleted in M2a''\)')
-  # part 24's Part B kept until R-final again: M6's absorbing row then comes before the retirement (the B12-pre review's second medium)
-  $mr = New-MapData 'map-seed-combo-b-kept' @(@{ file = 'docs\retirement.tsv'; pattern = "(?m)^(24-Combo\tcombo-part-b\t)absorbed\tM6\t"; replacement = "`${1}kept`tR-final`t" })
-  Invoke-MapGen 'map-seed-combo-b-kept' 1 $mr @() @('^problem: rewrites: M6-handshake-admission says ''absorbed'' in M6 for 24-Combo combo-part-b on NetNode::RejectIncompatiblePeer\(System\.String,System\.String\), before its retirement milestone R-final')
+  # part 24's Part A kept until R-final: M3's absorbing row then comes before the retirement (the B12-pre review's second medium; NET13 B56
+  # deleted Part B, which this seed used before)
+  $mr = New-MapData 'map-seed-combo-a-kept' @(@{ file = 'docs\retirement.tsv'; pattern = "(?m)^(24-Combo\tcombo-part-a\t)absorbed\tM3\t"; replacement = "`${1}kept`tR-final`t" })
+  Invoke-MapGen 'map-seed-combo-a-kept' 1 $mr @() @('^problem: rewrites: M3-remote-intent-applier says ''absorbed'' in M3 for 24-Combo combo-part-a on DeadCellsMultiplayerMod\.Mobs\.MobsSynchronization\.MobsSynchronization::TryReplayIncomingSpecialHitReaction\(dc\.en\.Mob,System\.Double\), before its retirement milestone R-final')
   # misspelt parts (a built module number under another name) are malformed, not pending; a part number no module has is pending,
   # which fails once all 30 are built
   $mr = New-MapData 'map-seed-misspelt-retirement' @(@{ file = 'docs\retirement.tsv'; pattern = "(?m)^21-BossOutro\t"; replacement = "21-BossOut`t" })
@@ -1948,7 +1969,8 @@ Invoke-Gate 'G11-seed-launcher-forced' 1 'G11.ps1' @('-Dll', $Dll, '-Launcher', 
   # Beta 1.1 P14 adds three absence reasons for each of the two world health hooks.
   # GcRootTail added two reasons (post-p1 and COOP_FRAME_GCROOT_DISABLE); M2 B11 GC2 removed them with its prefix.
   # M2 CoopGuide adds two absence reasons for each of its three hooks.
-  Invoke-MapGen 'map-install-colors-off' 0 $mr @('-InstallList', $il, '-RunEnv', $envOn) @('install-list=PASS \(env: reasons held: 1; role: reasons held: 0\)', 'notInstalled=448 ')
+  # NET13 B56 removed the ten reasons of part 24's Part B.
+  Invoke-MapGen 'map-install-colors-off' 0 $mr @('-InstallList', $il, '-RunEnv', $envOn) @('install-list=PASS \(env: reasons held: 1; role: reasons held: 0\)', 'notInstalled=438 ')
   $mc = New-MapData 'map-seed-install-colors-row' @(@{ file = 'build\not-installed.tsv'; pattern = "(?m)^19-SyncFixes\tevent:dc\.libs\.heaps\.slib\.Hook_HSprite::draw\tenv:COOP_SYNC_DISABLE_COLORS=1\t[^\r\n]*\r?\n"; replacement = '' })
   $il = New-InstallList $mc (Join-Path $WorkDir 'map-install-colors-row.tsv') $colorsOff
   Invoke-MapGen 'map-seed-install-colors-row' 1 $mc @('-InstallList', $il, '-RunEnv', $envOn) @('^problem: install-list: not in the install list and no not-installed\.tsv reason that excuses an install: 19-SyncFixes native event:dc\.libs\.heaps\.slib\.Hook_HSprite::draw$', 'install-list=FAIL\(1\)')
@@ -2170,8 +2192,9 @@ Invoke-Gate 'G11-seed-launcher-forced' 1 'G11.ps1' @('-Dll', $Dll, '-Launcher', 
     $b3 = New-SeededBuild 'build-dllimport' 'legacy\UI\ClipboardHelper.cs' '\[DllImport\("user32\.dll"\)\](\r?\n\s*private static extern bool OpenClipboard\()' '[DllImport("user32.dll", EntryPoint = "CloseClipboard")]$1'
     Invoke-Gate 'G-IL-seed-dllimport-entry' 1 'G-IL.ps1' (GilArgs $b3 'gil-dllimport' $null) 'method-changed\s+\S*ClipboardHelper::OpenClipboard' (Join-Path $WorkDir 'gil-dllimport\G-IL-allowlist.txt')
     # Review R1-3: a required edit that vanished (unused entry) and extra edits inside allowlisted code (hash mismatch).
-    # Revert the complete startup edit, including B13's process-exit registration, to recover the reference Initialize body.
-    $b4 = New-SeededBuild 'build-no-startupgate' 'legacy\ModEntry\ModEntry.cs' 'if \(!TwinCells\.Startup\.StartupGate\.Run\(Logger\)\)\r?\n\s*return;\r?\n\s*TwinCells\.Platform\.ModuleHost\.Install\(this\);[^\r\n]*\r?\n\s*EnsureSteamProcessExitHook\(\);[^\r\n]*' ''
+    # Revert the complete startup edit, from the gate to the process-exit registration (B15's receivers and the
+    # counters stand between them), to recover the reference Initialize body.
+    $b4 = New-SeededBuild 'build-no-startupgate' 'legacy\ModEntry\ModEntry.cs' 'if \(!TwinCells\.Startup\.StartupGate\.Run\(Logger\)\)\r?\n\s*return;\r?\n\s*TwinCells\.Platform\.ModuleHost\.Install\(this\);[^\r\n]*\r?\n(?:[^\r\n]*\r?\n){1,12}?\s*EnsureSteamProcessExitHook\(\);[^\r\n]*' ''
     Invoke-Gate 'G-IL-seed-reverted-edit' 1 'G-IL.ps1' (GilArgs $b4 'gil-no-startupgate' $null) '^## unused allowlist entries.*\([1-9]' (Join-Path $WorkDir 'gil-no-startupgate\G-IL-allowlist.txt')
     $b5 = New-SeededBuild 'build-extra-statement' 'legacy\MultiplayerSettingsStorage.cs' '(\r?\n\s*)EnsureLegacyImportUnsafe\(\);(\r?\n\s*var data = Config\.Value)' '$1EnsureLegacyImportUnsafe();$1System.GC.KeepAlive(SyncRoot);$2'
     Invoke-Gate 'G-IL-seed-extra-statement' 1 'G-IL.ps1' (GilArgs $b5 'gil-extra-statement' $null) '^## hash mismatches.*\([1-9]' (Join-Path $WorkDir 'gil-extra-statement\G-IL-allowlist.txt')
@@ -2265,7 +2288,7 @@ Invoke-Gate 'G11-seed-launcher-forced' 1 'G11.ps1' @('-Dll', $Dll, '-Launcher', 
         @('build-bound-syncfixes-cinegate-defect', 'parts\19-SyncFixes\CoopSyncFixes.Manifest.cs', 'if\(levelTransition\)return CineGateHoldTransition;', 'if(levelTransition && identityReady)return CineGateHoldTransition;', 'bound.SyncFixes',
           '^G9 bound\.SyncFixes: FAIL mode cine-gate: total=436 pass=\d+ fail=[1-9]\d* skip=0, pinned total=436 pass=436 fail=0 skip=0; mode cine-gate: FAIL rule cine=True alpha1=False transition=True ready=False '),
         @('build-bound-syncfixes-elevator-defect', 'parts\19-SyncFixes\CoopSyncFixes.Elevators.cs', 'now-receivedAt<=FreshMs;', 'now-receivedAt<FreshMs;', 'bound.SyncFixes',
-          '^G9 bound\.SyncFixes: FAIL mode elevator: total=233 pass=\d+ fail=[1-9]\d* skip=0, pinned total=233 pass=233 fail=0 skip=0; mode elevator: FAIL fresh: 0\.\.1500 ms'),
+          '^G9 bound\.SyncFixes: FAIL mode elevator: total=573 pass=\d+ fail=[1-9]\d* skip=0, pinned total=573 pass=573 fail=0 skip=0; mode elevator: FAIL fresh: 0\.\.1500 ms'),
         # M1 B11b (B11pre-14 / B11a-14: a part-20 defect bound.OptGuard must catch): T1's guard no longer holds CoopSyncFixes' Field helper
         # (SRC OptHostTargets.cs:61 guards the owner's prefix and its Field helper, so a foreign patch on Field switches T1 off)
         @('build-bound-optguard-t1-field', 'parts\20-Opt\OptHostTargets.cs', 'T1Guard=NewGuard\(new MethodBase\[\]\{IdentityMethod,OwnerPrefix,OwnerField\}', 'T1Guard=NewGuard(new MethodBase[]{IdentityMethod,OwnerPrefix}', 'bound.OptGuard',
@@ -2418,7 +2441,7 @@ Invoke-Gate 'G11-seed-launcher-forced' 1 'G11.ps1' @('-Dll', $Dll, '-Launcher', 
         # M1 B11b (B11pre-14 / B11a-14, the R13 identity): OptClient.PatchName accepts CoopSyncFixes' prefix by its name only, so a
         # same-name method of another type passes as CSF's; opt-csf-present's PatchName checks fail
         @{ name = 'build-g10-opt-r13-name-only'; match = '^G10 opt-csf-present: FAIL '; edits = @(
-            @{ file = 'parts\20-Opt\OptClient.cs'; pattern = 'if\(m==csf\.GetMethod\(nameof\(global::CoopSyncFixes\.MatchTrackedNativeLevel\),OptCore\.S,null,new\[\]\{typeof\(Level\),typeof\(bool\)\.MakeByRefType\(\)\},null\)\)return m\.Name;'; replacement = 'if(m.Name==nameof(global::CoopSyncFixes.MatchTrackedNativeLevel))return m.Name;' }) },
+            @{ file = 'parts\20-Opt\OptClient.cs'; pattern = [regex]::Escape('return m==_csfLevelPrefix?m.Name:m.Name+"(unpinned body)";'); replacement = 'return m.Name;' }) },
         # M1 B11b (gap G10-B11-1; B10's plants p14 and p15): CoopSyncFixes' AfterRollback emptied, and TryGetClientTicket reporting every
         # wire open; csf-rollback-ticket fails on each (before B11b only G-PARITY's hash pin caught them)
         @{ name = 'build-g10-csf-afterrollback-empty'; match = '^G10 csf-rollback-ticket: FAIL .*IRollbackAware\.AfterRollback resets RepairInitializationComplete'; edits = @(

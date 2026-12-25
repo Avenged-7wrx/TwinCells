@@ -10,6 +10,7 @@ $probeType::Install($nodeType)
 $sink = [Activator]::CreateInstance($probe.GetType('ReceiveProbeSink', $true))
 $logger = ([Serilog.LoggerConfiguration]::new()).WriteTo.Sink($sink).CreateLogger()
 $apply = $nodeType.GetMethod('RunOneReceive', $instance)
+$ack = $nodeType.GetMethod('AckAnimation', $instance)
 $encode = $nodeType.GetMethod('BuildPosLine', $static)
 $metrics = $assembly.GetType('TwinCells.Network.ReceiveLog').GetMethod('Heartbeat', $static)
 $grammarLib = & (Join-Path $repo 'build/gates/Compile-InMemory.ps1') -Sources (Join-Path $repo 'build/lib/LogGrammar.cs')
@@ -24,9 +25,53 @@ function Feed($node, [bool]$steam, [string]$wire, $peer = $null, [int]$id = 1) {
 function Pose([int]$id,[long]$seq) {
     $encode.Invoke($null, @($id, [double]$seq, [double]25, -1, 'PrisonStart', $seq, 0L, 0L, 0L, $seq)).TrimEnd()
 }
+$clockLib = & "$repo/build/gates/Compile-InMemory.ps1" -Sources "$PSScriptRoot/fixtures/PositionClock.cs"
+$clock = [Activator]::CreateInstance($clockLib.GetType('PositionClock'))
+$perf = $assembly.GetType('TwinCells.Diagnostics.PerfCounters').GetMethod('TryFlush',$static)
+$lines = [Collections.Generic.List[string]]::new()
+$write = $lines.GetType().GetMethod('Add').CreateDelegate([Action[string]],$lines)
+$hz = [Diagnostics.Stopwatch]::Frequency
+$window = [Diagnostics.Stopwatch]::GetTimestamp()
+function Read-IngressWindow {
+    $lines.Clear()
+    $script:window += 5 * $hz
+    $perf.Invoke($null,@($write,'Client',$script:window))
+    $lines | Where-Object { $_ -like '* g=RX *' }
+}
+foreach ($steam in $false,$true) {
+    $node = New-Client $steam
+    $nodeType.GetField('MotionClock',$instance).SetValue($node,$clock.Read)
+    $clock.Ticks = 0
+    Receive-Wire $node $steam 'RESTART|baseline|0|0|0'
+    $null = Read-IngressWindow
+    Feed $node $steam "LEVEL|1|PrisonStart`nATK|1|sword`n$(Pose 1 1)`n"
+    $clock.Ticks = $hz * 7 / 1000
+    Feed $node $steam "$(Pose 1 2)`n"
+    $clock.Ticks = $hz * 8 / 1000
+    foreach ($expectedLine in 'LEVEL|1|PrisonStart','ATK|1|sword',(Pose 1 2)) {
+        Assert-Value ($apply.Invoke($node,@($false)) -ceq $expectedLine) "age sample reordered $expectedLine"
+    }
+    $rx = Read-IngressWindow
+    Assert-Value ($rx -like '*rxageP50=8 rxageP95=8 rxageMax=8 rxbacklog=0 rxbacklogMax=3 rxcap=0 *') "reader time, sentinel and backlog [$rx]"
+    $link = $lines | Where-Object { $_ -like '* g=LINK *' }
+    Assert-Value ($link -like '* poses=2 lost=0 holes=0 *') "folded pose history [$link]"
+    Feed $node $steam "$(Pose 1 3)`n"
+    $clock.Ticks += $hz / 1000
+    Feed $node $steam "$(Pose 1 4)`n"
+    $clock.Ticks += $hz / 1000
+    $null = $apply.Invoke($node,@($false))
+    $fold = Read-IngressWindow
+    Assert-Value ($fold -like '*rxageP50=1 rxageP95=1 rxageMax=1 *') "stale arrival on folded pose [$fold]"
+    Assert-Value ($null -eq (Read-IngressWindow)) 'empty RX window'
+    Write-Host "PASS steam=$steam $rx"
+    Write-Host $link
+}
 foreach ($steam in $false,$true) {
     $node = New-Client $steam
     $nodeType.GetField('_log', $instance).SetValue($node, $logger)
+    # Keep the burst in a single frame even on a busy test machine.
+    $clock.Ticks = $hz
+    $nodeType.GetField('MotionClock',$instance).SetValue($node,$clock.Read)
     Receive-Wire $node $steam 'RESTART|baseline|0|0|0'
     $probeType::Reset()
     $start = $sink.Lines.Count
@@ -54,11 +99,26 @@ foreach ($steam in $false,$true) {
     }
     Assert-Value ($probeType::GameCalls -gt 0 -and $probeType::WrongThread -eq 0) 'game handler escaped the drain thread'
     Assert-Value ($remotes[1].X -eq 5003) 'actual pose parser applied an older sequence'
-    foreach ($hasEdge in $true,$true,$false) {
+    # Both identical shots must reach the decoder. Only the newest is presented.
+    $state = $remotes[1]
+    $queue = $state.GetType().GetField('_animations',$instance).GetValue($state)
+    $bytes = $state.GetType().GetField('_animationNameBytes',$instance)
+    Assert-Value ($queue.Count -eq 2 -and $bytes.GetValue($state) -eq 16) 'expected two decoded rolls (16 UTF-16 bytes)'
+    foreach ($edge in $queue) {
+        Assert-Value ($edge.Item1 -ceq 'roll' -and $null -eq $edge.Item2 -and $null -eq $edge.Item3) 'wrong decoded roll tuple'
+    }
+    foreach ($hasEdge in $true,$false,$false) {
         $snapshots = $null
-        Assert-Value ($node.TryConsumeRemoteSnapshot([ref]$snapshots) -and $snapshots.Count -eq 1) 'missing actor snapshot'
-        Assert-Value ($snapshots[0].HasAnim -eq $hasEdge -and (!$hasEdge -or $snapshots[0].Anim -ceq 'roll')) 'repeated roll lost or replayed by snapshot consumer'
-        [NetNode]::ReleaseConsumedList($snapshots)
+        Assert-Value ($node.TryConsumeRemoteSnapshot([ref]$snapshots)) 'missing actor snapshot'
+        try {
+            $actor = $snapshots[0]
+            Assert-Value ($snapshots.Count -eq 1 -and $actor.Id -eq 1 -and $actor.HasAnim -eq $hasEdge) "expected actor 1 HasAnim=$hasEdge"
+            Assert-Value ($queue.Count -eq 0 -and $bytes.GetValue($state) -eq 0) 'fold retained roll budget'
+            if ($actor.HasAnim) {
+                Assert-Value ($actor.Anim -ceq 'roll' -and $null -eq $actor.AnimQueue -and $null -eq $actor.AnimG) 'wrong roll snapshot'
+                $null = $ack.Invoke($node,@($actor.Id))
+            }
+        } finally { [NetNode]::ReleaseConsumedList($snapshots) }
     }
     foreach ($method in 'TryConsumeMobRegistry','TryConsumeMobDies','TryConsumeInterDoorEvents') {
         $argsForConsume = [object[]]@($null)
@@ -70,7 +130,7 @@ foreach ($steam in $false,$true) {
     $beat = $metrics.Invoke($null, @($body))
     Assert-Value ($hb.IsMatch($beat.Substring('[CoopDiag] '.Length)) -and $beat.Contains(' rxwait=0 rxwaitms=0.000 ') -and $beat.Contains(' rxkeepdrop=0')) 'heartbeat/grammar counters'
     Assert-Value (!$hb.IsMatch($beat.Substring('[CoopDiag] '.Length).Replace(' rxwait=0 ', ' rxwait=-1 '))) 'negative wait count accepted by grammar'
-    Write-Host "PASS steam=$steam paused consumer: 5001 sequenced poses, invalid pose, authority cut, 2 registry chunks/deaths/interactions and two animation edges; fast=$($probeType::Fast) mobFast=$($probeType::MobFast) game=$($probeType::GameCalls) wrongThread=$($probeType::WrongThread); $beat"
+    Write-Host "PASS steam=$steam paused consumer: 5001 sequenced poses, invalid pose, authority cut, 2 registry chunks/deaths/interactions, 2 decoded rolls and 1 play; fast=$($probeType::Fast) mobFast=$($probeType::MobFast) game=$($probeType::GameCalls) wrongThread=$($probeType::WrongThread); $beat"
 }
 
 # Actual Steam peer retirement on a recording bridge. No frame drain is allowed to help it.

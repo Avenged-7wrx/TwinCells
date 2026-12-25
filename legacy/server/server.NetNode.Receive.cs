@@ -1,6 +1,7 @@
 using System.Text;
 using DeadCellsMultiplayerMod;
 using TwinCells.Network;
+using TwinCells.Platform;
 
 public sealed partial class NetNode
 {
@@ -15,11 +16,52 @@ public sealed partial class NetNode
 
     internal void RetireClientReceive() => _clientReceive?.Retire();
 
+    // Game thread only. No verdict means part 19 has not held this link.
+    internal bool ManifestConsumeHeld;
+    private long _lastEarlyMoveWarning;
+    private bool _lateOrderedMob;
+
+    internal bool TryConsumeEarlyMobMoves(out List<MobMoveSnapshot> moves)
+    {
+        // A single reader publishes ordered rows before any subsequent MOVE.
+        // Keep the test and the take together so a STATE + MOVE cannot slip
+        // between them. Release _sync before any gameplay or part callbacks.
+        lock (_sync)
+        {
+            // A retry can move ordered work into typed queues after their consumers.
+            // Keep FIX20's ordering until those rows have actually been consumed.
+            if (_lateOrderedMob)
+                _lateOrderedMob = _pendingMobRegistry.Count != 0 || _pendingMobStates.Count != 0 ||
+                    _pendingMobAttacks.Count != 0 || _pendingMobDies.Count != 0 ||
+                    _pendingMobHits.Count != 0 || _pendingMobDraws.Count != 0;
+            if (_clientReceive?.OrderedMobCount > 0 || _lateOrderedMob)
+            {
+                ReceiveLog.DeferredMobMoves.Add();
+                moves = EmptyListCache<MobMoveSnapshot>.Instance;
+                return false;
+            }
+            return TryConsumeMobMoves(out moves);
+        }
+    }
+
+    internal void WarnEarlyMoveFailure(Exception error)
+    {
+        var now = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (_lastEarlyMoveWarning != 0 && now - _lastEarlyMoveWarning < System.Diagnostics.Stopwatch.Frequency * 3L)
+            return;
+        _lastEarlyMoveWarning = now;
+        _log.Warning(error, "[MobSync] early move exception contained during queue recovery");
+    }
+
     // Only the reader starts a generation. RestartSync serializes the cut with claims
     // and its FIFO callback. Tagged seed or graph may arrive before begin.
     private long _receiveRestartGeneration;
     private volatile bool _restartBarrierPending;
     internal bool RestartBarrierPending => _restartBarrierPending;
+
+    // The reader raises a restart ahead of the lines still in the queue. A world line that fails
+    // meanwhile belongs to the world being replaced: stale, not a setup failure of a live link.
+    internal bool OldWorldCut => _role == NetRole.Client && (RestartPending || _restartBarrierPending);
 
     private void BeginReceiveRestart(string line)
     {
@@ -53,6 +95,29 @@ public sealed partial class NetNode
         _ => ClientReceive
     };
 
+    // Allow a missed Steam heartbeat plus polling jitter. A display hint only. The reader,
+    // keepalive and the transport still own the actual end of a connection.
+    internal bool WaitingForLine()
+    {
+        if (!IsAlive || PairPartnerOutside || IsSupersededNetworkSession()) return false;
+        long now = MotionNow();
+        static bool Quiet(ReceiveInbox inbox, long now)
+        {
+            long last = Volatile.Read(ref inbox.LastLine);
+            return last > 0 && now - last >= 10 * System.Diagnostics.Stopwatch.Frequency;
+        }
+        if (!IsHost)
+            return Volatile.Read(ref _receiveClientClosed) == 0 && _clientReceive is { } inbox && Quiet(inbox, now);
+        lock (_clientsLock)
+        {
+            foreach (var peer in _clients.Values)
+                if (peer.HandshakeComplete && !peer.Refused && Quiet(peer.Receive, now)) return true;
+            foreach (var peer in _steamClients.Values)
+                if (peer.HandshakeComplete && !peer.Retired && Quiet(peer.Receive, now)) return true;
+        }
+        return false;
+    }
+
     private static bool IsTerminal(string line) =>
         line.Equals("KICK", StringComparison.Ordinal) || line.Equals("BYE", StringComparison.OrdinalIgnoreCase);
 
@@ -64,8 +129,12 @@ public sealed partial class NetNode
         return end is >= 0 and <= 192 ? envelope[(end + 1)..] : default;
     }
 
-    private static bool IsMobMove(string line) =>
-        InnerMobLine(line).StartsWith("MOBMOVE|", StringComparison.OrdinalIgnoreCase);
+    private static bool IsMobMove(string line) => IsMoveBody(InnerMobLine(line));
+
+    // Both movement forms are disposable, whatever ticket is in front of them.
+    private static bool IsMoveBody(ReadOnlySpan<char> body) =>
+        body.StartsWith("MOBMOVE|", StringComparison.OrdinalIgnoreCase) ||
+        body.StartsWith(MobMoveBinary.MoveTag, StringComparison.OrdinalIgnoreCase);
 
     internal static string ReceiveKind(string line)
     {
@@ -82,6 +151,7 @@ public sealed partial class NetNode
 
     private ValueTask DispatchReceivedLine(string line, long arrival, int? senderId, object? peer)
     {
+        long framedAt = arrival;
         // Stamp the local cut as the line is framed, before any peer lock or observer.
         if (line.Length > 0)
         {
@@ -98,6 +168,8 @@ public sealed partial class NetNode
         if (IsSupersededNetworkSession()) return default;
         var inbox = InboxFor(peer);
         if (!inbox.BeginRead()) return default;
+        var previousArrival = ReceiveLog.ReaderArrival;
+        ReceiveLog.ReaderArrival = framedAt;
         try
         {
             if (peer != null)
@@ -106,6 +178,11 @@ public sealed partial class NetNode
                     if (!IsCurrentPeerLocked(peer) || peer is ClientConnection { Refused: true } or SteamClientConnection { Retired: true })
                         return default;
             }
+            if (line.Length != 0) Volatile.Write(ref inbox.LastLine, framedAt);
+            LinkQuality.Transport.Set(_useSteamTransport ? 2 : 1);
+            if (ModuleHost.ActiveSwitches is { Probe: true, RxDrop: not 0 } switches &&
+                IsDroppableTcpRealtimeLine(line) && ResolveSteamSendType(line) == Steamworks.EP2PSend.k_EP2PSendUnreliable &&
+                inbox.DropRealtime(switches.RxDrop, IsPositionLine(line))) return default;
             if (TwinCells.Modes.SharedLoot.LootWire.Family(line))
             {
                 long generation = Volatile.Read(ref _pairAdmissionGeneration);
@@ -116,6 +193,7 @@ public sealed partial class NetNode
                 return default;
             }
             NoteIncomingHandshakeLine(line);
+            if (peer is ClientConnection { HelloFramed: false } joining && IsHello(line)) joining.HelloFramed = true;
             if (line[0] is 'P' or 'W') ObservePairFrame(line, peer);
             if (PairWorldBlocked(peer, line)) return default;
             // LSEED and LGRAPH can publish at framing while RUNCOMMIT is still in the FIFO.
@@ -124,7 +202,11 @@ public sealed partial class NetNode
             var admission = AdmitTransportLine(inbox, line, arrival, epoch, senderId, peer);
             return admission.IsCompletedSuccessfully ? admission : ReceiveLog.ObserveAdmission(admission, _log, inbox.Count);
         }
-        finally { inbox.EndRead(); }
+        finally
+        {
+            ReceiveLog.ReaderArrival = previousArrival;
+            inbox.EndRead();
+        }
     }
 
     private ValueTask AdmitTransportLine(ReceiveInbox inbox, string line, long arrival, long epoch, int? senderId, object? peer)
@@ -220,6 +302,22 @@ public sealed partial class NetNode
         });
     }
 
+    // Sample only after a budget stop. Do not claim a head, probe the loot fence
+    // or advance either round-robin cursor. Never nest the peer and inbox locks.
+    internal bool HasQueuedReceive()
+    {
+        if (!IsCurrentNetworkSession()) return false;
+        if (_role != NetRole.Host) return _clientReceive?.Count > 0;
+        foreach (int id in ClientIds)
+        {
+            object? peer;
+            lock (_clientsLock)
+                peer = _useSteamTransport ? _steamClients.GetValueOrDefault(id) : _clients.GetValueOrDefault(id);
+            if (peer != null && InboxFor(peer).Count > 0) return true;
+        }
+        return false;
+    }
+
     // One reader per connection, up to three host slots. A seat is not released while
     // its game callback is executing. A slow callback never holds the admission lock.
     internal string? RunOneReceive(bool controlOnly)
@@ -242,21 +340,34 @@ public sealed partial class NetNode
         return null;
     }
 
+    // The first blocked seat labels a turn. Another seat or critical action may
+    // still make progress, so only the pump can commit the stop and arm a retry.
+    internal bool FenceHeadIsExit;
+    private string? BlockAtFence(ReceiveInbox inbox, ReceiveInbox.Item head)
+    {
+        if (ReceiveLog.BlockedItems == 0) FenceHeadIsExit = head.Line[0] is 'E' or 'e';
+        return inbox.Blocked(head);
+    }
+
     private string? ApplyOne(ReceiveInbox inbox, object? peer, int senderId, bool controlOnly)
     {
         var pending = LootEffectsPending;
         if (!inbox.TakeBeforeFence(controlOnly, pending != null, out var item))
         {
             if (item == null) return null;
+            var fencedHead = item;
             // A claim or its receipt addresses an already published actor. At the FIFO head
             // it needs no prior mob presentation. Keep death, authority, interaction and exit fences.
             bool earlier = TwinCells.Modes.SharedLoot.LootWire.PickupRecord(item.Line)
                 ? HasPendingLootEffects(true) : pending!();
+            // Only the ordinary pass owns the 100 ms fallback and the exceptions
+            // for prerequisites. A retry can release only a genuinely clear head.
+            if (earlier && MainThreadPump.RetryingFence) return BlockAtFence(inbox, fencedHead);
             if (inbox.WaitForLootEffect(earlier, Environment.TickCount64))
             {
                 bool tookRegistry = WaitingForLootBossExit() && inbox.TryTakeBossRegistry(out item);
                 if (!tookRegistry && (TwinCells.Modes.SharedLoot.SharedLootRun.PendingCellReply(this) is not { } reply ||
-                    !inbox.TryTakePrerequisite(reply,out item))) return null;
+                    !inbox.TryTakePrerequisite(reply,out item))) return BlockAtFence(inbox, fencedHead);
             }
             else
             {
@@ -265,7 +376,7 @@ public sealed partial class NetNode
                   // decides. An absent mob by itself can never retain this head.
                   if (earlier && HasQueuedLootExit())
                   {
-                      if (!inbox.TryTakeDuringExit(TwinCells.Modes.SharedLoot.SharedLootRun.PendingCellReply(this),out item)) return null;
+                      if (!inbox.TryTakeDuringExit(TwinCells.Modes.SharedLoot.SharedLootRun.PendingCellReply(this),out item)) return BlockAtFence(inbox, fencedHead);
                   }
                   else if (!inbox.TryTake(controlOnly, out item)) return null;
             }
@@ -273,6 +384,17 @@ public sealed partial class NetNode
         string line = item!.Line;
         try
         {
+            if (MainThreadPump.RetryingFence)
+            {
+                if (item.OrderedMob && _role == NetRole.Client) _lateOrderedMob = true;
+                MainThreadPump.RecordFenceItem(item.PublishedAuthority || item.RetiresOldWorld ||
+                    IsReplayWorldLine(line) || line.StartsWith("EXITCOMMIT|", StringComparison.OrdinalIgnoreCase) ||
+                    line.StartsWith("LEVEL|", StringComparison.OrdinalIgnoreCase) ||
+                    line.StartsWith("PDOWN|", StringComparison.OrdinalIgnoreCase) ||
+                    line.StartsWith("RESTART|", StringComparison.OrdinalIgnoreCase));
+            }
+            ReceiveLog.Age.Observe((MotionNow() - item.Arrival) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+            inbox.Released(item);
             if (item.PublishedAuthority)
             {
                 if (item.RetiresOldWorld)
@@ -305,6 +427,7 @@ public sealed partial class NetNode
                 return line;
             if (!HandleFramedLine(item, senderId, peer, out string? forward))
             {
+                if (peer == null && IsTerminal(line)) _hostLeft = true;
                 if (peer is ClientConnection tcp && line.StartsWith("HELLO", StringComparison.OrdinalIgnoreCase)
                     && tcp.TryMarkRefused() && tcp.ReceiveCancellation is { } cancellation)
                     ScheduleRefusedTcpPeerClose(cancellation, cancellation.Token);

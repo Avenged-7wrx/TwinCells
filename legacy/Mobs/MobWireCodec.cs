@@ -1,8 +1,8 @@
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
@@ -17,6 +17,13 @@ internal static class MobWireCodec
 
     private static readonly ThreadLocal<StringBuilder> MobLineBuilder = new(() => new StringBuilder(4096));
 
+    // A binary batch has one version byte and a UInt16 count. Round the entire payload
+    // to Base64 quartets once, including padding. Both line tags below include the LF.
+    internal static int FramedStateBytes(bool binary, int rowBytes, int envelopeBytes) =>
+        envelopeBytes + (binary
+            ? "MOBSTATE2|\n".Length + (3 + rowBytes + 2) / 3 * 4
+            : "MOBSTATE|\n".Length + rowBytes);
+
     public static string BuildMobStatesLine(IReadOnlyList<NetNode.MobStateSnapshot> states)
     {
         var sb = MobLineBuilder.Value!;
@@ -27,41 +34,6 @@ internal static class MobWireCodec
         return sb.ToString();
     }
 
-    public static string BuildMobMovesLine(IReadOnlyList<NetNode.MobMoveSnapshot> moves)
-    {
-        var sb = MobLineBuilder.Value!;
-        sb.Clear();
-        sb.Append("MOBMOVE|");
-        if (moves != null)
-        {
-            for (int i = 0; i < moves.Count; i++)
-            {
-                if (i > 0)
-                    sb.Append(EntrySep);
-
-                var m = moves[i];
-                AppendInvariant(sb, m.Index);
-                sb.Append(',');
-                AppendInvariant(sb, m.X);
-                sb.Append(',');
-                AppendInvariant(sb, m.Y);
-                sb.Append(',');
-                AppendInvariant(sb, m.Dir);
-                sb.Append(',');
-                AppendInvariant(sb, m.Generation);
-                sb.Append(',');
-                sb.Append(m.AnimPayload ?? string.Empty);
-                sb.Append(',');
-                AppendInvariant(sb, m.Time);
-                sb.Append(',');
-                AppendInvariant(sb, m.Dx);
-                sb.Append(',');
-                AppendInvariant(sb, m.Dy);
-            }
-        }
-        sb.Append('\n');
-        return sb.ToString();
-    }
 
     public static string BuildMobAttackLine(NetNode.MobAttack attack)
     {
@@ -85,34 +57,6 @@ internal static class MobWireCodec
             $"MOBATTACK|{attack.Index},{encodedSkill},{(attack.RequiresTargetInArea ? 1 : 0)},{hasData},{data},{attack.X},{attack.Y},{attack.TargetUserId},{attack.Dir},{attack.Generation}\n");
     }
 
-    // SendMobEvents serializes synchronously before transport admission. As with SingleEvent,
-    // borrow a thread-local entry until it returns. Only diagnostic consumers request a string.
-    internal sealed class ClientHitEvent : IReadOnlyList<string>
-    {
-        [ThreadStatic] private static ClientHitEvent? current;
-        private int life;
-        private double hint;
-        private string? source;
-        internal static ClientHitEvent Borrow(int life, double hint, string? source = null)
-        {
-            var hit = current ??= new ClientHitEvent();
-            hit.life = life;
-            hit.hint = hint;
-            hit.source = source;
-            return hit;
-        }
-        internal void AppendTo(StringBuilder destination)
-        {
-            destination.Append(CultureInfo.InvariantCulture, $"hit|{life}|{hint:R}");
-            if (source != null) destination.Append('|').Append(source);
-        }
-        public int Count => 1;
-        public string this[int index] => index != 0 ? throw new ArgumentOutOfRangeException(nameof(index)) :
-            source == null ? string.Create(CultureInfo.InvariantCulture, $"hit|{life}|{hint:R}") :
-            string.Create(CultureInfo.InvariantCulture, $"hit|{life}|{hint:R}|{source}");
-        public IEnumerator<string> GetEnumerator() { yield return this[0]; }
-        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
-    }
 
     public static string BuildMobEventsLine(IReadOnlyList<NetNode.MobEventUpdate> updates)
     {
@@ -142,7 +86,7 @@ internal static class MobWireCodec
                     sb.Append(u.Type);
                 }
 
-                if (u.Events is ClientHitEvent hit)
+                if (u.Events is NetNode.HitEvent hit)
                 {
                     sb.Append(EventSep);
                     hit.AppendTo(sb);
@@ -339,97 +283,235 @@ internal static class MobWireCodec
     }
 }
 
-/// <summary>Compact binary wire for MOBSTATE batches (opt-out via DCCM_MOB_WIRE_TEXT=1).</summary>
+/// <summary>Protocol 113 binary states. Only raw archive reads accept versions 1–3.</summary>
 internal static class MobWireBinary
 {
-    public const byte WireVersion = 3;
+    public const byte WireVersion = 4;
+    public static bool UseBinaryWire { get; } = true;
 
-    public static bool UseBinaryWire =>
-        !string.Equals(Environment.GetEnvironmentVariable("DCCM_MOB_WIRE_TEXT"), "1", StringComparison.Ordinal);
+    internal const int EnvelopeBytes = 9 + 16 + 1; // MOBEPOCH| + hex index + |
+    internal const int RowOverhead = 41 + 3 * sizeof(ushort);
+    private const int Framing = EnvelopeBytes + 11; // MOBSTATE2| + LF
+    private const int MaxMobStateBase64Chars = (8192 - Framing) / 4 * 4;
+    internal static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
-    public static bool TryBuildMobStatesBinary(IReadOnlyList<NetNode.MobStateSnapshot> states, out byte[]? bytes)
+    private static int RawLimit(int count) => ((count == 1 ? 8192 : 4096) - Framing) / 4 * 3;
+
+    // Zero maximum HP is reserved for host ghost despawns and the retired guest
+    // affect report. The epoch gate validates direction before applying any row.
+    internal static bool IsGuestAffect(in NetNode.MobStateSnapshot row) =>
+        row.MaxLife == 0 && !string.IsNullOrEmpty(row.StatePayload);
+
+    private static bool ValidShape(in NetNode.MobStateSnapshot row)
+    {
+        if (row.Index <= 0 || row.Generation <= 0 || row.Dir is < -1 or > 1 ||
+            row.Life < 0 || row.Life > row.MaxLife)
+            return false;
+        if (row.MaxLife > 0) return true;
+        if (row.Dir != 0 || row.Time != 0 || row.Dx != 0 || row.Dy != 0 ||
+            !string.IsNullOrEmpty(row.AnimPayload))
+            return false;
+        if (!IsGuestAffect(row)) return true;
+        if (row.X != 0 || row.Y != 0 || !string.IsNullOrEmpty(row.Type))
+            return false;
+        if (row.StatePayload == "~") return true;
+        var ids = row.StatePayload.AsSpan();
+        int last = -1;
+        foreach (var range in ids.Split('.'))
+        {
+            var id = ids[range];
+            if (id.IsEmpty || (id.Length > 1 && id[0] == '0') ||
+                !int.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out int value) || value <= last)
+                return false;
+            last = value;
+        }
+        return true;
+    }
+
+    private static bool FitsVelocity(double value) => value * 1024 is >= int.MinValue and <= int.MaxValue;
+
+    internal static int EncodeVelocity(double value)
+    {
+        int scaled = checked((int)Math.Round(value * 1024, MidpointRounding.ToEven));
+        // Preserve the control branch of ToPredictionPixelsPerFrame on both signs.
+        if (scaled == 1536 && value > 1.5) return 1537;
+        if (scaled == -1536 && value < -1.5) return -1537;
+        return scaled;
+    }
+
+    // Keep the unique raw entry point used by pre-JIT and binary callers. Those callers
+    // own an exact array. The sender needs only the finished immutable protocol line.
+    public static bool TryBuildMobStatesBinary(IReadOnlyList<NetNode.MobStateSnapshot> states, out byte[]? bytes) =>
+        TryEncodeStates(states, false, out bytes, out _);
+
+    internal static bool TryBuildMobStatesLine(IReadOnlyList<NetNode.MobStateSnapshot> states, out string? line) =>
+        TryEncodeStates(states, true, out _, out line);
+
+    private static bool TryEncodeStates(IReadOnlyList<NetNode.MobStateSnapshot> states, bool framed,
+        out byte[]? bytes, out string? line)
     {
         bytes = null;
-        if (states == null || states.Count == 0)
-            return false;
+        line = null;
+        if (states == null || states.Count is < 1 or > 8192) return false;
 
+        byte[]? rented = null;
         try
         {
-            var n = states.Count;
-            if (n > ushort.MaxValue)
-                n = ushort.MaxValue;
-
-            using var ms = new MemoryStream(64 + n * 120);
-            using var bw = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true);
-            bw.Write(WireVersion);
-            bw.Write((ushort)n);
-            for (int i = 0; i < n; i++)
+            int count = states.Count, limit = RawLimit(count);
+            int length = 3 + count * RowOverhead;
+            if (length > limit) return false;
+            for (int i = 0; i < count; i++)
             {
                 var s = states[i];
-                bw.Write(s.Index);
-                bw.Write(s.Generation);
-                bw.Write(s.X);
-                bw.Write(s.Y);
-                bw.Write(s.Dir);
-                bw.Write(s.Life);
-                bw.Write(s.MaxLife);
-                bw.Write(s.Time);
-                bw.Write(s.Dx);
-                bw.Write(s.Dy);
-                WriteUtf8(bw, s.AnimPayload ?? string.Empty);
-                WriteUtf8(bw, s.Type ?? string.Empty);
-                WriteUtf8(bw, s.StatePayload ?? string.Empty);
+                if (!ValidShape(s) || !NetNode.IsWireCoord(s.X) || !NetNode.IsWireCoord(s.Y) ||
+                    !(s.Time is >= 0 and <= 1e7) || !FitsVelocity(s.Dx) || !FitsVelocity(s.Dy))
+                    return false;
+                length = checked(length + SegmentSize(s.AnimPayload) + SegmentSize(s.Type) + SegmentSize(s.StatePayload));
+                if (length > limit) return false;
             }
 
-            bytes = ms.ToArray();
+            var raw = framed ? rented = ArrayPool<byte>.Shared.Rent(length) : new byte[length];
+            var dest = raw.AsSpan(0, length);
+            dest[0] = WireVersion;
+            BinaryPrimitives.WriteUInt16LittleEndian(dest[1..], (ushort)count);
+            dest = dest[3..];
+            for (int i = 0; i < count; i++)
+            {
+                var s = states[i];
+                BinaryPrimitives.WriteInt32LittleEndian(dest, s.Index);
+                BinaryPrimitives.WriteInt32LittleEndian(dest[4..], s.Generation);
+                BinaryPrimitives.WriteInt32LittleEndian(dest[8..], checked((int)Math.Round(s.X * 16, MidpointRounding.ToEven)));
+                BinaryPrimitives.WriteInt32LittleEndian(dest[12..], checked((int)Math.Round(s.Y * 16, MidpointRounding.ToEven)));
+                dest[16] = s.Dir == -1 ? byte.MaxValue : checked((byte)s.Dir);
+                BinaryPrimitives.WriteInt32LittleEndian(dest[17..], s.Life);
+                BinaryPrimitives.WriteInt32LittleEndian(dest[21..], s.MaxLife);
+                ulong time = s.Time == 0 ? 0 : checked((ulong)Math.Max(1, Math.Round(s.Time * 1024, MidpointRounding.ToEven)));
+                BinaryPrimitives.WriteUInt64LittleEndian(dest[25..], time);
+                BinaryPrimitives.WriteInt32LittleEndian(dest[33..], EncodeVelocity(s.Dx));
+                BinaryPrimitives.WriteInt32LittleEndian(dest[37..], EncodeVelocity(s.Dy));
+                dest = dest[41..];
+                WriteUtf8(ref dest, s.AnimPayload);
+                WriteUtf8(ref dest, s.Type);
+                WriteUtf8(ref dest, s.StatePayload);
+            }
+            if (!dest.IsEmpty) return false; // Never include unused pool contents if a caller changed the batch.
+
+            if (framed)
+            {
+                const string tag = "MOBSTATE2|";
+                int chars = checked(tag.Length + (length + 2) / 3 * 4 + 1);
+                line = string.Create(chars, raw.AsSpan(0, length), static (output, data) =>
+                {
+                    tag.CopyTo(output);
+                    var payload = output[tag.Length..^1];
+                    if (!Convert.TryToBase64Chars(data, payload, out var written) || written != payload.Length)
+                        throw new InvalidOperationException("Incorrect MOBSTATE2 length.");
+                    output[^1] = '\n';
+                });
+            }
+            else bytes = raw;
             return true;
         }
         catch
         {
-            bytes = null;
             return false;
+        }
+        finally
+        {
+            if (rented != null) ArrayPool<byte>.Shared.Return(rented);
         }
     }
 
-    private static void WriteUtf8(BinaryWriter bw, string s)
-    {
-        var buf = Encoding.UTF8.GetBytes(s);
-        if (buf.Length > ushort.MaxValue)
-            throw new InvalidOperationException("Mob wire UTF-8 segment too long.");
-        bw.Write((ushort)buf.Length);
-        bw.Write(buf);
-    }
+    private static int SegmentSize(string? value) => checked((ushort)StrictUtf8.GetByteCount(value.AsSpan()));
 
-    private const int MaxMobStateBase64Chars = 512 * 1024;
+    private static void WriteUtf8(ref Span<byte> dest, string? value)
+    {
+        var length = StrictUtf8.GetBytes(value.AsSpan(), dest[2..]);
+        BinaryPrimitives.WriteUInt16LittleEndian(dest, checked((ushort)length));
+        dest = dest[(2 + length)..];
+    }
 
     public static bool TryParseMobStatesBase64(string base64Payload, List<NetNode.MobStateSnapshot> destination)
     {
         destination.Clear();
-        if (string.IsNullOrWhiteSpace(base64Payload) || base64Payload.Length > MaxMobStateBase64Chars)
+        if (string.IsNullOrEmpty(base64Payload) || base64Payload.Length > MaxMobStateBase64Chars)
             return false;
+        var text = base64Payload.AsSpan();
+        if (!IsCanonicalBase64(text)) return false;
 
-        byte[] raw;
+        var raw = ArrayPool<byte>.Shared.Rent(text.Length / 4 * 3);
         try
         {
-            raw = Convert.FromBase64String(base64Payload.Trim());
+            return Convert.TryFromBase64Chars(text, raw, out var length) && length >= 3 && raw[0] == WireVersion &&
+                TryParseMobStatesBinary(raw.AsSpan(0, length), destination);
         }
-        catch
+        finally
         {
-            return false;
+            ArrayPool<byte>.Shared.Return(raw);
         }
-
-        return TryParseMobStatesBinary(raw.AsSpan(), destination);
     }
+
+    // Convert accepts inline whitespace and arbitrary unused bits in a final
+    // padded quartet. Neither is canonical. It still checks the alphabet.
+    internal static bool IsCanonicalBase64(ReadOnlySpan<char> text) =>
+        !text.IsEmpty && (text.Length & 3) == 0 && !text.ContainsAny(" \t\r\n") &&
+        (text[^1] != '=' || (text[^2] == '='
+            ? "AQgw".Contains(text[^3])
+            : "AEIMQUYcgkosw048".Contains(text[^2])));
 
     public static bool TryParseMobStatesBinary(ReadOnlySpan<byte> raw, List<NetNode.MobStateSnapshot> destination)
     {
         destination.Clear();
-        if (raw.Length < 3)
-            return false;
+        if (raw.Length < 3) return false;
+        try
+        {
+            if (raw[0] == WireVersion ? ReadStates(raw, destination) : ReadArchive(raw, destination))
+                return true;
+        }
+        catch (DecoderFallbackException) { }
+        destination.Clear(); // No visible prefix on a malformed later row or trailing data.
+        return false;
+    }
 
-        var ver = raw[0];
-        if (ver != 1 && ver != 2 && ver != WireVersion)
+    private static bool ReadStates(ReadOnlySpan<byte> raw, List<NetNode.MobStateSnapshot> destination)
+    {
+        int count = BinaryPrimitives.ReadUInt16LittleEndian(raw[1..]);
+        if (count is < 1 or > 8192 || raw.Length > RawLimit(count) || raw.Length < 3 + count * RowOverhead)
             return false;
+        int offset = 3;
+        for (int i = 0; i < count; i++)
+        {
+            var row = raw[offset..];
+            if (row.Length < RowOverhead) return false;
+            int index = BinaryPrimitives.ReadInt32LittleEndian(row);
+            int generation = BinaryPrimitives.ReadInt32LittleEndian(row[4..]);
+            int x = BinaryPrimitives.ReadInt32LittleEndian(row[8..]);
+            int y = BinaryPrimitives.ReadInt32LittleEndian(row[12..]);
+            int dir = row[16] == byte.MaxValue ? -1 : row[16];
+            int life = BinaryPrimitives.ReadInt32LittleEndian(row[17..]);
+            int maxLife = BinaryPrimitives.ReadInt32LittleEndian(row[21..]);
+            ulong time = BinaryPrimitives.ReadUInt64LittleEndian(row[25..]);
+            int dx = BinaryPrimitives.ReadInt32LittleEndian(row[33..]);
+            int dy = BinaryPrimitives.ReadInt32LittleEndian(row[37..]);
+            offset += 41;
+            if (x is < -160000000 or > 160000000 || y is < -160000000 or > 160000000 ||
+                time > 10240000000UL ||
+                !TryReadUtf8Segment(raw, ref offset, out var anim) ||
+                !TryReadUtf8Segment(raw, ref offset, out var type) ||
+                !TryReadUtf8Segment(raw, ref offset, out var state))
+                return false;
+            var parsed = new NetNode.MobStateSnapshot(index, x / 16d, y / 16d, dir, life, maxLife,
+                anim, type, state, generation, time / 1024d, dx / 1024d, dy / 1024d);
+            if (!ValidShape(parsed)) return false;
+            destination.Add(parsed);
+        }
+        return offset == raw.Length;
+    }
+
+    private static bool ReadArchive(ReadOnlySpan<byte> raw, List<NetNode.MobStateSnapshot> destination)
+    {
+        var ver = raw[0];
+        if (ver is < 1 or > 3) return false;
 
         var count = BinaryPrimitives.ReadUInt16LittleEndian(raw.Slice(1, 2));
         var offset = 3;
@@ -498,7 +580,7 @@ internal static class MobWireBinary
         if (offset + len > raw.Length)
             return false;
 
-        text = len == 0 ? string.Empty : Encoding.UTF8.GetString(raw.Slice(offset, len));
+        text = len == 0 ? string.Empty : StrictUtf8.GetString(raw.Slice(offset, len));
         offset += len;
         return true;
     }

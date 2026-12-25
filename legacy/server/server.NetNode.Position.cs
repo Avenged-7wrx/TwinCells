@@ -4,6 +4,7 @@ using DeadCellsMultiplayerMod;
 using DeadCellsMultiplayerMod.Mobs.MobsSynchronization;
 using DeadCellsMultiplayerMod.Network;
 using TwinCells.Presence;
+using TwinCells.Network;
 
 public sealed partial class NetNode
 {
@@ -50,17 +51,18 @@ public sealed partial class NetNode
 
     private bool TryWritePosition(string line, long sequence)
     {
+        LinkQuality.Transport.Set(_useSteamTransport ? 2 : 1);
         if (!_realtimePacketBudget.TryConsume(line.Length))
         {
             NetTrafficDiagnostics.RecordBudgetDrop();
-            return false;
+            return LinkQuality.Admission(false);
         }
-        if (!ProtocolWire.TryEncode(line, MaxProtocolLineChars, out var bytes)) return false;
-        NetTrafficDiagnostics.TryFlush(_log, _role.ToString());
+        if (!ProtocolWire.TryEncode(line, MaxProtocolLineChars, out var bytes)) return LinkQuality.Admission(false);
+        NetTrafficDiagnostics.TryFlush(_log, NetTrafficDiagnostics.RoleName(_role));
         if (_role != NetRole.Host)
-            return PairWorldAllowed(null) && (_useSteamTransport
+            return LinkQuality.Admission(PairWorldAllowed(null) && (_useSteamTransport
                 ? TryWriteSteamPosition(_steamHostId.m_SteamID, SteamP2PChannelClientToHost, bytes, sequence)
-                : TryWriteTcpPosition(_stream, _sendLock, bytes, sequence));
+                : TryWriteTcpPosition(_stream, _sendLock, bytes, sequence)));
 
         // Only the bounded nonblocking admission is done under the incarnation lock.
         bool any = false, all = true;
@@ -72,7 +74,7 @@ public sealed partial class NetNode
                 {
                     if (!peer.HandshakeComplete || peer.Retired || !PairWorldAllowed(peer)) continue;
                     any = true;
-                    all &= TryWriteSteamPosition(peer.SteamId.m_SteamID, SteamP2PChannelHostToClient, bytes, sequence);
+                    all &= TryWriteSteamPosition(peer.SteamId.m_SteamID, SteamP2PChannelHostToClient, bytes, sequence, peer);
                 }
             }
             else
@@ -81,26 +83,21 @@ public sealed partial class NetNode
                 {
                     if (!peer.HandshakeComplete || peer.Refused || !PairWorldAllowed(peer)) continue;
                     any = true;
-                    all &= TryWriteTcpPosition(peer.Stream, peer.SendLock, bytes, sequence);
+                    all &= TryWriteTcpPosition(peer.Stream, peer.SendLock, bytes, sequence, peer);
                 }
             }
         }
-        return any && all;
+        return LinkQuality.Admission(any && all);
     }
 
-    private bool TryWriteTcpPosition(Stream? stream, SemaphoreSlim? gate, byte[] bytes, long sequence)
-    {
-        if (_disposed || stream == null || gate == null || !gate.Wait(0)) return false;
-        Interlocked.Increment(ref _positionAdmissions);
-        _ = CompleteTcpPosition(stream, gate, bytes, sequence);
-        return true;
-    }
-
-    private async Task CompleteTcpPosition(Stream stream, SemaphoreSlim gate, byte[] bytes, long sequence)
+    private async Task CompleteTcpPosition(Stream stream, SemaphoreSlim gate, byte[] bytes, long sequence,
+        ClientConnection? peer, TcpRealtimeBuffer realtime, long admission)
     {
         try
         {
             var token = _cts?.Token ?? CancellationToken.None;
+            await realtime.Flush(this, stream, peer, token).ConfigureAwait(false);
+            if (admission != Volatile.Read(ref _pairAdmissionGeneration) || !PairWorldAllowed(peer)) return;
             await stream.WriteAsync(bytes.AsMemory(), token).ConfigureAwait(false);
             NetTrafficDiagnostics.RecordSent(bytes);
             await stream.FlushAsync(token).ConfigureAwait(false);
@@ -112,12 +109,19 @@ public sealed partial class NetNode
             NetTrafficDiagnostics.RecordSendError();
             _log.Warning("[NetNode] Position write failed: {Error}", ex.Message);
         }
-        finally { gate.Release(); }
+        finally { _ = realtime.Release(this, stream, gate, peer); }
     }
 
-    private bool TryWriteSteamPosition(ulong peer, int channel, byte[] bytes, long sequence)
+    private bool TryWriteSteamPosition(ulong account, int channel, byte[] bytes, long sequence, SteamClientConnection? peer = null)
     {
-        if (_steamBridge == null || !_steamBridge.TrySendPosition(peer, channel, bytes, out var written)) return false;
+        Task<bool> written;
+        if (_batchSends)
+        {
+            lock (_clientsLock)
+                if (!DrainForPosition(peer) || _steamBridge is not { } bridge ||
+                    !bridge.TrySendPosition(account, channel, bytes, out written)) return false;
+        }
+        else if (_steamBridge == null || !_steamBridge.TrySendPosition(account, channel, bytes, out written)) return false;
         Interlocked.Increment(ref _positionAdmissions);
         _ = CompleteSteamPosition(written, sequence);
         return true;
@@ -129,7 +133,11 @@ public sealed partial class NetNode
         {
             Interlocked.Increment(ref _positionWrites);
         }
-        else PositionWriteFailed(sequence);
+        else if (written.AsyncState is not SteamOutboundQueue.PoseReceipt { Superseded: true })
+        {
+            SteamTelemetry.PoseFailed.Add();
+            PositionWriteFailed(sequence);
+        }
     }
 
     private void PositionWriteFailed(long sequence)
@@ -197,7 +205,11 @@ public sealed partial class NetNode
     private const long LegacyLevelFrame = -3;
     private bool HandleFramedLine(TwinCells.Network.ReceiveInbox.Item item, int? senderId, object? peer, out string? forward)
     {
-        if (item.Stamp.Time == LegacyLevelFrame) return HandleStampedPosition(item, senderId, out forward);
+        // PREVIVE, ANIM and ATK need reader arrival, with normal control admission.
+        if (item.Stamp.Time == LegacyLevelFrame || item.Line.StartsWith("PREVIVE|", StringComparison.OrdinalIgnoreCase) ||
+            item.Line.StartsWith("ANIM|", StringComparison.OrdinalIgnoreCase) ||
+            item.Line.StartsWith("ATK|", StringComparison.OrdinalIgnoreCase))
+            return HandleStampedPosition(item, senderId, out forward);
         if (item.Stamp.Time != DownedFrame && !HasPositionPrefix(item.Line) && !IsMotionEdge(item.Line))
             return HandleLine(item.Line, senderId, out forward);
         if (peer != null)
@@ -254,6 +266,38 @@ public sealed partial class NetNode
         if (_handlingPosition is not { } item || !ReferenceEquals(item.Line, line) ||
             !Monitor.IsEntered(_clientsLock)) return true;
         return (_useSteamTransport ? _steamClients.Count : _clients.Count) > 1;
+    }
+
+    // The local world and slot revisions also change on same-map reloads
+    // and on reconnects which reuse the same numeric id.
+    internal bool TryGetRevivePeer(int id, out (int Seat, long World, long Admission) scope, out string? level)
+    {
+        lock (_sync)
+        {
+            scope = (SeatRevision(id), _downedWorld, Volatile.Read(ref _pairAdmissionGeneration));
+            _remotes.TryGetValue(id, out var peer);
+            level = peer?.AnnouncedLevelId ?? peer?.LevelId;
+            return IsAlive && !RestartPending && IsPlayerId(id);
+        }
+    }
+
+    // The game gave up on a body that stopped reporting. Release his avatar with it, or it stays
+    // at the body until the next LEVEL with another id or his next revive.
+    internal void ReleaseDowned(int id)
+    {
+        lock (_sync)
+        {
+            if (!_remotes.TryGetValue(id, out var peer) || !peer.MotionDown) return;
+            peer.MotionDown = false;
+            peer.History.Clear();
+        }
+    }
+
+    internal bool HasFreshPoseSamples(int id, int minimum)
+    {
+        lock (_sync)
+            return _remotes.TryGetValue(id, out var peer) && peer.HasDisplayPosition &&
+                !peer.MotionDown && peer.History.Count >= minimum;
     }
 
     internal bool TryReadPositionHistory(int id, long now, out double x, out double y)

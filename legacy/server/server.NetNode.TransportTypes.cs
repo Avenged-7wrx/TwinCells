@@ -12,6 +12,8 @@ public sealed partial class NetNode
         internal readonly PeerWorldWrites WorldWrites = new();
         internal readonly TwinCells.Network.ReceiveInbox Receive = new();
         internal CancellationTokenSource? ReceiveCancellation;
+        // Only the accept loop owns this source. Retirement signals it after releasing the slot.
+        internal CancellationTokenSource? JoinWait;
         public TcpClient Client { get; }
         public NetworkStream Stream { get; }
         public SemaphoreSlim SendLock { get; } = new(1, 1);
@@ -26,6 +28,10 @@ public sealed partial class NetNode
         internal bool DifficultyReady;
         private int _handshakeComplete;
         public bool HandshakeComplete => Volatile.Read(ref _handshakeComplete) != 0;
+        internal volatile TwinCells.Network.Extension113 Extensions;
+        internal bool Supports(TwinCells.Network.Extension113 extension) =>
+            HandshakeComplete && !Refused && (Extensions & extension) == extension;
+        internal volatile bool HelloFramed; // the reader has it, the game thread may still be busy
 
         public ClientConnection(TcpClient client, int assignedId)
         {
@@ -66,6 +72,17 @@ public sealed partial class NetNode
         internal bool DifficultyReady;
         private int _handshakeComplete;
         public bool HandshakeComplete => Volatile.Read(ref _handshakeComplete) != 0;
+        internal volatile TwinCells.Network.Extension113 Extensions;
+        internal bool Supports(TwinCells.Network.Extension113 extension) =>
+            HandshakeComplete && !Retired && (Extensions & extension) == extension;
+        // Game thread. The seat is only waiting for its reject to leave before the session closes.
+        internal bool CoreRefused;
+        internal volatile bool HelloFramed; // the reader has it, the game thread may still be busy
+        internal volatile bool Returned;    // the account joins again from a new process on the same Steam session
+        internal bool TookOver;             // reader, this seat got the open Steam session of the returned guest's old one
+        internal long KeepAliveSince;       // reader, 0 until this guest process has its ID
+        internal readonly long Opened = Stopwatch.GetTimestamp();
+        internal long LongestSilence { get; private set; } // reader
         private int _retired;
         private Task? _writeRetirement;
         public bool Retired => Volatile.Read(ref _retired) != 0;
@@ -95,7 +112,11 @@ public sealed partial class NetNode
         }
 
         public long LastPacketReceivedTicks => Interlocked.Read(ref _lastPacketReceivedTicks);
-        public void MarkPacketReceived() => Interlocked.Exchange(ref _lastPacketReceivedTicks, Stopwatch.GetTimestamp());
+        public void MarkPacketReceived()
+        {
+            long now = Stopwatch.GetTimestamp();
+            LongestSilence = Math.Max(LongestSilence, now - Interlocked.Exchange(ref _lastPacketReceivedTicks, now));
+        }
 
         public bool TryCompleteHandshake() => Interlocked.Exchange(ref _handshakeComplete, 1) == 0;
 

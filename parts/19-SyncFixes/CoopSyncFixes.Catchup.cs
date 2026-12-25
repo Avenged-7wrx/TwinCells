@@ -1,17 +1,21 @@
 using System;
 using System.Collections.Generic;
 using dc.en;
-using dc.pr;
 using HarmonyLib;
 using TwinCells.Platform;using MS=DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization;
 public sealed partial class CoopSyncFixes
 {
-    private sealed class CatchupWindow {public List<Mob> Scratch,Original;}
+    private sealed class CatchupWindow
+    {
+        internal static readonly CatchupWindow Shared = new();
+        internal readonly List<Mob> Original = new();
+        internal readonly List<Mob> Scratch = CsfStubs.Fixed<List<Mob>>(CsfStubs.Mobs(), "s_batchMobsScratch");
+    }
     private static int CatchupNext,CatchupBuild=-1,CatchupRegistryPass;
     private static IntPtr CatchupLevel;
     private static void InitializeCatchup(Harmony harmony)
     {
-        if(Disabled("CATCHUP"))return;
+        if(Disabled("CATCHUP") || !PrepareMobBindings(typeof(CsfGate),typeof(CsfMobLive),typeof(CatchupWindow)))return;
         // Pinned release has four parameters, unlike the newer upstream source.
         HookHub.Patch(ModuleId.SyncFixes,harmony,HookHub.Method(typeof(MS),nameof(MS.FlushHostPriorityResyncPass)),// M1 TARGET + HOOK (migration design 1.4)
             prefix:HookHub.Prefix(typeof(CoopSyncFixes),nameof(SelectCatchupWindow)),
@@ -22,11 +26,15 @@ public sealed partial class CoopSyncFixes
         __state=null;if(!includeAll)return;
         lock(Gate)
         {
-            var scratch=(List<Mob>)Field("s_batchMobsScratch");if(scratch.Count==0)return;
-            var build=(int)Field("s_levelIdentityGeneration");var pointer=(Field("currentLevel") as Level)?.HashlinkPointer ?? IntPtr.Zero;
+            var window=CatchupWindow.Shared;
+            var scratch=window.Scratch;
+            if(scratch.Count==0 || window.Original.Count!=0)return;
+            var build=CsfMobLive.LevelIdentityGeneration();var pointer=CsfMobLive.CurrentLevel()?.HashlinkPointer ?? IntPtr.Zero;
             if(build!=CatchupBuild || pointer!=CatchupLevel){CatchupNext=0;CatchupRegistryPass=0;CatchupBuild=build;CatchupLevel=pointer;}
-            var original=new List<Mob>(scratch);var start=CatchupNext%original.Count;var count=Math.Min(48,original.Count);
-            __state=new CatchupWindow {Scratch=scratch,Original=original};
+            var original=window.Original;
+            original.AddRange(scratch);
+            __state=window;
+            var start=CatchupNext%original.Count;var count=Math.Min(48,original.Count);
             scratch.Clear();for(int i=0;i<count;i++)scratch.Add(original[(start+i)%original.Count]);
             CatchupNext=(start+count)%original.Count;
             // Bootstrap, runtime births and a newly opened ticket arm the registry directly.
@@ -42,7 +50,12 @@ public sealed partial class CoopSyncFixes
     }
     private static Exception RestoreCatchupWindow(Exception __exception,CatchupWindow __state)
     {
-        if(__state!=null)lock(Gate){__state.Scratch.Clear();__state.Scratch.AddRange(__state.Original);}
+        if(__state!=null)lock(Gate)
+        {
+            __state.Scratch.Clear();
+            __state.Scratch.AddRange(__state.Original);
+            __state.Original.Clear();
+        }
         return __exception;
     }
 }

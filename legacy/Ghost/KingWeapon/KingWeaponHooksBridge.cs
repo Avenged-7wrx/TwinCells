@@ -86,9 +86,7 @@ public partial class ModEntry
             // Flint does not send ATK because that would create the unsafe remote weapon runtime.
             // Clear the body-animation dedupe so the first vanilla charge/swing frame is sent even
             // when it happens to reuse the last animation name.
-            _lastAnimSent = null;
-            _lastAnimQueueSent = null;
-            _lastAnimGSent = null;
+            ResetHeroAnim();
             return;
         }
 
@@ -121,9 +119,7 @@ public partial class ModEntry
         _suppressHeroAnimUntilTicks = Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * 0.18);
         // Attack poses travel via ATK, not ANIM. Invalidate the idle dedupe cache so a standing
         // re-idle after the swing is actually sent to peers.
-        _lastAnimSent = null;
-        _lastAnimQueueSent = null;
-        _lastAnimGSent = null;
+        ResetHeroAnim();
     }
 
     internal void NotifyLocalShieldHoldingPulseFromKingWeaponHooks(BaseShield self, double ratio)

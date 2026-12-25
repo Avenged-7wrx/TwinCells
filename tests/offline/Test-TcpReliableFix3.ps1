@@ -52,14 +52,23 @@ try {
     $congested = Add-TcpPeer 4
     $congested.Stream.Park = [Threading.Tasks.TaskCompletionSource]::new([Threading.Tasks.TaskCreationOptions]::RunContinuationsAsynchronously)
     $pending = [Collections.Generic.List[Threading.Tasks.Task]]::new()
-    foreach ($n in 1..513) {
+    # A fight sends up to about 400 lines a second. A stall of 20 s must not cost the partner.
+    $stalled = [Diagnostics.Stopwatch]::StartNew()
+    foreach ($n in 1..8000) {
+        $pending.Add($send.Invoke($hostNode, @($congested, "MOBDIE|$n")))
+    }
+    Start-Sleep -Milliseconds 100
+    $survived = !$congested.Stream.Closed -and $peers.ContainsKey(4)
+    Write-Host "TCP stall: 8000 lines (20 s of a fight) offered in $($stalled.ElapsedMilliseconds) ms, peer kept=$survived"
+    if (!$survived) { $failures.Add('a 20 s stall in a fight retired the partner') }
+    foreach ($n in 8001..8193) {
         $pending.Add($send.Invoke($hostNode, @($congested, "MOBDIE|$n")))
     }
     try {
         Wait-Write ($send.Invoke($hostNode, @($healthy, 'MOBDIE|survived')))
         $deadline = [Environment]::TickCount64 + 1000
         while (!$congested.Stream.Closed -and [Environment]::TickCount64 -lt $deadline) { Start-Sleep -Milliseconds 10 }
-        Write-Host "TCP direct pressure: issued=513 retired=$($congested.Stream.Closed -gt 0) healthy=$($healthy.Stream.LastLine)"
+        Write-Host "TCP direct pressure: issued=8193 retired=$($congested.Stream.Closed -gt 0) healthy=$($healthy.Stream.LastLine)"
         if (!$congested.Stream.Closed -or $healthy.Stream.LastLine -cne 'MOBDIE|survived') {
             $failures.Add('TCP direct backlog unbounded or crossed peer connections')
         }
@@ -85,6 +94,24 @@ try {
     Assert-Value (($healthy.Stream.Lines.ToArray() -join ',') -ceq 'MOBDIE|first,MOBDIE|second') 'TCP FIFO order'
     $healthy.Stream.Park = $null
     Write-Host 'PASS independent per-write completion and FIFO with a parked successor'
+    # A parked reliable writer must hand off a busy movement batch even with no later send.
+    $healthy.Stream.Lines.Clear()
+    $healthy.Stream.Park = [Threading.Tasks.TaskCompletionSource]::new([Threading.Tasks.TaskCreationOptions]::RunContinuationsAsynchronously)
+    $healthy.Stream.ParkLine = 'MOBSTATE2|park'
+    $parked = $send.Invoke($hostNode, @($healthy, $healthy.Stream.ParkLine))
+    try {
+        $deadline = [Environment]::TickCount64 + 5000
+        while (!$healthy.Stream.Lines.Count -and [Environment]::TickCount64 -lt $deadline) { Start-Sleep -Milliseconds 5 }
+        Assert-Value ($healthy.Stream.Lines.Count -eq 1) 'reliable writer did not enter stream'
+        $move = $send.Invoke($hostNode, @($healthy, 'MOBMOVE|tail'))
+        Assert-Value $move.IsCompletedSuccessfully 'busy movement waited behind reliable write'
+    } finally { $null = $healthy.Stream.Park.TrySetResult() }
+    Wait-Write $parked
+    $deadline = [Environment]::TickCount64 + 5000
+    while ($healthy.Stream.Lines.Count -lt 2 -and [Environment]::TickCount64 -lt $deadline) { Start-Sleep -Milliseconds 5 }
+    Assert-Value (($healthy.Stream.Lines.ToArray() -join ',') -ceq 'MOBSTATE2|park,MOBMOVE|tail') 'reliable release lost realtime tail'
+    $healthy.Stream.Park = $null
+    Write-Host 'PASS reliable release drains buffered realtime without a later offer'
     $worst = $healthy.Stream.MeasureReliableSends($send, $hostNode, $healthy)
     $onCaller = $healthy.Stream.WriterThread -eq [Environment]::CurrentManagedThreadId
     $milliseconds = $worst.ToString('F3', [Globalization.CultureInfo]::InvariantCulture)

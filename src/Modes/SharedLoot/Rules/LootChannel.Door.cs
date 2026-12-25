@@ -2,6 +2,11 @@ using System.Globalization;
 
 namespace TwinCells.Modes.SharedLoot;
 
+internal interface IDoorFlushObserver
+{
+    void DoorFlushed(bool host);
+}
+
 internal sealed partial class LootChannel
 {
     internal sealed partial class Transactions
@@ -43,12 +48,24 @@ internal sealed partial class LootChannel
             cut = checked(++cutSerial);
             through = order;
             acknowledged = false;
-            channel.Queue(string.Create(CultureInfo.InvariantCulture,$"LOOT_FENCE|{channel.scope}|{cut}|door|{through}"));
+            QueueDoor(string.Create(CultureInfo.InvariantCulture,$"LOOT_FENCE|{channel.scope}|{cut}|door|{through}"));
             return false;
         }
 
+        private void QueueDoor(string line)
+        {
+            if (channel.QueueOrSendIdle(line) && effects is IDoorFlushObserver observer)
+                observer.DoorFlushed(channel.IsHost);
+        }
+
+        // Read-only UI snapshot. Do not recapture the boundary or poll native effects.
+        internal bool DoorWorkPending => !SettledEffects() || (channel.IsHost
+            ? doorKey != null && (cut == 0 || through != order)
+            : !channel.Settled || cut == 0 && channel.immediateSends != 0);
+
         private bool SettledEffects() => open.Count == 0 && hostIntents.Count == 0 && local.Count == 0 &&
-            waitingCells.Count == 0 && stagedOffers.Count == 0 && channel.IdleSender && channel.economy?.NeedsFrame != true;
+            waitingCells.Count == 0 && stagedOffers.Count == 0 && channel.IdleSender && channel.economy?.NeedsFrame != true &&
+            !channel.share.Pending && !channel.share.Due;
 
         internal void ReceiveFence(ReadOnlySpan<char> tag,ReadOnlySpan<char> body)
         {
@@ -61,7 +78,10 @@ internal sealed partial class LootChannel
             {
                 if (channel.awaitingWallet && channel.ready && channel.snapshot == null && channel.economy!.Published &&
                     body[fields[2]].SequenceEqual(FormattableString.Invariant($"{channel.hostCut}.{channel.clientCut}")))
+                {
                     channel.awaitingWallet = false;
+                    channel.share.PartnerOpened();
+                }
                 return;
             }
             if (n == 6) { ReceiveSave(body,fields,n); return; }
@@ -92,7 +112,7 @@ internal sealed partial class LootChannel
             if (capturePending) CapturePeer();
             if (!pendingAck || !channel.Settled || !SettledEffects()) return;
             pendingAck = false;
-            channel.Queue(string.Create(CultureInfo.InvariantCulture,$"LOOT_FENCE_ACK|{channel.scope}|{cut}|{through}"));
+            QueueDoor(string.Create(CultureInfo.InvariantCulture,$"LOOT_FENCE_ACK|{channel.scope}|{cut}|{through}"));
         }
     }
 }

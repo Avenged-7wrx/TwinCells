@@ -51,14 +51,19 @@ internal sealed partial class SharedLootRun
         channel = new LootChannel(net.IsHost, coop, Send, (id, item) => native.Materialize(level!, id, item), Log)
         {
             FlushPickupPacket = FlushPacket, TracePickups = QaProbe, OnDeparture = ReceiveDeparture,
-            BeforeSnapshot = () => native.StartScan(level!),
+            BeforeSnapshot = () => native.Lend(level!),
             AdvanceSnapshot = native.AdvanceScan,
             HasActor = native.HasActor, Despawn = native.Despawn, OnFault = CloseFaultedLink,
             BeginClientCut = native.BeginClientCut, FinishClientCut = native.FinishClientCut, Relocate = native.Relocate
         };
         native.PublishedId = channel.Occurrence;
         native.Moved = channel.UpdatePosition;
-        native.Admitted = () => channel.Settled;
+        native.Admitted = () => channel.Operable;
+        native.ChestOpened = ReportChest;
+        native.FixtureGone = ReportFixture;
+        native.MadeWay = CountRoll;
+        native.Taken = ReportTaken;
+        native.ChestWasEmptied = NotifyEmptyChest;
     }
 
     internal static void Begin(NetNode net)
@@ -94,6 +99,8 @@ internal sealed partial class SharedLootRun
         pendingNet = null;
         pendingLink = null;
         pendingCoop = null;
+        CheckQuitSaved();
+        offRun = null;
         if (current is not { ending:null } run) return;
         run.ending = reason;
         run.Quiesce();
@@ -154,7 +161,11 @@ internal sealed partial class SharedLootRun
 
     internal static void Frame()
     {
-        if (current is not { } run) return;
+        if (current is not { } run)
+        {
+            if (offRun != null) RepeatOff();
+            return;
+        }
         try
         {
             if (run.ending != null) { run.DrainEnd(); return; }
@@ -166,7 +177,7 @@ internal sealed partial class SharedLootRun
             if (run.channel.Faulted)
             {
                 // Keep the run's OFF latch through a physical reconnect, even
-                // after the 25 subscriptions have drained. A new accepted PLAY
+                // after all subscriptions have drained. A new accepted PLAY
                 // still has to pass through End before it can install hooks.
                 if (run.connection != run.net.LootLink) run.SyncWorld();
                 if (run.ending != null) { run.DrainEnd(); return; }
@@ -178,14 +189,26 @@ internal sealed partial class SharedLootRun
                 if (!run.faultDrained) run.faultDrained = run.RemoveSubscriptions();
                 // A failed installation never admitted a floor. No reconnect
                 // belongs to this run and rollback must leave no active owner.
-                if (run.faultDrained && run.boundLink == null) { run.ending = "off"; run.Finish(); }
+                if (run.faultDrained && run.boundLink == null)
+                {
+                    run.ending = "off";
+                    run.Finish();
+                    offRun = run.coop;
+                    offRepeated = false;
+                }
                 return;
             }
             run.native.NextFrame();
             run.SyncWorld();
             if (run.ending != null) { run.DrainEnd(); return; }
+            run.SyncRooms();
+            if (run.pickups is { Count:>0 } && !run.net.IsHost) run.AdvancePickupCues();
             if (run.guestMenus is { Count:>0 }) run.ReturnDeclinedDrops();
-            if (run.saveRequested) run.AdvanceSave();
+            if (run.native.Leftovers.Count != 0) run.OfferLeftovers();
+            if (run.channel.ShareDue) run.channel.PayShare(run.giveShare ??= run.GiveShare);
+            // A checkpoint needs the partner's receipt. While he is away the cut would only hold back the host's pickups.
+            if (run.saveRequested && !run.channel.Alone) run.AdvanceSave();
+            if (run.hostQuit is { } pending) run.AdvanceHostQuit(pending);
             bool nativeWork = run.native.NeedsFrame;
             if (!nativeWork && !run.channel.NeedsFrame && !run.channel.Faulted) return;
             long deadline = LootWire.Deadline();
@@ -233,8 +256,10 @@ internal sealed partial class SharedLootRun
             if (run.ending != null || !ReferenceEquals(run.connection, link)) return;
             if (link.LootOff) return;
             if (line.StartsWith("LOOT_OFF|",StringComparison.Ordinal) && line.AsSpan(9).SequenceEqual(run.coop)) run.channel.Fault("peer", false);
+            else if (run.ReceiveRoomLine(seat, line)) { }
             else if (run.native.LiveLevel != null) run.channel.Receive(link, seat, line, framedTagLength);
             else if (net.IsHost && seat is >= 2 and <= 4) run.candidate?.ReplayClosed(line,2);
+            else if (!net.IsHost && seat == 1 && run.candidate?.ReadClosed(line) is { } taken) run.native.HostTook(taken);
             if (run.channel.Faulted) run.native.Enabled = false;
         }
         catch (Exception ex) { run.Fail(ex); }
@@ -287,6 +312,13 @@ internal sealed partial class SharedLootRun
         if (current is not { } run) return true;
         if (run.ending == null && !run.channel.Faulted) run.SyncWorld();
         if (run.HostKeepsLocalPickup(actor)) return true;
+        // Before the first ticket of this attempt the opening wallet would erase a guest's reserve.
+        if (!run.net.IsHost && run.ending == null && !run.channel.Faulted && run.connection is { LootOff:false } &&
+            (!run.world.Valid || run.world.Restart != run.net.LootRestartGeneration) && PairNativeDrops.OwnsActor(actor))
+        {
+            run.native.HoldContact(actor); // pickUpdate also calls destroy after a veto
+            return false;
+        }
         return run.native.BeforeMoneyPickup(actor);
     }
 
@@ -299,9 +331,11 @@ internal sealed partial class SharedLootRun
         return run.native.BeforeCellPickup(actor,hero);
     }
 
+    // Every branch change raises the CSF epoch, so a host who plays on alone comes back from a side room to the captured
+    // Level under a newer ticket. Only a restart ends his claim to the loot on it.
     private bool HostKeepsLocalPickup(dc.Entity actor) =>
         net.IsHost && connection == null && !exitCommitted && world.Valid &&
-        level?.HashlinkPointer == actor._level.HashlinkPointer && source.TryRead(out var floor) && floor == world;
+        level?.HashlinkPointer == actor._level.HashlinkPointer && source.TryRead(out var floor) && floor.Restart == world.Restart;
 
     // M2 BETA1 B4: the mode no longer needs COOP_PROBE, but the audit probe's actions (ReplayReady, OverflowBurst,
     // ReplayLateReady, ObserveFloor) stay QA-only.
@@ -323,10 +357,17 @@ internal sealed partial class SharedLootRun
         internal SharedSource(NativeLoot owner, string? value) { this.owner = owner; previous = owner.Source; owner.Source = value; }
         public void Dispose() { if (owner != null) owner.Source = previous; }
     }
-    internal static SharedSource Chest(dc.en.inter.TreasureChest chest) => current is { ending:null } run && run.native is var owner && (owner.Enabled || owner.CaptureLevel != null)
-        ? new(owner,NativeLoot.ChestSource(chest)) : default;
+    internal static SharedSource Chest(dc.en.inter.TreasureChest chest)
+    {
+        if (current is not { ending:null } run || run.native is var owner && !(owner.Enabled || owner.PartnerAway || owner.CaptureLevel != null)) return default;
+        try { owner.Opens(chest); }
+        catch (Exception ex) { run.Fail(ex); }
+        return new(owner,NativeLoot.ChestSource(chest));
+    }
     internal static SharedSource Mob(int id) => current is { ending:null } run && run.native is var owner && (owner.Enabled || owner.CaptureLevel != null)
         ? new(owner,NativeLoot.MobSource(id)) : default;
+    // The guest is alone with this enemy. He may never have had a loot world in its room.
+    internal static SharedSource KilledAlone() => current is { ending:null } run && !run.net.IsHost ? new(run.native,NativeLoot.AloneKill) : default;
 
     internal static void CommitExit(NetNode net, long sequence = 0)
     {
@@ -336,10 +377,19 @@ internal sealed partial class SharedLootRun
             run.candidate?.FenceExit();
         }
         run.exitCommitted = true;
+        run.exitRoom = Game.Class.ME?.curLevel?.HashlinkPointer ?? IntPtr.Zero;
+        run.native.PartnerAway = run.native.HostElsewhere = false;
         run.CloseWorld();
         if (run.candidate != null) run.native.DiscardChildren();
         run.native.Depart();
+        if (run.aloneNotified || !run.PartnerGone) return;
+        run.aloneNotified = true;
+        DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI.PushSystemMessage(
+            SharedLootLobby.AloneNotice(TwinCells.UI.GameLanguage.IsRussian()));
     }
+
+    // A checkpoint needs both players (SafeFloor). Say it once, when the host starts to leave floors without the partner.
+    private bool aloneNotified;
 
     // M2 BETA1 B4: the player learns once per run, on each PC, that the mode fell back to Ordinary. Only the fault path
     // reaches this (a local OFF, a received LOOT_OFF, a reconnect after OFF); a later call of the same run is silent.
@@ -359,6 +409,7 @@ internal sealed partial class SharedLootRun
         offNotified = true;
         DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI.PushSystemMessage(
             SharedLootLobby.OffNotice(TwinCells.UI.GameLanguage.IsRussian()));
+        Tell(SharedLootLobby.UnsavedNotice(TwinCells.UI.GameLanguage.IsRussian()));
     }
 
     private void CloseWorld()
@@ -366,6 +417,7 @@ internal sealed partial class SharedLootRun
         native.Close();
         if (closed) return;
         closed = true;
+        if (!net.RestartPending) channel.SendReceipts();
         channel.Disconnect();
         packet.Clear();
         singlePacket = null;
@@ -378,6 +430,8 @@ internal sealed partial class SharedLootRun
         if (connection != link)
         {
             partnerAtTitle = null;
+            partnerRoom = null;
+            toldRoom = IntPtr.Zero;
             candidate?.ForgetExitReceipts();
             packet.Clear();
             singlePacket = null;
@@ -393,22 +447,28 @@ internal sealed partial class SharedLootRun
         {
             if (net.RestartPending && (candidate != null || net.IsHost))
             {
-                if (net.IsHost) restartOrigins ??= native.FloorOrigins;
+                if (net.IsHost) restartOrigins ??= native.AllOrigins();
                 if (candidate != null) RetireAttempt();
             }
             CloseWorld();
+            // Without a link no new floor is entered below. The exit is over once the host stands on another floor or room.
+            if (exitCommitted && link == null && net.IsHost && source.TryRead(out next) && next != world) exitCommitted = false;
             return;
         }
         bool restarted = next.Restart != world.Restart && world.Valid;
         if (candidate != null && restarted)
         {
             saveRequested = fullSave = false;
-            RetireAttempt();
+            // A guest who was alone on the new floor before this ticket has begun the new attempt already.
+            if (!channel.Runs(next.Restart)) RetireAttempt();
         }
         var active = Game.Class.ME?.curLevel;
+        // A guest who took a rescue door comes back to the host's room under the epoch he already knows.
+        if (exitCommitted && next == world && active != null && active.HashlinkPointer != exitRoom && SameLevel(active,level)) exitCommitted = false;
         if (active == null || active.destroyed || exitCommitted && next == world) { CloseWorld(); return; }
         if (next != world || !SameLevel(active,level))
         {
+            if (net.IsHost && !restarted && !SameLevel(active,level)) candidate?.HostMoves();
             if (!next.Valid || active.map?.id?.ToString() != next.Ticket.Level ||
                 BitConverter.DoubleToInt64Bits(active.map.seed) != BitConverter.DoubleToInt64Bits(next.Ticket.Seed))
             { CloseWorld(); return; }
@@ -419,7 +479,7 @@ internal sealed partial class SharedLootRun
             { CloseWorld(); return; }
             var origins = restarted && world.Coop == next.Coop && world.Ticket.Level == next.Ticket.Level &&
                 world.Ticket.Seed == next.Ticket.Seed ? restartOrigins ?? native.FloorOrigins : null;
-            native.Restoring = PairMode.Bound?.TakeLoadedLootOrigins(next.Ticket.Level) ?? origins;
+            native.Restoring = LoadedOrigins(active,next.Ticket.Level) ?? origins;
             unsafeFloor = false;
             world = next;
             level = active;
@@ -427,12 +487,14 @@ internal sealed partial class SharedLootRun
             native.Enabled = true;
             exitCommitted = false;
             native.Enter(active);
+            SyncRooms();
             Log("world scope=" + channel.Scope);
         }
         else if (closed || boundLink != link)
         {
             if (closed && boundLink == link) channel.Reopen(next, link);
             else channel.Enter(next, link);
+            native.Return(active);
             native.LiveLevel = active;
             native.Enabled = true;
             if (!net.IsHost) native.StartScan(active);
@@ -443,6 +505,16 @@ internal sealed partial class SharedLootRun
         native.LiveLevel = active;
     }
 
+    // Origins of a loaded checkpoint. They name the main map of the floor, but a Continue can start in a room with another id.
+    private static System.Collections.Immutable.ImmutableDictionary<long,string>? LoadedOrigins(Level active,string id)
+    {
+        if (PairMode.Bound is not { } pair) return null;
+        if (pair.LoadedLootOrigins(id) == null && active.game?.subLevels is { } rooms)
+            for (int i = 0; i < rooms.length; i++)
+                if ((rooms.getDyn(i) as Level)?.map?.id?.ToString() is { } other && pair.LoadedLootOrigins(other) != null) { id = other; break; }
+        return pair.TakeLoadedLootOrigins(id);
+    }
+
     private static bool SameLevel(Level? a,Level? b) =>
         ReferenceEquals(a,b) || a != null && b != null && a.HashlinkPointer == b.HashlinkPointer;
 
@@ -451,8 +523,9 @@ internal sealed partial class SharedLootRun
         if (current is not { ending:null } run || !run.net.IsHost) return null;
         if (run.world.Ticket.Level == null && PairMode.Bound is { } pair && pair.CoopId == run.coop)
             return pair.LoadedLootOrigins(map);
-        if (run.world.Ticket.Level != map) return null;
-        return run.native.FloorOrigins.IsEmpty ? null : run.native.FloorOrigins;
+        if (run.world.Ticket.Level != map && !run.native.Remembers(map)) return null;
+        var origins = run.native.AllOrigins();
+        return origins.IsEmpty ? null : origins;
     }
 
     private NetNode.PairLink? boundLink;
